@@ -25895,6 +25895,28 @@ pub struct TrackedMemberOrigin {
     pub departure_incarnation: u64,
 }
 
+/// The seat holding priority on a frame whose last pass was a pure hand-off, so the
+/// CR 117.5 settle that pass ran (or skipped) found nothing to do. A clone is a new
+/// frame the memo cannot vouch for, so cloning drops it.
+#[derive(Debug, Default)]
+pub(crate) struct SettleWitness(Option<PlayerId>);
+
+impl Clone for SettleWitness {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl SettleWitness {
+    pub(crate) fn of(seat: Option<PlayerId>) -> Self {
+        Self(seat)
+    }
+
+    pub(crate) fn names(&self, seat: PlayerId) -> bool {
+        self.0 == Some(seat)
+    }
+}
+
 /// Declares the runtime state and its private serde-only raw mirror from one
 /// field list. Keeping the field declaration single-sourced makes persistence
 /// ingress exhaustive whenever `GameState` evolves.
@@ -28880,6 +28902,12 @@ declare_game_state! {
     /// serialized and never part of state equality.
     #[serde(skip)]
     pub(crate) trigger_construction_finisher_ran_this_action: bool,
+
+    /// CR 117.5: the seat whose next pure hand-off pass may skip the post-pass settle.
+    /// Cleared at the entry of every action that is not a priority pass; never
+    /// serialized, cloned or compared.
+    #[serde(skip)]
+    pub(crate) settle_witness: SettleWitness,
 
     /// CR 601.2h + CR 616.1: Resume a sequential discard cost after a
     /// replacement choice. Cost moves use `pending_cost_move_resume` above.
@@ -37371,6 +37399,7 @@ impl GameState {
             active_accepted_triggered_mana_node: None,
             mana_subresolution_depth: 0,
             trigger_construction_finisher_ran_this_action: false,
+            settle_witness: SettleWitness::default(),
             pending_discard_for_cost: None,
             pending_cast: None,
             legacy_unrouted_pending_casts: Vec::new(),
@@ -41162,6 +41191,7 @@ impl GameState {
             active_accepted_triggered_mana_node: _,
             mana_subresolution_depth: _,
             trigger_construction_finisher_ran_this_action: _,
+            settle_witness: _,
             pending_discard_for_cost: _,
             pending_cast: _,
             legacy_unrouted_pending_casts: _,
@@ -42804,6 +42834,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_accepted_triggered_mana_node: _,
         mana_subresolution_depth: _,
         trigger_construction_finisher_ran_this_action: _,
+        // A memo of a CR 117.5 settle, not position; PartialEq does not compare it.
+        settle_witness: _,
         pending_discard_for_cost: _,
         pending_cast: _,
         legacy_unrouted_pending_casts: _,

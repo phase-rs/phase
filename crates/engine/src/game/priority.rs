@@ -49,17 +49,57 @@ pub fn handle_priority_pass(
 }
 
 /// The observable result of one CR 117.4 priority-pass boundary.
-///
-/// `consumed_stack_entries` is the exact count returned by the stack resolver,
-/// rather than a before/after stack-length estimate. A resolution can create
-/// triggers, so a length delta is not a trustworthy authorization cursor.
 pub(crate) struct PriorityPassOutcome {
     pub(crate) waiting_for: WaitingFor,
-    pub(crate) consumed_stack_entries: u32,
-    /// A phase transition (the cleanup step, or a leave that ends the turn)
-    /// deferred until a live resolution settles; the engine pipeline settles
-    /// it and retries the transition once.
-    pub(crate) transition_deferred: bool,
+    pub(crate) step: PriorityPassStep,
+}
+
+/// Which rule a priority pass followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PriorityPassStep {
+    /// CR 117.3d: not every player has passed, so the next player receives priority.
+    HandOff { to: PlayerId },
+    /// CR 117.4: all players passed with a non-empty stack. `consumed` is the exact
+    /// count returned by the stack resolver; a resolution can create triggers, so a
+    /// stack-length delta is not a trustworthy authorization cursor.
+    Resolved { consumed: u32 },
+    /// CR 117.4 + CR 500.2: all players passed with an empty stack, ending the step.
+    StepEnded { transition: StepTransition },
+}
+
+/// Whether a step end's phase transition committed or waits on a live resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepTransition {
+    Advanced,
+    /// The transition (the cleanup step, or a leave that ends the turn) waits until a
+    /// live resolution settles; the engine pipeline settles it and retries once.
+    Deferred,
+}
+
+impl StepTransition {
+    fn from_deferral(deferred: bool) -> Self {
+        if deferred {
+            Self::Deferred
+        } else {
+            Self::Advanced
+        }
+    }
+}
+
+impl PriorityPassStep {
+    pub(crate) fn consumed(&self) -> u32 {
+        match self {
+            Self::Resolved { consumed } => *consumed,
+            Self::HandOff { .. } | Self::StepEnded { .. } => 0,
+        }
+    }
+
+    pub(crate) fn transition_deferred(&self) -> bool {
+        match self {
+            Self::StepEnded { transition } => *transition == StepTransition::Deferred,
+            Self::HandOff { .. } | Self::Resolved { .. } => false,
+        }
+    }
 }
 
 /// The pass leaves the step's priority window open while its phase transition
@@ -67,8 +107,20 @@ pub(crate) struct PriorityPassOutcome {
 fn deferred_transition_outcome(state: &GameState) -> PriorityPassOutcome {
     PriorityPassOutcome {
         waiting_for: state.waiting_for.clone(),
-        consumed_stack_entries: 0,
-        transition_deferred: true,
+        step: PriorityPassStep::StepEnded {
+            transition: StepTransition::Deferred,
+        },
+    }
+}
+
+/// The step end after `auto_advance_reporting_deferral`, typed by its deferral.
+fn step_end_outcome(state: &mut GameState, events: &mut Vec<GameEvent>) -> PriorityPassOutcome {
+    let (waiting_for, deferred) = turns::auto_advance_reporting_deferral(state, events);
+    PriorityPassOutcome {
+        waiting_for,
+        step: PriorityPassStep::StepEnded {
+            transition: StepTransition::from_deferral(deferred),
+        },
     }
 }
 
@@ -124,13 +176,7 @@ pub(crate) fn handle_priority_pass_with_limit(
                     .as_ref()
                     .is_some_and(|c| !c.regular_damage_done);
             if combat_damage_incomplete {
-                let (waiting_for, transition_deferred) =
-                    turns::auto_advance_reporting_deferral(state, events);
-                PriorityPassOutcome {
-                    waiting_for,
-                    consumed_stack_entries: 0,
-                    transition_deferred,
-                }
+                step_end_outcome(state, events)
             } else if state.phase == crate::types::phase::Phase::Cleanup {
                 // CR 514.3a: Triggered abilities that triggered during the
                 // cleanup step (e.g. Stolen Uniform's "when you lose control
@@ -145,13 +191,7 @@ pub(crate) fn handle_priority_pass_with_limit(
                 // CR 514.3a: "another cleanup step begins", re-running the cleanup arm
                 // directly rather than through the turn machine's step entry.
                 turns::record_step_begin(state, crate::types::phase::Phase::Cleanup);
-                let (waiting_for, transition_deferred) =
-                    turns::auto_advance_reporting_deferral(state, events);
-                PriorityPassOutcome {
-                    waiting_for,
-                    consumed_stack_entries: 0,
-                    transition_deferred,
-                }
+                step_end_outcome(state, events)
             } else {
                 // CR 117.4: Empty stack — advance to next phase. CR 500.1 +
                 // CR 500.8: a leave that ends the turn (the final step of a
@@ -164,13 +204,7 @@ pub(crate) fn handle_priority_pass_with_limit(
                     }
                     turns::AdvancePhaseOnce::Entry(_) => {}
                 }
-                let (waiting_for, transition_deferred) =
-                    turns::auto_advance_reporting_deferral(state, events);
-                PriorityPassOutcome {
-                    waiting_for,
-                    consumed_stack_entries: 0,
-                    transition_deferred,
-                }
+                step_end_outcome(state, events)
             }
         } else {
             // CR 117.4: Non-empty stack — resolve the next object. A batch-safe
@@ -229,8 +263,7 @@ pub(crate) fn handle_priority_pass_with_limit(
             };
             PriorityPassOutcome {
                 waiting_for,
-                consumed_stack_entries: consumed,
-                transition_deferred: false,
+                step: PriorityPassStep::Resolved { consumed },
             }
         }
     } else {
@@ -247,8 +280,7 @@ pub(crate) fn handle_priority_pass_with_limit(
 
         PriorityPassOutcome {
             waiting_for: WaitingFor::Priority { player: next },
-            consumed_stack_entries: 0,
-            transition_deferred: false,
+            step: PriorityPassStep::HandOff { to: next },
         }
     }
 }
@@ -865,7 +897,12 @@ mod tests {
         let outcome =
             handle_priority_pass_with_limit(PlayerId(1), &mut state, &mut Vec::new(), None);
 
-        assert!(outcome.transition_deferred);
+        assert_eq!(
+            outcome.step,
+            PriorityPassStep::StepEnded {
+                transition: StepTransition::Deferred
+            }
+        );
         assert_eq!(state.phase, Phase::Cleanup);
         assert!(matches!(
             outcome.waiting_for,
@@ -1011,6 +1048,64 @@ mod tests {
         // Should advance phase (empty stack)
         assert!(matches!(result, WaitingFor::Priority { .. }));
         assert!(state.priority_passes.is_empty());
+    }
+
+    #[test]
+    fn three_player_pass_outcome_names_the_rule_it_followed() {
+        let mut state = setup_three_player();
+        let mut events = Vec::new();
+        let hand_off = handle_priority_pass_with_limit(PlayerId(0), &mut state, &mut events, None);
+        assert_eq!(hand_off.step, PriorityPassStep::HandOff { to: PlayerId(1) });
+        assert_eq!(
+            events,
+            vec![GameEvent::PriorityPassed {
+                player_id: PlayerId(1)
+            }]
+        );
+
+        use crate::game::zones::create_object;
+        use crate::types::zones::Zone;
+        let bolt = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Lightning Bolt".to_string(),
+            Zone::Stack,
+        );
+        state
+            .objects
+            .get_mut(&bolt)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(crate::types::card_type::CoreType::Instant);
+        state.stack.push_back(StackEntry {
+            id: bolt,
+            source_id: bolt,
+            controller: PlayerId(0),
+            kind: crate::types::game_state::StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        handle_priority_pass_with_limit(PlayerId(1), &mut state, &mut events, None);
+        let resolved = handle_priority_pass_with_limit(PlayerId(2), &mut state, &mut events, None);
+        assert_eq!(resolved.step, PriorityPassStep::Resolved { consumed: 1 });
+        assert!(state.stack.is_empty());
+
+        for seat in [PlayerId(0), PlayerId(1)] {
+            handle_priority_pass_with_limit(seat, &mut state, &mut events, None);
+        }
+        let ended = handle_priority_pass_with_limit(PlayerId(2), &mut state, &mut events, None);
+        assert_eq!(
+            ended.step,
+            PriorityPassStep::StepEnded {
+                transition: StepTransition::Advanced
+            }
+        );
+        assert_ne!(state.phase, Phase::PreCombatMain);
     }
 
     #[test]

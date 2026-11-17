@@ -496,6 +496,55 @@ fn niv_take_settles_with_empty_action_scoped_sidecars() {
     );
 }
 
+/// CR 117.5: drives `live` to its offer while replaying every beat on a clone, which carries no
+/// settle witness; on each beat where the live leg skipped a post-pass settle the clone ran, both
+/// reach the same state. Returns how many beats skipped one.
+fn elided_beats_match_their_unwitnessed_twin(
+    live: &mut GameState,
+    mut live_beat: impl FnMut(&mut GameState),
+    mut twin_beat: impl FnMut(&mut GameState),
+) -> usize {
+    let pipelines =
+        || engine::game::perf_counters::stack_bulk_snapshot().post_action_pipeline_passes;
+    let mut elided = 0;
+    let offered = drive_to_offer(live, |live| {
+        let mut twin = live.clone();
+        let start = pipelines();
+        live_beat(live);
+        let live_pipelines = pipelines() - start;
+        twin_beat(&mut twin);
+        let twin_pipelines = pipelines() - start - live_pipelines;
+        if live_pipelines < twin_pipelines {
+            elided += 1;
+            assert_eq!(
+                differing(live, &twin),
+                names(&[]),
+                "at {:?}",
+                live.waiting_for
+            );
+        }
+    });
+    assert!(offered, "no offer at {:?}", live.waiting_for);
+    elided
+}
+
+#[test]
+fn magda_drive_unwitnessed_twin_reaches_the_same_state() {
+    let elided = elided_beats_match_their_unwitnessed_twin(&mut magda(), magda_beat, magda_beat);
+    assert!(elided > 0);
+}
+
+#[test]
+fn niv_drive_unwitnessed_twin_reaches_the_same_state() {
+    let (mut live_aim, mut twin_aim) = (Some(P1), Some(P1));
+    let elided = elided_beats_match_their_unwitnessed_twin(
+        &mut niv(),
+        |state| drive_one_beat(state, &mut live_aim),
+        |state| drive_one_beat(state, &mut twin_aim),
+    );
+    assert!(elided > 0);
+}
+
 /// `state_revision` is the clients' staleness key, so a take advances it.
 #[test]
 fn a_take_advances_the_revision() {

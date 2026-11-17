@@ -1184,7 +1184,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
-fn flush_pending_priority_intercepts(
+pub(super) fn flush_pending_priority_intercepts(
     state: &mut GameState,
     outgoing: WaitingFor,
     semantic_caster: Option<crate::types::player::PlayerId>,

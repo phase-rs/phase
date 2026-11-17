@@ -25,9 +25,10 @@ use crate::types::game_state::{
     MayTriggerAutoChoiceKey, PayCostKind, PendingCostMoveCompletion, PendingCostMoveResume,
     PendingCounterPostAction, PendingEffectResolved, PendingManaAbility, PersistedRestoreError,
     PostReplacementDrainStack, ResolveAllConsentParticipant, ResolveAllConsentRun,
-    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
-    StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionEntryFence,
-    StackResolutionPolicy, StackResolutionSession, UntapStepProgress, WaitingFor,
+    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, SettleWitness, StackEntry,
+    StackEntryKind, StackResolutionAutoPassOverlay, StackResolutionBudget,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, UntapStepProgress,
+    WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -1442,6 +1443,12 @@ fn apply_action_boundary_core(
     stack_resolution_limit: Option<u32>,
     authorize_actor: bool,
 ) -> Result<RawActionApplication, EngineError> {
+    // CR 117.5: any action but a pass at a priority wait may change what the last settle found.
+    if !(matches!(action, GameAction::PassPriority)
+        && matches!(state.waiting_for, WaitingFor::Priority { .. }))
+    {
+        state.settle_witness = SettleWitness::default();
+    }
     let lifecycle = super::lifecycle::enter_action_frame();
     if let Err(error) = mana_sources::preflight_tap_land_action(state, authenticated_actor, &action)
     {
@@ -1512,6 +1519,7 @@ fn apply_action_boundary_core(
     // staleness key, so the repair advances it itself.
     if recovered_terminal_rest_boundary || state.resolution_stack != resolution_stack_before {
         bump_state_revision(state);
+        state.settle_witness = SettleWitness::default();
     }
     let recovered_stale_priority_pass =
         recovered_terminal_rest_boundary && matches!(&action, GameAction::PassPriority);
@@ -3071,6 +3079,8 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
         // SBA may have advanced waiting_for (e.g., GameOver, or Priority for
         // the next living player). Sync the result.
         result.waiting_for = state.waiting_for.clone();
+        // CR 800.4a: the departure moved objects and drained triggers after the last settle.
+        state.settle_witness = SettleWitness::default();
     }
 
     super::elimination::ensure_game_over_if_terminal(state, &mut result.events);
@@ -9551,11 +9561,56 @@ pub fn take_transition_deferred_probe_for_test() -> bool {
     transition_deferred_probe::take()
 }
 
+/// Every live disjunct of resolution-owned work a pass's pipeline drains, besides the
+/// stack itself.
+fn resolution_owned_work_is_live(state: &GameState) -> bool {
+    !state.deferred_triggers.is_empty()
+        || !state.pending_trigger_event_batch.is_empty()
+        || state.pending_trigger.is_some()
+        || state.pending_trigger_entry.is_some()
+        || state.pending_trigger_order.is_some()
+        || state.pending_replacement.is_some()
+        || state.pending_phase_transition_progress.is_some()
+        || state.deferred_step_trigger_resume.is_some()
+        || state.active_ability_continuation().is_some()
+        || state.resolving_stack_entry.is_some()
+        || state.pending_deferred_life_cost_resume.is_some()
+        || state.pending_cost_move_resume.is_some()
+        || state.pending_resolution_completion.is_some()
+        || state.pending_liminal_entry_resume.is_some()
+        || state.pending_token_battlefield_entry.is_some()
+}
+
+/// The seat a pass handed priority to, when the hand-off is all the pass did: a
+/// CR 117.3d hand-off whose only event is its `PriorityPassed`, ending at that seat's
+/// priority with no resolution work (CR 608.2), trigger (CR 603.2), live cast or
+/// payment left for the CR 117.5 settle to drain, in a game not over (CR 104.1).
+fn is_pure_hand_off(
+    step: priority::PriorityPassStep,
+    pass_events: &[GameEvent],
+    state: &GameState,
+) -> Option<PlayerId> {
+    let priority::PriorityPassStep::HandOff { to } = step else {
+        return None;
+    };
+    let pure = matches!(pass_events, [GameEvent::PriorityPassed { player_id }] if *player_id == to)
+        && matches!(state.waiting_for, WaitingFor::Priority { player } if player == to)
+        && !resolution_owned_work_is_live(state)
+        && state.resolution_stack.is_empty()
+        && state.game_end.is_none()
+        && state.live_pending_cast_owners().is_empty()
+        && state.payment_transaction.is_none()
+        && !state.payment_transaction_replay;
+    pure.then_some(to)
+}
+
 fn pass_priority_once_with_pipeline(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     stack_resolution_limit: Option<u32>,
 ) -> Result<PriorityPassPipelineOutcome, EngineError> {
+    let witness = std::mem::take(&mut state.settle_witness);
+    let pass_event_start = events.len();
     if let WaitingFor::Priority { player } = &state.waiting_for {
         if super::precast_copy_shortcut::blocks_pass(state, *player) {
             let waiting_for = state.waiting_for.clone();
@@ -9587,36 +9642,98 @@ fn pass_priority_once_with_pipeline(
         events,
         stack_resolution_limit,
     );
-    let transition_deferred = priority_outcome.transition_deferred;
+    let step = priority_outcome.step;
     #[cfg(test)]
-    if transition_deferred {
+    if step.transition_deferred() {
         transition_deferred_probe::record();
     }
     sync_waiting_for(state, &priority_outcome.waiting_for);
+
+    let wf = match is_pure_hand_off(step, &events[pass_event_start..], state) {
+        // CR 117.3d + CR 117.5: the passer's frame was settled with nothing found and
+        // the hand-off changed only who has priority, so only the recipient's intercepts run.
+        Some(to) if witness.names(current_seat) => {
+            let waiting_for = engine_priority::flush_pending_priority_intercepts(
+                state,
+                WaitingFor::Priority { player: to },
+                Some(to),
+            );
+            sync_waiting_for(state, &waiting_for);
+            waiting_for
+        }
+        _ => settle_after_priority_pass(
+            state,
+            events,
+            step,
+            stack_was_empty,
+            phase_before_pass,
+            final_part_owed_before_pass,
+        )?,
+    };
+
+    // CR 732.2c + CR 117.4: a consumed Resolve-All session ends before the priority window it ends at is sampled.
+    let session_restored =
+        advance_stack_resolution_session_after_priority_pass(state, step.consumed(), &wf);
+
+    // Horde Magic: reveal-and-resolve the NEXT card of the Horde's wave. After a
+    // Horde spell resolves and priority returns to the active player with an
+    // empty stack, cast the next revealed card before the phase can advance.
+    // `maybe_reveal_next` self-gates on an empty stack and a positive budget
+    // (the budget IS the wave-active marker — see its doc comment for why no
+    // turn/phase gate is needed), so this fires only for a genuine wave
+    // continuation and is inert otherwise. The `player == active` guard skips
+    // beats where a non-active survivor holds priority (they may respond to
+    // each Horde spell first).
+    if matches!(wf, WaitingFor::Priority { player } if player == state.active_player) {
+        if let Some(next) = crate::game::horde::maybe_reveal_next(state, events) {
+            sync_waiting_for(state, &next);
+            return Ok(PriorityPassPipelineOutcome {
+                waiting_for: next,
+                session_restored,
+            });
+        }
+        // Horde Magic (advanced rule): after the precombat wave, the same seam
+        // drives the Horde's post-combat activation beat — one ability per
+        // empty-stack priority window. `maybe_activate_next_ability` self-gates on
+        // PostCombatMain + the ruleset axis, so this is inert otherwise.
+        if let Some(next) = crate::game::horde::maybe_activate_next_ability(state, events) {
+            sync_waiting_for(state, &next);
+            return Ok(PriorityPassPipelineOutcome {
+                waiting_for: next,
+                session_restored,
+            });
+        }
+    }
+
+    state.settle_witness =
+        SettleWitness::of(is_pure_hand_off(step, &events[pass_event_start..], state));
+    Ok(PriorityPassPipelineOutcome {
+        waiting_for: wf,
+        session_restored,
+    })
+}
+
+/// The CR 117.5 settle after a pass: drain resolution-owned work, run the post-action
+/// pipeline, and retry a deferred phase transition, restoring the frame if a drain fails.
+fn settle_after_priority_pass(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    step: priority::PriorityPassStep,
+    stack_was_empty: bool,
+    phase_before_pass: Phase,
+    final_part_owed_before_pass: bool,
+) -> Result<WaitingFor, EngineError> {
+    let transition_deferred = step.transition_deferred();
 
     // The continuation and post-action drains are fallible. Keep a rollback
     // boundary only for passes that can actually enter resolution-owned work;
     // ordinary priority handoffs should not clone the whole GameState. The
     // stack, continuation, and pending-trigger predicates cover both the
     // Cleanup retry and non-Cleanup trigger-target selection errors.
-    let needs_boundary_rollback = priority_outcome.consumed_stack_entries > 0
+    let needs_boundary_rollback = step.consumed() > 0
         || transition_deferred
         || !state.stack.is_empty()
-        || !state.deferred_triggers.is_empty()
-        || !state.pending_trigger_event_batch.is_empty()
-        || state.pending_trigger.is_some()
-        || state.pending_trigger_entry.is_some()
-        || state.pending_trigger_order.is_some()
-        || state.pending_replacement.is_some()
-        || state.pending_phase_transition_progress.is_some()
-        || state.deferred_step_trigger_resume.is_some()
-        || state.active_ability_continuation().is_some()
-        || state.resolving_stack_entry.is_some()
-        || state.pending_deferred_life_cost_resume.is_some()
-        || state.pending_cost_move_resume.is_some()
-        || state.pending_resolution_completion.is_some()
-        || state.pending_liminal_entry_resume.is_some()
-        || state.pending_token_battlefield_entry.is_some();
+        || resolution_owned_work_is_live(state);
     let boundary_snapshot = needs_boundary_rollback.then(|| state.clone());
     let event_start = events.len();
 
@@ -9703,48 +9820,7 @@ fn pass_priority_once_with_pipeline(
             wf = waiting_for;
         }
     }
-
-    // CR 732.2c + CR 117.4: a consumed Resolve-All session ends before the priority window it ends at is sampled.
-    let session_restored = advance_stack_resolution_session_after_priority_pass(
-        state,
-        priority_outcome.consumed_stack_entries,
-        &wf,
-    );
-
-    // Horde Magic: reveal-and-resolve the NEXT card of the Horde's wave. After a
-    // Horde spell resolves and priority returns to the active player with an
-    // empty stack, cast the next revealed card before the phase can advance.
-    // `maybe_reveal_next` self-gates on an empty stack and a positive budget
-    // (the budget IS the wave-active marker — see its doc comment for why no
-    // turn/phase gate is needed), so this fires only for a genuine wave
-    // continuation and is inert otherwise. The `player == active` guard skips
-    // beats where a non-active survivor holds priority (they may respond to
-    // each Horde spell first).
-    if matches!(wf, WaitingFor::Priority { player } if player == state.active_player) {
-        if let Some(next) = crate::game::horde::maybe_reveal_next(state, events) {
-            sync_waiting_for(state, &next);
-            return Ok(PriorityPassPipelineOutcome {
-                waiting_for: next,
-                session_restored,
-            });
-        }
-        // Horde Magic (advanced rule): after the precombat wave, the same seam
-        // drives the Horde's post-combat activation beat — one ability per
-        // empty-stack priority window. `maybe_activate_next_ability` self-gates on
-        // PostCombatMain + the ruleset axis, so this is inert otherwise.
-        if let Some(next) = crate::game::horde::maybe_activate_next_ability(state, events) {
-            sync_waiting_for(state, &next);
-            return Ok(PriorityPassPipelineOutcome {
-                waiting_for: next,
-                session_restored,
-            });
-        }
-    }
-
-    Ok(PriorityPassPipelineOutcome {
-        waiting_for: wf,
-        session_restored,
-    })
+    Ok(wf)
 }
 
 fn active_until_stack_empty_requester(state: &GameState) -> Option<PlayerId> {
@@ -21029,6 +21105,10 @@ mod phase_trigger_regression_tests;
 #[cfg(test)]
 #[path = "engine_crew_tests.rs"]
 mod crew_tests;
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "engine_hand_off_elision_tests.rs"]
+mod hand_off_elision_tests;
 
 #[cfg(test)]
 #[path = "engine_station_tests.rs"]

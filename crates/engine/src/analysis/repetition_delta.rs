@@ -517,6 +517,8 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         mana_subresolution_depth,
         // A debug witness reset at action entry, never part of state equality.
         trigger_construction_finisher_ran_this_action: _,
+        // A memo of a CR 117.5 settle, not position.
+        settle_witness: _,
         pending_discard_for_cost,
         pending_cast,
         legacy_unrouted_pending_casts,
