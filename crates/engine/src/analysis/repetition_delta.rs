@@ -1,12 +1,11 @@
-//! The repetition comparator (charter R2): which `GameState` fields differ between two states.
+//! The repetition comparator: which `GameState` fields differ between two states.
 //!
 //! Each field compares by [`rendered_eq`]: its `Debug` rendering, which sees every value
 //! serialization and a hand-written `PartialEq` drop, with each map or set's entries sorted,
 //! because two equal hashed containers built separately render in different orders. A field
-//! outside the comparison
-//! is bound `_` below with the rule that makes it no part of the position. Both sides are clones
-//! (analysis mutates no live state), brought to the same derived state first by
-//! [`recompute_derived`] and the action-boundary clears.
+//! outside the comparison is bound `_` below with the rule that makes it no part of the
+//! position. Both sides are clones (analysis mutates no live state), brought to the same derived
+//! state first by [`recompute_derived`] and the action-boundary clears.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};

@@ -1431,8 +1431,9 @@ fn reapply(pre: &GameState, post: &GameState) -> GameState {
     replay
 }
 
-/// `pre` with the slice's P1a-routed ledger edits applied; the zone family's commands are not
-/// yet complete on a cast board (DEFERRED(P1b)), so the rest of the slice is not applied.
+/// `pre` with the slice's tally, history, damage, fight and batched-zone-change ledger edits
+/// applied; the rest of a cast board's slice is not applied, since its zone changes refuse with
+/// `TurnRecordIndexMismatch`.
 fn reapply_routed_ledger_edits(pre: &GameState, post: &GameState) -> GameState {
     let mut replay = pre.clone();
     let routed = ledger_edits(pre, post, |edit| {
