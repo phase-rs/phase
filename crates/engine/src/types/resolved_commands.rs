@@ -17,9 +17,10 @@ use super::ability::{ChosenAttribute, ContinuousModification, TriggerDefinitionR
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
+use super::events::PlayerActionKind;
 use super::game_state::{
-    CastOccurrence, DelayedTrigger, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
-    TransientContinuousEffect, ZoneChangeRecord,
+    CastOccurrence, DamageRecord, DelayedTrigger, SpellCastRecord, StackEntry, StackEntryKind,
+    StackPaidSnapshot, TransientContinuousEffect, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
@@ -987,6 +988,37 @@ pub enum ResolvedTriggerLedgerEdit {
     MaxTimesPerTurn { expected_old: u32 },
     /// CR 603.2h: this player took this ability's indicated action this turn.
     IndicatedActionTaken { player: PlayerId },
+    /// CR 603.2c: these zone changes were collected by this batched trigger;
+    /// each key is `(recorded_turn_number, turn_zone_change_index)`.
+    BatchedZoneChanges {
+        turn_zone_change_keys: Vec<(u32, usize)>,
+    },
+}
+
+/// The `LoopDecisionTally` axis one answered loop decision advances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedLoopDecisionCounter {
+    Optional,
+    Decision,
+    TriggerOrder,
+    AnnouncedTarget,
+    ResolutionSet,
+    ReplacementOrder,
+}
+
+/// The key of one per-turn tally, as its `GameState` map keys it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedTurnTally {
+    AbilityResolved {
+        source: ObjectId,
+        ability_index: usize,
+    },
+    ObjectTapped {
+        object: ObjectId,
+    },
+    CounterPlacement {
+        object: ObjectId,
+    },
 }
 
 /// A named once-per-turn permission slot consumed by a completed play or cast.
@@ -1069,6 +1101,31 @@ pub enum ResolvedLedgerEdit {
         expected_first_card_drawn_this_turn: Option<ObjectId>,
         resulting_first_card_drawn_this_turn: Option<ObjectId>,
     },
+    /// CR 104.4b: one answered loop decision; the tally is monotone, so its
+    /// prior value is the exact precondition.
+    LoopDecisionTallied {
+        counter: ResolvedLoopDecisionCounter,
+        expected_old: u64,
+    },
+    /// One increment of a per-turn tally from its prior value.
+    TurnTally {
+        tally: ResolvedTurnTally,
+        expected_old: u32,
+    },
+    /// Append one player action to this turn's action history.
+    PlayerActionRecorded {
+        player: PlayerId,
+        action: PlayerActionKind,
+        expected_len: u32,
+    },
+    /// CR 120.1: append one damage record; its source joins
+    /// `objects_that_dealt_damage` while it is on the battlefield.
+    DamageDealt {
+        record: Box<DamageRecord>,
+        expected_len: u32,
+    },
+    /// CR 701.14a: this creature fought this turn.
+    CreatureFought { fighter: ObjectIncarnationRef },
 }
 
 /// One exact per-event ledger mutation with its causal node.
@@ -1479,6 +1536,39 @@ pub enum ResolvedStackEntryFinalizeReplayInvariantError {
     CastOccurrenceMismatch(ObjectId),
 }
 
+/// One exact in-place edit of a stack entry between its push and its removal
+/// (CR 405.2: the entry keeps its position).
+///
+/// Recorded by `stack::edit_stack_entry`, the single authority for every such
+/// edit (trigger targets, an X rewrite, a copy's or a retargeted spell's new
+/// targets). Replay replaces the entry whole, so a replayed removal sees the
+/// entry the original execution removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedStackEntryEditCommand {
+    /// The edited entry's own id.
+    pub object: ObjectId,
+    /// Zero-based index of the entry (CR 405.2), recorded rather than re-found.
+    pub entry_position: usize,
+    pub expected_old: Box<StackEntry>,
+    pub resulting: Box<StackEntry>,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved stack-entry edit.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedStackEntryEditReplayInvariantError {
+    #[error("stack-entry edit targets position {position}, but the stack holds {depth}")]
+    PositionOutOfRange { position: usize, depth: usize },
+    #[error("stack-entry edit targets {expected:?} at position {position}, found {found:?}")]
+    EntryIdentityMismatch {
+        position: usize,
+        expected: ObjectId,
+        found: ObjectId,
+    },
+    #[error("stack-entry edit expected a different pre-edit entry at position {0}")]
+    ExpectedOldMismatch(usize),
+}
+
 /// One exact CR 603.3d removal of an uncommitted triggered ability.
 ///
 /// The "push first, choose second" invariant puts a triggered ability on the
@@ -1627,6 +1717,7 @@ pub enum ResolvedRulesCommand {
     StackEntryFinalize(Box<ResolvedStackEntryFinalizeCommand>),
     UncommittedTriggerRemoval(Box<ResolvedUncommittedTriggerRemovalCommand>),
     StackRemoval(Box<ResolvedStackRemovalCommand>),
+    StackEntryEdit(Box<ResolvedStackEntryEditCommand>),
 }
 
 /// An append-only trigger collection command has no replay-time precondition.
@@ -1995,6 +2086,21 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     },
     PermissionAlreadyConsumed(ResolvedOncePerTurnPermission),
     CounterOverflow,
+    LoopDecisionTallyMismatch {
+        counter: ResolvedLoopDecisionCounter,
+        expected: u64,
+        found: u64,
+    },
+    TurnTallyMismatch {
+        tally: ResolvedTurnTally,
+        expected: u32,
+        found: u32,
+    },
+    AppendLengthMismatch {
+        expected: u32,
+        found: u32,
+    },
+    CreatureAlreadyFought(ObjectIncarnationRef),
 }
 
 impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
@@ -2040,6 +2146,29 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 write!(f, "resolved {permission:?} permission was already consumed")
             }
             Self::CounterOverflow => write!(f, "resolved ledger command overflows a counter"),
+            Self::LoopDecisionTallyMismatch {
+                counter,
+                expected,
+                found,
+            } => write!(
+                f,
+                "resolved loop-decision tally {counter:?} expected {expected}, found {found}"
+            ),
+            Self::TurnTallyMismatch {
+                tally,
+                expected,
+                found,
+            } => write!(
+                f,
+                "resolved turn tally {tally:?} expected {expected}, found {found}"
+            ),
+            Self::AppendLengthMismatch { expected, found } => write!(
+                f,
+                "resolved ledger append expected history length {expected}, found {found}"
+            ),
+            Self::CreatureAlreadyFought(fighter) => {
+                write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
+            }
         }
     }
 }
@@ -2941,6 +3070,17 @@ impl ResolvedRulesJournal {
         )
     }
 
+    /// Records one exact in-place stack-entry edit under its cause.
+    pub fn record_stack_entry_edit(
+        &mut self,
+        command: ResolvedStackEntryEditCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::StackEntryEdit(Box::new(command)),
+        )
+    }
+
     /// Records one exact CR 405.2 top-of-stack removal under its cause.
     pub fn record_stack_removal(
         &mut self,
@@ -3203,7 +3343,8 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::StackPush(_)
                 | ResolvedRulesCommand::StackEntryFinalize(_)
                 | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-                | ResolvedRulesCommand::StackRemoval(_) => {}
+                | ResolvedRulesCommand::StackRemoval(_)
+                | ResolvedRulesCommand::StackEntryEdit(_) => {}
             }
         }
         for node in &self.nodes {
@@ -3777,6 +3918,22 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
+            ResolvedRulesCommand::StackEntryEdit(command) => {
+                // An edit keeps the entry's identity and changes it; position and
+                // the exact predecessor are checked by
+                // `stack::apply_resolved_stack_entry_edit`.
+                if entry.node != command.cause
+                    || command.expected_old.id != command.object
+                    || command.resulting.id != command.object
+                    || command.expected_old == command.resulting
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "stack-entry edit changes nothing, changes the entry's identity, or has \
+                         an unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -3964,8 +4121,20 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
             edit: ResolvedTriggerLedgerEdit::MaxTimesPerTurn { expected_old, .. },
             ..
         } => *expected_old == u32::MAX,
+        ResolvedLedgerEdit::TriggerFired {
+            edit:
+                ResolvedTriggerLedgerEdit::BatchedZoneChanges {
+                    turn_zone_change_keys,
+                },
+            ..
+        } => turn_zone_change_keys.is_empty() || has_duplicate_values(turn_zone_change_keys),
+        ResolvedLedgerEdit::LoopDecisionTallied { expected_old, .. } => *expected_old == u64::MAX,
+        ResolvedLedgerEdit::TurnTally { expected_old, .. } => *expected_old == u32::MAX,
+        ResolvedLedgerEdit::PlayerActionRecorded { expected_len, .. }
+        | ResolvedLedgerEdit::DamageDealt { expected_len, .. } => *expected_len == u32::MAX,
         ResolvedLedgerEdit::TriggerFired { .. }
-        | ResolvedLedgerEdit::OncePerTurnPermission { .. } => false,
+        | ResolvedLedgerEdit::OncePerTurnPermission { .. }
+        | ResolvedLedgerEdit::CreatureFought { .. } => false,
     }
 }
 
@@ -3979,7 +4148,8 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
         ResolvedLedgerEdit::CardsDrawn {
             drawn_object: Some(object),
             ..
-        } if object.incarnation == LEGACY_INCARNATION
+        } | ResolvedLedgerEdit::CreatureFought { fighter: object }
+            if object.incarnation == LEGACY_INCARNATION
     )
 }
 

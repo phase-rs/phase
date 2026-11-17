@@ -24959,12 +24959,15 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
 /// chain before its first instruction.
 fn count_top_level_resolution(state: &mut GameState, ability: &ResolvedAbility) {
-    if let Some(idx) = ability.ability_index {
-        let count = state
-            .ability_resolutions_this_turn
-            .entry((ability.source_id, idx))
-            .or_insert(0);
-        *count += 1;
+    if let Some(ability_index) = ability.ability_index {
+        crate::game::ledger::record_turn_tally(
+            state,
+            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved {
+                source: ability.source_id,
+                ability_index,
+            },
+        )
+        .expect("resolution tally precondition is read from the live ledger");
     }
     // CR 705.2 + CR 608.2c: `resolution_coin_flip` is scoped to a single
     // resolution — a `CoinFlipOutcome` gate ("if you lose the flip, repeat
@@ -30349,7 +30352,17 @@ pub(crate) fn record_player_action_this_turn(
     player: PlayerId,
     action: PlayerActionKind,
 ) {
-    state.player_actions_this_turn.push((player, action));
+    let expected_len = u32::try_from(state.player_actions_this_turn.len())
+        .expect("a turn's player-action history fits in u32");
+    crate::game::ledger::resolve_and_apply_ledger_edit(
+        state,
+        crate::types::resolved_commands::ResolvedLedgerEdit::PlayerActionRecorded {
+            player,
+            action,
+            expected_len,
+        },
+    )
+    .expect("player-action history length is read from the live ledger");
 }
 
 /// A single-player-recipient instruction over "any number of target players",

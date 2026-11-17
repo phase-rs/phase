@@ -18,6 +18,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
+    ResolvedStackEntryEditCommand, ResolvedStackEntryEditReplayInvariantError,
     ResolvedStackEntryFinalizeCommand, ResolvedStackEntryFinalizeReplayInvariantError,
     ResolvedStackPushCommand, ResolvedStackPushOrigin, ResolvedStackPushReplayInvariantError,
     ResolvedStackRemovalCommand, ResolvedStackRemovalReplayInvariantError,
@@ -503,36 +504,106 @@ pub(crate) fn rewrite_stack_object_x(
     modify: impl FnOnce(u32) -> u32,
 ) -> Option<XRewrite> {
     let object_x = state.objects.get(&entry_id).and_then(|obj| obj.cost_x_paid);
-    let entry = state.stack.iter_mut().rev().find(|e| e.id == entry_id)?;
-    match &mut entry.kind {
+    let entry = state.stack.iter().rev().find(|e| e.id == entry_id)?;
+    let (from, spell) = match &entry.kind {
         // CR 107.3i: every instance of X on the spell shares one value, so the
         // object, its paid snapshot and its ability chain move together.
+        StackEntryKind::Spell { .. } => (object_x?, true),
+        // CR 107.3k: an activated ability's X is its own, independent of any X
+        // its source object has.
+        StackEntryKind::ActivatedAbility { ability, .. } => (ability.chosen_x?, false),
+        StackEntryKind::TriggeredAbility { .. }
+        | StackEntryKind::KeywordAction { .. }
+        | StackEntryKind::CombatDamage { .. } => return None,
+    };
+    let to = modify(from);
+    edit_stack_entry(state, entry_id, |entry| match &mut entry.kind {
         StackEntryKind::Spell { ability, .. } => {
-            let from = object_x?;
-            let to = modify(from);
             if let Some(a) = ability.as_mut() {
                 a.set_chosen_x_recursive(to);
             }
-            if let Some(obj) = state.objects.get_mut(&entry_id) {
-                obj.cost_x_paid = Some(to);
-            }
-            if let Some(paid) = state.stack_paid_facts.get_mut(&entry_id) {
-                paid.x_value = Some(to);
-            }
-            Some(XRewrite { from, to })
         }
-        // CR 107.3k: an activated ability's X is its own, independent of any X
-        // its source object has.
-        StackEntryKind::ActivatedAbility { ability, .. } => {
-            let from = ability.chosen_x?;
-            let to = modify(from);
-            ability.set_chosen_x_recursive(to);
-            Some(XRewrite { from, to })
-        }
+        StackEntryKind::ActivatedAbility { ability, .. } => ability.set_chosen_x_recursive(to),
         StackEntryKind::TriggeredAbility { .. }
         | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => None,
+        | StackEntryKind::CombatDamage { .. } => {}
+    });
+    if spell {
+        if let Some(obj) = state.objects.get_mut(&entry_id) {
+            obj.cost_x_paid = Some(to);
+        }
+        if let Some(paid) = state.stack_paid_facts.get_mut(&entry_id) {
+            paid.x_value = Some(to);
+        }
     }
+    Some(XRewrite { from, to })
+}
+
+/// The single authority for an in-place edit of a stack entry between its push
+/// and its removal: `edit` runs on a copy of the entry `id` names, and a change
+/// is recorded and applied as one [`ResolvedStackEntryEditCommand`].
+///
+/// CR 405.2: the entry keeps its position. Recording the edit is what lets a
+/// replayed removal see the entry the replayed pushes and edits built. Returns
+/// `None` when no entry carries `id`.
+pub(crate) fn edit_stack_entry<R>(
+    state: &mut GameState,
+    id: ObjectId,
+    edit: impl FnOnce(&mut StackEntry) -> R,
+) -> Option<R> {
+    let entry_position = state.stack.iter().rposition(|entry| entry.id == id)?;
+    let expected_old = state.stack[entry_position].clone();
+    let mut resulting = expected_old.clone();
+    let output = edit(&mut resulting);
+    if resulting != expected_old {
+        let command = ResolvedStackEntryEditCommand {
+            object: id,
+            entry_position,
+            expected_old: Box::new(expected_old),
+            resulting: Box::new(resulting),
+            cause: state.current_or_begin_rules_execution_node(),
+        };
+        apply_resolved_stack_entry_edit(state, &command)
+            .expect("the edited entry was just read at its position");
+        state
+            .resolved_rules_journal
+            .record_stack_entry_edit(command)
+            .expect("stack-entry edit must have a live journal cause");
+    }
+    Some(output)
+}
+
+/// Installs one already-resolved stack-entry edit verbatim, at its recorded
+/// CR 405.2 position, after checking the entry there is exactly the recorded
+/// predecessor.
+pub fn apply_resolved_stack_entry_edit(
+    state: &mut GameState,
+    command: &ResolvedStackEntryEditCommand,
+) -> Result<(), ResolvedStackEntryEditReplayInvariantError> {
+    let entry = state.stack.get(command.entry_position).ok_or(
+        ResolvedStackEntryEditReplayInvariantError::PositionOutOfRange {
+            position: command.entry_position,
+            depth: state.stack.len(),
+        },
+    )?;
+    if entry.id != command.object {
+        return Err(
+            ResolvedStackEntryEditReplayInvariantError::EntryIdentityMismatch {
+                position: command.entry_position,
+                expected: command.object,
+                found: entry.id,
+            },
+        );
+    }
+    if entry != command.expected_old.as_ref() {
+        return Err(
+            ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(command.entry_position),
+        );
+    }
+    state
+        .stack
+        .set(command.entry_position, command.resulting.as_ref().clone());
+    Ok(())
 }
 
 /// Installs one already-resolved CR 601.2i cast finalization verbatim.

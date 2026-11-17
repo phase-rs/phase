@@ -414,14 +414,15 @@ def parse_gamestate_fields(lines: list[str]) -> list[str]:
 
     The declaration is either the literal `pub struct GameState { .. }` or the
     `declare_game_state! { .. }` invocation that emits both the runtime struct
-    and its serde mirror. Keys on `^\\s+pub NAME:` at brace depth 1, so doc
-    comments, `#[serde(..)]` / `#[cfg(..)]` attrs, and nested generic field types
+    and its serde mirror. Keys on `^\\s+[pub[(..)]] NAME:` (any visibility, never
+    `NAME::`) at brace depth 1, so doc comments, `#[serde(..)]` / `#[cfg(..)]`
+    attrs, path continuation lines and nested generic field types
     (`Vec<Foo<Bar>>`) never register as fields. The span ends when the owning
     brace closes, tracked by depth rather than a fixed line so it survives field
     churn. No minimum is enforced here -- callers that census the REAL field
     list apply `MIN_GAMESTATE_FIELDS`; the parser stays pure for tests.
     """
-    field = re.compile(r"^\s+pub\s+(\w+)\s*:")
+    field = re.compile(r"^\s+(?:pub(?:\([^)]*\))?\s+)?(\w+)\s*:(?!:)")
     start = next(
         (
             i
@@ -479,14 +480,16 @@ def build_write_regexes(fields: list[str]) -> dict[str, re.Pattern]:
     return {
         # `recv.field =` / compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`,
         # `&=`, `|=`, `^=`, `<<=`, `>>=`), including an indexed element
-        # `recv.field[i] = ...` (and multi-index `[i][j]`). The `(?![=>])` rejects
+        # `recv.field[i] = ...` (and multi-index `[i][j]`) and a sub-field path
+        # `recv.field.sub[i].leaf = ...`, which writes `field`. The `(?![=>])` rejects
         # both `==` (comparison) and `=>` (match-arm fat arrow); the op capture
         # accepts the whole compound-assignment class, longest first so `<<=`/`>>=`
         # are not shadowed by a shorter alternative, and contains no bare `<`/`>`/
         # `!`, so `<=`, `>=`, `!=` never match (a `<`/`>`/`!` sits where the op
         # alternation requires `=`/a compound operator).
         "assign": re.compile(
-            rf"\b(?P<recv>\w+)\.(?P<field>{field_alt})(?:\[[^\]]*\])*\s*"
+            rf"\b(?P<recv>\w+)\.(?P<field>{field_alt})(?:\[[^\]]*\])*"
+            rf"(?:\.\w+(?:\[[^\]]*\])*)*\s*"
             rf"(?P<op><<=|>>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|=)(?![=>])"
         ),
         # `recv.field.<mut-method>(`.

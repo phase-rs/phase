@@ -548,6 +548,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryFinalize(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::UncommittedTriggerRemoval(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackRemoval(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryEdit(_)
             ) => false,
         })
 }
@@ -1514,7 +1515,8 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::StackPush(_)
                     | C::StackEntryFinalize(_)
                     | C::UncommittedTriggerRemoval(_)
-                    | C::StackRemoval(_),
+                    | C::StackRemoval(_)
+                    | C::StackEntryEdit(_),
                 ) => false,
             }
         });

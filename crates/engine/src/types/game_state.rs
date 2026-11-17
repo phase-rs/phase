@@ -89,9 +89,9 @@ use super::resolved_commands::{
     ResolvedFrameTransition, ResolvedFrameTransitionCommand,
     ResolvedFrameTransitionReplayInvariantError, ResolvedInformationAudience,
     ResolvedInformationCommand, ResolvedInformationEdit, ResolvedInformationLifetime,
-    ResolvedInformationReplayInvariantError, ResolvedManaInsertCommand,
-    ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedPlayerEdit,
-    ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
+    ResolvedInformationReplayInvariantError, ResolvedLoopDecisionCounter,
+    ResolvedManaInsertCommand, ResolvedManaReplayInvariantError, ResolvedManaSpendCommand,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
     ResolvedRngReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
     RulesExecutionNodeRef,
 };
@@ -25425,7 +25425,7 @@ pub enum LoopDecision {
 
 /// Answered loop decisions so far; monotone, so only the difference between two reads means
 /// anything.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopDecisionTally {
     pub optional: u64,
     pub decision: u64,
@@ -26427,8 +26427,9 @@ declare_game_state! {
     pub static_mode_presence: crate::types::statics::StaticModePresence,
     /// CR 104.4b: every loop decision answered so far, in every mode; written only by
     /// [`GameState::record_remembered_answer`], [`GameState::record_point_answer`] and
-    /// [`GameState::record_trigger_order`]. Live-only: never persisted or compared.
-    #[serde(skip, default)]
+    /// [`GameState::record_trigger_order`]. Persisted, because a journaled tally edit's expected
+    /// value must hold after a reload; never compared.
+    #[serde(default)]
     pub(crate) loop_decision_tally: LoopDecisionTally,
     /// CR 732.2a: every play and answer of the current step, and the spans carried past earlier
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
@@ -41632,7 +41633,7 @@ impl GameState {
 
     /// CR 603.3b: one chosen trigger order, prompted or applied from a saved order.
     pub(crate) fn record_trigger_order(&mut self) {
-        self.loop_decision_tally.trigger_order += 1;
+        self.tally(ResolvedLoopDecisionCounter::TriggerOrder);
     }
 
     /// CR 104.4b: one answered loop decision at the prompt's decision point `point`, counted
@@ -41649,9 +41650,9 @@ impl GameState {
         };
         let provable = match point {
             ChoicePoint::TriggerOrder => return self.record_trigger_order(),
-            ChoicePoint::AnnouncedTarget => &mut self.loop_decision_tally.announced_target,
-            ChoicePoint::ResolutionSet => &mut self.loop_decision_tally.resolution_set,
-            ChoicePoint::ReplacementOrder => &mut self.loop_decision_tally.replacement_order,
+            ChoicePoint::AnnouncedTarget => ResolvedLoopDecisionCounter::AnnouncedTarget,
+            ChoicePoint::ResolutionSet => ResolvedLoopDecisionCounter::ResolutionSet,
+            ChoicePoint::ReplacementOrder => ResolvedLoopDecisionCounter::ReplacementOrder,
             ChoicePoint::MayGate
             | ChoicePoint::TapCost
             | ChoicePoint::ProliferateSet
@@ -41661,7 +41662,7 @@ impl GameState {
             | ChoicePoint::UnlessBreak => return self.tally_loop_decision(answer),
         };
         match answer {
-            AnswerOptionality::Mandatory => *provable += 1,
+            AnswerOptionality::Mandatory => self.tally(provable),
             AnswerOptionality::Optional => self.tally_loop_decision(answer),
         }
     }
@@ -41685,11 +41686,16 @@ impl GameState {
     /// CR 616.1e), `Mandatory` for a choice among several options (CR 616.1).
     fn tally_loop_decision(&mut self, answer: crate::game::play_trace::AnswerOptionality) {
         use crate::game::play_trace::AnswerOptionality;
-        let count = match answer {
-            AnswerOptionality::Optional => &mut self.loop_decision_tally.optional,
-            AnswerOptionality::Mandatory => &mut self.loop_decision_tally.decision,
-        };
-        *count += 1;
+        self.tally(match answer {
+            AnswerOptionality::Optional => ResolvedLoopDecisionCounter::Optional,
+            AnswerOptionality::Mandatory => ResolvedLoopDecisionCounter::Decision,
+        });
+    }
+
+    /// The one record-then-apply site for every loop-decision tally axis.
+    fn tally(&mut self, counter: ResolvedLoopDecisionCounter) {
+        crate::game::ledger::record_loop_decision(self, counter)
+            .expect("loop-decision tally precondition is read from the live tally");
     }
 
     /// This beat's decision marks: the tally so far, and whether any living player holds a

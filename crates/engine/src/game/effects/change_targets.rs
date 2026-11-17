@@ -205,9 +205,12 @@ pub fn resolve(
         if let Some(post) = accepted {
             // CR 115.7b: exactly one position changed; every other position
             // keeps its target and pin.
-            if let Some(stack_ability_mut) = state.stack[stack_entry_index].ability_mut() {
-                *stack_ability_mut = post;
-            }
+            let entry_id = state.stack[stack_entry_index].id;
+            crate::game::stack::edit_stack_entry(state, entry_id, |entry| {
+                if let Some(stack_ability_mut) = entry.ability_mut() {
+                    *stack_ability_mut = post;
+                }
+            });
         }
         // CR 115.7a: if no candidate change is legal, keep every target.
         events.push(GameEvent::EffectResolved {

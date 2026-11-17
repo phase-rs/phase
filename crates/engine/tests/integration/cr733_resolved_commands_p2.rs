@@ -272,94 +272,7 @@ fn semantic_commands(state: &GameState) -> Vec<ResolvedRulesCommand> {
 }
 
 fn apply_semantic_command(state: &mut GameState, command: &ResolvedRulesCommand) {
-    match command {
-        ResolvedRulesCommand::ManaInsert(command) => {
-            state.apply_resolved_mana_insert(command).unwrap();
-        }
-        ResolvedRulesCommand::ManaSpend(command) => {
-            state.apply_resolved_mana_spend(command).unwrap();
-        }
-        ResolvedRulesCommand::PlayerEdit(command) => {
-            state.apply_resolved_player_edit(command).unwrap();
-        }
-        ResolvedRulesCommand::ObjectStatus(command) => {
-            engine::game::object_state::apply_resolved_object_edit(state, command).unwrap();
-        }
-        ResolvedRulesCommand::ObjectCounter(command) => {
-            engine::game::effects::counters::apply_resolved_counter_edit(state, command).unwrap();
-        }
-        ResolvedRulesCommand::ObjectTransform(command) => {
-            engine::game::transform::apply_resolved_transform(state, command).unwrap();
-        }
-        ResolvedRulesCommand::Attachment(command) => {
-            engine::game::effects::attach::apply_resolved_attachment(state, command).unwrap();
-        }
-        ResolvedRulesCommand::DelayedTriggerInstall(command) => {
-            engine::game::triggers::apply_resolved_delayed_trigger(state, command.as_ref())
-                .unwrap();
-        }
-        ResolvedRulesCommand::ContinuousEffect(command) => {
-            state
-                .apply_resolved_continuous_effect_edit(command.as_ref())
-                .unwrap();
-        }
-        ResolvedRulesCommand::CombatMembership(command) => {
-            engine::game::combat::apply_resolved_combat_membership(state, command).unwrap();
-        }
-        ResolvedRulesCommand::ControllerOverride(command) => {
-            engine::game::zones::apply_resolved_controller_override(state, command).unwrap();
-        }
-        ResolvedRulesCommand::EntryProvenance(command) => {
-            engine::game::zones::apply_resolved_entry_provenance(state, command).unwrap();
-        }
-        ResolvedRulesCommand::ObjectCease(command) => {
-            engine::game::zones::apply_resolved_object_cease(state, command).unwrap();
-        }
-        ResolvedRulesCommand::PlayerLeave(command) => {
-            engine::game::elimination::apply_resolved_player_leave(state, command).unwrap();
-        }
-        ResolvedRulesCommand::TokenCreation(command) => {
-            engine::game::effects::token::apply_resolved_token_creation(state, command).unwrap();
-        }
-        ResolvedRulesCommand::LedgerEdit(command) => {
-            engine::game::ledger::apply_resolved_ledger_edit(state, command).unwrap();
-        }
-        ResolvedRulesCommand::LibraryShuffle(command) => {
-            engine::game::library::apply_resolved_library_shuffle(state, command, &mut Vec::new())
-                .unwrap();
-        }
-        ResolvedRulesCommand::ZoneChange(command) => {
-            engine::game::zones::apply_resolved_zone_change(state, command).unwrap();
-        }
-        ResolvedRulesCommand::Information(command) => {
-            state.apply_resolved_information(command).unwrap();
-        }
-        ResolvedRulesCommand::FrameTransition(command) => {
-            state
-                .apply_resolved_frame_transition(command.as_ref())
-                .unwrap();
-        }
-        ResolvedRulesCommand::TriggerCollection(command) => {
-            engine::game::triggers::apply_resolved_trigger_collection(state, command).unwrap();
-        }
-        ResolvedRulesCommand::StackPush(command) => {
-            engine::game::stack::apply_resolved_stack_push(state, command.as_ref()).unwrap();
-        }
-        ResolvedRulesCommand::StackEntryFinalize(command) => {
-            engine::game::stack::apply_resolved_stack_entry_finalize(state, command.as_ref())
-                .unwrap();
-        }
-        ResolvedRulesCommand::UncommittedTriggerRemoval(command) => {
-            engine::game::stack::apply_resolved_uncommitted_trigger_removal(
-                state,
-                command.as_ref(),
-            )
-            .unwrap();
-        }
-        ResolvedRulesCommand::StackRemoval(command) => {
-            engine::game::stack::apply_resolved_stack_removal(state, command.as_ref()).unwrap();
-        }
-    }
+    crate::support::try_apply_resolved_command(state, command).unwrap();
 }
 
 /// The real activation inserts the auto-tapped land's exact pip, spends it for
@@ -461,7 +374,10 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::StackPush(_)
             | ResolvedRulesCommand::StackEntryFinalize(_)
             | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-            | ResolvedRulesCommand::StackRemoval(_) => apply_semantic_command(&mut replay, command),
+            | ResolvedRulesCommand::StackRemoval(_)
+            | ResolvedRulesCommand::StackEntryEdit(_) => {
+                apply_semantic_command(&mut replay, command)
+            }
         }
     }
     assert!(
@@ -1458,4 +1374,553 @@ fn master_thief_phase_out_replays_before_later_install() {
     assert_eq!(runner.state().objects[&loot].controller, P1);
     runner.cast(spells[1]).target_object(wolf).resolve();
     assert_suffix_replays_exactly(prefix, runner.state(), &[thief, loot, wolf]);
+}
+
+const DANNY_PINK_ORACLE: &str = "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)\nCreatures you control have \"Whenever one or more counters are put on this creature for the first time each turn, draw a card.\"";
+
+fn card_db() -> &'static engine::database::card_db::CardDatabase {
+    crate::support::shared_card_db().expect("these rows read real cards from the card fixture")
+}
+
+/// Basic lands on P0's battlefield: the casts below pay by tapping them, so each slice carries
+/// its own mana commands.
+fn lands(scenario: &mut GameScenario, colors: &[ManaColor]) {
+    for &color in colors {
+        scenario.add_basic_land(P0, color);
+    }
+}
+
+/// Answers every target prompt with P1 and passes priority until `stop` holds or the stack
+/// empties.
+fn drive_until(runner: &mut GameRunner, stop: impl Fn(&GameState) -> bool) {
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::WaitingFor;
+    for _ in 0..80 {
+        if stop(runner.state()) {
+            return;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            _ => return,
+        };
+        runner.act(action).expect("the prompt is answered");
+    }
+}
+
+fn journal_slice(pre: &GameState, post: &GameState) -> Vec<ResolvedRulesCommand> {
+    post.resolved_rules_journal
+        .entries_since(pre.resolved_rules_journal.entries().len())
+        .iter()
+        .filter_map(|entry| entry.command.clone())
+        .collect()
+}
+
+fn reapply(pre: &GameState, post: &GameState) -> GameState {
+    let mut replay = pre.clone();
+    for command in journal_slice(pre, post) {
+        apply_semantic_command(&mut replay, &command);
+    }
+    replay
+}
+
+/// `pre` with the slice's P1a-routed ledger edits applied; the zone family's commands are not
+/// yet complete on a cast board (DEFERRED(P1b)), so the rest of the slice is not applied.
+fn reapply_routed_ledger_edits(pre: &GameState, post: &GameState) -> GameState {
+    let mut replay = pre.clone();
+    let routed = ledger_edits(pre, post, |edit| {
+        matches!(
+            edit,
+            ResolvedLedgerEdit::LoopDecisionTallied { .. }
+                | ResolvedLedgerEdit::TurnTally { .. }
+                | ResolvedLedgerEdit::PlayerActionRecorded { .. }
+                | ResolvedLedgerEdit::DamageDealt { .. }
+                | ResolvedLedgerEdit::CreatureFought { .. }
+                | ResolvedLedgerEdit::TriggerFired {
+                    edit: engine::types::resolved_commands::ResolvedTriggerLedgerEdit::BatchedZoneChanges { .. },
+                    ..
+                }
+        )
+    });
+    for edit in &routed {
+        engine::game::ledger::apply_resolved_ledger_edit(&mut replay, edit).unwrap();
+    }
+    replay
+}
+
+fn differing(a: &GameState, b: &GameState) -> Vec<String> {
+    engine::analysis::repetition_delta::repetition_state_diff(a, b)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn ledger_edits(
+    pre: &GameState,
+    post: &GameState,
+    pick: fn(&ResolvedLedgerEdit) -> bool,
+) -> Vec<engine::types::resolved_commands::ResolvedLedgerEditCommand> {
+    journal_slice(pre, post)
+        .into_iter()
+        .filter_map(|command| match command {
+            ResolvedRulesCommand::LedgerEdit(command) if pick(&command.edit) => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Applies the slice's `pick` edits to `pre`: the comparator then sees `field` equal to
+/// `post`'s, and a second apply of the last edit is refused with the returned error.
+fn assert_ledger_edit_replays_once(
+    pre: &GameState,
+    post: &GameState,
+    pick: fn(&ResolvedLedgerEdit) -> bool,
+    field: &str,
+) -> ResolvedLedgerEditReplayInvariantError {
+    let edits = ledger_edits(pre, post, pick);
+    assert!(!edits.is_empty(), "the slice records a {field} edit");
+    assert!(
+        differing(pre, post).iter().any(|f| f == field),
+        "the slice changes {field}"
+    );
+    let mut replay = pre.clone();
+    for edit in &edits {
+        engine::game::ledger::apply_resolved_ledger_edit(&mut replay, edit).unwrap();
+    }
+    assert!(
+        !differing(&replay, post).iter().any(|f| f == field),
+        "replayed {field} equals live"
+    );
+    engine::game::ledger::apply_resolved_ledger_edit(&mut replay, edits.last().unwrap())
+        .expect_err("a second apply is refused")
+}
+
+/// Niv-Mizzet, Parun on P0's battlefield and Divination committed; the state before the cast.
+fn niv_board() -> (GameRunner, GameState) {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Niv-Mizzet, Parun", Zone::Battlefield, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Hand, db);
+    scenario.with_library_top(P0, &["Card A", "Card B", "Card C", "Card D"]);
+    lands(&mut scenario, &[ManaColor::Blue; 3]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    drop(runner.cast(divination).commit());
+    (runner, pre)
+}
+
+/// The Niv board driven until `stop`, every Niv target P1.
+fn niv_divination(stop: impl Fn(&GameState) -> bool) -> (GameState, GameState) {
+    let (mut runner, pre) = niv_board();
+    drive_until(&mut runner, stop);
+    (pre, runner.state().clone())
+}
+
+/// The Niv board before the cast, at Niv's first damage trigger's target prompt, and after P0
+/// answers it with P1.
+fn niv_trigger_target() -> (GameState, GameState, GameState) {
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::WaitingFor;
+    let (mut runner, pre) = niv_board();
+    drive_until(&mut runner, |state| {
+        matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. })
+    });
+    let prompt = runner.state().clone();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("Niv's trigger takes its target");
+    (pre, prompt, runner.state().clone())
+}
+
+fn settled(state: &GameState) -> bool {
+    state.stack.is_empty()
+}
+
+#[test]
+fn damage_dealt_edit_replays_once() {
+    let (pre, post) = niv_divination(settled);
+    assert_eq!(
+        post.players[1].life,
+        pre.players[1].life - 3,
+        "three Niv triggers"
+    );
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        |edit| matches!(edit, ResolvedLedgerEdit::DamageDealt { .. }),
+        "damage_dealt_this_turn",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::AppendLengthMismatch { .. }
+    ));
+    assert!(differing(&pre, &post)
+        .iter()
+        .any(|f| f == "objects_that_dealt_damage"));
+    let mut replay = pre.clone();
+    for edit in ledger_edits(&pre, &post, |edit| {
+        matches!(edit, ResolvedLedgerEdit::DamageDealt { .. })
+    }) {
+        engine::game::ledger::apply_resolved_ledger_edit(&mut replay, &edit).unwrap();
+    }
+    assert!(!differing(&replay, &post)
+        .iter()
+        .any(|f| f == "objects_that_dealt_damage"));
+}
+
+#[test]
+fn player_action_edit_replays_once() {
+    let (pre, post) = niv_divination(settled);
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        |edit| matches!(edit, ResolvedLedgerEdit::PlayerActionRecorded { .. }),
+        "player_actions_this_turn",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::AppendLengthMismatch { .. }
+    ));
+}
+
+#[test]
+fn loop_decision_tally_edit_replays_once() {
+    let (pre, post) = niv_divination(settled);
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        |edit| matches!(edit, ResolvedLedgerEdit::LoopDecisionTallied { .. }),
+        "loop_decision_tally",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::LoopDecisionTallyMismatch { .. }
+    ));
+}
+
+#[test]
+fn turn_tally_edit_replays_once() {
+    let (pre, post) = niv_divination(settled);
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        |edit| {
+            matches!(
+                edit,
+                ResolvedLedgerEdit::TurnTally {
+                    tally: engine::types::resolved_commands::ResolvedTurnTally::AbilityResolved { .. },
+                    ..
+                }
+            )
+        },
+        "ability_resolutions_this_turn",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch { .. }
+    ));
+}
+
+/// CR 701.14a: Prey Upon twice with the same creature you control records that fighter once.
+#[test]
+fn creature_fought_edit_replays_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mine = scenario.add_vanilla(P0, 5, 5);
+    let theirs = [(); 2].map(|()| scenario.add_real_card(P1, "Memnite", Zone::Battlefield, db));
+    let preys = [(); 2].map(|()| scenario.add_real_card(P0, "Prey Upon", Zone::Hand, db));
+    lands(&mut scenario, &[ManaColor::Green; 2]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    runner
+        .cast(preys[0])
+        .target_objects(&[mine, theirs[0]])
+        .resolve();
+    let first = runner.state().clone();
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &first,
+        |edit| matches!(edit, ResolvedLedgerEdit::CreatureFought { .. }),
+        "creatures_fought_this_turn",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::CreatureAlreadyFought(_)
+    ));
+
+    runner
+        .cast(preys[1])
+        .target_objects(&[mine, theirs[1]])
+        .resolve();
+    let second = runner.state().clone();
+    let fighters: Vec<_> = ledger_edits(&first, &second, |edit| {
+        matches!(edit, ResolvedLedgerEdit::CreatureFought { .. })
+    })
+    .into_iter()
+    .map(|command| match command.edit {
+        ResolvedLedgerEdit::CreatureFought { fighter } => fighter.object_id,
+        _ => unreachable!(),
+    })
+    .collect();
+    assert_eq!(fighters, [theirs[1]]);
+    assert_eq!(
+        second.creatures_fought_this_turn.len(),
+        first.creatures_fought_this_turn.len() + 1
+    );
+    assert_eq!(
+        second.objects[&mine].damage_marked, 2,
+        "both fights dealt their damage"
+    );
+    assert_eq!(second.objects[&theirs[1]].zone, Zone::Graveyard);
+}
+
+/// Danny Pink and a creature P0 controls, with `fangs` Unexpected Fangs in P0's hand.
+fn danny_pink_board() -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Danny Pink", 4, 3, DANNY_PINK_ORACLE);
+    let creature = scenario.add_vanilla(P0, 2, 2);
+    let fangs = [(); 2].map(|()| scenario.add_real_card(P0, "Unexpected Fangs", Zone::Hand, db));
+    scenario.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    lands(&mut scenario, &[ManaColor::Black; 4]);
+    (scenario.build(), creature, fangs)
+}
+
+/// CR 122.1 + CR 603.2: Fangs puts two kinds of counter on the creature in one event, so the
+/// granted "first time each turn" trigger draws once; a second Fangs that turn draws nothing.
+#[test]
+fn a_two_kind_placement_replays_one_counter_placement() {
+    let (mut runner, creature, fangs) = danny_pink_board();
+    let pre = runner.state().clone();
+    drop(runner.cast(fangs[0]).target_object(creature).commit());
+    let on_stack = runner.state().clone();
+    drive_until(&mut runner, settled);
+    let post = runner.state().clone();
+    assert_eq!(
+        post.players[0].library.len(),
+        pre.players[0].library.len() - 1
+    );
+
+    let slice = journal_slice(&pre, &post);
+    assert!(slice.iter().any(|command| matches!(command,
+        ResolvedRulesCommand::LedgerEdit(edit) if matches!(&edit.edit, ResolvedLedgerEdit::TurnTally {
+            tally: engine::types::resolved_commands::ResolvedTurnTally::CounterPlacement { object }, ..
+        } if *object == creature))));
+    assert_eq!(
+        slice
+            .iter()
+            .filter(|command| matches!(command, ResolvedRulesCommand::ObjectCounter(_)))
+            .count(),
+        2
+    );
+    let routed = [
+        "loop_decision_tally",
+        "ability_resolutions_this_turn",
+        "object_tap_count_this_turn",
+        "object_counter_placement_count_this_turn",
+        "player_actions_this_turn",
+        "damage_dealt_this_turn",
+        "objects_that_dealt_damage",
+        "creatures_fought_this_turn",
+        "batched_zone_change_trigger_fired",
+    ];
+    let left: Vec<_> = differing(&reapply_routed_ledger_edits(&on_stack, &post), &post)
+        .into_iter()
+        .filter(|field| routed.contains(&field.as_str()))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+
+    drop(runner.cast(fangs[1]).target_object(creature).commit());
+    drive_until(&mut runner, settled);
+    assert_eq!(
+        runner.state().players[0].library.len(),
+        pre.players[0].library.len() - 1,
+        "a second Fangs that turn draws nothing"
+    );
+}
+
+fn stack_edits(
+    pre: &GameState,
+    post: &GameState,
+) -> Vec<engine::types::resolved_commands::ResolvedStackEntryEditCommand> {
+    journal_slice(pre, post)
+        .into_iter()
+        .filter_map(|command| match command {
+            ResolvedRulesCommand::StackEntryEdit(edit) => Some(*edit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 405.2 + CR 603.3d: Niv's damage trigger takes its target as an edit of its own entry.
+#[test]
+fn stack_entry_edit_replays_once() {
+    use engine::types::resolved_commands::ResolvedStackEntryEditReplayInvariantError as E;
+    let (_, prompt, post) = niv_trigger_target();
+    assert_eq!(
+        post.stack.len(),
+        2,
+        "Divination under Niv's targeted trigger"
+    );
+    let edits = stack_edits(&prompt, &post);
+    let edit = edits
+        .last()
+        .expect("the trigger's target is a stack-entry edit")
+        .clone();
+    assert_ne!(edit.expected_old, edit.resulting);
+    let mut replay = reapply(&prompt, &post);
+    assert_eq!(replay.stack, post.stack);
+    assert!(matches!(
+        engine::game::stack::apply_resolved_stack_entry_edit(&mut replay, &edit),
+        Err(E::ExpectedOldMismatch(_))
+    ));
+    let mut misplaced = edit.clone();
+    misplaced.entry_position = 1 - edit.entry_position;
+    assert!(matches!(
+        engine::game::stack::apply_resolved_stack_entry_edit(&mut replay, &misplaced),
+        Err(E::EntryIdentityMismatch { .. })
+    ));
+}
+
+/// From `pre` to `post` the edit sits between its entry's push and its removal, and the slice
+/// of the action that made it (`prompt` to `post`) re-applied reaches the live stack.
+fn assert_edit_composes(pre: &GameState, prompt: &GameState, post: &GameState, object: ObjectId) {
+    let slice = journal_slice(pre, post);
+    let position = |pick: &dyn Fn(&ResolvedRulesCommand) -> bool| slice.iter().position(pick);
+    let edit = position(&|command| {
+        matches!(command, ResolvedRulesCommand::StackEntryEdit(edit) if edit.object == object)
+    })
+    .unwrap_or_else(|| panic!("{object:?} records a stack-entry edit"));
+    let edits = slice
+        .iter()
+        .filter(|command| matches!(command, ResolvedRulesCommand::StackEntryEdit(edit) if edit.object == object))
+        .count();
+    assert_eq!(edits, 1, "{object:?} records one edit");
+    let pushed = position(
+        &|command| matches!(command, ResolvedRulesCommand::StackPush(push) if push.entry.id == object),
+    );
+    assert!(
+        pushed.is_none_or(|pushed| pushed < edit),
+        "push precedes the edit"
+    );
+    assert!(
+        post.stack.iter().any(|entry| entry.id == object),
+        "the edited entry is not yet removed"
+    );
+    assert_ne!(prompt.stack, post.stack, "the action edits the stack");
+    assert_eq!(reapply(prompt, post).stack, post.stack);
+}
+
+/// CR 107.3i, CR 707.10c, CR 115.7 and CR 603.3d: each printed member's entry edit composes.
+#[test]
+fn stack_entry_edits_compose_in_entry_order() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::WaitingFor;
+    use engine::types::zones::Zone;
+    let db = card_db();
+
+    // Niv-Mizzet, Parun: the damage trigger's target.
+    let (pre, prompt, post) = niv_trigger_target();
+    let trigger = post.stack.back().expect("Niv's trigger is on top").id;
+    assert_edit_composes(&pre, &prompt, &post, trigger);
+
+    // Unbound Flourishing doubles Walking Ballista's X, which a permanent spell's entry does not
+    // carry: the unchanged entry records no edit.
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Unbound Flourishing", Zone::Battlefield, db);
+    let ballista = scenario.add_real_card(P0, "Walking Ballista", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Green; 4]);
+    let mut runner = scenario.build();
+    drop(runner.cast(ballista).x(2).commit());
+    let prompt = runner.state().clone();
+    drive_until(&mut runner, |state| state.stack.len() == 1);
+    assert_eq!(runner.state().objects[&ballista].cost_x_paid, Some(4));
+    assert!(stack_edits(&prompt, runner.state()).is_empty());
+
+    // Twincast's copy of Shock takes a new target.
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
+    lands(
+        &mut scenario,
+        &[ManaColor::Red, ManaColor::Blue, ManaColor::Blue],
+    );
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    let mut original = runner.cast(shock).target_player(P1).commit();
+    let copied = original
+        .cast(twincast)
+        .target_object(shock)
+        .commit()
+        .resolve();
+    let WaitingFor::CopyRetarget { copy_id, .. } = copied.final_waiting_for() else {
+        panic!("Twincast offers new targets for the copy");
+    };
+    let copy_id = *copy_id;
+    let prompt = original.state().clone();
+    original
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("the copy takes a new target");
+    drop(original);
+    assert_edit_composes(&pre, &prompt, runner.state(), copy_id);
+
+    // Deflecting Swat retargets Shock.
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let swat = scenario.add_real_card(P0, "Deflecting Swat", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Red; 4]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    drop(runner.cast(shock).target_player(P1).commit());
+    drop(runner.cast(swat).target_object(shock).commit());
+    let mut prompt = None;
+    for _ in 0..8 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::RetargetChoice { .. } => {
+                prompt = Some(runner.state().clone());
+                GameAction::RetargetSpell {
+                    new_targets: vec![Some(TargetRef::Player(P0))],
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => {
+                GameAction::PassPriority
+            }
+            _ => break,
+        };
+        runner.act(action).expect("Deflecting Swat resolves");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let prompt = prompt.expect("Deflecting Swat offers new targets");
+    assert_edit_composes(&pre, &prompt, runner.state(), shock);
 }

@@ -300,3 +300,256 @@ fn magda_fixture_extra_phases_are_the_cards() {
     let card = seize_the_day_phase();
     assert!(sites.iter().all(|site| *site == card), "{sites:?}");
 }
+
+/// Takes `count` repetitions with capture armed; the captured repetitions, in order.
+fn captured_take(
+    state: &mut GameState,
+    count: u32,
+) -> Vec<engine::game::perf_counters::RepetitionCapture> {
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    take(state, P0, count);
+    engine::game::perf_counters::take_repetition_captures()
+}
+
+fn slice_of(
+    capture: &engine::game::perf_counters::RepetitionCapture,
+) -> Vec<engine::types::resolved_commands::ResolvedRulesCommand> {
+    capture
+        .end
+        .resolved_rules_journal
+        .entries_since(capture.start.resolved_rules_journal.entries().len())
+        .iter()
+        .filter_map(|entry| entry.command.clone())
+        .collect()
+}
+
+/// The capture's start with its slice applied; it carries the performed journal, since applying
+/// a command does not record it.
+fn reapplied(capture: &engine::game::perf_counters::RepetitionCapture) -> GameState {
+    let mut state = capture.start.clone();
+    for command in slice_of(capture) {
+        crate::support::try_apply_resolved_command(&mut state, &command)
+            .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    }
+    state.resolved_rules_journal = capture.end.resolved_rules_journal.clone();
+    state
+}
+
+fn differing(a: &GameState, b: &GameState) -> std::collections::BTreeSet<String> {
+    engine::analysis::repetition_delta::repetition_state_diff(a, b)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn names(fields: &[&str]) -> std::collections::BTreeSet<String> {
+    fields.iter().map(|field| field.to_string()).collect()
+}
+
+fn niv_captures() -> (
+    GameState,
+    Vec<engine::game::perf_counters::RepetitionCapture>,
+) {
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let offer = state.clone();
+    let captures = captured_take(&mut state, 2);
+    assert_eq!(captures.len(), 2);
+    (offer, captures)
+}
+
+/// CR 732.2a: each Niv repetition (a draw, Niv's 1 damage to P1, Curiosity's stored Accept, the
+/// next draw) re-applied from its start reaches its end, but for the allocator-minted fields.
+#[test]
+fn niv_repetition_slice_reapplies_to_its_end_state() {
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let (_, captures) = niv_captures();
+    for capture in &captures {
+        let slice = slice_of(capture);
+        assert!(slice.iter().any(|command| matches!(command,
+            ResolvedRulesCommand::LedgerEdit(edit) if matches!(edit.edit, ResolvedLedgerEdit::DamageDealt { .. }))));
+        assert!(slice
+            .iter()
+            .any(|command| matches!(command, ResolvedRulesCommand::StackEntryEdit(_))));
+        assert!(differing(&capture.start, &capture.end).contains("damage_dealt_this_turn"));
+        assert_eq!(
+            differing(&reapplied(capture), &capture.end),
+            names(&[
+                "next_interaction_serial",
+                "next_object_id",
+                "resolution_stack"
+            ])
+        );
+    }
+
+    let stale = slice_of(&captures[1])
+        .into_iter()
+        .find_map(|command| match command {
+            ResolvedRulesCommand::LedgerEdit(edit)
+                if matches!(edit.edit, ResolvedLedgerEdit::TurnTally { .. }) =>
+            {
+                Some(edit)
+            }
+            _ => None,
+        })
+        .expect("the second repetition records a turn tally");
+    let mut first_start = captures[0].start.clone();
+    assert!(matches!(
+        engine::game::ledger::apply_resolved_ledger_edit(&mut first_start, &stale),
+        Err(engine::types::resolved_commands::ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch { .. })
+    ));
+}
+
+/// CR 732.2a: each Magda repetition (Dwarves tapped, a Treasure per tap plus Xorn's extra)
+/// re-applied from its start reaches its end, but for the allocator-minted fields.
+#[test]
+fn magda_repetition_slice_reapplies_to_its_end_state() {
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let mut state = magda();
+    assert!(
+        drive_to_offer(&mut state, magda_beat),
+        "no offer at {:?}",
+        state.waiting_for
+    );
+    let captures = captured_take(&mut state, 2);
+    assert_eq!(captures.len(), 2);
+    for capture in &captures {
+        let slice = slice_of(capture);
+        let tokens = slice
+            .iter()
+            .filter(|command| matches!(command, ResolvedRulesCommand::TokenCreation(_)))
+            .count();
+        assert!(tokens > 0);
+        assert!(slice.iter().any(|command| matches!(command,
+            ResolvedRulesCommand::LedgerEdit(edit) if matches!(edit.edit, ResolvedLedgerEdit::TurnTally { .. }))));
+        assert_eq!(
+            capture.end.created_tokens_this_turn.len(),
+            capture.start.created_tokens_this_turn.len() + tokens
+        );
+        assert_eq!(
+            differing(&reapplied(capture), &capture.end),
+            names(&["next_interaction_serial", "next_object_id"])
+        );
+    }
+}
+
+/// The top-level `GameState` fields whose pretty renderings differ.
+fn rendered_fields_differing(a: &GameState, b: &GameState) -> std::collections::BTreeSet<String> {
+    fn fields(text: &str) -> std::collections::BTreeMap<&str, Vec<&str>> {
+        let mut out: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        let mut current = "";
+        for line in text.lines() {
+            if let Some((name, _)) = line
+                .strip_prefix("    ")
+                .filter(|rest| !rest.starts_with(' '))
+                .and_then(|rest| rest.split_once(':'))
+            {
+                current = name;
+            }
+            out.entry(current).or_default().push(line);
+        }
+        out
+    }
+    let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+    let (a, b) = (fields(&a), fields(&b));
+    a.keys()
+        .chain(b.keys())
+        .filter(|name| a.get(*name) != b.get(*name))
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// The comparator's action-scope clear has work at a repetition's end, and once the next action
+/// has started it touches only the CR 608.2c anaphora id slots: `apply()` has dropped the
+/// transients and the hidden-search sidecar at its entry.
+#[test]
+fn niv_take_settles_with_empty_action_scoped_sidecars() {
+    use engine::analysis::repetition_delta::clear_action_scope;
+    let touched = |state: &GameState| {
+        let mut cleared = state.clone();
+        clear_action_scope(&mut cleared);
+        rendered_fields_differing(&state.clone(), &cleared)
+    };
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let captures = captured_take(&mut state, 2);
+    let end = &captures.last().expect("the take performs").end;
+    assert!(
+        !touched(end).is_empty(),
+        "a repetition's end carries action-scoped state"
+    );
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        panic!("the take settles at priority: {:?}", state.waiting_for);
+    };
+    apply(&mut state, player, GameAction::PassPriority).expect("the next action applies");
+    let anaphora = names(&[
+        "last_created_token_ids",
+        "last_revealed_ids",
+        "last_zone_changed_ids",
+        "exile_rider_countered_ids",
+    ]);
+    assert!(
+        touched(&state).is_subset(&anaphora),
+        "{:?}",
+        touched(&state)
+    );
+}
+
+/// `state_revision` is the clients' staleness key, so a take advances it.
+#[test]
+fn a_take_advances_the_revision() {
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let offered = state.state_revision;
+    take(&mut state, P0, 2);
+    assert!(state.state_revision > offered);
+}
+
+/// Every opaque rendering in an offer frame's `Debug` is a classified hand-written impl or a
+/// listed foreign type.
+#[test]
+fn committed_boards_render_no_unclassified_opaque_debug() {
+    use engine::analysis::repetition_delta::{DEBUG_CENSUS, FOREIGN_OPAQUE_DEBUG};
+    let known: std::collections::BTreeSet<&str> = DEBUG_CENSUS
+        .iter()
+        .chain(FOREIGN_OPAQUE_DEBUG)
+        .map(|(ty, _)| *ty)
+        .collect();
+    let mut niv_state = niv();
+    assert!(niv_offer(&mut niv_state));
+    let mut magda_state = magda();
+    assert!(drive_to_offer(&mut magda_state, magda_beat));
+    for state in [&niv_state, &magda_state] {
+        let text = format!("{state:#?}");
+        let opaque = opaque_types(&text);
+        assert!(opaque.contains("DisplayOnly"), "{opaque:?}");
+        let unclassified: Vec<_> = opaque
+            .iter()
+            .filter(|ty| !known.contains(ty.as_str()))
+            .collect();
+        assert!(unclassified.is_empty(), "{unclassified:?}");
+    }
+}
+
+/// The type name before each `Name {}`, `Name(..)` and `Name { .. }` rendering.
+fn opaque_types(text: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for marker in [" {}", "(..)", " { .. }"] {
+        for (at, _) in text.match_indices(marker) {
+            let head = &text[..at];
+            let name: String = head
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}

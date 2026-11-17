@@ -82,8 +82,8 @@ def patterns_of(sites, family):
 
 
 class GameStateFieldParsingTests(unittest.TestCase):
-    """The struct field parser must key on `pub NAME:` at brace depth 1 only, and
-    survive attrs, doc comments, cfg gates, and nested generics."""
+    """The struct field parser must key on `NAME:` of any visibility at brace depth 1
+    only, and survive attrs, doc comments, cfg gates, and nested generics."""
 
     def test_basic_fields(self) -> None:
         src = (
@@ -130,16 +130,23 @@ class GameStateFieldParsingTests(unittest.TestCase):
         )
         self.assertEqual(census.parse_gamestate_fields(src.splitlines()), ["kept"])
 
-    def test_private_and_nested_struct_fields_excluded(self) -> None:
-        # Only `pub` fields at depth 1; a private field or a field of an inline
-        # nested type literal must not appear.
+    def test_every_visibility_is_a_field(self) -> None:
+        # `pub(crate)` and private fields are written like any other; a doc comment
+        # naming `foo: bar` and a type continued on a `crate::` path line are not fields.
         src = (
             "pub struct GameState {\n"
             "    pub visible: u32,\n"
+            "    pub(crate) crate_visible: u32,\n"
+            "    /// foo: bar\n"
             "    private: u32,\n"
+            "    pub(crate) wrapped:\n"
+            "        crate::types::Foo,\n"
             "}\n"
         )
-        self.assertEqual(census.parse_gamestate_fields(src.splitlines()), ["visible"])
+        self.assertEqual(
+            census.parse_gamestate_fields(src.splitlines()),
+            ["visible", "crate_visible", "private", "wrapped"],
+        )
 
     def test_missing_struct_returns_empty(self) -> None:
         self.assertEqual(census.parse_gamestate_fields(["fn f() {}"]), [])
@@ -218,6 +225,20 @@ class WriteSiteTests(unittest.TestCase):
     def test_multi_index_assignment(self) -> None:
         sites, _e, _u = scan("fn f() { state.grid[i][j] = v; }", fields=("grid",))
         self.assertEqual(patterns_of(sites, "write"), ["assign"])
+
+    def test_sub_field_assignment_writes_the_field(self) -> None:
+        # `self.f.sub += 1` writes `f`; a comparison through the same path does not.
+        src = (
+            "fn f() {\n"
+            "    self.tally.optional += 1;\n"
+            "    state.grid[i].cell.leaf = v;\n"
+            "    if self.tally.optional == b {}\n"
+            "    if self.tally.optional <= b {}\n"
+            "}\n"
+        )
+        sites, _e, _u = scan(src, fields=("tally", "grid"))
+        self.assertEqual(patterns_of(sites, "write"), ["assign", "assign"])
+        self.assertEqual(fields_of(sites, "write"), ["grid", "tally"])
 
     def test_mutating_methods(self) -> None:
         sites, _e, _u = scan(

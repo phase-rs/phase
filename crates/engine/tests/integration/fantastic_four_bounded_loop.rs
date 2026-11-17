@@ -8705,3 +8705,55 @@ fn a_kraken_declined_is_offered_the_library_it_draws_through() {
     let (_, _, schema) = offer_parts(&state);
     assert_eq!(schema.iteration_count, IterationCount::Fixed(88));
 }
+
+/// A repetition that crosses a prompt cannot be re-applied yet: its frame transitions are checked
+/// against `waiting_for`, which no command writes, and that is its only refusal.
+#[test]
+fn a_prompt_crossing_slice_is_refused_at_the_frame_precondition() {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    let mut state = f4_at_offer();
+    let (proposer, _, schema) = offer_parts(&state);
+    let template = f4_pin_template(schema, proposer, 1);
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    apply(
+        &mut state,
+        proposer,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1),
+            template: Some(template),
+        },
+    )
+    .expect("the declaration is dispatched");
+    accept_all_opponents(&mut state);
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    let capture = captures.first().expect("the take performs a repetition");
+    let slice: Vec<ResolvedRulesCommand> = capture
+        .end
+        .resolved_rules_journal
+        .entries_since(capture.start.resolved_rules_journal.entries().len())
+        .iter()
+        .filter_map(|entry| entry.command.clone())
+        .collect();
+    assert!(slice
+        .iter()
+        .any(|command| matches!(command, ResolvedRulesCommand::FrameTransition(_))));
+    let mut replay = capture.start.clone();
+    let refusals: Vec<(bool, String)> = slice
+        .iter()
+        .filter_map(|command| {
+            crate::support::try_apply_resolved_command(&mut replay, command)
+                .err()
+                .map(|error| {
+                    (
+                        matches!(command, ResolvedRulesCommand::FrameTransition(_)),
+                        error,
+                    )
+                })
+        })
+        .collect();
+    assert!(!refusals.is_empty(), "the slice is refused");
+    for (frame, error) in &refusals {
+        assert!(*frame && error.contains("PromptMismatch"), "{error}");
+    }
+}

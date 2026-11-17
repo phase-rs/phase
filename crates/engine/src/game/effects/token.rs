@@ -2011,6 +2011,9 @@ pub fn apply_resolved_token_creation(
         }
         ResolvedTokenBody::Spec { .. } => inject_resolved_token_abilities(state, object_id),
     }
+    // The replayed birth appends to this turn's token ledgers, as each live
+    // birth does after ability injection.
+    crate::game::restrictions::record_token_created(state, object_id);
     // CR 400.7 + CR 608.2i: the resolve path records the birth through
     // `restrictions::record_zone_change` (`push_committed_token_entry_events`),
     // which appends to this turn's zone-change ledger and assigns the entry's

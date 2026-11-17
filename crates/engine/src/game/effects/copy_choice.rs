@@ -310,13 +310,14 @@ pub(crate) fn elect_announcing_opponent(
             "Player {opponent:?} is not an eligible announcing opponent"
         )));
     }
-    let ability = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == walk.copy_id)
-        .and_then(|entry| entry.ability_mut())
-        .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
-    if !assign_next_announcing_opponent(ability, opponent) {
+    let assigned = crate::game::stack::edit_stack_entry(state, walk.copy_id, |entry| {
+        entry
+            .ability_mut()
+            .map(|ability| assign_next_announcing_opponent(ability, opponent))
+    })
+    .flatten()
+    .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
+    if !assigned {
         return Err(EngineError::InvalidAction(
             "No opponent-choice effect is awaiting an announcing opponent".to_string(),
         ));
@@ -414,17 +415,17 @@ pub(crate) fn reconcile_copy_announcement_after_departure(
         [only] => Some(*only),
         _ => None,
     };
-    let ability = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == walk.copy_id)
-        .and_then(|entry| entry.ability_mut())
-        .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
-    for path in unanswered {
-        if let Some(link) = super::super::ability_utils::node_at_mut(ability, &path) {
-            link.context.announcing_opponent = replacement;
-        }
-    }
+    crate::game::stack::edit_stack_entry(state, walk.copy_id, |entry| {
+        entry.ability_mut().map(|ability| {
+            for path in unanswered {
+                if let Some(link) = super::super::ability_utils::node_at_mut(ability, &path) {
+                    link.context.announcing_opponent = replacement;
+                }
+            }
+        })
+    })
+    .flatten()
+    .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
     Ok(Some((walk, picks)))
 }
 

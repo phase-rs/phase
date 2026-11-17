@@ -28,6 +28,7 @@ use engine::types::game_state::{
     GameState, NamedChoiceSource, NamedChoiceSourceBinding, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::TargetRef;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value};
@@ -203,4 +204,104 @@ pub fn advance_until_stack_empty_and_collect_events(runner: &mut GameRunner) -> 
         events.extend(result.events);
     }
     events
+}
+
+/// Applies one recorded command through its owning authority's applier, the
+/// replay a journal slice is checked by. The error is the applier's, rendered.
+pub fn try_apply_resolved_command(
+    state: &mut GameState,
+    command: &ResolvedRulesCommand,
+) -> Result<(), String> {
+    fn render(error: impl std::fmt::Debug) -> String {
+        format!("{error:?}")
+    }
+    match command {
+        ResolvedRulesCommand::ManaInsert(command) => {
+            state.apply_resolved_mana_insert(command).map_err(render)
+        }
+        ResolvedRulesCommand::ManaSpend(command) => {
+            state.apply_resolved_mana_spend(command).map_err(render)
+        }
+        ResolvedRulesCommand::PlayerEdit(command) => {
+            state.apply_resolved_player_edit(command).map_err(render)
+        }
+        ResolvedRulesCommand::ObjectStatus(command) => {
+            engine::game::object_state::apply_resolved_object_edit(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::ObjectCounter(command) => {
+            engine::game::effects::counters::apply_resolved_counter_edit(state, command)
+                .map_err(render)
+        }
+        ResolvedRulesCommand::ObjectTransform(command) => {
+            engine::game::transform::apply_resolved_transform(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::Attachment(command) => {
+            engine::game::effects::attach::apply_resolved_attachment(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::DelayedTriggerInstall(command) => {
+            engine::game::triggers::apply_resolved_delayed_trigger(state, command.as_ref())
+                .map_err(render)
+        }
+        ResolvedRulesCommand::ContinuousEffect(command) => state
+            .apply_resolved_continuous_effect_edit(command.as_ref())
+            .map_err(render),
+        ResolvedRulesCommand::CombatMembership(command) => {
+            engine::game::combat::apply_resolved_combat_membership(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::ControllerOverride(command) => {
+            engine::game::zones::apply_resolved_controller_override(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::EntryProvenance(command) => {
+            engine::game::zones::apply_resolved_entry_provenance(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::ObjectCease(command) => {
+            engine::game::zones::apply_resolved_object_cease(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::PlayerLeave(command) => {
+            engine::game::elimination::apply_resolved_player_leave(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::TokenCreation(command) => {
+            engine::game::effects::token::apply_resolved_token_creation(state, command)
+                .map_err(render)
+        }
+        ResolvedRulesCommand::LedgerEdit(command) => {
+            engine::game::ledger::apply_resolved_ledger_edit(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::LibraryShuffle(command) => {
+            engine::game::library::apply_resolved_library_shuffle(state, command, &mut Vec::new())
+                .map_err(render)
+        }
+        ResolvedRulesCommand::ZoneChange(command) => {
+            engine::game::zones::apply_resolved_zone_change(state, command).map_err(render)
+        }
+        ResolvedRulesCommand::Information(command) => {
+            state.apply_resolved_information(command).map_err(render)
+        }
+        ResolvedRulesCommand::FrameTransition(command) => state
+            .apply_resolved_frame_transition(command.as_ref())
+            .map_err(render),
+        ResolvedRulesCommand::TriggerCollection(command) => {
+            engine::game::triggers::apply_resolved_trigger_collection(state, command)
+                .map_err(render)
+        }
+        ResolvedRulesCommand::StackPush(command) => {
+            engine::game::stack::apply_resolved_stack_push(state, command.as_ref()).map_err(render)
+        }
+        ResolvedRulesCommand::StackEntryFinalize(command) => {
+            engine::game::stack::apply_resolved_stack_entry_finalize(state, command.as_ref())
+                .map_err(render)
+        }
+        ResolvedRulesCommand::UncommittedTriggerRemoval(command) => {
+            engine::game::stack::apply_resolved_uncommitted_trigger_removal(state, command.as_ref())
+                .map_err(render)
+        }
+        ResolvedRulesCommand::StackRemoval(command) => {
+            engine::game::stack::apply_resolved_stack_removal(state, command.as_ref())
+                .map_err(render)
+        }
+        ResolvedRulesCommand::StackEntryEdit(command) => {
+            engine::game::stack::apply_resolved_stack_entry_edit(state, command.as_ref())
+                .map_err(render)
+        }
+    }
 }

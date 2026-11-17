@@ -265,6 +265,7 @@ mod sliver_static_grants;
 mod smaug_noncombat_damage_treasure;
 mod sovereign_okinec_ahau;
 mod sprout_inalla_realistic_offer;
+mod stack_entry_edit_census;
 mod std_counters_grammar_axes;
 mod std_dynqty_a_damage_mod_runtime;
 mod std_longtail_b_delayed_effects;

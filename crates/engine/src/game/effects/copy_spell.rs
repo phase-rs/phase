@@ -272,8 +272,12 @@ pub fn resolve(
                 .objects
                 .get(&member)
                 .map(ObjectIncarnationRef::from_object);
-            if let Some(copy_ability) = state.stack.back_mut().and_then(|e| e.ability_mut()) {
-                rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
+            if let Some(top) = state.stack.back().map(|entry| entry.id) {
+                crate::game::stack::edit_stack_entry(state, top, |entry| {
+                    if let Some(copy_ability) = entry.ability_mut() {
+                        rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
+                    }
+                });
             }
         }
     }

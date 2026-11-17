@@ -39,7 +39,7 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::{
     ResolvedDelayedTriggerCommand, ResolvedDelayedTriggerReplayInvariantError,
     ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
-    ResolvedTriggerCollectionReplayInvariantError,
+    ResolvedTriggerCollectionReplayInvariantError, ResolvedTurnTally,
 };
 use crate::types::statics::{
     StaticMode, SuppressedTriggerEvent, TriggerCause, ZoneChangeQualifier,
@@ -881,13 +881,7 @@ impl TriggerCollectionSession {
                 definition_ref,
                 turn_zone_change_keys,
             } => {
-                for (recorded_turn_number, turn_zone_change_index) in turn_zone_change_keys {
-                    state.batched_zone_change_trigger_fired.insert((
-                        definition_ref.clone(),
-                        recorded_turn_number,
-                        turn_zone_change_index,
-                    ));
-                }
+                record_batched_zone_changes(state, &definition_ref, turn_zone_change_keys);
                 None
             }
             TriggerCollectionOperation::AllocateTimestamp => Some(state.next_timestamp()),
@@ -3051,15 +3045,48 @@ fn record_batched_zone_change_collected(
     let Some(definition_ref) = definition_ref else {
         return;
     };
-    for event in trigger_events {
-        if let GameEvent::ZoneChanged { record, .. } = event {
-            state.batched_zone_change_trigger_fired.insert((
+    record_batched_zone_changes(
+        state,
+        definition_ref,
+        trigger_events.iter().filter_map(|event| match event {
+            GameEvent::ZoneChanged { record, .. } => {
+                Some((record.recorded_turn_number, record.turn_zone_change_index))
+            }
+            _ => None,
+        }),
+    );
+}
+
+/// CR 603.2c: record the zone changes this batched trigger collected. A key
+/// already recorded changes nothing, so only the new keys are journaled.
+fn record_batched_zone_changes(
+    state: &mut GameState,
+    definition_ref: &TriggerDefinitionRef,
+    keys: impl IntoIterator<Item = (u32, usize)>,
+) {
+    let mut turn_zone_change_keys: Vec<(u32, usize)> = Vec::new();
+    for (turn, index) in keys {
+        if !turn_zone_change_keys.contains(&(turn, index))
+            && !state.batched_zone_change_trigger_fired.contains(&(
                 definition_ref.clone(),
-                record.recorded_turn_number,
-                record.turn_zone_change_index,
-            ));
+                turn,
+                index,
+            ))
+        {
+            turn_zone_change_keys.push((turn, index));
         }
     }
+    if turn_zone_change_keys.is_empty() {
+        return;
+    }
+    crate::game::ledger::record_trigger_fired(
+        state,
+        definition_ref.clone(),
+        crate::types::resolved_commands::ResolvedTriggerLedgerEdit::BatchedZoneChanges {
+            turn_zone_change_keys,
+        },
+    )
+    .expect("batched zone-change keys are filtered against the live ledger");
 }
 
 fn record_matched_batched_zone_change_replay(state: &mut GameState, matched: &MatchedTrigger) {
@@ -5340,10 +5367,11 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 fn observe_object_taps(state: &mut GameState, events: &[GameEvent]) {
     for event in events {
         if let GameEvent::PermanentTapped { object_id, .. } = event {
-            *state
-                .object_tap_count_this_turn
-                .entry(*object_id)
-                .or_insert(0) += 1;
+            crate::game::ledger::record_turn_tally(
+                state,
+                ResolvedTurnTally::ObjectTapped { object: *object_id },
+            )
+            .expect("tap tally precondition is read from the live ledger");
         }
     }
 }
@@ -5366,10 +5394,11 @@ fn observe_object_counter_placements(state: &mut GameState, events: &[GameEvent]
     for event in events {
         if let GameEvent::CounterAdded { object_id, .. } = event {
             if bumped.insert(*object_id) {
-                *state
-                    .object_counter_placement_count_this_turn
-                    .entry(*object_id)
-                    .or_insert(0) += 1;
+                crate::game::ledger::record_turn_tally(
+                    state,
+                    ResolvedTurnTally::CounterPlacement { object: *object_id },
+                )
+                .expect("counter-placement tally precondition is read from the live ledger");
             }
         }
     }
@@ -12404,31 +12433,25 @@ fn assign_pending_trigger_entry_ability(
     assigned_ability.context.triggering_spell = triggering_spell_pin(state, trigger_event);
     seed_damage_event_recipient_pin(state, &mut assigned_ability, trigger_event, 0);
 
-    let Some(entry) = state
-        .stack
-        .iter_mut()
-        .rev()
-        .find(|entry| entry.id == entry_id)
-    else {
-        return false;
-    };
-    let ability = entry
-        .ability_mut()
-        .expect("pending_trigger_entry must reference a TriggeredAbility stack entry");
-    // CR 610.3b + CR 603.3d: an "until" event latched on the provisional entry
-    // after it triggered must survive construction from the chosen targets.
-    // Otherwise a source that left before target selection would still exile them.
-    for duration_event in ability.latched_duration_events() {
-        assigned_ability.record_duration_event_recursive(duration_event);
-    }
-    if assigned_ability.target_incarnations.is_empty()
-        && !ability.target_incarnations.is_empty()
-        && ability_uses_event_target_prevent_damage(&assigned_ability)
-    {
-        assigned_ability.set_target_incarnations_recursive(ability.target_incarnations.clone());
-    }
-    *ability = assigned_ability;
-    true
+    super::stack::edit_stack_entry(state, entry_id, |entry| {
+        let ability = entry
+            .ability_mut()
+            .expect("pending_trigger_entry must reference a TriggeredAbility stack entry");
+        // CR 610.3b + CR 603.3d: an "until" event latched on the provisional entry
+        // after it triggered must survive construction from the chosen targets.
+        // Otherwise a source that left before target selection would still exile them.
+        for duration_event in ability.latched_duration_events() {
+            assigned_ability.record_duration_event_recursive(duration_event);
+        }
+        if assigned_ability.target_incarnations.is_empty()
+            && !ability.target_incarnations.is_empty()
+            && ability_uses_event_target_prevent_damage(&assigned_ability)
+        {
+            assigned_ability.set_target_incarnations_recursive(ability.target_incarnations.clone());
+        }
+        *ability = assigned_ability;
+    })
+    .is_some()
 }
 
 /// Outcome of dispatching one pending-trigger context through

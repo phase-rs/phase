@@ -1168,25 +1168,18 @@ pub(crate) fn emit_damage_dealt_and_record(
             // source filter evaluates against the zone as it was at damage time.
             record.source_zone = obj.zone;
         }
-        state.damage_dealt_this_turn.push_back(record);
-        // CR 120.3 + CR 120.6 + CR 702.11b + CR 613.1f: Mark the source as having
-        // actually dealt damage (this branch is gated on `dealt_amount > 0`, i.e.
-        // a nonzero amount actually dealt per CR 120.3/120.6, not the would-be
-        // amount of CR 120.1a). Only battlefield-resident sources carry this
-        // sticky flag, since the reset in `apply_zone_exit_cleanup` is gated on a
-        // battlefield exit. When the id is NEWLY inserted, mark layers fully dirty
-        // so `flush_layers` recomputes the materialized keyword set that
-        // `has_hexproof` reads — otherwise the conditional hexproof grant for
-        // "has hexproof if it hasn't dealt damage yet" would never drop at the
-        // targeting check (a Clean `layers_dirty` no-ops `flush_layers`).
-        if state
-            .objects
-            .get(&source_id)
-            .is_some_and(|obj| obj.zone == crate::types::zones::Zone::Battlefield)
-            && state.objects_that_dealt_damage.insert(source_id)
-        {
-            state.layers_dirty.mark_full();
-        }
+        // CR 120.3 + CR 120.6: gated on damage actually dealt (`dealt_amount > 0`),
+        // not CR 120.1a's would-be amount.
+        let expected_len = u32::try_from(state.damage_dealt_this_turn.len())
+            .expect("a turn's damage history fits in u32");
+        crate::game::ledger::resolve_and_apply_ledger_edit(
+            state,
+            crate::types::resolved_commands::ResolvedLedgerEdit::DamageDealt {
+                record: Box::new(record),
+                expected_len,
+            },
+        )
+        .expect("damage history length is read from the live ledger");
     }
 }
 

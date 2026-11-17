@@ -624,6 +624,10 @@ thread_local! {
     #[cfg(feature = "test-support")]
     static TAKE_COST_RECORDS: RefCell<Vec<TakeCostRecord>> = const { RefCell::new(Vec::new()) };
     #[cfg(feature = "test-support")]
+    static REPETITION_CAPTURE_ARMED: Cell<bool> = const { Cell::new(false) };
+    #[cfg(feature = "test-support")]
+    static REPETITION_CAPTURES: RefCell<Vec<RepetitionCapture>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "test-support")]
     static PLAY_TRACE_COUNTERS: Cell<PlayTraceCounters> = const {
         Cell::new(PlayTraceCounters {
             boundary_entries: 0,
@@ -1381,6 +1385,27 @@ pub fn take_cost_records() -> Vec<TakeCostRecord> {
 pub fn reset_take_cost() {
     TAKE_COST_COUNTERS.with(|counters| counters.set(TakeCostCounters::default()));
     TAKE_COST_RECORDS.with(|records| records.borrow_mut().clear());
+    REPETITION_CAPTURES.with(|captures| captures.borrow_mut().clear());
+}
+
+/// One performed repetition of a take: the state its cycle started from and the state it
+/// came round to.
+#[cfg(feature = "test-support")]
+pub struct RepetitionCapture {
+    pub start: crate::types::game_state::GameState,
+    pub end: crate::types::game_state::GameState,
+}
+
+/// Makes every later real take on this thread capture each performed repetition.
+#[cfg(feature = "test-support")]
+pub fn arm_repetition_capture() {
+    REPETITION_CAPTURE_ARMED.with(|armed| armed.set(true));
+}
+
+/// The repetitions captured on this thread since the last call, in order.
+#[cfg(feature = "test-support")]
+pub fn take_repetition_captures() -> Vec<RepetitionCapture> {
+    REPETITION_CAPTURES.with(|captures| std::mem::take(&mut *captures.borrow_mut()))
 }
 
 /// Builds one take's [`TakeCostRecord`] as the replay drive performs it.
@@ -1392,6 +1417,7 @@ pub(crate) struct TakeCostRecorder {
     take_start: TakeCostCounters,
     cycle_start: TakeCostCounters,
     cycles: Vec<TakeCostCounters>,
+    repetition_start: Option<crate::types::game_state::GameState>,
 }
 
 #[cfg(feature = "test-support")]
@@ -1404,16 +1430,24 @@ impl TakeCostRecorder {
             take_start: now,
             cycle_start: now,
             cycles: Vec::new(),
+            repetition_start: None,
         }
     }
 
-    pub(crate) fn begin_cycle(&mut self) {
+    pub(crate) fn begin_cycle(&mut self, state: &crate::types::game_state::GameState) {
         self.cycle_start = take_cost_snapshot();
+        self.repetition_start =
+            (!self.in_probe && REPETITION_CAPTURE_ARMED.with(Cell::get)).then(|| state.clone());
     }
 
-    pub(crate) fn end_cycle(&mut self) {
+    pub(crate) fn end_cycle(&mut self, state: &crate::types::game_state::GameState) {
         self.cycles
             .push(take_cost_snapshot().since(self.cycle_start));
+        if let Some(start) = self.repetition_start.take() {
+            let end = state.clone();
+            REPETITION_CAPTURES
+                .with(|captures| captures.borrow_mut().push(RepetitionCapture { start, end }));
+        }
     }
 
     pub(crate) fn finish(self, delivered: u32) {

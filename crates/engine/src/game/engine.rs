@@ -7245,7 +7245,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     let run = super::period_confirm::TakeRun::of(state, period, controller);
     for i in 0..n {
         #[cfg(feature = "test-support")]
-        take_cost.begin_cycle();
+        take_cost.begin_cycle(state);
         reseed(state);
         let before = predicted.map(|_| state.clone());
         let mut cycle_events = Vec::new();
@@ -7273,7 +7273,7 @@ pub(crate) fn drive_persistent_axis_collapse(
             delivered += 1;
             commit_repetition(events, controller, delivered, &mut cycle_events);
             #[cfg(feature = "test-support")]
-            take_cost.end_cycle();
+            take_cost.end_cycle(state);
             break;
         }
         if verdict != RepetitionVerdict::Continue {
@@ -7316,7 +7316,7 @@ pub(crate) fn drive_persistent_axis_collapse(
         delivered += 1;
         commit_repetition(events, controller, delivered, &mut cycle_events);
         #[cfg(feature = "test-support")]
-        take_cost.end_cycle();
+        take_cost.end_cycle(state);
     }
     #[cfg(feature = "test-support")]
     {
@@ -10673,14 +10673,12 @@ fn finalize_copy_walk(
     // CR 707.10c + CR 115.7d + CR 115.7e: the final set is checked as a whole
     // before anything is written; a violation rejects the submission atomically.
     let post = effects::copy_choice::finalized_copy_ability(state, walk, picks)?;
-    if let Some((post, ability)) = post.zip(
-        state
-            .stack
-            .iter_mut()
-            .find(|e| e.id == walk.copy_id)
-            .and_then(|entry| entry.ability_mut()),
-    ) {
-        *ability = post;
+    if let Some(post) = post {
+        super::stack::edit_stack_entry(state, walk.copy_id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                *ability = post;
+            }
+        });
     }
     // CR 601.2i + CR 707.12: a cast copy's announcement is complete, so the
     // copy becomes cast now. A copy of a spell (Retarget) is not cast.
@@ -17388,9 +17386,12 @@ fn apply_retarget(
             new_targets: &submission.new_targets,
         },
     )?;
-    if let Some(stack_ability_mut) = state.stack[stack_entry_index].ability_mut() {
-        *stack_ability_mut = mutated;
-    }
+    let entry_id = state.stack[stack_entry_index].id;
+    super::stack::edit_stack_entry(state, entry_id, |entry| {
+        if let Some(stack_ability_mut) = entry.ability_mut() {
+            *stack_ability_mut = mutated;
+        }
+    });
 
     complete_retarget(state, events, player, stack_entry_index)
 }
@@ -17904,11 +17905,11 @@ pub(super) fn clear_pending_trigger_optional(state: &mut GameState) {
         trigger.ability.optional = false;
     }
     if let Some(entry_id) = state.pending_trigger_entry {
-        if let Some(entry) = state.stack.iter_mut().find(|e| e.id == entry_id) {
+        super::stack::edit_stack_entry(state, entry_id, |entry| {
             if let Some(ability) = entry.ability_mut() {
                 ability.optional = false;
             }
-        }
+        });
     }
 }
 
@@ -20748,14 +20749,11 @@ pub(super) fn check_exile_returns(state: &mut GameState, events: &mut Vec<GameEv
         .collect();
 
     for (entry_id, duration_event) in stack_latches {
-        if let Some(ability) = state
-            .stack
-            .iter_mut()
-            .find(|entry| entry.id == entry_id)
-            .and_then(StackEntry::ability_mut)
-        {
-            ability.record_duration_event_recursive(duration_event);
-        }
+        super::stack::edit_stack_entry(state, entry_id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                ability.record_duration_event_recursive(duration_event);
+            }
+        });
     }
     for duration_event in resolving_latches {
         if let Some(ability) = state

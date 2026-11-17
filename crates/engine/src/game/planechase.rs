@@ -756,12 +756,19 @@ pub fn preserve_phenomenon_stack_abilities_for_handoff(
     }
     // CR 901.10b: phenomenon abilities owned by a player who left remain on
     // the stack controlled by the new planar controller.
-    for entry in state.stack.iter_mut() {
-        if entry.source_id == active
-            && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-        {
+    let handed_off: Vec<_> = state
+        .stack
+        .iter()
+        .filter(|entry| {
+            entry.source_id == active
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .map(|entry| entry.id)
+        .collect();
+    for entry_id in handed_off {
+        super::stack::edit_stack_entry(state, entry_id, |entry| {
             entry.controller = new_controller;
-        }
+        });
     }
 }
 

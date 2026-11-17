@@ -330,14 +330,12 @@ pub(crate) fn open_copy_target_selection(
             // the production announcement assignment directly.
             let post = super::copy_choice::finalized_copy_ability(state, &walk, picks)
                 .map_err(|e| format!("{e:?}"))?;
-            if let Some((post, ability)) = post.zip(
-                state
-                    .stack
-                    .iter_mut()
-                    .find(|e| e.id == copy_id)
-                    .and_then(|entry| entry.ability_mut()),
-            ) {
-                *ability = post;
+            if let Some(post) = post {
+                crate::game::stack::edit_stack_entry(state, copy_id, |entry| {
+                    if let Some(ability) = entry.ability_mut() {
+                        *ability = post;
+                    }
+                });
             }
             Ok(false)
         }

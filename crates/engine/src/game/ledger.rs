@@ -3,14 +3,15 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::TriggerDefinitionRef;
 use crate::types::game_state::{
-    AbilityActivationRecord, AbilityUsageKey, CastOccurrence, GameState, SpellCastRecord,
+    AbilityActivationRecord, AbilityUsageKey, CastOccurrence, GameState, LoopDecisionTally,
+    SpellCastRecord,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ledger_edit_is_invalid, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
-    ResolvedLedgerEditReplayInvariantError, ResolvedOncePerTurnPermission,
-    ResolvedTriggerLedgerEdit,
+    ResolvedLedgerEditReplayInvariantError, ResolvedLoopDecisionCounter,
+    ResolvedOncePerTurnPermission, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
 };
 use crate::types::zones::Zone;
 
@@ -278,6 +279,63 @@ pub fn resolve_and_apply_cards_drawn(
         },
     )?;
     Ok(established_first_draw)
+}
+
+/// CR 104.4b: Record one answered loop decision on its tally axis.
+pub fn record_loop_decision(
+    state: &mut GameState,
+    counter: ResolvedLoopDecisionCounter,
+) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
+    let expected_old = loop_decision_count(&state.loop_decision_tally, counter);
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::LoopDecisionTallied {
+            counter,
+            expected_old,
+        },
+    )
+}
+
+/// Record one increment of the per-turn tally `tally` names.
+pub fn record_turn_tally(
+    state: &mut GameState,
+    tally: ResolvedTurnTally,
+) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
+    let expected_old = turn_tally_count(state, tally);
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::TurnTally {
+            tally,
+            expected_old,
+        },
+    )
+}
+
+fn loop_decision_count(tally: &LoopDecisionTally, counter: ResolvedLoopDecisionCounter) -> u64 {
+    match counter {
+        ResolvedLoopDecisionCounter::Optional => tally.optional,
+        ResolvedLoopDecisionCounter::Decision => tally.decision,
+        ResolvedLoopDecisionCounter::TriggerOrder => tally.trigger_order,
+        ResolvedLoopDecisionCounter::AnnouncedTarget => tally.announced_target,
+        ResolvedLoopDecisionCounter::ResolutionSet => tally.resolution_set,
+        ResolvedLoopDecisionCounter::ReplacementOrder => tally.replacement_order,
+    }
+}
+
+fn turn_tally_count(state: &GameState, tally: ResolvedTurnTally) -> u32 {
+    let count = match tally {
+        ResolvedTurnTally::AbilityResolved {
+            source,
+            ability_index,
+        } => state
+            .ability_resolutions_this_turn
+            .get(&(source, ability_index)),
+        ResolvedTurnTally::ObjectTapped { object } => state.object_tap_count_this_turn.get(&object),
+        ResolvedTurnTally::CounterPlacement { object } => {
+            state.object_counter_placement_count_this_turn.get(&object)
+        }
+    };
+    count.copied().unwrap_or(0)
 }
 
 /// Applies one exact ledger edit without an event dispatcher, replacement
@@ -596,7 +654,151 @@ pub fn apply_resolved_ledger_edit(
                     .trigger_fire_counts_this_turn
                     .insert(trigger.clone(), next);
             }
+            ResolvedTriggerLedgerEdit::BatchedZoneChanges {
+                turn_zone_change_keys,
+            } => {
+                if ledger_edit_is_invalid(&command.edit)
+                    || turn_zone_change_keys.iter().any(|(turn, index)| {
+                        state.batched_zone_change_trigger_fired.contains(&(
+                            trigger.clone(),
+                            *turn,
+                            *index,
+                        ))
+                    })
+                {
+                    return Err(ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded);
+                }
+                for (turn, index) in turn_zone_change_keys {
+                    state.batched_zone_change_trigger_fired.insert((
+                        trigger.clone(),
+                        *turn,
+                        *index,
+                    ));
+                }
+            }
         },
+        ResolvedLedgerEdit::LoopDecisionTallied {
+            counter,
+            expected_old,
+        } => {
+            let found = loop_decision_count(&state.loop_decision_tally, *counter);
+            if found != *expected_old {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::LoopDecisionTallyMismatch {
+                        counter: *counter,
+                        expected: *expected_old,
+                        found,
+                    },
+                );
+            }
+            let next = expected_old
+                .checked_add(1)
+                .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
+            let axis = match counter {
+                ResolvedLoopDecisionCounter::Optional => &mut state.loop_decision_tally.optional,
+                ResolvedLoopDecisionCounter::Decision => &mut state.loop_decision_tally.decision,
+                ResolvedLoopDecisionCounter::TriggerOrder => {
+                    &mut state.loop_decision_tally.trigger_order
+                }
+                ResolvedLoopDecisionCounter::AnnouncedTarget => {
+                    &mut state.loop_decision_tally.announced_target
+                }
+                ResolvedLoopDecisionCounter::ResolutionSet => {
+                    &mut state.loop_decision_tally.resolution_set
+                }
+                ResolvedLoopDecisionCounter::ReplacementOrder => {
+                    &mut state.loop_decision_tally.replacement_order
+                }
+            };
+            *axis = next;
+        }
+        ResolvedLedgerEdit::TurnTally {
+            tally,
+            expected_old,
+        } => {
+            let found = turn_tally_count(state, *tally);
+            if found != *expected_old {
+                return Err(ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch {
+                    tally: *tally,
+                    expected: *expected_old,
+                    found,
+                });
+            }
+            let next = expected_old
+                .checked_add(1)
+                .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
+            match *tally {
+                ResolvedTurnTally::AbilityResolved {
+                    source,
+                    ability_index,
+                } => {
+                    state
+                        .ability_resolutions_this_turn
+                        .insert((source, ability_index), next);
+                }
+                ResolvedTurnTally::ObjectTapped { object } => {
+                    state.object_tap_count_this_turn.insert(object, next);
+                }
+                ResolvedTurnTally::CounterPlacement { object } => {
+                    state
+                        .object_counter_placement_count_this_turn
+                        .insert(object, next);
+                }
+            }
+        }
+        ResolvedLedgerEdit::PlayerActionRecorded {
+            player,
+            action,
+            expected_len,
+        } => {
+            let found = history_len(state.player_actions_this_turn.len())?;
+            if found != *expected_len {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::AppendLengthMismatch {
+                        expected: *expected_len,
+                        found,
+                    },
+                );
+            }
+            state.player_actions_this_turn.push((*player, *action));
+        }
+        ResolvedLedgerEdit::DamageDealt {
+            record,
+            expected_len,
+        } => {
+            let found = history_len(state.damage_dealt_this_turn.len())?;
+            if found != *expected_len {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::AppendLengthMismatch {
+                        expected: *expected_len,
+                        found,
+                    },
+                );
+            }
+            let source_id = record.source_id;
+            state
+                .damage_dealt_this_turn
+                .push_back(record.as_ref().clone());
+            // CR 120.3 + CR 120.6 + CR 702.11b + CR 613.1f: a battlefield source
+            // that actually dealt damage keeps this sticky flag until it leaves
+            // (`apply_zone_exit_cleanup`). A new insert marks layers fully dirty, so
+            // "has hexproof if it hasn't dealt damage yet" drops at the next flush.
+            if state
+                .objects
+                .get(&source_id)
+                .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                && state.objects_that_dealt_damage.insert(source_id)
+            {
+                state.layers_dirty.mark_full();
+            }
+        }
+        ResolvedLedgerEdit::CreatureFought { fighter } => {
+            if !state.creatures_fought_this_turn.insert(*fighter) {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::CreatureAlreadyFought(*fighter),
+                );
+            }
+        }
         ResolvedLedgerEdit::OncePerTurnPermission { source, permission } => {
             let inserted = match permission {
                 ResolvedOncePerTurnPermission::GraveyardCast => {
