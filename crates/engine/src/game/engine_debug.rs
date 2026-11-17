@@ -12,7 +12,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, DebugCardEntrySource, GameState, LiminalEntry, PendingDebugCardEntries,
-    PendingLiminalEntryResume, WaitingFor,
+    PendingLiminalEntryResume, SettleWitness, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::{PlayerCounterKind, PlayerId};
@@ -1497,6 +1497,8 @@ pub fn create_debug_cards(
         );
         ActionResult::applied(events, state.waiting_for.clone())
     };
+    // CR 117.5: the created cards may change what the last settle found.
+    state.settle_witness = SettleWitness::default();
     result.events.push(GameEvent::DebugActionUsed {
         player_id: actor,
         description,

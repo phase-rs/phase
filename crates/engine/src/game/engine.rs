@@ -1488,10 +1488,7 @@ fn apply_action_boundary_core(
     // dispatcher's cleanup, and the sweep's exhaustive match pops only
     // `Dispatching`.
     //
-    // This is the OUTER action funnel — `apply_action_boundary_core` has exactly
-    // three call sites: two public/simulation entry points and one internal
-    // clone-local life-safety preview. Deliberately NOT `apply_action`, which
-    // the auto-pass and shortcut loops re-enter twelve further ways.
+    // This is the OUTER action funnel.
     //
     // BEFORE `boundary_snapshot`, deliberately: every failure path restores that
     // same snapshot, and removing an impossible state is not part of the action
