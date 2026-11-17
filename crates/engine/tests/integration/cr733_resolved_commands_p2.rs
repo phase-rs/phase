@@ -1907,6 +1907,68 @@ fn a_pin_only_retarget_lands_and_replays() {
     assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
 }
 
+/// CR 107.3i: Unbound Flourishing doubles an X Aura spell's X, which its targeting chain
+/// (CR 303.4a) also carries, so the doubling is one stack-entry edit that replays and reloads;
+/// the Aura then enters with the doubled X in counters (CR 614.1c).
+#[test]
+fn an_x_aura_spell_doubled_x_is_one_edit_that_replays_and_reloads() {
+    use engine::game::game_object::AttachTarget;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::StackEntryKind;
+    use engine::types::resolved_commands::ResolvedRulesJournal;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bear = scenario.add_vanilla(P0, 2, 2);
+    scenario.add_real_card(P0, "Unbound Flourishing", Zone::Battlefield, db);
+    let scream = scenario.add_real_card(P0, "Endless Scream", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Black; 3]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    drop(runner.cast(scream).x(2).commit());
+    let prompt = runner.state().clone();
+    let entry = prompt
+        .stack
+        .iter()
+        .find(|entry| entry.id == scream)
+        .expect("Endless Scream is on the stack");
+    assert!(
+        matches!(
+            entry.kind,
+            StackEntryKind::Spell {
+                ability: Some(_),
+                ..
+            }
+        ),
+        "the Aura spell carries its targeting chain"
+    );
+    drive_until(&mut runner, |state| state.stack.len() == 1);
+    let post = runner.state().clone();
+    assert_eq!(post.objects[&scream].cost_x_paid, Some(4));
+    assert_edit_composes(&pre, &prompt, &post, scream);
+
+    let wire = serde_json::to_value(&post.resolved_rules_journal).unwrap();
+    let mut reloaded = post.clone();
+    reloaded.resolved_rules_journal =
+        serde_json::from_value::<ResolvedRulesJournal>(wire).expect("the edit reloads");
+    assert!(rendered_eq(&reapply(&prompt, &reloaded).stack, &post.stack));
+
+    drive_until(&mut runner, settled);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&scream].attached_to,
+        Some(AttachTarget::Object(bear))
+    );
+    assert_eq!(
+        state.objects[&scream]
+            .counters
+            .get(&CounterType::Generic("scream".to_string())),
+        Some(&4)
+    );
+    assert_eq!(state.objects[&bear].power, Some(6));
+}
+
 /// CR 107.3i, CR 707.10c, CR 115.7 and CR 603.3d: each printed member's entry edit composes.
 #[test]
 fn stack_entry_edits_compose_in_entry_order() {

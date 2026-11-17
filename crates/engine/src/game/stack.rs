@@ -556,8 +556,8 @@ pub(crate) fn edit_stack_entry<R>(
     let expected_old = state.stack[entry_position].clone();
     let mut resulting = expected_old.clone();
     let output = edit(&mut resulting);
-    // `ResolvedAbility`'s `PartialEq` skips its pins, so it would drop a retarget to a returned
-    // object (CR 400.7).
+    // `ResolvedAbility`'s `PartialEq` skips `announced_usage_key`, unaligned pins and cost-paid
+    // records past their ids, so it would drop an edit confined to them.
     if !rendered_eq(&resulting, &expected_old) {
         let command = ResolvedStackEntryEditCommand {
             object: id,
@@ -641,7 +641,7 @@ pub fn apply_resolved_stack_entry_finalize(
             },
         );
     }
-    if entry.kind != *command.expected_old_kind {
+    if !rendered_eq(&entry.kind, command.expected_old_kind.as_ref()) {
         return Err(
             ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(
                 command.entry_position,
@@ -964,7 +964,7 @@ pub fn apply_resolved_stack_removal(
     };
     // Compared WHOLE rather than by id: an applier that matched on `id` alone
     // would discard a divergent object that merely reused the identifier.
-    if found != command.entry.as_ref() {
+    if !rendered_eq(found, command.entry.as_ref()) {
         return Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch);
     }
 
@@ -18345,22 +18345,24 @@ mod stack_bound_reveal_release_tests {
 
 #[cfg(test)]
 mod stack_entry_edit_tests {
-    use super::{apply_resolved_stack_entry_edit, edit_stack_entry, push_to_stack};
+    use super::{
+        apply_resolved_stack_entry_edit, apply_resolved_stack_entry_finalize,
+        apply_resolved_stack_removal, edit_stack_entry, push_to_stack,
+    };
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
-    use crate::types::game_state::{AbilityUsageKey, GameState, StackEntry, StackEntryKind};
+    use crate::types::game_state::{
+        AbilityUsageKey, GameState, StackEntry, StackEntryKind, StackPaidSnapshot,
+    };
     use crate::types::identifiers::ObjectId;
     use crate::types::player::PlayerId;
     use crate::types::resolved_commands::{
         ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditReplayInvariantError,
+        ResolvedStackEntryFinalizeCommand, ResolvedStackEntryFinalizeReplayInvariantError,
+        ResolvedStackRemovalCommand, ResolvedStackRemovalReplayInvariantError,
     };
 
-    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips lands, is journaled
-    /// once, is refused a second application, and its journal reloads.
-    #[test]
-    fn an_edit_partial_eq_skips_lands_and_reloads() {
-        let mut state = GameState::new_two_player(7);
-        let source = ObjectId(50);
-        let entry = StackEntry {
+    fn gain_life_entry(source: ObjectId) -> StackEntry {
+        StackEntry {
             id: ObjectId(60),
             source_id: source,
             controller: PlayerId(0),
@@ -18376,16 +18378,29 @@ mod stack_entry_edit_tests {
                     PlayerId(0),
                 )),
             },
-        };
-        push_to_stack(&mut state, entry.clone(), &mut Vec::new());
-        let before = state.resolved_rules_journal.entries().len();
-        let key = AbilityUsageKey {
+        }
+    }
+
+    fn usage_key(source: ObjectId) -> AbilityUsageKey {
+        AbilityUsageKey {
             source,
             provenance: None,
             description: None,
             fingerprint: "f".to_string(),
             grant_chain: Vec::new(),
-        };
+        }
+    }
+
+    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips lands, is journaled
+    /// once, is refused a second application, and its journal reloads.
+    #[test]
+    fn an_edit_partial_eq_skips_lands_and_reloads() {
+        let mut state = GameState::new_two_player(7);
+        let source = ObjectId(50);
+        let entry = gain_life_entry(source);
+        push_to_stack(&mut state, entry.clone(), &mut Vec::new());
+        let before = state.resolved_rules_journal.entries().len();
+        let key = usage_key(source);
         edit_stack_entry(&mut state, entry.id, |entry| {
             entry.ability_mut().unwrap().announced_usage_key = Some(Box::new(key.clone()));
         });
@@ -18420,5 +18435,47 @@ mod stack_entry_edit_tests {
 
         let wire = serde_json::to_value(&state.resolved_rules_journal).unwrap();
         serde_json::from_value::<ResolvedRulesJournal>(wire).expect("the edit reloads");
+    }
+
+    /// The finalize and removal appliers refuse a recorded predecessor that differs from the live
+    /// entry only in a field `ResolvedAbility`'s `PartialEq` skips.
+    #[test]
+    fn finalize_and_removal_refuse_an_entry_partial_eq_calls_equal() {
+        let mut state = GameState::new_two_player(7);
+        let source = ObjectId(50);
+        let recorded = gain_life_entry(source);
+        let mut live = recorded.clone();
+        live.ability_mut().unwrap().announced_usage_key = Some(Box::new(usage_key(source)));
+        assert_eq!(live, recorded, "PartialEq skips the key");
+        push_to_stack(&mut state, live.clone(), &mut Vec::new());
+        let cause = state.current_or_begin_rules_execution_node();
+
+        let finalize = ResolvedStackEntryFinalizeCommand {
+            object: live.id,
+            entry_position: 0,
+            expected_old_kind: Box::new(recorded.kind.clone()),
+            resulting_kind: Box::new(recorded.kind.clone()),
+            expected_old_paid_facts: None,
+            resulting_paid_facts: Box::new(StackPaidSnapshot::default()),
+            expected_old_cast_occurrence: None,
+            resulting_cast_occurrence: None,
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(&mut state, &finalize),
+            Err(ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(0))
+        );
+
+        let removal = ResolvedStackRemovalCommand {
+            entry: Box::new(recorded),
+            index: 0,
+            resulting_depth: 0,
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state, &removal),
+            Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch)
+        );
+        assert_eq!(state.stack.len(), 1, "a refused removal leaves the entry");
     }
 }
