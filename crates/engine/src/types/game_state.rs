@@ -26425,10 +26425,11 @@ declare_game_state! {
         default = "crate::types::statics::StaticModePresence::all_present"
     )]
     pub static_mode_presence: crate::types::statics::StaticModePresence,
-    /// CR 104.4b: every loop decision answered so far, in every mode; written only by
+    /// CR 104.4b: every loop decision answered so far, in every mode; recorded through
     /// [`GameState::record_remembered_answer`], [`GameState::record_point_answer`] and
-    /// [`GameState::record_trigger_order`]. Persisted, because a journaled tally edit's expected
-    /// value must hold after a reload; never compared.
+    /// [`GameState::record_trigger_order`], and written only by `ledger::apply_resolved_ledger_edit`.
+    /// Persisted, because a journaled tally edit's expected value must hold after a reload; not
+    /// part of `GameState` equality.
     #[serde(default)]
     pub(crate) loop_decision_tally: LoopDecisionTally,
     /// CR 732.2a: every play and answer of the current step, and the spans carried past earlier

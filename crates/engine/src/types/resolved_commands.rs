@@ -3925,7 +3925,10 @@ impl ResolvedRulesJournal {
                 if entry.node != command.cause
                     || command.expected_old.id != command.object
                     || command.resulting.id != command.object
-                    || command.expected_old == command.resulting
+                    || crate::analysis::repetition_delta::rendered_eq(
+                        &command.expected_old,
+                        &command.resulting,
+                    )
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "stack-entry edit changes nothing, changes the entry's identity, or has \

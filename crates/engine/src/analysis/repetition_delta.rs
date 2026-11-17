@@ -1,8 +1,9 @@
 //! The repetition comparator (charter R2): which `GameState` fields differ between two states.
 //!
-//! Each field compares by its `Debug` rendering, which sees every value serialization drops; a
-//! field holding a hashed container compares by its order-insensitive `PartialEq`, because two
-//! equal containers built separately render in different orders. A field outside the comparison
+//! Each field compares by [`rendered_eq`]: its `Debug` rendering, which sees every value
+//! serialization and a hand-written `PartialEq` drop, with each map or set's entries sorted,
+//! because two equal hashed containers built separately render in different orders. A field
+//! outside the comparison
 //! is bound `_` below with the rule that makes it no part of the position. Both sides are clones
 //! (analysis mutates no live state), brought to the same derived state first by
 //! [`recompute_derived`] and the action-boundary clears.
@@ -10,7 +11,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 
-use crate::game::game_object::GameObject;
 use crate::types::game_state::GameState;
 use crate::types::object_map::ObjectMap;
 use crate::types::player::Player;
@@ -60,6 +60,64 @@ pub const DEBUG_CENSUS: &[(&str, &str)] = &[
 /// Foreign types whose `Debug` renders no contents, and where the comparator reads them instead.
 pub const FOREIGN_OPAQUE_DEBUG: &[(&str, &str)] =
     &[("ChaChaXCore", "rng word position and outcome draws")];
+
+/// Whether `a` and `b` render equal by pretty `Debug`, up to the iteration order of any map or
+/// set at any depth.
+pub fn rendered_eq<T: Debug>(a: &T, b: &T) -> bool {
+    // Equal compact renderings are equal values; only a differing pair pays for the sort.
+    format!("{a:?}") == format!("{b:?}") || canonical_debug(a) == canonical_debug(b)
+}
+
+/// `value`'s pretty `Debug` rendering with every map or set block's entries in sorted order.
+fn canonical_debug<T: Debug>(value: &T) -> String {
+    let text = format!("{value:#?}");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len() + 1);
+    push_canonical(&lines, &mut out);
+    out
+}
+
+/// Pushes `lines`, sorting the entries of each map or set block: a line ending `{` with nothing
+/// or a `: ` before it (a struct's `{` follows its name), whose entries each end at a `,` line
+/// one indent deeper.
+fn push_canonical(lines: &[&str], out: &mut String) {
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let mut rest = lines;
+    while let Some((&line, tail)) = rest.split_first() {
+        out.push_str(line);
+        out.push('\n');
+        rest = tail;
+        let opens_map = line
+            .trim_start()
+            .strip_suffix('{')
+            .is_some_and(|head| head.is_empty() || head.ends_with(": "));
+        if !opens_map {
+            continue;
+        }
+        let depth = indent(line);
+        let Some(close) = rest.iter().position(|next| indent(next) <= depth) else {
+            continue;
+        };
+        let (body, after) = rest.split_at(close);
+        let mut entries = Vec::new();
+        let mut start = 0;
+        for (end, entry_line) in body.iter().enumerate() {
+            if indent(entry_line) == depth + 4 && entry_line.ends_with(',') {
+                let mut entry = String::new();
+                push_canonical(&body[start..=end], &mut entry);
+                entries.push(entry);
+                start = end + 1;
+            }
+        }
+        if start == body.len() {
+            entries.sort_unstable();
+            entries.iter().for_each(|entry| out.push_str(entry));
+        } else {
+            push_canonical(body, out);
+        }
+        rest = after;
+    }
+}
 
 /// Recomputes the state derived from the position: the layer pass (CR 613.1), then every
 /// object's display projection, which `finalize_display_state` refreshes only for objects marked
@@ -586,9 +644,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
         horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside,
-        initiative, combat_one_shot_applications,
-    );
-    compare!(by_eq:
+        initiative, combat_one_shot_applications, liminal_entries,
         stack_paid_facts, post_replacement_token_choice_applied,
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
@@ -630,12 +686,11 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         pending_taps_for_mana_overrides, ring_level, ring_bearer, dungeon_progress,
         planar_die_actions_this_turn, combat_prevention_tally,
     );
-    diff.keyed_debug("liminal_entries", liminal_entries, &b.liminal_entries);
     diff.objects(objects, &b.objects);
     diff.players(players, &b.players);
     // `GameRng`'s rendering omits its ChaCha core, so it is compared through its stream
     // position and outcome draws (the seed is `rng_seed`).
-    diff.by_eq(
+    diff.by_debug(
         "rng",
         &(rng.get_word_pos(), rng.outcome_draws()),
         &(b.rng.get_word_pos(), b.rng.outcome_draws()),
@@ -657,32 +712,7 @@ impl Diff {
     }
 
     fn by_debug<T: Debug>(&mut self, field: &'static str, a: &T, b: &T) {
-        if format!("{a:?}") != format!("{b:?}") {
-            self.push(field, None);
-        }
-    }
-
-    fn by_eq<T: PartialEq>(&mut self, field: &'static str, a: &T, b: &T) {
-        if a != b {
-            self.push(field, None);
-        }
-    }
-
-    /// A hashed map whose values have no `PartialEq`: per key, by `Debug`.
-    // ponytail: a hashed container nested in a value still renders in table order; derive
-    // `PartialEq` on the value type when a slice builds one separately on each side.
-    fn keyed_debug<K: Eq + std::hash::Hash, V: Debug>(
-        &mut self,
-        field: &'static str,
-        a: &std::collections::HashMap<K, V>,
-        b: &std::collections::HashMap<K, V>,
-    ) {
-        let differs = a.len() != b.len()
-            || a.iter().any(|(key, value)| {
-                b.get(key)
-                    .is_none_or(|other| format!("{value:?}") != format!("{other:?}"))
-            });
-        if differs {
+        if !rendered_eq(a, b) {
             self.push(field, None);
         }
     }
@@ -691,7 +721,7 @@ impl Diff {
         let mut subs = BTreeSet::new();
         for (id, a_object) in a.iter() {
             match b.get(id) {
-                Some(b_object) => subs.extend(entry_diff(a_object, b_object, object_hashed_eq)),
+                Some(b_object) => subs.extend(entry_diff(a_object, b_object)),
                 None => {
                     subs.insert("<absent-from-b>".to_string());
                 }
@@ -711,7 +741,7 @@ impl Diff {
             subs.insert("<count>".to_string());
         }
         for (a_player, b_player) in a.iter().zip(b) {
-            subs.extend(entry_diff(a_player, b_player, player_hashed_eq));
+            subs.extend(entry_diff(a_player, b_player));
             // `ManaPool`'s rendering omits its provenance.
             if a_player.mana_pool.is_verified() != b_player.mana_pool.is_verified() {
                 subs.insert("mana_pool".to_string());
@@ -723,22 +753,19 @@ impl Diff {
     }
 }
 
-/// The differing fields of two entries, by their pretty `Debug` renderings; a field
-/// `hashed_eq` answers for compares by `PartialEq` instead.
-fn entry_diff<T: Debug>(a: &T, b: &T, hashed_eq: fn(&str, &T, &T) -> Option<bool>) -> Vec<String> {
-    let (a_text, b_text) = (format!("{a:#?}"), format!("{b:#?}"));
-    if a_text == b_text {
+/// The differing fields of two entries, by their [`rendered_eq`] renderings.
+fn entry_diff<T: Debug>(a: &T, b: &T) -> Vec<String> {
+    if format!("{a:?}") == format!("{b:?}") {
         return Vec::new();
     }
+    let (a_text, b_text) = (canonical_debug(a), canonical_debug(b));
     let (a_fields, b_fields) = (debug_fields(&a_text), debug_fields(&b_text));
     let names: BTreeSet<&str> = a_fields.keys().chain(b_fields.keys()).copied().collect();
-    let differing: Vec<String> = names
+    names
         .into_iter()
         .filter(|name| a_fields.get(name) != b_fields.get(name))
-        .filter(|name| hashed_eq(name, a, b) != Some(true))
         .map(str::to_string)
-        .collect();
-    differing
+        .collect()
 }
 
 /// A pretty `Debug` struct rendering split by top-level field: each field's name and lines.
@@ -760,35 +787,13 @@ fn debug_fields(text: &str) -> BTreeMap<&str, Vec<&str>> {
     fields
 }
 
-/// The `GameObject` fields holding a hashed container.
-fn object_hashed_eq(name: &str, a: &GameObject, b: &GameObject) -> Option<bool> {
-    match name {
-        "counters" => Some(a.counters == b.counters),
-        "protection_start_snapshots" => {
-            Some(a.protection_start_snapshots == b.protection_start_snapshots)
-        }
-        "goaded_by" => Some(a.goaded_by == b.goaded_by),
-        "detained_by" => Some(a.detained_by == b.detained_by),
-        _ => None,
-    }
-}
-
-/// The `Player` fields holding a hashed container.
-fn player_hashed_eq(name: &str, a: &Player, b: &Player) -> Option<bool> {
-    match name {
-        "bending_types_this_turn" => Some(a.bending_types_this_turn == b.bending_types_this_turn),
-        "player_counters" => Some(a.player_counters == b.player_counters),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     fn board() -> (GameState, ObjectId) {
         let mut state = GameState::new_two_player(7);
@@ -917,6 +922,104 @@ mod tests {
             .counters
             .insert(counter_types[0].clone(), 2);
         assert_eq!(reported(&a, &b), ["objects.*.counters"]);
+    }
+
+    #[test]
+    fn a_nested_map_compares_by_entries_and_a_list_by_order() {
+        let (base, _) = board();
+        let defenders: Vec<PlayerId> = (0..16).map(PlayerId).collect();
+        let mut a = base.clone();
+        a.creature_attacked_defenders_this_turn
+            .insert(ObjectId(100), defenders.iter().copied().collect());
+        let mut b = a.clone();
+        let rendered = format!(
+            "{:?}",
+            a.creature_attacked_defenders_this_turn[&ObjectId(100)]
+        );
+        let rebuilt = (0..64)
+            .map(|_| defenders.iter().rev().copied().collect::<HashSet<_>>())
+            .find(|set| format!("{set:?}") != rendered)
+            .expect("a separately built set renders in a different order");
+        b.creature_attacked_defenders_this_turn
+            .insert(ObjectId(100), rebuilt);
+        assert_eq!(reported(&a, &b), Vec::<String>::new());
+
+        let mut a = base.clone();
+        a.lands_tapped_for_mana
+            .insert(PlayerId(0), vec![ObjectId(1), ObjectId(2)]);
+        let mut b = base.clone();
+        b.lands_tapped_for_mana
+            .insert(PlayerId(0), vec![ObjectId(2), ObjectId(1)]);
+        assert_eq!(reported(&a, &b), ["lands_tapped_for_mana"]);
+    }
+
+    /// A pin `ResolvedAbility`'s `PartialEq` skips, and a total `LifeTotalReading`'s skips, are
+    /// each reported.
+    #[test]
+    fn a_difference_a_partial_eq_skips_is_reported() {
+        use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
+        use crate::types::events::{GameEvent, LifeTotalReading};
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+        use crate::types::identifiers::ObjectIncarnationRef;
+        let (base, bear) = board();
+        let ability = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            vec![],
+            bear,
+            PlayerId(0),
+        );
+        let entry = StackEntry {
+            id: ObjectId(900),
+            source_id: bear,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: bear,
+                ability: Box::new(ability),
+            },
+        };
+        let life = |total| {
+            vec![GameEvent::LifeChanged {
+                player_id: PlayerId(1),
+                amount: -1,
+                new_total: LifeTotalReading(Some(total)),
+            }]
+        };
+        let mut a = base.clone();
+        a.departed_activated_abilities
+            .insert(entry.id, entry.clone());
+        a.stack_trigger_event_batches
+            .insert(ObjectId(901), life(19));
+
+        let mut pinned = a.clone();
+        let StackEntryKind::ActivatedAbility { ability, .. } = &mut pinned
+            .departed_activated_abilities
+            .get_mut(&entry.id)
+            .unwrap()
+            .kind
+        else {
+            unreachable!()
+        };
+        ability
+            .target_pins
+            .push(Some(ObjectIncarnationRef::of(bear, 1)));
+        assert_eq!(
+            pinned.departed_activated_abilities,
+            a.departed_activated_abilities
+        );
+        assert_eq!(reported(&a, &pinned), ["departed_activated_abilities"]);
+
+        let mut reread = a.clone();
+        reread
+            .stack_trigger_event_batches
+            .insert(ObjectId(901), life(18));
+        assert_eq!(
+            reread.stack_trigger_event_batches,
+            a.stack_trigger_event_batches
+        );
+        assert_eq!(reported(&a, &reread), ["stack_trigger_event_batches"]);
     }
 
     fn debug_impls(file: &syn::File) -> Vec<String> {

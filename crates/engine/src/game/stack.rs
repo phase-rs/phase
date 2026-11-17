@@ -1,3 +1,4 @@
+use crate::analysis::repetition_delta::rendered_eq;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
@@ -555,7 +556,9 @@ pub(crate) fn edit_stack_entry<R>(
     let expected_old = state.stack[entry_position].clone();
     let mut resulting = expected_old.clone();
     let output = edit(&mut resulting);
-    if resulting != expected_old {
+    // `ResolvedAbility`'s `PartialEq` skips its pins, so it would drop a retarget to a returned
+    // object (CR 400.7).
+    if !rendered_eq(&resulting, &expected_old) {
         let command = ResolvedStackEntryEditCommand {
             object: id,
             entry_position,
@@ -595,7 +598,7 @@ pub fn apply_resolved_stack_entry_edit(
             },
         );
     }
-    if entry != command.expected_old.as_ref() {
+    if !rendered_eq(entry, command.expected_old.as_ref()) {
         return Err(
             ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(command.entry_position),
         );
@@ -18337,5 +18340,85 @@ mod stack_bound_reveal_release_tests {
             "the drain releases it"
         );
         assert!(state.stack_bound_reveals.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stack_entry_edit_tests {
+    use super::{apply_resolved_stack_entry_edit, edit_stack_entry, push_to_stack};
+    use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
+    use crate::types::game_state::{AbilityUsageKey, GameState, StackEntry, StackEntryKind};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+    use crate::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditReplayInvariantError,
+    };
+
+    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips lands, is journaled
+    /// once, is refused a second application, and its journal reloads.
+    #[test]
+    fn an_edit_partial_eq_skips_lands_and_reloads() {
+        let mut state = GameState::new_two_player(7);
+        let source = ObjectId(50);
+        let entry = StackEntry {
+            id: ObjectId(60),
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    vec![],
+                    source,
+                    PlayerId(0),
+                )),
+            },
+        };
+        push_to_stack(&mut state, entry.clone(), &mut Vec::new());
+        let before = state.resolved_rules_journal.entries().len();
+        let key = AbilityUsageKey {
+            source,
+            provenance: None,
+            description: None,
+            fingerprint: "f".to_string(),
+            grant_chain: Vec::new(),
+        };
+        edit_stack_entry(&mut state, entry.id, |entry| {
+            entry.ability_mut().unwrap().announced_usage_key = Some(Box::new(key.clone()));
+        });
+        let live = state.stack.back().unwrap().ability().unwrap();
+        assert_eq!(live.announced_usage_key.as_deref(), Some(&key));
+        assert_eq!(live, entry.ability().unwrap(), "PartialEq skips the key");
+        let edits = state
+            .resolved_rules_journal
+            .entries_since(before)
+            .iter()
+            .filter(|journaled| {
+                matches!(
+                    journaled.command,
+                    Some(ResolvedRulesCommand::StackEntryEdit(_))
+                )
+            })
+            .count();
+        assert_eq!(edits, 1);
+        let command = match state
+            .resolved_rules_journal
+            .entries()
+            .last()
+            .and_then(|journaled| journaled.command.clone())
+        {
+            Some(ResolvedRulesCommand::StackEntryEdit(command)) => *command,
+            other => panic!("the edit is the last journaled command, not {other:?}"),
+        };
+        assert!(matches!(
+            apply_resolved_stack_entry_edit(&mut state, &command),
+            Err(ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(_))
+        ));
+
+        let wire = serde_json::to_value(&state.resolved_rules_journal).unwrap();
+        serde_json::from_value::<ResolvedRulesJournal>(wire).expect("the edit reloads");
     }
 }

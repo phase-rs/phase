@@ -1,5 +1,6 @@
 //! P2 replay coverage for resolved mana, scalar, status, counter, and ledger commands.
 
+use engine::analysis::repetition_delta::rendered_eq;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
@@ -1784,9 +1785,9 @@ fn stack_entry_edit_replays_once() {
         .last()
         .expect("the trigger's target is a stack-entry edit")
         .clone();
-    assert_ne!(edit.expected_old, edit.resulting);
+    assert!(!rendered_eq(&edit.expected_old, &edit.resulting));
     let mut replay = reapply(&prompt, &post);
-    assert_eq!(replay.stack, post.stack);
+    assert!(rendered_eq(&replay.stack, &post.stack));
     assert!(matches!(
         engine::game::stack::apply_resolved_stack_entry_edit(&mut replay, &edit),
         Err(E::ExpectedOldMismatch(_))
@@ -1824,8 +1825,86 @@ fn assert_edit_composes(pre: &GameState, prompt: &GameState, post: &GameState, o
         post.stack.iter().any(|entry| entry.id == object),
         "the edited entry is not yet removed"
     );
-    assert_ne!(prompt.stack, post.stack, "the action edits the stack");
-    assert_eq!(reapply(prompt, post).stack, post.stack);
+    assert!(
+        !rendered_eq(&prompt.stack, &post.stack),
+        "the action edits the stack"
+    );
+    assert!(rendered_eq(&reapply(prompt, post).stack, &post.stack));
+}
+
+/// CR 400.7 + CR 115.7d + CR 608.2b: Deflecting Swat moves Shock onto the creature Cloudshift
+/// returned, a new object under the same id, so only the target's pin changes; the edit lands,
+/// and Shock resolves against the returned creature.
+#[test]
+fn a_pin_only_retarget_lands_and_replays() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::WaitingFor;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bear = scenario.add_vanilla(P0, 2, 2);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    let swat = scenario.add_real_card(P0, "Deflecting Swat", Zone::Hand, db);
+    lands(
+        &mut scenario,
+        &[
+            ManaColor::Red,
+            ManaColor::White,
+            ManaColor::Red,
+            ManaColor::Red,
+            ManaColor::Red,
+        ],
+    );
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    let incarnation = pre.objects[&bear].incarnation;
+    drop(runner.cast(shock).target_object(bear).commit());
+    drop(runner.cast(cloudshift).target_object(bear).commit());
+    drive_until(&mut runner, |state| state.stack.len() == 1);
+    assert!(
+        runner.state().objects[&bear].incarnation > incarnation,
+        "Cloudshift returns the creature as a new object"
+    );
+    drop(runner.cast(swat).target_object(shock).commit());
+    let mut prompt = None;
+    for _ in 0..8 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::RetargetChoice { .. } => {
+                prompt = Some(runner.state().clone());
+                GameAction::RetargetSpell {
+                    new_targets: vec![Some(TargetRef::Object(bear))],
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => {
+                GameAction::PassPriority
+            }
+            _ => break,
+        };
+        runner.act(action).expect("Deflecting Swat resolves");
+    }
+    let prompt = prompt.expect("Deflecting Swat offers new targets");
+    let retargeted = runner.state().clone();
+    assert_eq!(retargeted.stack.len(), 1, "{:?}", retargeted.waiting_for);
+    let edit = stack_edits(&prompt, &retargeted)
+        .into_iter()
+        .find(|edit| edit.object == shock)
+        .expect("the retarget is a stack-entry edit");
+    let (old, new) = (
+        edit.expected_old.ability().expect("Shock's ability"),
+        edit.resulting.ability().expect("Shock's ability"),
+    );
+    assert_eq!(old.targets, new.targets, "the same object id is retargeted");
+    assert_ne!(old.target_pins, new.target_pins, "only the pin changes");
+    assert_edit_composes(&pre, &prompt, &retargeted, shock);
+
+    drive_until(&mut runner, settled);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
 }
 
 /// CR 107.3i, CR 707.10c, CR 115.7 and CR 603.3d: each printed member's entry edit composes.
