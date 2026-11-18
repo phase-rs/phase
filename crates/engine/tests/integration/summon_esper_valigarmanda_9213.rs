@@ -3165,3 +3165,87 @@ fn linked_paid_casts_refuse_mana_triggers_but_preserve_ordinary_triggers() {
         }
     }
 }
+
+/// Bring to Light, verbatim (`client/public/card-data.json`).
+const BRING_TO_LIGHT: &str = "Converge \u{2014} Search your library for a creature, instant, \
+or sorcery card with mana value less than or equal to the number of colors of mana spent to cast \
+this spell, exile that card, then shuffle. You may cast that card without paying its mana cost.";
+
+/// Opt, verbatim (`client/public/card-data.json`).
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the \
+bottom.)\nDraw a card.";
+
+/// CR 601.2a + CR 608.2d: the search answer exiles Opt and then tests that its
+/// offered cast is possible by starting it, so that cast start differs from the
+/// action boundary in listed members and the journal.
+#[test]
+fn a_cast_start_after_an_exile_in_the_same_action_matches_the_complete_boundary() {
+    let _reference = engine::game::CastUndoReferenceCheck::enable();
+    engine::game::perf_counters::reset();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for color in [
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Blue,
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Green,
+    ] {
+        scenario.add_basic_land(P0, color);
+    }
+    let bring = scenario
+        .add_spell_to_hand_from_oracle(P0, "Bring to Light", false, BRING_TO_LIGHT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    let opt = scenario
+        .add_spell_to_library_top(P0, "Opt", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .from_oracle_text(OPT)
+        .id();
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&bring].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bring,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Bring to Light with two colors");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let checks =
+        || engine::game::perf_counters::cast_undo_record_snapshot().cast_start_boundary_checks;
+    assert_eq!(checks(), 0);
+    runner
+        .act(GameAction::SelectCards { cards: vec![opt] })
+        .expect("find Opt");
+    assert_eq!(runner.state().objects[&opt].zone, Zone::Exile);
+    assert!(
+        checks() > 0,
+        "the search answer's cast start was checked against the complete-state boundary"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("cast Opt without paying its mana cost");
+    assert_eq!(runner.state().objects[&opt].zone, Zone::Stack);
+}

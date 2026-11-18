@@ -12060,7 +12060,7 @@ mod tests {
         serde_json::to_value(parse).expect("the parsed token abilities serialize")
     }
 
-    /// CR 201.5: a memoized catalog parse equals the fresh parse, and a repeated
+    /// A memoized catalog parse equals the fresh parse, and a repeated
     /// (text, name) is served from the memo without parsing.
     #[test]
     fn a_memoized_catalog_parse_equals_the_fresh_parse() {
