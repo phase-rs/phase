@@ -43,24 +43,25 @@ use crate::types::identifiers::{
 use crate::types::mana::{ManaPipId, ManaUnit};
 use crate::types::object_map::ObjectMap;
 use crate::types::player::{Player, PlayerId};
+use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll, ResolutionFrame};
 use crate::types::resolved_commands::{
     ManaPaymentRecipient, ProducedManaUnit, ResolvedAttachmentCommand,
     ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry,
     ResolvedCommandOrdinal, ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
     ResolvedContinuousEffectRetirementCommand, ResolvedControllerOverrideCommand,
-    ResolvedDelayedTriggerCommand, ResolvedEntryProvenanceCommand, ResolvedFrameTransitionCommand,
-    ResolvedInformationCommand, ResolvedInformationLifetime, ResolvedLedgerEdit,
-    ResolvedLedgerEditCommand, ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand,
-    ResolvedManaSpendCommand, ResolvedManaSpentUnit, ResolvedObjectCeaseCommand,
-    ResolvedObjectCounterCommand, ResolvedObjectCounterEdit, ResolvedObjectStatusCommand,
-    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerLeaveCommand, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
-    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
-    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
-    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, RetainedStickerTimestamp,
-    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
-    SpentManaUnit,
+    ResolvedDelayedTriggerCommand, ResolvedEntryProvenanceCommand, ResolvedFrameTransition,
+    ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
+    ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryShuffleCommand,
+    ResolvedManaInsertCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
+    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
+    ResolvedObjectStatusCommand, ResolvedObjectTransformCommand, ResolvedPlayerEdit,
+    ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand, ResolvedRulesCommand,
+    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
+    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
+    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
+    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
+    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
+    SettlementNodeOrdinal, SpentManaUnit,
 };
 use crate::types::zones::Zone;
 
@@ -1023,7 +1024,8 @@ impl Marks {
     /// An allocator operand at or above its mark here was minted in the repetition, and one
     /// within a stride below it was minted by the repetition before and carried over the frame
     /// (a stack entry it pushed); either advances by the stride. A smaller one names something
-    /// older and stays. `None` on overflow.
+    /// older and stays. The window holds only the previous repetition's mints because
+    /// certification requires equal strides over both measured pairs. `None` on overflow.
     pub(crate) fn advance_minted(
         &self,
         strides: &Strides,
@@ -1070,6 +1072,14 @@ impl Strides {
             numeric,
             interaction_serial: serial_steps(&a.interaction_serial, &b.interaction_serial)?,
         })
+    }
+
+    /// The s₁→s₂ strides, refused unless the numeric ones equal the s₀→s₁ strides; the serial is
+    /// exempt, since no operand holds it.
+    pub(crate) fn steady(frames: [&GameState; 3]) -> Option<Self> {
+        let [s0, s1, s2] = frames;
+        let strides = Self::measure(s1, s2)?;
+        (Self::measure(s0, s1)?.numeric == strides.numeric).then_some(strides)
     }
 }
 
@@ -1984,11 +1994,89 @@ impl AdvanceOperands for ResolvedLibraryShuffleCommand {
 
 impl AdvanceOperands for ResolvedFrameTransitionCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
-        let Self {
-            transition: _,
-            cause,
-        } = self;
+        let Self { transition, cause } = self;
+        transition.operands(f);
         cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedFrameTransition {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Push { frame }
+            | Self::InsertParentOfActive { frame }
+            | Self::ParkBeneathLivePrompt { frame }
+            | Self::ReplaceActive { frame } => frame.operands(f),
+            Self::PopExpected { kind: _ } => {}
+        }
+    }
+}
+
+impl AdvanceOperands for ResolutionFrame {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            // CR 603.5: an optional trigger parks its resolving ability at the choice; its readings advance like the stack entry's.
+            Self::OptionalEffect(frame) => frame.operands(f),
+            Self::AbilityContinuation(_)
+            | Self::RepeatFor(_)
+            | Self::RepeatUntil(_)
+            | Self::RepeatedOptionalPayment(_)
+            | Self::ChangeZone(_)
+            | Self::BatchDelivery(_)
+            | Self::CounterMoves(_)
+            | Self::CounterRemovals(_)
+            | Self::CounterAdditions(_)
+            | Self::CopyToken(_)
+            | Self::DebugCardEntries(_)
+            | Self::EachPlayerCopyChosen(_)
+            | Self::ChooseOneOf(_)
+            | Self::VoteBallot(_)
+            | Self::PerPlayerZoneChoice(_)
+            | Self::PerCategoryZoneChoice(_)
+            | Self::CoinFlip(_)
+            | Self::DieRoll(_)
+            | Self::Proliferate(_)
+            | Self::MultiDraw(_)
+            | Self::Discard(_)
+            | Self::ConniveReentry(_)
+            | Self::LifeTotalAssignment(_)
+            | Self::SpellResolution(_)
+            | Self::MutateMerge(_)
+            | Self::CipherEncode(_)
+            | Self::EntryAttackSeat(_)
+            | Self::PostReplacement(_) => {}
+        }
+    }
+}
+
+impl AdvanceOperands for OptionalEffectFrame {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            ability,
+            trigger_event,
+            trigger_events,
+            trigger_match_count: _,
+            return_result_occurrence: _,
+            parked_poll,
+        } = self;
+        ability.operands(f);
+        trigger_event.operands(f);
+        trigger_events.operands(f);
+        parked_poll.operands(f);
+    }
+}
+
+impl AdvanceOperands for ParkedOpponentMayPoll {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            next: _,
+            remaining: _,
+            decision_subject_id,
+            source_id,
+            description: _,
+        } = self;
+        decision_subject_id.operands(f);
+        source_id.operands(f);
     }
 }
 
@@ -4200,7 +4288,7 @@ impl Measured {
         let first = slice_between(s0, s1)?;
         let mut slice = slice_between(s1, s2)?;
         edit(&mut slice);
-        let strides = Strides::measure(s1, s2)?;
+        let strides = Strides::steady(frames)?;
         let moved = successors(&positional_cards(&first, s0), s1).ok()?;
         let mut advanced = advance_identities(&first, &Marks::of(s0), &strides, &moved, s1).ok()?;
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
@@ -4609,6 +4697,49 @@ mod tests {
             Marks::of(&full).restore_advanced(&strides, &mut s3),
             None,
             "the serial would roll over into the next generation"
+        );
+    }
+
+    #[test]
+    fn strides_are_steady_only_when_both_pairs_move_alike() {
+        let (s0, s1) = stride_frames();
+        let mut s2 = s1.clone();
+        s2.next_object_id = 46;
+        for _ in 0..4 {
+            s2.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let steady_from = |first_mark: u64| {
+            let mut s0 = s0.clone();
+            s0.next_object_id = first_mark;
+            Strides::steady([&s0, &s1, &s2])
+        };
+        let strides = steady_from(40).expect("both pairs mint three objects");
+        assert_eq!(strides.numeric[&Allocator::Object], 3);
+        // 40, minted before s₀ = 41, would sit in slice₂'s window [40, 43).
+        assert_eq!(steady_from(41), None);
+        // 39, minted in s₀→s₁, would sit below that window and stay.
+        assert_eq!(steady_from(39), None);
+
+        let mut carried = 40;
+        Marks::of(&s1)
+            .advance_minted(
+                &Strides::measure(&s1, &s2).expect("every mark moved forward"),
+                Allocator::Object,
+                &mut carried,
+            )
+            .expect("no overflow");
+        assert_eq!(
+            carried, 43,
+            "the window admits 40 when nothing checks the strides"
+        );
+
+        let (mut s0, mut s1, mut s2) = (s0.clone(), s1.clone(), s2.clone());
+        s0.next_interaction_serial = "1".to_string();
+        s1.next_interaction_serial = "3".to_string();
+        s2.next_interaction_serial = "4".to_string();
+        assert!(
+            Strides::steady([&s0, &s1, &s2]).is_some(),
+            "the serial is exempt"
         );
     }
 

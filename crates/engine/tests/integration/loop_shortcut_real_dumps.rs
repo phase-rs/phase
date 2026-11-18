@@ -652,6 +652,29 @@ fn niv_repetition_delta_reaches_the_performed_repetitions() {
             if change.from == Zone::Library && change.owner == P0)));
     assert_eq!(drawn(&performed), s[2].players[0].library[0]);
 
+    // A trigger's stack entry pushed in one repetition is removed in the next: the carry the
+    // certified window must advance.
+    let removed = |slice: engine::analysis::repetition_delta::RepetitionSlice| -> Vec<u64> {
+        slice
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::StackRemoval(removal)) => Some(removal.entry.id.0),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = removed(slice_between(&s[0], &s[1]).expect("one turn"));
+    let second = removed(slice_between(&s[1], &s[2]).expect("one turn"));
+    let at = first
+        .iter()
+        .position(|&id| id < s[0].next_object_id)
+        .expect("slice₁ removes an entry pushed before s₀");
+    assert_eq!(
+        second.get(at),
+        Some(&(first[at] + s[2].next_object_id - s[1].next_object_id))
+    );
+
     let delta = certify([&s[0], &s[1], &s[2]], identity, P0).expect("certified");
     let mut one = s[2].clone();
     assert_eq!(apply(&mut one, &delta, 1), Ok(()));

@@ -10310,8 +10310,35 @@ fn moraug_damage_matches_the_growth_read_leaf() {
         let bare = probe_certification_without_predictions_for_tests(frames, GameState::clone, P0)
             .expect("one shape");
         assert_eq!(bare.leaf, GrowthLeaf::Constant, "{others:?}");
-        if leaf == GrowthLeaf::Constant {
-            assert!(leafed.condition_one && bare.condition_one, "{others:?}");
-        }
+        assert!(leafed.condition_one, "{others:?}");
+        assert_eq!(
+            bare.condition_one,
+            leaf == GrowthLeaf::Constant,
+            "{others:?}"
+        );
+        assert!(
+            carries_an_optional_effect_frame(&slice_between(&s[1], &s[2]).expect("one turn")),
+            "{others:?}: the Charger's trigger parks at its choice"
+        );
     }
+}
+
+fn carries_an_optional_effect_frame(
+    slice: &engine::analysis::repetition_delta::RepetitionSlice,
+) -> bool {
+    use engine::types::resolution::ResolutionFrame;
+    use engine::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+    slice.entries.iter().any(|entry| {
+        matches!(
+            &entry.command,
+            Some(ResolvedRulesCommand::FrameTransition(command)) if matches!(
+                &command.transition,
+                ResolvedFrameTransition::Push { frame }
+                | ResolvedFrameTransition::InsertParentOfActive { frame }
+                | ResolvedFrameTransition::ParkBeneathLivePrompt { frame }
+                | ResolvedFrameTransition::ReplaceActive { frame }
+                    if matches!(frame, ResolutionFrame::OptionalEffect(_))
+            )
+        )
+    })
 }
