@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
@@ -395,7 +395,7 @@ fn materialize_catalog_token_payload(
     materialized.source = TokenAbilitySource::CatalogRulesText;
     materialized.rules_text = Some(rules_text.to_string());
     let (static_definitions, modifications, unparsed_lines) =
-        catalog_rules_text_abilities(rules_text, &preset.body.display_name);
+        catalog_rules_text_abilities_memoized(rules_text, &preset.body.display_name);
     materialized.static_definitions = static_definitions;
     materialized.unparsed_rules_text_lines = unparsed_lines;
 
@@ -5928,14 +5928,42 @@ fn apply_token_ability_payload(obj: &mut GameObject, materialized: TokenAbilityM
     }
 }
 
-fn catalog_rules_text_abilities(
-    rules_text: &str,
-    card_name: &str,
-) -> (
+/// A catalog rules text's parsed statics, modifications and unparsed lines.
+type CatalogParse = (
     Vec<StaticDefinition>,
     Vec<ContinuousModification>,
     Vec<String>,
-) {
+);
+
+// The parse is a pure function of its two inputs and its keys come from the
+// static token catalog, so the memo is process-wide like the catalog and
+// bounded by it.
+static CATALOG_RULES_TEXT_PARSES: Mutex<BTreeMap<(String, String), CatalogParse>> =
+    Mutex::new(BTreeMap::new());
+
+/// [`catalog_rules_text_abilities`], parsed once per (rules text, printed name).
+fn catalog_rules_text_abilities_memoized(rules_text: &str, card_name: &str) -> CatalogParse {
+    let key = (rules_text.to_owned(), card_name.to_owned());
+    if let Some(parse) = CATALOG_RULES_TEXT_PARSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_catalog_rules_text_memo_hit();
+        return parse.clone();
+    }
+    let parse = catalog_rules_text_abilities(rules_text, card_name);
+    CATALOG_RULES_TEXT_PARSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, parse.clone());
+    parse
+}
+
+fn catalog_rules_text_abilities(rules_text: &str, card_name: &str) -> CatalogParse {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_catalog_rules_text_parse();
     // CR 201.5 + CR 201.5a: A card's Oracle text uses its name to refer to
     // itself, and a granted ability that refers to its granter by name refers
     // only to that specific granter. Token catalog rules text is parsed
@@ -12025,6 +12053,58 @@ mod tests {
         assert_eq!(
             unparsed_lines,
             vec!["Equipped creature has \"{T}, Unattach ~: ~ deals 2 damage to any target.\""]
+        );
+    }
+
+    fn rendered(parse: &CatalogParse) -> serde_json::Value {
+        serde_json::to_value(parse).expect("the parsed token abilities serialize")
+    }
+
+    /// CR 201.5: a memoized catalog parse equals the fresh parse, and a repeated
+    /// (text, name) is served from the memo without parsing.
+    #[test]
+    fn a_memoized_catalog_parse_equals_the_fresh_parse() {
+        const TREASURE: &str = "{T}, Sacrifice this token: Add one mana of any color.";
+        let fresh = rendered(&catalog_rules_text_abilities(TREASURE, "Treasure"));
+        let first = rendered(&catalog_rules_text_abilities_memoized(TREASURE, "Treasure"));
+        let before = crate::game::perf_counters::token_catalog_snapshot();
+        let second = catalog_rules_text_abilities_memoized(TREASURE, "Treasure");
+        let counted = crate::game::perf_counters::token_catalog_snapshot().since(before);
+        assert_eq!(first, fresh);
+        assert_eq!(rendered(&second), fresh);
+        assert_eq!(
+            counted,
+            crate::game::perf_counters::TokenCatalogCounters {
+                parses: 0,
+                memo_hits: 1,
+            }
+        );
+    }
+
+    /// CR 201.5 + CR 201.5a: the printed name is part of the memo key, so one
+    /// text memoized under two names gives each name its own parse. No catalog
+    /// text shared by two printed names names either of its own printed names,
+    /// so the pairing is constructed from the nearest printed case, Rock's text.
+    #[test]
+    fn a_memoized_catalog_parse_keys_on_the_printed_name() {
+        const ROCK: &str = "Equipped creature has \"{1}, {T}, Sacrifice Rock: This creature deals 2 damage to any target.\"\nEquip {1}";
+        let fresh_rock = rendered(&catalog_rules_text_abilities(ROCK, "Rock"));
+        let fresh_treasure = rendered(&catalog_rules_text_abilities(ROCK, "Treasure"));
+        assert_ne!(
+            fresh_rock, fresh_treasure,
+            "reach-guard: the name changes the parse"
+        );
+        assert!(
+            fresh_rock.to_string().contains("GrantingObject"),
+            "reach-guard: Rock's own name reaches the granter reference: {fresh_rock}"
+        );
+        assert_eq!(
+            rendered(&catalog_rules_text_abilities_memoized(ROCK, "Rock")),
+            fresh_rock
+        );
+        assert_eq!(
+            rendered(&catalog_rules_text_abilities_memoized(ROCK, "Treasure")),
+            fresh_treasure
         );
     }
 

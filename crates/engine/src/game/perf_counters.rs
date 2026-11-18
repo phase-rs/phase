@@ -479,6 +479,12 @@ pub struct CastUndoRecordCounters {
     pub reference_checks: u64,
     /// Of those, steps that folded a cast-start boundary rather than the prior reversal.
     pub cast_start_reference_checks: u64,
+    /// CR 601.2a: cast-start boundaries `remember_cast_start` built.
+    pub cast_start_boundaries: u64,
+    /// JSON bytes of the values those boundaries were diffed from.
+    pub cast_start_bytes: u64,
+    /// Cast-start boundaries also built from the complete states and compared (`CastUndoReferenceCheck`).
+    pub cast_start_boundary_checks: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -492,6 +498,52 @@ impl CastUndoRecordCounters {
             reference_checks: self.reference_checks - earlier.reference_checks,
             cast_start_reference_checks: self.cast_start_reference_checks
                 - earlier.cast_start_reference_checks,
+            cast_start_boundaries: self.cast_start_boundaries - earlier.cast_start_boundaries,
+            cast_start_bytes: self.cast_start_bytes - earlier.cast_start_bytes,
+            cast_start_boundary_checks: self.cast_start_boundary_checks
+                - earlier.cast_start_boundary_checks,
+        }
+    }
+}
+
+/// Test-only counters for the token catalog's rules-text parse
+/// (`effects::token::catalog_rules_text_abilities`) and its memo. Kept out of
+/// [`PerfCounterSnapshot`] for the same reason as the counter sets above.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenCatalogCounters {
+    /// Catalog rules texts run through the Oracle parser.
+    pub parses: u64,
+    /// Catalog parses served from the memo.
+    pub memo_hits: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl TokenCatalogCounters {
+    /// The counts accrued since `earlier`, a snapshot taken on the same thread.
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            parses: self.parses - earlier.parses,
+            memo_hits: self.memo_hits - earlier.memo_hits,
+        }
+    }
+}
+
+/// Test-only count of v1 sidecar reads (`resolution::read_legacy_sidecar`). Kept
+/// out of [`PerfCounterSnapshot`] for the same reason as the counter sets above.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LegacySidecarCounters {
+    /// Legacy sidecar structs read from a v1 resolution wire.
+    pub reads: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl LegacySidecarCounters {
+    /// The counts accrued since `earlier`, a snapshot taken on the same thread.
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            reads: self.reads - earlier.reads,
         }
     }
 }
@@ -776,7 +828,21 @@ thread_local! {
             deck_pool_entries: 0,
             reference_checks: 0,
             cast_start_reference_checks: 0,
+            cast_start_boundaries: 0,
+            cast_start_bytes: 0,
+            cast_start_boundary_checks: 0,
         })
+    };
+    #[cfg(feature = "test-support")]
+    static TOKEN_CATALOG_COUNTERS: Cell<TokenCatalogCounters> = const {
+        Cell::new(TokenCatalogCounters {
+            parses: 0,
+            memo_hits: 0,
+        })
+    };
+    #[cfg(feature = "test-support")]
+    static LEGACY_SIDECAR_COUNTERS: Cell<LegacySidecarCounters> = const {
+        Cell::new(LegacySidecarCounters { reads: 0 })
     };
     static LEGALITY_CLONE_PHASE: Cell<Option<LegalityClonePhase>> = const { Cell::new(None) };
 }
@@ -1632,6 +1698,10 @@ pub fn reset() {
     CONTROL_DEPENDENCY_COUNTERS.with(|counters| counters.set(ControlDependencyCounters::default()));
     #[cfg(feature = "test-support")]
     CAST_UNDO_RECORD_COUNTERS.with(|counters| counters.set(CastUndoRecordCounters::default()));
+    #[cfg(feature = "test-support")]
+    TOKEN_CATALOG_COUNTERS.with(|counters| counters.set(TokenCatalogCounters::default()));
+    #[cfg(feature = "test-support")]
+    LEGACY_SIDECAR_COUNTERS.with(|counters| counters.set(LegacySidecarCounters::default()));
 }
 
 /// One committed bulk token run resolved `n` stack entries.
@@ -1736,7 +1806,66 @@ pub fn record_cast_undo_cast_start_reference_check() {
     with_cast_undo_record(|c| c.cast_start_reference_checks += 1);
 }
 
+/// CR 601.2a: one cast-start boundary built.
+#[cfg(feature = "test-support")]
+pub fn record_cast_start_boundary() {
+    with_cast_undo_record(|c| c.cast_start_boundaries += 1);
+}
+
+/// One value a cast-start boundary was diffed from, `bytes` long as JSON.
+#[cfg(feature = "test-support")]
+pub fn record_cast_start_bytes(bytes: usize) {
+    with_cast_undo_record(|c| c.cast_start_bytes += bytes as u64);
+}
+
+/// CR 733.1: one cast-start boundary also built from the complete states.
+#[cfg(feature = "test-support")]
+pub fn record_cast_start_boundary_check() {
+    with_cast_undo_record(|c| c.cast_start_boundary_checks += 1);
+}
+
 #[cfg(feature = "test-support")]
 pub fn cast_undo_record_snapshot() -> CastUndoRecordCounters {
     CAST_UNDO_RECORD_COUNTERS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+fn with_token_catalog(f: impl FnOnce(&mut TokenCatalogCounters)) {
+    TOKEN_CATALOG_COUNTERS.with(|cell| {
+        let mut counters = cell.get();
+        f(&mut counters);
+        cell.set(counters);
+    });
+}
+
+/// One catalog rules text run through the Oracle parser.
+#[cfg(feature = "test-support")]
+pub fn record_catalog_rules_text_parse() {
+    with_token_catalog(|c| c.parses += 1);
+}
+
+/// One catalog parse served from the memo.
+#[cfg(feature = "test-support")]
+pub fn record_catalog_rules_text_memo_hit() {
+    with_token_catalog(|c| c.memo_hits += 1);
+}
+
+#[cfg(feature = "test-support")]
+pub fn token_catalog_snapshot() -> TokenCatalogCounters {
+    TOKEN_CATALOG_COUNTERS.with(Cell::get)
+}
+
+/// One v1 sidecar struct read.
+#[cfg(feature = "test-support")]
+pub fn record_legacy_sidecar_read() {
+    LEGACY_SIDECAR_COUNTERS.with(|cell| {
+        let mut counters = cell.get();
+        counters.reads += 1;
+        cell.set(counters);
+    });
+}
+
+#[cfg(feature = "test-support")]
+pub fn legacy_sidecar_snapshot() -> LegacySidecarCounters {
+    LEGACY_SIDECAR_COUNTERS.with(Cell::get)
 }

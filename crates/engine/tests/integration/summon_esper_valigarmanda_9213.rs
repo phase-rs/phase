@@ -2740,6 +2740,10 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
         engine::game::perf_counters::cast_undo_record_snapshot().cast_start_reference_checks > 0,
         "reach: the selecting input folded its cast-start boundary"
     );
+    assert!(
+        engine::game::perf_counters::cast_undo_record_snapshot().cast_start_boundary_checks > 0,
+        "the cast-start boundary was checked against the complete-state boundary"
+    );
 }
 
 /// Verbatim Oracle text (MTGJSON `text`): U+2014 row separators, U+2212 minus signs.

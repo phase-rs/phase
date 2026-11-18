@@ -7133,6 +7133,13 @@ pub(crate) fn debug_assert_runtime_resolution_invariants(state: &GameState) {
     );
 }
 
+/// Reads one v1 sidecar struct from the whole v1 state document, borrowed.
+fn read_legacy_sidecar<'de, T: Deserialize<'de>>(value: &'de Value) -> Result<T, String> {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_legacy_sidecar_read();
+    T::deserialize(value).map_err(|error| error.to_string())
+}
+
 /// v1-only continuation fields. Runtime state never carries these names after
 /// the AbilityContinuation migration; this adapter is the sole reader for
 /// historical saves.
@@ -7148,7 +7155,7 @@ struct LegacyAbilityContinuationWire {
 
 impl LegacyAbilityContinuationWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Result<Option<AbilityContinuationFrame>, String> {
@@ -7206,7 +7213,7 @@ struct LegacyChangeZoneWire {
 
 impl LegacyChangeZoneWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<ChangeZoneFrame> {
@@ -7228,7 +7235,7 @@ struct LegacyBatchDeliveryWire {
 
 impl LegacyBatchDeliveryWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingBatchDeliveries> {
@@ -7246,7 +7253,7 @@ struct LegacyCounterMovesWire {
 
 impl LegacyCounterMovesWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterMoveQueue> {
@@ -7264,7 +7271,7 @@ struct LegacyCounterRemovalsWire {
 
 impl LegacyCounterRemovalsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterRemovalQueue> {
@@ -7282,7 +7289,7 @@ struct LegacyCounterAdditionsWire {
 
 impl LegacyCounterAdditionsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterAdditionQueue> {
@@ -7300,7 +7307,7 @@ struct LegacyCopyTokenWire {
 
 impl LegacyCopyTokenWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCopyTokenResolution> {
@@ -7318,7 +7325,7 @@ struct LegacyEachPlayerCopyChosenWire {
 
 impl LegacyEachPlayerCopyChosenWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingEachPlayerCopyChosen> {
@@ -7374,7 +7381,7 @@ struct LegacyCoinFlipWire {
 
 impl LegacyCoinFlipWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCoinFlip> {
@@ -7392,7 +7399,7 @@ struct LegacyProliferateWire {
 
 impl LegacyProliferateWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingProliferateActions> {
@@ -7410,7 +7417,7 @@ struct LegacyMutateMergeWire {
 
 impl LegacyMutateMergeWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingMutateMerge> {
@@ -7420,7 +7427,7 @@ impl LegacyMutateMergeWire {
 
 impl LegacyRepeatedOptionalPaymentWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<RepeatedOptionalPaymentFrame> {
@@ -7447,7 +7454,7 @@ struct LegacyOptionalEffectWire {
 
 impl LegacyOptionalEffectWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Result<Option<OptionalEffectFrame>, String> {
@@ -7477,7 +7484,7 @@ impl LegacyOptionalEffectWire {
 
 impl LegacyPerCategoryZoneChoiceWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingPerCategoryZoneChoice> {
@@ -7487,7 +7494,7 @@ impl LegacyPerCategoryZoneChoiceWire {
 
 impl LegacyPerPlayerZoneChoiceWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingPerPlayerZoneChoice> {
@@ -7497,7 +7504,7 @@ impl LegacyPerPlayerZoneChoiceWire {
 
 impl LegacyVoteBallotWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingVoteBallotIteration> {
@@ -7507,7 +7514,7 @@ impl LegacyVoteBallotWire {
 
 impl LegacyChooseOneOfWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingChooseOneOf> {
@@ -7517,7 +7524,7 @@ impl LegacyChooseOneOfWire {
 
 impl LegacyRepeatUntilWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingRepeatUntil> {
@@ -7527,7 +7534,7 @@ impl LegacyRepeatUntilWire {
 
 impl LegacyRepeatForWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingRepeatIteration> {
@@ -7570,7 +7577,7 @@ struct LegacyReplacementTailsWire {
 
 impl LegacyReplacementTailsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frames(mut self) -> Result<(Vec<ResolutionFrame>, u64), String> {

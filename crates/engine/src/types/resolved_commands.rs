@@ -2523,6 +2523,22 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
 }
 
 impl ResolvedRulesJournal {
+    /// True when `other` holds every serialized part of this journal in the
+    /// same storage. An empty vector holds no storage to compare and
+    /// serializes identically.
+    pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
+        fn same<A: Clone>(this: &im::Vector<A>, other: &im::Vector<A>) -> bool {
+            this.ptr_eq(other) || (this.is_empty() && other.is_empty())
+        }
+        self.next_command_ordinal == other.next_command_ordinal
+            && self.next_settlement_node_ordinal == other.next_settlement_node_ordinal
+            && same(&self.entries, &other.entries)
+            && same(&self.nodes, &other.nodes)
+            && same(&self.produced_mana, &other.produced_mana)
+            && same(&self.spent_mana, &other.spent_mana)
+            && same(&self.settles, &other.settles)
+    }
+
     pub fn entries(&self) -> &im::Vector<ResolvedCommandJournalEntry> {
         &self.entries
     }
@@ -4247,6 +4263,31 @@ mod tests {
             grants: Vec::new(),
             expiry: None,
         }
+    }
+
+    /// A clone shares the journal's storage, empty vectors included; a write
+    /// to any serialized vector, with the ordinals unchanged, ends the sharing.
+    #[test]
+    fn a_journal_shares_storage_only_with_an_unwritten_clone() {
+        let empty = ResolvedRulesJournal::default();
+        assert!(
+            empty.shares_storage_with(&empty.clone()),
+            "reach-guard: two empty vectors count as shared"
+        );
+        let mut journal = ResolvedRulesJournal::default();
+        journal.begin_proposal().unwrap();
+        assert!(journal.shares_storage_with(&journal.clone()));
+
+        let mut settled = journal.clone();
+        settled.record_settle();
+        assert_eq!(settled.next_command_ordinal, journal.next_command_ordinal);
+        assert!(!journal.shares_storage_with(&settled));
+
+        let mut appended = journal.clone();
+        let entry = appended.entries[0].clone();
+        appended.entries.push_back(entry);
+        assert_eq!(appended.next_command_ordinal, journal.next_command_ordinal);
+        assert!(!journal.shares_storage_with(&appended));
     }
 
     #[test]
