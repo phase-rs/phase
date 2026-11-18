@@ -89,7 +89,14 @@ pub const DEBUG_CENSUS: &[(&str, &str)] = &[
         "omits provenance, compared through is_verified, and next_slot, a slot allocator",
     ),
     ("ObjectMap", "renders every entry"),
-    ("TriggerSourceContext", "renders every field"),
+    (
+        "TriggerSourceContext",
+        "omits subject_scope, which is Live on every stored context",
+    ),
+    (
+        "PreEntryBoardCache",
+        "renders whether a scratch board is leased; dropped by Clone, never position",
+    ),
     (
         "DisplayOnly",
         "renders a constant; its contents are display data",
@@ -569,6 +576,18 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         trigger_construction_finisher_ran_this_action: _,
         // A memo of a CR 117.5 settle, not position.
         settle_witness: _,
+        // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
+        pre_entry_board_cache: _,
+        active_simultaneous_entrants,
+        next_extra_turn_id,
+        last_granted_extra_turn_ids,
+        current_extra_turn,
+        instruction_scopes,
+        // CR 608.2c: execution-local bookkeeping of the instruction scope that closed last;
+        // no command records it.
+        last_closed_instruction: _,
+        layer_control_changes,
+        announced_control_changes,
         pending_discard_for_cost,
         pending_cast,
         legacy_unrouted_pending_casts,
@@ -696,6 +715,9 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
         horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside,
         initiative, combat_one_shot_applications, liminal_entries,
+        active_simultaneous_entrants, next_extra_turn_id, last_granted_extra_turn_ids,
+        current_extra_turn, instruction_scopes,
+        layer_control_changes, announced_control_changes,
         stack_paid_facts, post_replacement_token_choice_applied,
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
@@ -2151,6 +2173,7 @@ impl AdvanceOperands for TriggerSourceContext {
             additional_cost_payments: _,
             cast_cost_paid_object,
             granting_object,
+            subject_scope: _,
         } = self;
         identity.operands(f);
         lki.operands(f);
@@ -2208,6 +2231,7 @@ impl AdvanceOperands for ZoneChangeRecord {
             is_suspected: _,
             was_prepared: _,
             departure: _,
+            instruction_lead: _,
         } = &mut *self;
         if let Some(incarnation) = entered_incarnation {
             f(Operand::Incarnation(*object_id, incarnation));
@@ -2398,6 +2422,7 @@ impl AdvanceOperands for ResolvedAbility {
             cost_paid_object,
             noted_mana_payment,
             cost_paid_objects,
+            instruction_join: _,
             effect_context_object,
             amassed_army_object,
             ability_index: _,
@@ -3000,11 +3025,6 @@ impl AdvanceOperands for GameEvent {
             | Self::MonarchChanged { player_id: _ }
             | Self::CityBlessingGained { player_id: _ }
             | Self::EnduringStoryGained { player_id: _ }
-            | Self::DieRolled {
-                player_id: _,
-                sides: _,
-                result: _,
-            }
             | Self::DieRollIgnored {
                 player_id: _,
                 sides: _,
@@ -3449,9 +3469,18 @@ impl AdvanceOperands for GameEvent {
                 object_id,
                 counter_type: _,
                 count,
+                instruction_lead: _,
             } => {
                 object_id.operands(f);
                 reading(f, ReadingRef::U32(count));
+            }
+            Self::DieRolled {
+                player_id: _,
+                sides: _,
+                result: _,
+                pre_entry_source,
+            } => {
+                pre_entry_source.operands(f);
             }
             Self::SagaChapterAbilityResolved {
                 saga,
@@ -3840,6 +3869,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         is_suspected: _,
         was_prepared: _,
         departure,
+        instruction_lead,
     } = std::mem::replace(record, fresh);
     record.arrival = arrival;
     record.attachments = attachments;
@@ -3852,6 +3882,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
     record.turn_zone_change_index = turn_zone_change_index;
     record.recorded_turn_number = recorded_turn_number;
     record.departure = departure;
+    record.instruction_lead = instruction_lead;
 }
 
 /// `template`, recorded from `marks`, with its identities moved to the repetition starting at
