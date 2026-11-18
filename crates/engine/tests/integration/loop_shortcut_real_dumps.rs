@@ -934,10 +934,11 @@ fn the_loss_arm_names_the_first_departure() {
     assert_eq!(first_breakpoint(&delta, &frames[2], departure - 3), None);
 }
 
-/// CR 121.1 + CR 113.6b: with P1's life out of reach of the take, drawing Blasphemous Act ("This
+/// CR 121.1 + CR 113.6d: with P1's life out of reach of the take, drawing Blasphemous Act ("This
 /// spell costs {1} less to cast for each creature on the battlefield.") on Niv's board is no
-/// breakpoint, its cost static functioning from the library as from the hand. No printed card
-/// enters the class by being drawn; the nearest is Stormfront Riders.
+/// breakpoint: its cost reduction functions on the stack, so moving it from the library to the
+/// hand changes nothing it does. No printed card enters the class by being drawn; the nearest is
+/// Stormfront Riders.
 #[test]
 fn drawing_a_card_that_functions_from_the_library_too_is_no_breakpoint() {
     use engine::analysis::repetition_delta::first_breakpoint;
