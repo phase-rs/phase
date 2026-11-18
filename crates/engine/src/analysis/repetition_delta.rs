@@ -300,7 +300,6 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         remote_type_layer_recipients: _,
         day_night,
         spells_cast_this_turn,
-        spells_cast_last_turn,
         most_spells_cast_by_one_previous_active_player,
         cancelled_casts,
         pending_activations,
@@ -475,6 +474,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         pending_hero_event,
         pending_horde_reveal,
         pending_damage_post_loss,
+        pending_damage_post_counter,
         pending_single_discard,
         pending_exile_from_top_until,
         pending_mass_library_order_choice,
@@ -614,7 +614,8 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         baxter_set_aside,
         initiative,
         combat_prevention_tally,
-        combat_one_shot_applications,
+        damage_batch_ledger,
+        damage_event_losses,
     } = &a;
     macro_rules! compare {
         ($method:ident: $($field:ident),* $(,)?) => {
@@ -646,7 +647,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         loop_decision_tally, play_trace, precast_shortcut_runtime, life_safety_probe,
         next_timestamp, public_state_dirty, transient_continuous_effects,
         next_continuous_effect_id, next_end_effect_group_id, day_night,
-        spells_cast_this_turn, spells_cast_last_turn,
+        spells_cast_this_turn,
         most_spells_cast_by_one_previous_active_player, cancelled_casts,
         pending_activations, pending_trigger, pending_trigger_firing,
         pending_trigger_event_batch, pending_trigger_entry, deferred_triggers,
@@ -681,7 +682,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         repeat_process_requested, pending_player_scope_sacrifice_choice,
         pending_player_scope_choice, pending_player_scope_unless_payment,
         pending_discard_batch, pending_hero_event, pending_horde_reveal,
-        pending_damage_post_loss, pending_single_discard, pending_exile_from_top_until,
+        pending_damage_post_loss, pending_damage_post_counter, pending_single_discard, pending_exile_from_top_until,
         pending_mass_library_order_choice, pending_scoped_library_search,
         pending_library_search_delivery, completed_hidden_search_audiences,
         pending_search_found_batch, pending_die_roll_instruction, may_trigger_auto_choices,
@@ -716,7 +717,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
         horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside,
-        initiative, combat_one_shot_applications, liminal_entries,
+        initiative, damage_batch_ledger, damage_event_losses, liminal_entries,
         active_simultaneous_entrants, next_extra_turn_id, last_granted_extra_turn_ids,
         current_extra_turn, instruction_scopes,
         layer_control_changes, announced_control_changes,
@@ -2076,6 +2077,7 @@ impl AdvanceOperands for OptionalEffectFrame {
             trigger_events,
             trigger_match_count: _,
             return_result_occurrence: _,
+            replacement_action: _,
             parked_poll,
         } = self;
         ability.operands(f);
@@ -2393,6 +2395,8 @@ impl AdvanceOperands for PendingForwardedZoneResult {
 impl AdvanceOperands for SpellContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            settled_damage_guards: _,
+            parked_damage_batch: _,
             face_down_in_exile: _,
             granting_object,
             creation_lookback_event,
@@ -2889,10 +2893,12 @@ impl AdvanceOperands for PendingTriggerContext {
             dispatch_origin: _,
             batch_origin: _,
             firing,
+            causes,
         } = self;
         pending.operands(f);
         trigger_events.operands(f);
         firing.operands(f);
+        causes.operands(f);
     }
 }
 
@@ -3529,6 +3535,17 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 source_id.operands(f);
+            }
+            Self::AbilityTriggered {
+                stack_entry,
+                source_id,
+                controller: _,
+                origin: _,
+                causes,
+            } => {
+                stack_entry.operands(f);
+                source_id.operands(f);
+                causes.operands(f);
             }
             Self::ResolutionHalted { involved } => {
                 involved.operands(f);
@@ -4675,6 +4692,51 @@ mod tests {
             rendered(&mut insert),
             ["Object(40)", "Id(Pip, 7)", "Id(NodeOrdinal, 4)"]
         );
+    }
+
+    /// Hellkite Charger's attack shape, as Firebender Ascension's observer reads it: a
+    /// trigger of the attacker reaches the stack, its body a filler ability (`Effect::Draw`).
+    #[test]
+    fn a_triggered_ability_event_and_its_causes_are_walked() {
+        let charger = ObjectId(5);
+        let attack = || GameEvent::AttackersDeclared {
+            attacker_ids: vec![charger],
+            defending_player: PlayerId(1),
+            attacks: vec![(charger, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+        let mut triggered = GameEvent::AbilityTriggered {
+            stack_entry: Some(ObjectId(8)),
+            source_id: charger,
+            controller: PlayerId(0),
+            origin: crate::types::events::TriggeredAbilityOrigin::SourceAbility,
+            causes: vec![attack()],
+        };
+        assert_eq!(
+            rendered(&mut triggered),
+            ["Object(8)", "Object(5)", "Object(5)", "Object(5)"]
+        );
+
+        let mut context = PendingTriggerContext::single(PendingTrigger::ordinary(
+            charger,
+            PlayerId(0),
+            None,
+            Box::new(ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: crate::types::ability::TargetFilter::Controller,
+                },
+                Vec::new(),
+                charger,
+                PlayerId(0),
+            )),
+            1,
+        ));
+        let without = rendered(&mut context);
+        context.causes = vec![attack()];
+        let with = rendered(&mut context);
+        assert_eq!(with[..without.len()], without[..]);
+        assert_eq!(with[without.len()..], ["Object(5)", "Object(5)"]);
     }
 
     /// Frames before and after a repetition that minted three objects and four journal entries.
