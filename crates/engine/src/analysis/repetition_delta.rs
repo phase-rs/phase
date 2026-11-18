@@ -4256,24 +4256,29 @@ fn predict_amounts(
     if differing.is_empty() {
         return;
     }
-    let mut unmatched = Vec::new();
-    match predictions {
+    let unmatched = match predictions {
         #[cfg(feature = "test-support")]
-        Predictions::Disabled => unmatched = differing,
+        Predictions::Disabled => differing,
         Predictions::Enabled => {
-            let mut linear = linear_predictions(slice, frames);
-            for index in differing {
-                let Planned { slot, by } = plan[index];
-                match linear
-                    .iter()
-                    .position(|&(key, rise)| slot == Slot::Amount(key) && rise == by)
-                {
-                    Some(found) => {
-                        linear.remove(found);
-                    }
-                    None => unmatched.push(index),
-                }
-            }
+            let linear: Vec<Planned> = linear_predictions(slice, frames)
+                .into_iter()
+                .map(|(key, by)| Planned {
+                    slot: Slot::Amount(key),
+                    by,
+                })
+                .collect();
+            let measured: Vec<Planned> = differing.iter().map(|&index| plan[index]).collect();
+            let count = |among: &[Planned], pair: Planned| {
+                among.iter().filter(|&&other| other == pair).count()
+            };
+            // A prediction carries no subject, so it may stand only for an amount no other amount
+            // could be.
+            let unmatched: Vec<usize> = differing
+                .into_iter()
+                .filter(|&index| {
+                    count(&measured, plan[index]) != 1 || count(&linear, plan[index]) != 1
+                })
+                .collect();
             // CR 613.4c: the growth-read arm certifies a constant rise of what a static reads, so
             // each remaining amount's measured rise is its prediction.
             if !unmatched.is_empty()
@@ -4285,10 +4290,12 @@ fn predict_amounts(
                     ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead))
                 )
             {
-                unmatched.clear();
+                Vec::new()
+            } else {
+                unmatched
             }
         }
-    }
+    };
     for index in unmatched {
         plan[index].by = 0;
     }

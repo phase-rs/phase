@@ -10243,6 +10243,67 @@ fn aetherflux_gain_matches_its_linear_leaf() {
     );
 }
 
+/// CR 732.2a: two Aetherflux Reservoirs ("Whenever you cast a spell, you gain 1 life for each
+/// spell you've cast this turn.") each gain one more life each Altar + Gravecrawler + Genesis
+/// Chamber repetition, so two amounts and two predictions share one resource and one rise. A
+/// prediction names no balance, so neither amount is predicted and condition 1 fails.
+#[test]
+fn equal_predicted_rises_are_left_unpredicted() {
+    use engine::analysis::repetition_delta::{
+        linear_prediction_for_tests, probe_certification_for_tests, slice_between, GrowthLeaf,
+    };
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    let mut runner = altar_payoffs_offered(&[
+        "Genesis Chamber",
+        "Aetherflux Reservoir",
+        "Aetherflux Reservoir",
+    ])
+    .expect("the checked-in fixture holds every card");
+    let s = captured_frames(&mut runner, 2);
+    let frames = [&s[0], &s[1], &s[2]];
+    let second = slice_between(&s[1], &s[2]).expect("one turn");
+    let (before, after) = (
+        life_deltas(&slice_between(&s[0], &s[1]).expect("one turn")),
+        life_deltas(&second),
+    );
+    assert_eq!(before.len(), after.len());
+    let rises: Vec<i32> = before
+        .iter()
+        .zip(&after)
+        .map(|(a, b)| b - a)
+        .filter(|&rise| rise != 0)
+        .collect();
+    let predictions: Vec<Option<i128>> = second
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
+                StackEntryKind::TriggeredAbility { ability, .. } => match &ability.effect {
+                    Effect::GainLife { amount, .. } => Some(linear_prediction_for_tests(
+                        amount,
+                        frames,
+                        ability.controller,
+                        ability.source_id,
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (rises, predictions),
+        (vec![1, 1], vec![Some(1), Some(1)]),
+        "reach: two gains rise by one, and each is predicted to"
+    );
+
+    let probe =
+        probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+    assert!(!probe.condition_one);
+    assert_eq!(probe.leaf, GrowthLeaf::Constant);
+}
+
 /// The damage amounts a repetition's journal slice records.
 fn damage_amounts(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> Vec<u32> {
     use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
