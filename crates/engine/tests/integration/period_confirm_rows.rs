@@ -10342,3 +10342,158 @@ fn carries_an_optional_effect_frame(
         )
     })
 }
+
+/// The journal slices of the repetitions after the first three of `frames`, each beside the slice
+/// the delta measured over those three predicts for it.
+fn predicted_and_performed(
+    frames: &[GameState],
+) -> Vec<(
+    engine::analysis::repetition_delta::RepetitionSlice,
+    engine::analysis::repetition_delta::RepetitionSlice,
+)> {
+    use engine::analysis::repetition_delta::{predicted_slices_for_tests, slice_between};
+    let starts: Vec<&GameState> = frames[2..frames.len() - 1].iter().collect();
+    let predicted = predicted_slices_for_tests(
+        [&frames[0], &frames[1], &frames[2]],
+        GameState::clone,
+        P0,
+        &starts,
+    )
+    .expect("the measured slices have one shape and every prediction advances");
+    let performed = frames[2..]
+        .windows(2)
+        .map(|pair| slice_between(&pair[0], &pair[1]).expect("one turn"));
+    predicted.into_iter().zip(performed).collect()
+}
+
+/// The life totals reported by the life-change events a slice's triggered abilities carry.
+fn reported_life_totals(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> Vec<i32> {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::LifeChanged { new_total, .. }),
+                    ..
+                } => new_total.0,
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Hellkite Charger, Moraug, Fury of Akoum and Exquisite Blood under P0, driven to the Charger's
+/// offer: the starts of four taken repetitions, then the last one's end.
+fn blood_frames(db: &CardDatabase) -> Vec<GameState> {
+    let (mut runner, charger) = charger_board(
+        7,
+        true,
+        &["Moraug, Fury of Akoum", "Exquisite Blood"],
+        LoopDetectionMode::Interactive,
+        db,
+    );
+    charger_until(
+        &mut runner,
+        charger,
+        |_| true,
+        |state| is_offer(state) || combats_begun(state) > 6,
+    );
+    assert!(is_offer(runner.state()), "reach the Charger's offer");
+    captured_frames(&mut runner, 4)
+}
+
+/// CR 732.2a: a linear delta predicts each later repetition as performed. Aetherflux Reservoir
+/// ("Whenever you cast a spell, you gain 1 life for each spell you've cast this turn.") gains one
+/// more life each Altar + Gravecrawler + Genesis Chamber repetition. Beside Moraug, Fury of Akoum
+/// ("Each creature you control gets +1/+0 for each time it has attacked this turn."), Hellkite
+/// Charger deals one more combat damage each repetition, and Exquisite Blood ("Whenever an
+/// opponent loses life, you gain that much life.") carries the opponent's life total, which falls
+/// by one more each repetition.
+#[test]
+fn a_linear_delta_predicts_its_later_repetitions() {
+    use engine::analysis::repetition_delta::{
+        probe_certification_for_tests, rendered_eq, slice_between, GrowthLeaf,
+    };
+    let db = shared_card_db().expect("card db");
+    let aetherflux = {
+        let mut runner = altar_payoffs_offered(&["Genesis Chamber", "Aetherflux Reservoir"])
+            .expect("the checked-in fixture holds every card");
+        captured_frames(&mut runner, 4)
+    };
+    let blood = blood_frames(db);
+    let totals: Vec<Vec<i32>> = blood
+        .windows(2)
+        .map(|pair| reported_life_totals(&slice_between(&pair[0], &pair[1]).expect("one turn")))
+        .collect();
+    assert!(
+        totals.iter().all(|totals| totals.len() == 1)
+            && totals[1][0] - totals[0][0] != totals[2][0] - totals[1][0],
+        "reach: each repetition carries one life total, falling faster each time: {totals:?}"
+    );
+    for (board, frames) in [("Aetherflux", &aetherflux), ("Exquisite Blood", &blood)] {
+        let probe = probe_certification_for_tests(
+            [&frames[0], &frames[1], &frames[2]],
+            GameState::clone,
+            P0,
+            |_| {},
+        )
+        .expect("one shape");
+        assert_eq!(probe.leaf, GrowthLeaf::Linear, "{board}");
+        let pairs = predicted_and_performed(frames);
+        assert_eq!(pairs.len(), 2, "{board}");
+        for (at, (predicted, performed)) in pairs.iter().enumerate() {
+            assert!(
+                rendered_eq(predicted, performed),
+                "{board}: repetition {} predicted as performed",
+                at + 3
+            );
+        }
+    }
+}
+
+/// CR 120.10 + CR 732.2a: on the Hellkite Charger, Moraug, Fury of Akoum and Exquisite Blood
+/// board, P0's gain rises each repetition with the Charger's damage to P1; damage to a player is
+/// never excess, so each predicted repetition records the damage with no excess, as performed.
+#[test]
+fn a_rising_gain_does_not_grow_another_players_excess_damage() {
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let db = shared_card_db().expect("card db");
+    let damage_to_p1 = |slice: &engine::analysis::repetition_delta::RepetitionSlice| {
+        slice
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LedgerEdit(edit)) => match &edit.edit {
+                    ResolvedLedgerEdit::DamageDealt { record, .. }
+                        if record.target == TargetRef::Player(P1) =>
+                    {
+                        Some((record.amount, record.excess))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let pairs = predicted_and_performed(&blood_frames(db));
+    assert_eq!(pairs.len(), 2);
+    let performed: Vec<_> = pairs.iter().map(|(_, slice)| damage_to_p1(slice)).collect();
+    assert!(
+        performed
+            .iter()
+            .all(|damage| damage.len() == 1 && damage[0].1 == 0)
+            && performed[1][0].0 == performed[0][0].0 + 1,
+        "reach: the Charger deals P1 one more damage each repetition, none excess: {performed:?}"
+    );
+    for (at, (predicted, _)) in pairs.iter().enumerate() {
+        assert_eq!(
+            damage_to_p1(predicted),
+            performed[at],
+            "repetition {}",
+            at + 3
+        );
+    }
+}

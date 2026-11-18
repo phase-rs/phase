@@ -27,6 +27,7 @@ use crate::types::ability::{
     NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
     ResolvedCoinBranches, SpellContext, TargetRef, TriggerDefinitionRef,
 };
+use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
 use crate::types::game_state::GameState;
 use crate::types::game_state::{
@@ -1116,6 +1117,15 @@ pub(crate) enum ResourceKey {
     Counters,
 }
 
+/// A resource balance a reading reads or an amount moves: whose, and of what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Balance {
+    Life(PlayerId),
+    /// CR 122.1: counters with the same name are interchangeable, so an object holds one balance
+    /// per kind.
+    Counters(ObjectId, CounterType),
+}
+
 /// One operand a slice records, by how it moves from one repetition to the next.
 pub(crate) enum Operand<'a> {
     /// Drawn from an allocator: minted in the repetition when at or above its mark.
@@ -1123,10 +1133,11 @@ pub(crate) enum Operand<'a> {
     Object(&'a mut ObjectId),
     /// The incarnation of the named object, as recorded before the object's id is visited.
     Incarnation(ObjectId, &'a mut u64),
-    /// A count or magnitude read off the state.
-    Reading(Option<ResourceKey>, ReadingRef<'a>),
-    /// A recorded change to a resource.
-    Amount(ResourceKey, ReadingRef<'a>),
+    /// A count or magnitude read off the state, with the balance it reads when it reads one.
+    Reading(Option<Balance>, ReadingRef<'a>),
+    /// A recorded change to a resource, with the balance a reading sees it move and the sign it
+    /// moves that balance by as the amount rises.
+    Amount(ResourceKey, Option<(Balance, i128)>, ReadingRef<'a>),
     /// The named object's card characteristics in a zone-change record follow, up to the
     /// record's `CardSnapshotEnd`.
     CardSnapshot(ObjectId),
@@ -1349,19 +1360,24 @@ impl AdvanceOperands for ResolvedManaSpendCommand {
 impl AdvanceOperands for ResolvedPlayerEditCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
-            player: _,
+            player,
             edit,
             cause,
         } = self;
         match edit {
-            ResolvedPlayerEdit::Life { delta } => {
-                f(Operand::Amount(ResourceKey::Life, ReadingRef::I32(delta)))
-            }
-            ResolvedPlayerEdit::Energy { delta } => {
-                f(Operand::Amount(ResourceKey::Energy, ReadingRef::I32(delta)))
-            }
+            ResolvedPlayerEdit::Life { delta } => f(Operand::Amount(
+                ResourceKey::Life,
+                Some((Balance::Life(*player), 1)),
+                ReadingRef::I32(delta),
+            )),
+            ResolvedPlayerEdit::Energy { delta } => f(Operand::Amount(
+                ResourceKey::Energy,
+                None,
+                ReadingRef::I32(delta),
+            )),
             ResolvedPlayerEdit::Counter { kind: _, delta } => f(Operand::Amount(
                 ResourceKey::Counters,
+                None,
                 ReadingRef::I32(delta),
             )),
             ResolvedPlayerEdit::Speed { old: _, new: _ } => {}
@@ -1388,23 +1404,26 @@ impl AdvanceOperands for ResolvedObjectCounterCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
             object,
-            counter_type: _,
+            counter_type,
             expected_old,
             edit,
             cause,
         } = self;
         object.operands(f);
+        let balance = Balance::Counters(object.object_id, counter_type.clone());
         f(Operand::Reading(
-            Some(ResourceKey::Counters),
+            Some(balance.clone()),
             ReadingRef::U32(expected_old),
         ));
-        match edit {
-            ResolvedObjectCounterEdit::Add { actor: _, count }
-            | ResolvedObjectCounterEdit::Remove { count } => f(Operand::Amount(
-                ResourceKey::Counters,
-                ReadingRef::U32(count),
-            )),
-        }
+        let (count, sign) = match edit {
+            ResolvedObjectCounterEdit::Add { actor: _, count } => (count, 1),
+            ResolvedObjectCounterEdit::Remove { count } => (count, -1),
+        };
+        f(Operand::Amount(
+            ResourceKey::Counters,
+            Some((balance, sign)),
+            ReadingRef::U32(count),
+        ));
         cause.operands(f);
     }
 }
@@ -1484,10 +1503,7 @@ impl AdvanceOperands for DamageAssignment {
             DamageTarget::Object(object) => object.operands(f),
             DamageTarget::Player(_) => {}
         }
-        f(Operand::Reading(
-            Some(ResourceKey::Life),
-            ReadingRef::U32(amount),
-        ));
+        reading(f, ReadingRef::U32(amount));
     }
 }
 
@@ -1695,48 +1711,47 @@ impl AdvanceOperands for AttachmentSnapshot {
     }
 }
 
-impl AdvanceOperands for LKISnapshot {
-    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
-        let Self {
-            name: _,
-            token_image_ref: _,
-            power,
-            toughness,
-            base_power,
-            base_toughness,
-            mana_value: _,
-            controller: _,
-            owner: _,
-            card_types: _,
-            subtypes: _,
-            supertypes: _,
-            keywords: _,
-            colors: _,
-            chosen_attributes: _,
-            counters,
-            tapped: _,
-            is_suspected: _,
-            was_prepared: _,
-            attachments,
-            intensity,
-        } = self;
-        for value in [power, toughness, base_power, base_toughness]
-            .into_iter()
-            .flatten()
-        {
-            reading(f, ReadingRef::I32(value));
-        }
-        let mut counters: Vec<_> = counters.iter_mut().collect();
-        counters.sort_by(|a, b| a.0.cmp(b.0));
-        for (_, count) in counters {
-            f(Operand::Reading(
-                Some(ResourceKey::Counters),
-                ReadingRef::U32(count),
-            ));
-        }
-        attachments.operands(f);
-        reading(f, ReadingRef::U32(intensity));
+/// The operands of `lki`, the last known information of `object`.
+fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Operand<'_>)) {
+    let LKISnapshot {
+        name: _,
+        token_image_ref: _,
+        power,
+        toughness,
+        base_power,
+        base_toughness,
+        mana_value: _,
+        controller: _,
+        owner: _,
+        card_types: _,
+        subtypes: _,
+        supertypes: _,
+        keywords: _,
+        colors: _,
+        chosen_attributes: _,
+        counters,
+        tapped: _,
+        is_suspected: _,
+        was_prepared: _,
+        attachments,
+        intensity,
+    } = lki;
+    for value in [power, toughness, base_power, base_toughness]
+        .into_iter()
+        .flatten()
+    {
+        reading(f, ReadingRef::I32(value));
     }
+    let mut counters: Vec<_> = counters.iter_mut().collect();
+    counters.sort_by(|a, b| a.0.cmp(b.0));
+    for (kind, count) in counters {
+        f(Operand::Reading(
+            Some(Balance::Counters(object, kind.clone())),
+            ReadingRef::U32(count),
+        ));
+    }
+    attachments.operands(f);
+    reading(f, ReadingRef::U32(intensity));
 }
 
 impl AdvanceOperands for ActivationTargetFact {
@@ -1745,7 +1760,7 @@ impl AdvanceOperands for ActivationTargetFact {
             Self::Player(_) => {}
             Self::Object { id, lki } => {
                 id.operands(f);
-                lki.operands(f);
+                lki_operands(lki, *id, f);
             }
         }
     }
@@ -1764,7 +1779,7 @@ impl AdvanceOperands for AbilityActivationRecord {
             targets,
         } = self;
         source.operands(f);
-        source_lki.operands(f);
+        lki_operands(source_lki, *source, f);
         targets.operands(f);
     }
 }
@@ -1805,14 +1820,18 @@ impl AdvanceOperands for DamageRecord {
             TargetRef::Object(object) => object.operands(f),
             TargetRef::Player(_) => {}
         }
-        f(Operand::Amount(ResourceKey::Life, ReadingRef::U32(amount)));
+        // CR 120.3a + CR 120.3c: the life or loyalty damage takes is recorded as its own edit.
+        f(Operand::Amount(
+            ResourceKey::Life,
+            None,
+            ReadingRef::U32(amount),
+        ));
         for value in [source_power, source_toughness].into_iter().flatten() {
             reading(f, ReadingRef::I32(value));
         }
-        f(Operand::Reading(
-            Some(ResourceKey::Life),
-            ReadingRef::U32(excess),
-        ));
+        // CR 120.10: excess damage is the part of the amount past lethal damage, loyalty or
+        // defense, so it rises only as the amount does.
+        reading(f, ReadingRef::U32(excess));
     }
 }
 
@@ -2136,7 +2155,7 @@ impl AdvanceOperands for CostPaidObjectSnapshot {
         } = self;
         f(Operand::Incarnation(*object_id, incarnation));
         object_id.operands(f);
-        lki.operands(f);
+        lki_operands(lki, *object_id, f);
     }
 }
 
@@ -2191,7 +2210,7 @@ impl AdvanceOperands for ManaSpentSourceSnapshot {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { source_id, lki } = self;
         source_id.operands(f);
-        lki.operands(f);
+        lki_operands(lki, *source_id, f);
     }
 }
 
@@ -2208,7 +2227,7 @@ impl AdvanceOperands for AttackDeclarationRecord {
             f(Operand::Incarnation(*object_id, incarnation));
         }
         object_id.operands(f);
-        lki.operands(f);
+        lki_operands(lki, *object_id, f);
     }
 }
 
@@ -2264,7 +2283,7 @@ impl AdvanceOperands for TriggerSourceContext {
             subject_scope: _,
         } = self;
         identity.operands(f);
-        lki.operands(f);
+        lki_operands(lki, identity.reference.object_id, f);
         saddled_by.operands(f);
         convoked_creatures.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));
@@ -2590,7 +2609,11 @@ impl AdvanceOperands for AssignedCombatDamage {
             AssignedDamageRecipient::Object(object) => object.operands(f),
             AssignedDamageRecipient::Player(_) => {}
         }
-        f(Operand::Amount(ResourceKey::Life, ReadingRef::U32(amount)));
+        f(Operand::Amount(
+            ResourceKey::Life,
+            None,
+            ReadingRef::U32(amount),
+        ));
     }
 }
 
@@ -3330,7 +3353,9 @@ impl AdvanceOperands for GameEvent {
                 activation_cost: _,
             } => {
                 source_id.operands(f);
-                departed_source_lki.operands(f);
+                if let Some(lki) = departed_source_lki {
+                    lki_operands(lki, *source_id, f);
+                }
                 stack_entry.operands(f);
             }
             Self::ZoneChanged {
@@ -3343,14 +3368,14 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
-                player_id: _,
+                player_id,
                 amount,
                 new_total,
             } => {
                 reading(f, ReadingRef::I32(amount));
                 if let Some(total) = &mut new_total.0 {
                     f(Operand::Reading(
-                        Some(ResourceKey::Life),
+                        Some(Balance::Life(*player_id)),
                         ReadingRef::I32(total),
                     ));
                 }
@@ -4028,8 +4053,15 @@ fn advance_identities(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Incarnation,
-    Reading(Option<ResourceKey>),
+    Reading,
     Amount(ResourceKey),
+}
+
+/// The balance a value operand reads, or moves with a sign, in the slice it was walked in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Track {
+    Reads(Balance),
+    Moves(Balance, i128),
 }
 
 /// Visits the value operands of `slice` in walk order, but those inside the card snapshot of a
@@ -4037,7 +4069,7 @@ enum Slot {
 fn value_slots(
     slice: &mut RepetitionSlice,
     positional: &[ObjectId],
-    mut f: impl FnMut(Slot, ReadingRef<'_>),
+    mut f: impl FnMut(Slot, Option<Track>, ReadingRef<'_>),
 ) {
     let mut in_card = false;
     slice.operands(&mut |operand| match operand {
@@ -4045,10 +4077,14 @@ fn value_slots(
         Operand::CardSnapshotEnd(_) => in_card = false,
         _ if in_card => {}
         Operand::Incarnation(id, value) if !positional.contains(&id) => {
-            f(Slot::Incarnation, ReadingRef::U64(value));
+            f(Slot::Incarnation, None, ReadingRef::U64(value));
         }
-        Operand::Reading(key, value) => f(Slot::Reading(key), value),
-        Operand::Amount(key, value) => f(Slot::Amount(key), value),
+        Operand::Reading(balance, value) => f(Slot::Reading, balance.map(Track::Reads), value),
+        Operand::Amount(key, moves, value) => f(
+            Slot::Amount(key),
+            moves.map(|(balance, sign)| Track::Moves(balance, sign)),
+            value,
+        ),
         Operand::Id(..) | Operand::Object(_) | Operand::Incarnation(..) => {}
     });
 }
@@ -4056,7 +4092,7 @@ fn value_slots(
 fn slot_values(slice: &RepetitionSlice, positional: &[ObjectId]) -> Vec<(Slot, i128)> {
     let mut slice = slice.clone();
     let mut values = Vec::new();
-    value_slots(&mut slice, positional, |slot, value| {
+    value_slots(&mut slice, positional, |slot, _, value| {
         values.push((slot, value.get()))
     });
     values
@@ -4069,31 +4105,36 @@ struct Planned {
     by: i128,
 }
 
-/// Moves each value operand of `slice` by its plan. A magnitude of a resource an amount grows
-/// rises by that growth more on each later repetition; `repetition` is how many repetitions past
-/// the second measured one `slice` is.
+/// Moves each value operand of `slice` by its plan. A reading of a balance rises, on each later
+/// repetition, by the growth of the amounts that move that balance in `slice`; `repetition` is
+/// how many repetitions past the second measured one `slice` is.
 fn advance_values(
     slice: &mut RepetitionSlice,
     positional: &[ObjectId],
     plan: &[Planned],
     repetition: i128,
 ) -> Result<(), BatchRefusal> {
-    let growth = |key: ResourceKey| -> i128 {
+    let mut tracks = Vec::new();
+    value_slots(slice, positional, |_, track, _| tracks.push(track));
+    let growth = |balance: &Balance| -> i128 {
         plan.iter()
-            .filter(|planned| planned.slot == Slot::Amount(key))
-            .map(|planned| planned.by)
+            .zip(&tracks)
+            .filter_map(|(planned, track)| match track {
+                Some(Track::Moves(moved, sign)) if moved == balance => Some(sign * planned.by),
+                _ => None,
+            })
             .sum()
     };
     let mut planned = plan.iter();
     let mut represented = true;
-    value_slots(slice, positional, |slot, mut value| {
+    value_slots(slice, positional, |slot, track, mut value| {
         let Some(step) = planned.next().filter(|step| step.slot == slot) else {
             represented = false;
             return;
         };
-        let by = match slot {
-            Slot::Reading(Some(key)) => step.by + repetition * growth(key),
-            Slot::Incarnation | Slot::Reading(None) | Slot::Amount(_) => step.by,
+        let by = match track {
+            Some(Track::Reads(balance)) => step.by + repetition * growth(&balance),
+            Some(Track::Moves(..)) | None => step.by,
         };
         represented &= value
             .get()
@@ -4330,8 +4371,13 @@ impl Measured {
         if !repetition_state_diff(&applied, s2).is_empty() {
             return None;
         }
+        Some(self.delta_from(s2))
+    }
+
+    /// The delta that applies the repetitions after the one starting at `s2`.
+    fn delta_from(self, s2: &GameState) -> CertifiedDelta {
         let leaf = leaf_of(&self.plan);
-        Some(CertifiedDelta {
+        CertifiedDelta {
             template: self.slice,
             template_marks: self.marks,
             positional: self.positional,
@@ -4340,7 +4386,7 @@ impl Measured {
             start: Marks::of(s2),
             start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
             leaf,
-        })
+        }
     }
 }
 
@@ -4478,6 +4524,25 @@ fn probe_certification(
     })
 }
 
+/// The slices the delta measured over `frames` predicts for the repetitions starting at each of
+/// `starts`, in order and certified or not; `None` when the measured slices do not have one shape
+/// or a prediction refuses.
+#[cfg(feature = "test-support")]
+pub fn predicted_slices_for_tests(
+    frames: [&GameState; 3],
+    normalize: impl Fn(&GameState) -> GameState,
+    holder: PlayerId,
+    starts: &[&GameState],
+) -> Option<Vec<RepetitionSlice>> {
+    let delta = Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
+        .delta_from(frames[2]);
+    let mut advancing = delta.advancing();
+    starts
+        .iter()
+        .map(|start| advancing.advance(start).ok())
+        .collect()
+}
+
 /// The linear trigger-quantity leaf's prediction for `expr` over `frames`.
 #[cfg(feature = "test-support")]
 pub fn linear_prediction_for_tests(
@@ -4533,8 +4598,10 @@ mod tests {
                 Operand::Id(allocator, v) => format!("Id({allocator:?}, {v})"),
                 Operand::Object(id) => format!("Object({})", id.0),
                 Operand::Incarnation(id, v) => format!("Incarnation({}, {v})", id.0),
-                Operand::Reading(key, v) => format!("Reading({key:?}, {})", number(&v)),
-                Operand::Amount(key, v) => format!("Amount({key:?}, {})", number(&v)),
+                Operand::Reading(balance, v) => format!("Reading({balance:?}, {})", number(&v)),
+                Operand::Amount(key, moves, v) => {
+                    format!("Amount({key:?}, {moves:?}, {})", number(&v))
+                }
                 Operand::CardSnapshot(id) => format!("CardSnapshot({})", id.0),
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
@@ -4574,10 +4641,16 @@ mod tests {
             [
                 "Incarnation(5, 2)",
                 "Object(5)",
-                "Reading(Some(Counters), 3)",
-                "Amount(Counters, 1)",
+                "Reading(Some(Counters(ObjectId(5), Plus1Plus1)), 3)",
+                "Amount(Counters, Some((Counters(ObjectId(5), Plus1Plus1), 1)), 1)",
                 "Id(CommandOrdinal, 10)",
             ]
+        );
+        let mut removal = counter(5, 10);
+        removal.edit = ResolvedObjectCounterEdit::Remove { count: 1 };
+        assert_eq!(
+            rendered(&mut removal)[3],
+            "Amount(Counters, Some((Counters(ObjectId(5), Plus1Plus1), -1)), 1)"
         );
         let mut unit = crate::types::mana::ManaUnit::new(
             crate::types::mana::ManaType::Colorless,
