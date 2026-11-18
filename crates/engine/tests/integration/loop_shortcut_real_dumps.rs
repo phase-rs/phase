@@ -602,3 +602,243 @@ fn opaque_types(text: &str) -> std::collections::BTreeSet<String> {
     }
     out
 }
+
+/// The starts of `captures`' repetitions, then the last one's end.
+fn repetition_frames(
+    captures: &[engine::game::perf_counters::RepetitionCapture],
+) -> Vec<GameState> {
+    let mut frames: Vec<GameState> = captures.iter().map(|c| c.start.clone()).collect();
+    frames.push(captures.last().expect("a capture").end.clone());
+    frames
+}
+
+fn identity(state: &GameState) -> GameState {
+    state.clone()
+}
+
+/// CR 732.2a + CR 121.1: Niv's measured delta, applied from the third repetition's start,
+/// reaches the next two performed repetitions, each drawing the card then on top of P0's library.
+#[test]
+fn niv_repetition_delta_reaches_the_performed_repetitions() {
+    use engine::analysis::repetition_delta::{certify, slice_between};
+    use engine::game::period_batch::{apply, BatchRefusal};
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let s = repetition_frames(&captured_take(&mut state, 4));
+    assert_eq!(s.len(), 5);
+    let drawn = |slice: &engine::analysis::repetition_delta::RepetitionSlice| {
+        slice
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LedgerEdit(edit)) => match edit.edit {
+                    ResolvedLedgerEdit::CardsDrawn {
+                        drawn_object: Some(drawn),
+                        ..
+                    } => Some(drawn.object_id),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("the repetition draws")
+    };
+    let performed = slice_between(&s[2], &s[3]).expect("one turn");
+    assert!(performed
+        .entries
+        .iter()
+        .any(|entry| matches!(&entry.command,
+        Some(ResolvedRulesCommand::ZoneChange(change))
+            if change.from == Zone::Library && change.owner == P0)));
+    assert_eq!(drawn(&performed), s[2].players[0].library[0]);
+
+    let delta = certify([&s[0], &s[1], &s[2]], identity, P0).expect("certified");
+    let mut one = s[2].clone();
+    assert_eq!(apply(&mut one, &delta, 1), Ok(()));
+    assert_eq!(differing(&one, &s[3]), names(&[]));
+    let applied = slice_between(&s[2], &one).expect("one turn");
+    assert_eq!(applied.entries.len(), performed.entries.len());
+    assert_eq!(drawn(&applied), drawn(&performed));
+    let mut two = s[2].clone();
+    assert_eq!(apply(&mut two, &delta, 2), Ok(()));
+    assert_eq!(differing(&two, &s[4]), names(&[]));
+
+    assert_eq!(
+        apply(&mut s[1].clone(), &delta, 1),
+        Err(BatchRefusal::StaleFrame)
+    );
+    let mut short = s[2].clone();
+    short.players[0].library.clear();
+    assert_eq!(
+        apply(&mut short, &delta, 1),
+        Err(BatchRefusal::LibraryPosition)
+    );
+}
+
+fn magda_frames(count: u32) -> Vec<GameState> {
+    let mut state = magda();
+    assert!(
+        drive_to_offer(&mut state, magda_beat),
+        "no offer at {:?}",
+        state.waiting_for
+    );
+    repetition_frames(&captured_take(&mut state, count))
+}
+
+/// CR 732.2a + CR 111.1: Magda's measured delta, applied three times from the third
+/// repetition's start, reaches the fifth repetition's end with three repetitions' Treasures.
+#[test]
+fn magda_repetition_delta_reaches_the_performed_repetitions() {
+    use engine::analysis::repetition_delta::{certify, slice_between};
+    use engine::game::period_batch::{apply, BatchRefusal};
+    use engine::types::resolved_commands::{
+        ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedRulesJournal,
+    };
+    let s = magda_frames(5);
+    assert_eq!(s.len(), 6);
+    let slice = slice_between(&s[1], &s[2]).expect("one turn");
+    let tokens = slice
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.command, Some(ResolvedRulesCommand::TokenCreation(_))))
+        .count();
+    assert!(tokens > 0);
+    assert!(slice.entries.iter().any(|entry| matches!(&entry.command,
+        Some(ResolvedRulesCommand::LedgerEdit(edit))
+            if matches!(edit.edit, ResolvedLedgerEdit::TurnTally { .. }))));
+
+    let delta = certify([&s[0], &s[1], &s[2]], identity, P0).expect("certified");
+    let mut applied = s[2].clone();
+    assert_eq!(apply(&mut applied, &delta, 3), Ok(()));
+    assert_eq!(differing(&applied, &s[5]), names(&[]));
+    assert_eq!(treasures(&applied, P0) - treasures(&s[2], P0), 3 * tokens);
+    let reloaded: ResolvedRulesJournal = serde_json::from_value(
+        serde_json::to_value(&applied.resolved_rules_journal).expect("serializes"),
+    )
+    .expect("the applied journal validates");
+    assert!(reloaded
+        .settles()
+        .iter()
+        .zip(reloaded.settles().iter().skip(1))
+        .all(|(a, b)| a <= b));
+
+    let mut once = s[2].clone();
+    assert_eq!(apply(&mut once, &delta, 1), Ok(()));
+    assert_eq!(apply(&mut once, &delta, 1), Err(BatchRefusal::StaleFrame));
+}
+
+/// A Treasure on the battlefield of `state`.
+fn a_treasure(state: &GameState) -> ObjectId {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects.get(id).is_some_and(|o| o.name == "Treasure"))
+        .expect("a Treasure")
+}
+
+/// CR 732.2a: a write no journal entry records leaves the measured repetitions unreproduced, so
+/// nothing is certified.
+#[test]
+fn a_write_outside_the_journal_yields_no_delta() {
+    use engine::analysis::repetition_delta::certify;
+    let s = magda_frames(2);
+    assert!(certify([&s[0], &s[1], &s[2]], identity, P0).is_some());
+    for frame in [1, 2] {
+        let mut written = s.clone();
+        let treasure = a_treasure(&written[frame]);
+        let object = written[frame].objects.get_mut(&treasure).expect("Treasure");
+        object.tapped = !object.tapped;
+        assert!(
+            certify([&written[0], &written[1], &written[2]], identity, P0).is_none(),
+            "frame {frame}"
+        );
+    }
+}
+
+/// Applies `edit` to the first command of `slice` it changes; whether one changed.
+fn edit_first(
+    slice: &mut engine::analysis::repetition_delta::RepetitionSlice,
+    mut edit: impl FnMut(&mut engine::types::resolved_commands::ResolvedRulesCommand) -> bool,
+) -> bool {
+    slice
+        .entries
+        .iter_mut()
+        .any(|entry| entry.command.as_mut().is_some_and(&mut edit))
+}
+
+/// CR 732.2a: condition 1 refuses a minted id off its stride, an amount no leaf predicts and a
+/// removed entry; a count reading absorbs its measured difference, so an edited one passes
+/// condition 1 and its applier's precondition refuses the application instead.
+#[test]
+fn condition_one_refuses_an_off_stride_operand_an_unpredicted_amount_and_a_shape_change() {
+    use engine::analysis::repetition_delta::RepetitionSlice as Slice;
+    use engine::analysis::repetition_delta::{probe_certification_for_tests, slice_between};
+    use engine::game::period_batch::{apply_slice, BatchRefusal, CommandRefusal};
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand as C};
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let s = repetition_frames(&captured_take(&mut state, 2));
+    let probe = |edit: &dyn Fn(&mut Slice)| {
+        probe_certification_for_tests([&s[0], &s[1], &s[2]], identity, P0, edit)
+    };
+    let minted = |slice: &mut Slice| {
+        assert!(edit_first(slice, |command| match command {
+            C::StackPush(push) => {
+                push.entry.id.0 += 1;
+                true
+            }
+            _ => false,
+        }))
+    };
+    let amount = |slice: &mut Slice| {
+        assert!(edit_first(slice, |command| match command {
+            C::LedgerEdit(edit) => match &mut edit.edit {
+                ResolvedLedgerEdit::DamageDealt { record, .. } => {
+                    record.amount += 1;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }))
+    };
+    let removed = |slice: &mut Slice| assert!(slice.entries.pop_back().is_some());
+    let counted = |slice: &mut Slice| {
+        assert!(edit_first(slice, |command| match command {
+            C::LedgerEdit(edit) => match &mut edit.edit {
+                ResolvedLedgerEdit::CardsDrawn {
+                    expected_cards_drawn_this_turn,
+                    ..
+                } => {
+                    *expected_cards_drawn_this_turn += 1;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }))
+    };
+
+    let unedited = probe(&|_| {}).expect("one shape");
+    assert!(unedited.condition_one && unedited.certified);
+    for (name, edit) in [
+        ("minted", &minted as &dyn Fn(&mut Slice)),
+        ("amount", &amount),
+    ] {
+        let edited = probe(edit).expect("one shape");
+        assert!(!edited.condition_one && !edited.certified, "{name}");
+    }
+    assert_eq!(probe(&removed), None, "a removed entry changes the shape");
+    let edited = probe(&counted).expect("one shape");
+    assert!(edited.condition_one && !edited.certified);
+    let mut slice = slice_between(&s[1], &s[2]).expect("one turn");
+    counted(&mut slice);
+    assert!(matches!(
+        apply_slice(&mut s[1].clone(), &slice),
+        Err(BatchRefusal::Command {
+            refusal: CommandRefusal::LedgerEdit(_),
+            ..
+        })
+    ));
+}

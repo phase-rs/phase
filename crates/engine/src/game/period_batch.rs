@@ -3,7 +3,9 @@
 //! settled where the performed path settled them. Analysis measures the repetition; this module
 //! is the one writer that performs it on a state.
 
-use crate::analysis::repetition_delta::{JournalLengths, RepetitionSlice};
+use crate::analysis::repetition_delta::{
+    recompute_derived, CertifiedDelta, JournalLengths, Marks, RepetitionSlice,
+};
 use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;
 use crate::types::resolved_commands::{
@@ -61,8 +63,15 @@ pub enum CommandRefusal {
 /// Why a slice did not apply. After any refusal the state is partly written and is discarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchRefusal {
+    /// The state is not the frame the certified delta applies from.
+    StaleFrame,
     /// The journal appends the application made differ from the slice it applied.
     Rerecorded,
+    /// The owner's library no longer holds a card at a position the repetition moves a card from.
+    LibraryPosition,
+    /// An advanced operand or mark leaves its type's range, or the advanced slice no longer has
+    /// the measured operand shape.
+    Unrepresentable,
     /// A produced-mana record no `ManaInsert` in the slice owns: its pool write is unjournaled.
     UnownedProducedRecord,
     Journal(ResolvedRulesJournalError),
@@ -323,6 +332,25 @@ pub fn apply_slice(state: &mut GameState, slice: &RepetitionSlice) -> Result<(),
     } else {
         Err(BatchRefusal::Rerecorded)
     }
+}
+
+/// CR 732.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
+/// applying their advanced journal slices, from the frame its last measured repetition ended at.
+pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<(), BatchRefusal> {
+    if !delta.starts_at(state) {
+        return Err(BatchRefusal::StaleFrame);
+    }
+    let mut advancing = delta.advancing();
+    for _ in 0..k {
+        let marks = Marks::of(state);
+        let slice = advancing.advance(state)?;
+        apply_slice(state, &slice)?;
+        marks
+            .restore_advanced(advancing.strides(), state)
+            .ok_or(BatchRefusal::Unrepresentable)?;
+    }
+    recompute_derived(state);
+    Ok(())
 }
 
 #[cfg(test)]

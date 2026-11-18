@@ -9134,9 +9134,9 @@ fn spike_thune_slice_reapplies_its_counter_records() {
     assert!(is_offer(runner.state()), "reach: the period is offered");
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
-    take_recorded(runner.state_mut(), 2);
+    take_recorded(runner.state_mut(), 4);
     let captures = engine::game::perf_counters::take_repetition_captures();
-    assert_eq!(captures.len(), 2);
+    assert_eq!(captures.len(), 4);
 
     for capture in &captures {
         let slice = slice_between(&capture.start, &capture.end).expect("one turn");
@@ -9161,6 +9161,18 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         // Allocator marks are set by the caller that measured their strides.
         assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
     }
+
+    // CR 732.2a: the delta certified over the first three starts reaches the fourth.
+    let s: Vec<&GameState> = captures.iter().map(|capture| &capture.start).collect();
+    let delta =
+        engine::analysis::repetition_delta::certify([s[0], s[1], s[2]], GameState::clone, P0)
+            .expect("certified");
+    let mut applied = s[2].clone();
+    assert_eq!(
+        engine::game::period_batch::apply(&mut applied, &delta, 1),
+        Ok(())
+    );
+    assert!(repetition_state_diff(&applied, s[3]).is_empty());
 }
 
 /// CR 701.17a + CR 701.17b + CR 121.1: beside Altar of the Brood and Moldervine Reclamation the
@@ -10100,5 +10112,206 @@ fn a_threshold_offer_counts_and_names_the_hosts_poison_threshold() {
             db,
         );
         assert_offered_win(&mut runner, n, kind, &[(P1, reason)]);
+    }
+}
+
+/// Takes `count` repetitions of `runner`'s offered period with capture armed; the starts of the
+/// captured repetitions, then the last one's end.
+fn captured_frames(runner: &mut GameRunner, count: u32) -> Vec<GameState> {
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    take(runner, count);
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), count as usize);
+    let mut frames: Vec<GameState> = captures.iter().map(|c| c.start.clone()).collect();
+    frames.push(captures.last().expect("a capture").end.clone());
+    frames
+}
+
+/// The life deltas a repetition's journal slice records.
+fn life_deltas(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> Vec<i32> {
+    use engine::types::resolved_commands::{ResolvedPlayerEdit, ResolvedRulesCommand};
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::PlayerEdit(edit)) => match edit.edit {
+                ResolvedPlayerEdit::Life { delta } => Some(delta),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 732.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
+/// you've cast this turn.") gains one more life each repetition of the Altar + Gravecrawler +
+/// Genesis Chamber period, which casts one Gravecrawler; the linear leaf predicts that rise from
+/// the gain's quantity, so condition 1 holds with it and fails without it.
+#[test]
+fn aetherflux_gain_matches_its_linear_leaf() {
+    use engine::analysis::repetition_delta::{
+        linear_prediction_for_tests, probe_certification_for_tests,
+        probe_certification_without_predictions_for_tests, slice_between, GrowthLeaf,
+    };
+    use engine::types::ability::{QuantityExpr, RoundingMode};
+    use engine::types::resolved_commands::{ResolvedPlayerEdit, ResolvedRulesCommand};
+    let mut runner = altar_payoffs_offered(&["Genesis Chamber", "Aetherflux Reservoir"])
+        .expect("the checked-in fixture holds every card");
+    let s = captured_frames(&mut runner, 2);
+    let frames = [&s[0], &s[1], &s[2]];
+    let second = slice_between(&s[1], &s[2]).expect("one turn");
+    let gain = second
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
+                StackEntryKind::TriggeredAbility { ability, .. }
+                    if matches!(ability.effect, Effect::GainLife { .. }) =>
+                {
+                    Some(ability.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the slice pushes Aetherflux's trigger");
+    let first = slice_between(&s[0], &s[1]).expect("one turn");
+    let (before, after) = (life_deltas(&first), life_deltas(&second));
+    assert_eq!(before.len(), after.len());
+    assert!(
+        before.iter().zip(&after).any(|(a, b)| a != b),
+        "{before:?} {after:?}"
+    );
+
+    let leafed =
+        probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+    assert!(leafed.condition_one);
+    assert_eq!(leafed.leaf, GrowthLeaf::Linear);
+    let bare = probe_certification_without_predictions_for_tests(frames, GameState::clone, P0)
+        .expect("one shape");
+    assert!(!bare.condition_one);
+    let off = probe_certification_for_tests(frames, GameState::clone, P0, |slice| {
+        let edited = slice
+            .entries
+            .iter_mut()
+            .any(|entry| match &mut entry.command {
+                Some(ResolvedRulesCommand::PlayerEdit(edit)) => match &mut edit.edit {
+                    ResolvedPlayerEdit::Life { delta } => {
+                        *delta += 1;
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            });
+        assert!(edited);
+    })
+    .expect("one shape");
+    assert!(!off.condition_one, "a rise one more than predicted");
+
+    let Effect::GainLife { amount, .. } = &gain.effect else {
+        unreachable!("matched above");
+    };
+    assert!(matches!(amount, QuantityExpr::Ref { .. }), "{amount:?}");
+    let predict = |expr: &QuantityExpr| {
+        linear_prediction_for_tests(expr, frames, gain.controller, gain.source_id)
+    };
+    let inner = Box::new(amount.clone());
+    assert_eq!(predict(amount), Some(1));
+    assert_eq!(
+        predict(&QuantityExpr::Multiply {
+            factor: 2,
+            inner: inner.clone()
+        }),
+        Some(2)
+    );
+    assert_eq!(
+        predict(&QuantityExpr::Offset {
+            inner: inner.clone(),
+            offset: 1
+        }),
+        Some(1)
+    );
+    assert_eq!(
+        predict(&QuantityExpr::DivideRounded {
+            inner,
+            divisor: 2,
+            rounding: RoundingMode::Down
+        }),
+        None
+    );
+}
+
+/// The damage amounts a repetition's journal slice records.
+fn damage_amounts(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> Vec<u32> {
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::LedgerEdit(edit)) => match &edit.edit {
+                ResolvedLedgerEdit::DamageDealt { record, .. } => Some(record.amount),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 613.4c + CR 732.2a: beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0
+/// for each time it has attacked this turn."), Hellkite Charger deals one more damage each
+/// repetition; the growth-read leaf admits the rise its certification of the arm covers. Without
+/// Moraug the damage is constant, the arm covers history only, and the slices advance onto each
+/// other with no leaf.
+#[test]
+fn moraug_damage_matches_the_growth_read_leaf() {
+    use engine::analysis::repetition_delta::{
+        growth_read_verdict_for_tests, probe_certification_for_tests,
+        probe_certification_without_predictions_for_tests, slice_between, GrowthLeaf,
+    };
+    let db = shared_card_db().expect("card db");
+    let mode = LoopDetectionMode::Interactive;
+    for (others, verdict, leaf) in [
+        (
+            &["Moraug, Fury of Akoum"][..],
+            RecurrenceCover::GrowthRead,
+            GrowthLeaf::Linear,
+        ),
+        (&[][..], RecurrenceCover::History, GrowthLeaf::Constant),
+    ] {
+        let (mut runner, charger) = charger_board(7, true, others, mode, db);
+        charger_until(
+            &mut runner,
+            charger,
+            |_| true,
+            |state| is_offer(state) || combats_begun(state) > 6,
+        );
+        assert!(is_offer(runner.state()), "{others:?}: reach the offer");
+        let s = captured_frames(&mut runner, 2);
+        let frames = [&s[0], &s[1], &s[2]];
+        let first = damage_amounts(&slice_between(&s[0], &s[1]).expect("one turn"));
+        let second = damage_amounts(&slice_between(&s[1], &s[2]).expect("one turn"));
+        assert!(!second.is_empty(), "{others:?}: the slice deals damage");
+        assert_eq!(
+            first != second,
+            leaf == GrowthLeaf::Linear,
+            "{first:?} {second:?}"
+        );
+
+        assert_eq!(
+            growth_read_verdict_for_tests(frames, GameState::clone, P0),
+            ObjectGrowthVerdict::ResourceRecurrence(Some(verdict)),
+            "{others:?}"
+        );
+        let leafed =
+            probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+        assert_eq!(leafed.leaf, leaf, "{others:?}");
+        let bare = probe_certification_without_predictions_for_tests(frames, GameState::clone, P0)
+            .expect("one shape");
+        assert_eq!(bare.leaf, GrowthLeaf::Constant, "{others:?}");
+        if leaf == GrowthLeaf::Constant {
+            assert!(leafed.condition_one && bare.condition_one, "{others:?}");
+        }
     }
 }
