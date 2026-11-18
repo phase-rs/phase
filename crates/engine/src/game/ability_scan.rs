@@ -10234,6 +10234,721 @@ fn effect_census_role(e: &Effect) -> CensusRole {
     }
 }
 
+use crate::types::ability::{
+    AggregateFunction, Comparator, DevotionColors, ReplacementDefinition, StaticDefinition,
+};
+use crate::types::counter::CounterMatch;
+use crate::types::player::PlayerCounterKind;
+
+/// Whose "you" a condition's comparison reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadScope {
+    /// CR 109.5: the source's controller.
+    Source,
+    /// CR 101.2 + CR 109.5: a per-player condition, read once for each player it can affect,
+    /// "you" staying the source's controller.
+    EachPlayer,
+}
+
+/// The comparison a condition's evaluator computes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ConditionComparator {
+    pub(crate) lhs: QuantityExpr,
+    pub(crate) comparator: Comparator,
+    pub(crate) rhs: QuantityExpr,
+    pub(crate) scope: ReadScope,
+}
+
+/// One comparison a functioning condition reads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ComparatorRead {
+    Stated(ConditionComparator),
+    /// It reads a count or a projected resource no `QuantityRef` states, so its margin is
+    /// unknown.
+    Unstated,
+}
+
+fn stated_triple(
+    out: &mut Vec<ComparatorRead>,
+    lhs: &QuantityExpr,
+    comparator: Comparator,
+    rhs: &QuantityExpr,
+    scope: ReadScope,
+) {
+    out.push(ComparatorRead::Stated(ConditionComparator {
+        lhs: lhs.clone(),
+        comparator,
+        rhs: rhs.clone(),
+        scope,
+    }));
+}
+
+fn stated(out: &mut Vec<ComparatorRead>, lhs: QuantityRef, comparator: Comparator, rhs: i64) {
+    let rhs = QuantityExpr::Fixed {
+        value: i32::try_from(rhs).unwrap_or(i32::MAX),
+    };
+    stated_triple(
+        out,
+        &QuantityExpr::Ref { qty: lhs },
+        comparator,
+        &rhs,
+        ReadScope::Source,
+    );
+}
+
+fn object_count(filter: TargetFilter) -> QuantityRef {
+    QuantityRef::ObjectCount { filter }
+}
+
+/// `filter` less the source, for an evaluator that skips the source.
+fn other_than_source(filter: &TargetFilter) -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            filter.clone(),
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another])),
+        ],
+    }
+}
+
+/// CR 122.1: the source's counters of the matched kind within `minimum..=maximum`.
+fn source_counters(
+    out: &mut Vec<ComparatorRead>,
+    counters: &CounterMatch,
+    minimum: u32,
+    maximum: Option<u32>,
+) {
+    let read = || QuantityRef::CountersOn {
+        scope: ObjectScope::Source,
+        counter_type: match counters {
+            CounterMatch::Any => None,
+            CounterMatch::OfType(kind) => Some(kind.clone()),
+        },
+    };
+    stated(out, read(), Comparator::GE, i64::from(minimum));
+    if let Some(maximum) = maximum {
+        stated(out, read(), Comparator::LE, i64::from(maximum));
+    }
+}
+
+/// CR 122.1f: a player is poisoned with one or more poison counters. An opponent maximum of at
+/// least 1 is an opponent sum of at least 1, since counts are non-negative.
+fn poisoned(out: &mut Vec<ComparatorRead>, player: &PlayerScope) {
+    let scope = match player {
+        PlayerScope::Controller => CountScope::Controller,
+        PlayerScope::Opponent {
+            aggregate: AggregateFunction::Max,
+        } => CountScope::Opponents,
+        PlayerScope::ScopedPlayer
+        | PlayerScope::Target
+        | PlayerScope::Opponent { .. }
+        | PlayerScope::AllPlayers { .. }
+        | PlayerScope::RecipientController
+        | PlayerScope::DefendingPlayer
+        | PlayerScope::ParentObjectTarget { .. }
+        | PlayerScope::SourceChosenPlayer
+        | PlayerScope::AnyTurn
+        | PlayerScope::SpecificPlayer { .. } => return out.push(ComparatorRead::Unstated),
+    };
+    stated(
+        out,
+        QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope,
+        },
+        Comparator::GE,
+        1,
+    );
+}
+
+/// CR 702.179e: a speed of 4 is max speed.
+fn max_speed(out: &mut Vec<ComparatorRead>) {
+    stated(out, controller_speed(), Comparator::GE, 4);
+}
+
+fn controller_speed() -> QuantityRef {
+    QuantityRef::Speed {
+        player: PlayerScope::Controller,
+    }
+}
+
+/// CR 603.4: the comparisons a trigger's intervening-if and its effect's conditions read.
+pub(crate) fn trigger_definition_comparators(
+    def: &TriggerDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &def.condition {
+        trigger_condition_comparators(condition, out);
+    }
+    if let Some(execute) = &def.execute {
+        ability_definition_comparators(execute, out);
+    }
+}
+
+/// CR 614.1a: the comparisons a replacement's condition and its effect read.
+pub(crate) fn replacement_definition_comparators(
+    def: &ReplacementDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &def.condition {
+        replacement_condition_comparators(condition, out);
+    }
+    if let Some(execute) = &def.execute {
+        ability_definition_comparators(execute, out);
+    }
+}
+
+/// CR 604.1: the comparisons a static's condition reads, and its per-player condition once for
+/// each player (CR 101.2 + CR 109.5).
+pub(crate) fn static_definition_comparators(def: &StaticDefinition, out: &mut Vec<ComparatorRead>) {
+    if let Some(condition) = &def.condition {
+        static_condition_comparators(condition, out);
+    }
+    if let Some(condition) = &def.per_player_condition {
+        parsed_condition_comparators(condition, ReadScope::EachPlayer, out);
+    }
+}
+
+/// CR 608.2c: the comparisons a resolving ability's conditions read, through its linked parts.
+pub(crate) fn resolved_ability_comparators(
+    ability: &ResolvedAbility,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &ability.condition {
+        ability_condition_comparators(condition, out);
+    }
+    for (_, child) in ability.child_links() {
+        resolved_ability_comparators(child, out);
+    }
+}
+
+/// CR 608.2c: the comparisons an ability definition's conditions read, through its linked parts
+/// and modes.
+pub(crate) fn ability_definition_comparators(
+    ability: &AbilityDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &ability.condition {
+        ability_condition_comparators(condition, out);
+    }
+    for linked in [&ability.sub_ability, &ability.else_ability]
+        .into_iter()
+        .flatten()
+    {
+        ability_definition_comparators(linked, out);
+    }
+    for mode in &ability.mode_abilities {
+        ability_definition_comparators(mode, out);
+    }
+}
+
+/// CR 604.1 / CR 611.2b: the comparisons a static condition reads. Choices, latched booleans
+/// and combat-, event- or instance-relative reads push nothing; those are the firewall's.
+pub(crate) fn static_condition_comparators(
+    condition: &StaticCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        StaticCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        StaticCondition::DevotionGE { colors, threshold } => stated(
+            out,
+            QuantityRef::Devotion {
+                colors: DevotionColors::Fixed(colors.clone()),
+            },
+            Comparator::GE,
+            i64::from(*threshold),
+        ),
+        StaticCondition::IsPresent {
+            filter: Some(filter),
+        } => stated(out, object_count(filter.clone()), Comparator::GE, 1),
+        StaticCondition::SpeedGE { threshold } => stated(
+            out,
+            controller_speed(),
+            Comparator::GE,
+            i64::from(*threshold),
+        ),
+        StaticCondition::HasMaxSpeed => max_speed(out),
+        StaticCondition::HasCounters {
+            counters,
+            minimum,
+            maximum,
+        } => source_counters(out, counters, *minimum, *maximum),
+        StaticCondition::PlayerIsPoisoned { player } => poisoned(out, player),
+        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
+            for condition in conditions {
+                static_condition_comparators(condition, out);
+            }
+        }
+        StaticCondition::Not { condition } => static_condition_comparators(condition, out),
+        // The record carries no recipient, and the others compare what no `QuantityRef` states.
+        StaticCondition::QuantityQuality { .. }
+        | StaticCondition::RecipientHasCounters { .. }
+        | StaticCondition::RecipientMatchesFilter { .. }
+        | StaticCondition::OpponentPoisonAtLeast { .. }
+        | StaticCondition::ControlsCommander { .. }
+        | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
+        | StaticCondition::TopOfLibraryMatches { .. } => out.push(ComparatorRead::Unstated),
+        // CR 508.1h: an attack tax is read when attackers are declared.
+        StaticCondition::UnlessPay { .. } => {}
+        StaticCondition::IsPresent { filter: None }
+        | StaticCondition::ChosenColorIs { .. }
+        | StaticCondition::ChosenLabelIs { .. }
+        | StaticCondition::DayNightIs { .. }
+        | StaticCondition::CastVariantPaid { .. }
+        | StaticCondition::ClassLevelGE { .. }
+        | StaticCondition::DefendingPlayerControls { .. }
+        | StaticCondition::SourceAttackingAlone
+        | StaticCondition::SourceIsAttacking
+        | StaticCondition::SourceIsBlocking
+        | StaticCondition::SourceIsBlocked
+        | StaticCondition::IsMonarch { .. }
+        | StaticCondition::HasBoon { .. }
+        | StaticCondition::IsInitiative
+        | StaticCondition::NoMonarch
+        | StaticCondition::HasCityBlessing
+        | StaticCondition::HasEnduringStory
+        | StaticCondition::CompletedADungeon
+        | StaticCondition::WasStartingPlayer { .. }
+        | StaticCondition::SpellCastWithVariantThisTurn { .. }
+        | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+        | StaticCondition::Unrecognized { .. }
+        | StaticCondition::DuringYourTurn
+        | StaticCondition::FirstCombatPhaseOfTurn
+        | StaticCondition::DuringOpponentsTurn
+        | StaticCondition::SourceEnteredThisTurn
+        | StaticCondition::SourceHasDealtDamage
+        | StaticCondition::SourceExertedThisTurn
+        | StaticCondition::WasCast { .. }
+        | StaticCondition::IsRingBearer
+        | StaticCondition::RingLevelAtLeast { .. }
+        | StaticCondition::SourceIsTapped
+        | StaticCondition::IsTapped { .. }
+        | StaticCondition::SourceIsFaceUp
+        | StaticCondition::SourceIsSaddled
+        | StaticCondition::SourceControllerEquals { .. }
+        | StaticCondition::SourceIsEquipped
+        | StaticCondition::SourceIsEnchanted
+        | StaticCondition::SourceIsMonstrous
+        | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceAttachedToCreature
+        | StaticCondition::SourceMatchesFilter { .. }
+        | StaticCondition::RecipientAttackingOwnerTarget { .. }
+        | StaticCondition::SourceIsPaired
+        | StaticCondition::SourceInZone { .. }
+        | StaticCondition::EnchantedIsFaceDown
+        | StaticCondition::AdditionalCostPaid
+        | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::None => {}
+    }
+}
+
+/// CR 603.4: the comparisons an intervening-if reads.
+pub(crate) fn trigger_condition_comparators(
+    condition: &TriggerCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        TriggerCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        TriggerCondition::LifeTotalGE { minimum } => stated(
+            out,
+            QuantityRef::LifeTotal {
+                player: PlayerScope::Controller,
+            },
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        TriggerCondition::ControlCount { minimum, filter } => stated(
+            out,
+            object_count(filter.clone()),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        TriggerCondition::ControlsType { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::GE, 1)
+        }
+        TriggerCondition::ControlsNone { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::LE, 0)
+        }
+        TriggerCondition::HasCounters {
+            counters,
+            minimum,
+            maximum,
+        } => source_counters(out, counters, *minimum, *maximum),
+        // CR 506.2: the defending player is combat-relative.
+        TriggerCondition::IsPoisoned {
+            player: PlayerScope::DefendingPlayer,
+        } => {}
+        TriggerCondition::IsPoisoned { player } => poisoned(out, player),
+        TriggerCondition::HasMaxSpeed => max_speed(out),
+        TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
+            for condition in conditions {
+                trigger_condition_comparators(condition, out);
+            }
+        }
+        TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
+            trigger_condition_comparators(condition, out)
+        }
+        TriggerCondition::QuantityQuality { .. } | TriggerCondition::ControlsCommander { .. } => {
+            out.push(ComparatorRead::Unstated)
+        }
+        TriggerCondition::GainedLife { .. }
+        | TriggerCondition::LostLife
+        | TriggerCondition::Descended
+        | TriggerCondition::NoSpellsCastLastTurn
+        | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+        | TriggerCondition::DuringPlayersTurn { .. }
+        | TriggerCondition::SourceEnteredThisTurn
+        | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::ChoseOtherRingBearer
+        | TriggerCondition::ChoseRingBearer
+        | TriggerCondition::EchoDue
+        | TriggerCondition::MinCoAttackers { .. }
+        | TriggerCondition::SolveConditionMet
+        | TriggerCondition::ClassLevelGE { .. }
+        | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::AttractionVisitRoll { .. }
+        | TriggerCondition::WasCast { .. }
+        | TriggerCondition::WasPlayed
+        | TriggerCondition::AdditionalCostPaid { .. }
+        | TriggerCondition::SourceIsAttacking
+        | TriggerCondition::CastVariantPaid { .. }
+        | TriggerCondition::CastVariantPaidPersistent { .. }
+        | TriggerCondition::ActivatedAbilityIsNonMana
+        | TriggerCondition::DealtDamageBySourceThisTurn
+        | TriggerCondition::DealtDamageThisTurnBySource { .. }
+        | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+        | TriggerCondition::WasType { .. }
+        | TriggerCondition::AttackedThisTurn
+        | TriggerCondition::FirstCombatPhaseOfTurn
+        | TriggerCondition::CastSpellThisTurn { .. }
+        | TriggerCondition::IsMonarch { .. }
+        | TriggerCondition::HasBoon { .. }
+        | TriggerCondition::IsInitiative
+        | TriggerCondition::NoMonarch
+        | TriggerCondition::WasStartingPlayer { .. }
+        | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+        | TriggerCondition::HasCityBlessing
+        | TriggerCondition::HasEnduringStory
+        | TriggerCondition::CompletedDungeon { .. }
+        | TriggerCondition::SourceIsTapped
+        | TriggerCondition::SourceIsTransformed
+        | TriggerCondition::SourceIsFaceUp
+        | TriggerCondition::SourceIsFaceDown
+        | TriggerCondition::SourceInZone { .. }
+        | TriggerCondition::CounterAddedThisTurn
+        | TriggerCondition::LostLifeLastTurn
+        | TriggerCondition::DefendingPlayerControlsNone { .. }
+        | TriggerCondition::TributeNotPaid
+        | TriggerCondition::CastDuringPhase { .. }
+        | TriggerCondition::CurrentPhaseIs { .. }
+        | TriggerCondition::CastTimingPermission { .. }
+        | TriggerCondition::ManaColorSpent { .. }
+        | TriggerCondition::ManaSpentCondition { .. }
+        | TriggerCondition::HadCounters { .. }
+        | TriggerCondition::IsRenowned { .. }
+        | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+        | TriggerCondition::ZoneChangeObjectIsTapped
+        | TriggerCondition::SourceMatchesFilter { .. }
+        | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+        | TriggerCondition::EventObjectMatchesFilter { .. }
+        | TriggerCondition::DamagedPlayerIsEventSourceOwner
+        | TriggerCondition::ChosenLabelIs { .. }
+        | TriggerCondition::AttackersDeclaredCount { .. }
+        | TriggerCondition::ExceptFirstDrawInDrawStep
+        | TriggerCondition::PlacedByAbilitySource
+        | TriggerCondition::AddedManaWithThisAbilityThisTurn
+        | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+        | TriggerCondition::TriggeringSpellMatchesFilter { .. } => {}
+    }
+}
+
+/// CR 608.2c + CR 614.15: the comparisons a resolving ability's condition reads, a
+/// self-replacement's included.
+fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<ComparatorRead>) {
+    match condition {
+        AbilityCondition::QuantityCheck {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        AbilityCondition::ControllerControlsMatching { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::GE, 1)
+        }
+        AbilityCondition::HasMaxSpeed => max_speed(out),
+        AbilityCondition::ConditionInstead { inner }
+        | AbilityCondition::Not { condition: inner } => ability_condition_comparators(inner, out),
+        AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
+            for condition in conditions {
+                ability_condition_comparators(condition, out);
+            }
+        }
+        AbilityCondition::QuantityQuality { .. }
+        | AbilityCondition::ControlsCommander { .. }
+        | AbilityCondition::AbilityUseCountThisTurn { .. } => out.push(ComparatorRead::Unstated),
+        AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
+        | AbilityCondition::TriggerEventTargetExploitedBySource
+        | AbilityCondition::AdditionalCostPaid { .. }
+        | AbilityCondition::AdditionalCostPaidInstead
+        | AbilityCondition::AlternativeManaCostPaid
+        | AbilityCondition::EffectOutcome { .. }
+        | AbilityCondition::EventOutcomeWon
+        | AbilityCondition::CoinFlipOutcome { .. }
+        | AbilityCondition::ChosenLabelIs { .. }
+        | AbilityCondition::WhenYouDo
+        | AbilityCondition::WasCast { .. }
+        | AbilityCondition::CastDuringPhase { .. }
+        | AbilityCondition::CurrentPhaseIs { .. }
+        | AbilityCondition::CastTimingPermission { .. }
+        | AbilityCondition::ManaColorSpent { .. }
+        | AbilityCondition::RevealedHasCardType { .. }
+        | AbilityCondition::ObjectsShareQuality { .. }
+        | AbilityCondition::TargetSharesNameWithOtherExiledThisWay { .. }
+        | AbilityCondition::SourceEnteredThisTurn
+        | AbilityCondition::CastVariantPaid { .. }
+        | AbilityCondition::CastVariantPaidInstead { .. }
+        | AbilityCondition::PreviousEffectAmount { .. }
+        | AbilityCondition::IsMonarch
+        | AbilityCondition::IsInitiative
+        | AbilityCondition::HasCityBlessing
+        | AbilityCondition::HasEnduringStory
+        | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::IsRingBearer
+        | AbilityCondition::CompletedDungeon { .. }
+        | AbilityCondition::TargetHasKeywordInstead { .. }
+        | AbilityCondition::TargetMatchesFilter { .. }
+        | AbilityCondition::HasObjectTarget
+        | AbilityCondition::TriggeringSpellTargetsFilter { .. }
+        | AbilityCondition::SourceMatchesFilter { .. }
+        | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
+        | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
+        | AbilityCondition::ControllerControlledMatchingAsCast { .. }
+        | AbilityCondition::IsYourTurn
+        | AbilityCondition::WasStartingPlayer { .. }
+        | AbilityCondition::SpellCastWithVariantThisTurn { .. }
+        | AbilityCondition::FirstCombatPhaseOfTurn
+        | AbilityCondition::FirstEndStepOfTurn
+        | AbilityCondition::ZoneChangedThisWay { .. }
+        | AbilityCondition::CostPaidObjectMatchesFilter { .. }
+        | AbilityCondition::SourceIsTapped
+        | AbilityCondition::SourceAttachedToCreature
+        | AbilityCondition::DayNightIsNeither
+        | AbilityCondition::DayNightIs { .. }
+        | AbilityCondition::SourceLacksKeyword { .. }
+        | AbilityCondition::ScopedPlayerMatches { .. } => {}
+    }
+}
+
+/// CR 614.1a: the comparisons a replacement's condition reads, each threshold built as its
+/// evaluator counts.
+fn replacement_condition_comparators(
+    condition: &ReplacementCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        ReplacementCondition::UnlessQuantity {
+            lhs,
+            comparator,
+            rhs,
+            active_player_req: _,
+        }
+        | ReplacementCondition::OnlyIfQuantity {
+            lhs,
+            comparator,
+            rhs,
+            active_player_req: _,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        ReplacementCondition::UnlessControlsSubtype { subtypes } => {
+            let filter = TargetFilter::Or {
+                filters: subtypes
+                    .iter()
+                    .map(|subtype| {
+                        TargetFilter::Typed(
+                            TypedFilter::default()
+                                .subtype(subtype.clone())
+                                .controller(ControllerRef::You),
+                        )
+                    })
+                    .collect(),
+            };
+            stated(
+                out,
+                object_count(other_than_source(&filter)),
+                Comparator::GE,
+                1,
+            );
+        }
+        ReplacementCondition::UnlessControlsOtherLeq { count, filter } => stated(
+            out,
+            object_count(TargetFilter::Typed(filter.clone())),
+            Comparator::LE,
+            i64::from(*count),
+        ),
+        ReplacementCondition::UnlessControlsMatching { filter } => stated(
+            out,
+            object_count(other_than_source(filter)),
+            Comparator::GE,
+            1,
+        ),
+        ReplacementCondition::UnlessControlsCountMatching { minimum, filter } => stated(
+            out,
+            object_count(other_than_source(filter)),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        ReplacementCondition::IfControlsMatching { minimum, filter } => stated(
+            out,
+            object_count(filter.clone()),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        // CR 614.1d: "unless a player has N or less life" holds when the lowest total is.
+        ReplacementCondition::UnlessPlayerLifeAtMost { amount } => stated(
+            out,
+            QuantityRef::LifeTotal {
+                player: PlayerScope::AllPlayers {
+                    aggregate: AggregateFunction::Min,
+                    exclude: None,
+                },
+            },
+            Comparator::LE,
+            i64::from(*amount),
+        ),
+        ReplacementCondition::HasMaxSpeed => max_speed(out),
+        ReplacementCondition::OnlyIfStatic { condition } => {
+            static_condition_comparators(condition, out)
+        }
+        ReplacementCondition::And { conditions } => {
+            for condition in conditions {
+                replacement_condition_comparators(condition, out);
+            }
+        }
+        // A player count changes only when a player leaves, which already ends a segment.
+        ReplacementCondition::UnlessMultipleOpponents
+        | ReplacementCondition::UnlessYourTurn
+        | ReplacementCondition::CastViaEscape
+        | ReplacementCondition::CastVariantPaid { .. }
+        | ReplacementCondition::TurnUpCostSourcePaid { .. }
+        | ReplacementCondition::CastFromZone { .. }
+        | ReplacementCondition::EnteredFromZone { .. }
+        | ReplacementCondition::YouAttackedThisTurn
+        | ReplacementCondition::OpponentDamagedThisTurn
+        | ReplacementCondition::CastViaKicker { .. }
+        | ReplacementCondition::SourceTappedState { .. }
+        | ReplacementCondition::DealtDamageThisTurnBySource { .. }
+        | ReplacementCondition::EventSourceControlledBy { .. }
+        | ReplacementCondition::EffectCausedDiscard
+        | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::OnlyExtraTurn
+        | ReplacementCondition::TokenSubtypeMatches { .. }
+        | ReplacementCondition::TokenCoreTypeMatches { .. }
+        | ReplacementCondition::FirstTokenCreationEachTurn { .. }
+        | ReplacementCondition::ExceptFirstDrawInDrawStep
+        | ReplacementCondition::ClassLevelGE { .. }
+        | ReplacementCondition::DuringUntapStep
+        | ReplacementCondition::DuringDrawStep { .. }
+        | ReplacementCondition::ControllerControlsSource { .. }
+        | ReplacementCondition::Unrecognized { .. } => {}
+    }
+}
+
+/// CR 101.2 + CR 109.5: the comparisons a parsed condition reads, at `scope`. Every variant but
+/// the explicit comparison reads no stated quantity.
+fn parsed_condition_comparators(
+    condition: &ParsedCondition,
+    scope: ReadScope,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        ParsedCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, scope),
+        ParsedCondition::And { conditions } | ParsedCondition::Or { conditions } => {
+            for condition in conditions {
+                parsed_condition_comparators(condition, scope, out);
+            }
+        }
+        ParsedCondition::Not { condition } => parsed_condition_comparators(condition, scope, out),
+        ParsedCondition::SourceInZone { .. }
+        | ParsedCondition::SourceIsAttacking
+        | ParsedCondition::SourceIsAttackingOrBlocking
+        | ParsedCondition::SourceIsBlocked
+        | ParsedCondition::SourcePowerAtLeast { .. }
+        | ParsedCondition::SourceHasCounterAtLeast { .. }
+        | ParsedCondition::SourceHasNoCounter { .. }
+        | ParsedCondition::SourceEnteredThisTurn
+        | ParsedCondition::SourceAttackedThisTurn
+        | ParsedCondition::SourceIsCreature
+        | ParsedCondition::SourceAttachedTo { .. }
+        | ParsedCondition::SourceUntappedAttachedTo { .. }
+        | ParsedCondition::SourceLacksKeyword { .. }
+        | ParsedCondition::SourceIsColor { .. }
+        | ParsedCondition::FirstSpellThisGame
+        | ParsedCondition::OpponentSearchedLibraryThisTurn
+        | ParsedCondition::BeenAttackedThisStep
+        | ParsedCondition::ZoneCardCountAtLeast { .. }
+        | ParsedCondition::ZoneCardTypeCountAtLeast { .. }
+        | ParsedCondition::ZoneCoreTypeCardCountAtLeast { .. }
+        | ParsedCondition::ZoneSubtypeCardCountAtLeast { .. }
+        | ParsedCondition::OpponentPoisonAtLeast { .. }
+        | ParsedCondition::HandSizeExact { .. }
+        | ParsedCondition::HandSizeOneOf { .. }
+        | ParsedCondition::QuantityVsEachOpponent { .. }
+        | ParsedCondition::CreaturesYouControlTotalPowerAtLeast { .. }
+        | ParsedCondition::YouControlLandSubtypeAny { .. }
+        | ParsedCondition::YouControlSubtypeCountAtLeast { .. }
+        | ParsedCondition::YouControlCoreTypeCountAtLeast { .. }
+        | ParsedCondition::YouControlColorPermanentCountAtLeast { .. }
+        | ParsedCondition::YouControlSubtypeOrGraveyardCardSubtype { .. }
+        | ParsedCondition::YouControlLegendaryCreature
+        | ParsedCondition::YouControlNamedPlaneswalker { .. }
+        | ParsedCondition::ControlsCreatureWithKeyword { .. }
+        | ParsedCondition::YouControlCreatureWithPowerAtLeast { .. }
+        | ParsedCondition::YouControlCreatureWithPt { .. }
+        | ParsedCondition::YouControlAnotherColorlessCreature
+        | ParsedCondition::YouControlSnowPermanentCountAtLeast { .. }
+        | ParsedCondition::YouControlDifferentPowerCreatureCountAtLeast { .. }
+        | ParsedCondition::YouControlLandsWithSameNameAtLeast { .. }
+        | ParsedCondition::YouControlNoCreatures
+        | ParsedCondition::YouAttackedThisTurn
+        | ParsedCondition::YouAttackedSourceControllerThisTurn
+        | ParsedCondition::YouAttackedWithAtLeast { .. }
+        | ParsedCondition::YouPlayedLandThisTurn
+        | ParsedCondition::YouCastSpellThisTurn { .. }
+        | ParsedCondition::YouCastNoncreatureSpellThisTurn
+        | ParsedCondition::YouCastSpellCountAtLeast { .. }
+        | ParsedCondition::YouGainedLifeThisTurn
+        | ParsedCondition::YouCreatedTokenThisTurn
+        | ParsedCondition::YouDiscardedCardThisTurn
+        | ParsedCondition::YouSacrificedArtifactThisTurn
+        | ParsedCondition::CreatureDiedThisTurn
+        | ParsedCondition::YouHadCreatureEnterThisTurn
+        | ParsedCondition::YouHadAngelOrBerserkerEnterThisTurn
+        | ParsedCondition::YouHadArtifactEnterThisTurn
+        | ParsedCondition::BattlefieldEntriesThisTurn { .. }
+        | ParsedCondition::CardsLeftYourGraveyardThisTurnAtLeast { .. }
+        | ParsedCondition::PlayerCountAtLeast { .. }
+        | ParsedCondition::HasCityBlessing
+        | ParsedCondition::HasEnduringStory
+        | ParsedCondition::CompletedDungeon { .. }
+        | ParsedCondition::HasMaxSpeed
+        | ParsedCondition::IsYourTurn
+        | ParsedCondition::IsOpponentsTurn
+        | ParsedCondition::CurrentPhaseIs { .. }
+        | ParsedCondition::SpellTargetsFilter { .. }
+        | ParsedCondition::ControlsCommander { .. } => out.push(ComparatorRead::Unstated),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15667,5 +16382,134 @@ mod poison_condition_scan_tests {
                 "the static sibling arm reads no other axis ({player:?})"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod comparator_query_tests {
+    use super::*;
+
+    /// Every comparison a printed card's triggers, replacements and statics read, from the card
+    /// database's parse of its Oracle text.
+    fn card_comparators(name: &str) -> Vec<ComparatorRead> {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("the card database carries {name}"));
+        let mut out = Vec::new();
+        for def in &face.triggers {
+            trigger_definition_comparators(def, &mut out);
+        }
+        for def in &face.replacements {
+            replacement_definition_comparators(def, &mut out);
+        }
+        for def in &face.static_abilities {
+            static_definition_comparators(def, &mut out);
+        }
+        out
+    }
+
+    /// The `(lhs, comparator, rhs, scope)` of each stated read, rendered for comparison.
+    fn stated_reads(reads: &[ComparatorRead]) -> Vec<(String, Comparator, String, ReadScope)> {
+        reads
+            .iter()
+            .filter_map(|read| match read {
+                ComparatorRead::Stated(c) => Some((
+                    format!("{:?}", c.lhs),
+                    c.comparator,
+                    format!("{:?}", c.rhs),
+                    c.scope,
+                )),
+                ComparatorRead::Unstated => None,
+            })
+            .collect()
+    }
+
+    fn fixed(value: i32) -> String {
+        format!("{:?}", QuantityExpr::Fixed { value })
+    }
+
+    #[test]
+    fn the_query_states_each_carriers_comparison() {
+        // Phial of Galadriel's two `OnlyIfQuantity` replacements.
+        let phial = stated_reads(&card_comparators("Phial of Galadriel"));
+        assert_eq!(phial.len(), 2, "{phial:?}");
+        assert!(phial[0].0.contains("HandSize") && phial[0].0.contains("Controller"));
+        assert_eq!((phial[0].1, &phial[0].2), (Comparator::EQ, &fixed(0)));
+        assert!(phial[1].0.contains("LifeTotal") && phial[1].0.contains("Controller"));
+        assert_eq!((phial[1].1, &phial[1].2), (Comparator::LE, &fixed(5)));
+        // CR 614.15: Scute Swarm's self-replacement through `ConditionInstead`.
+        let scute = stated_reads(&card_comparators("Scute Swarm"));
+        assert_eq!(scute.len(), 1, "{scute:?}");
+        assert!(scute[0].0.contains("ObjectCount") && scute[0].0.contains("Land"));
+        assert_eq!((scute[0].1, &scute[0].2), (Comparator::GE, &fixed(6)));
+        // CR 603.2d: Sanctum of All's additional-trigger static.
+        let sanctum = stated_reads(&card_comparators("Sanctum of All"));
+        assert_eq!(sanctum.len(), 1, "{sanctum:?}");
+        assert!(sanctum[0].0.contains("ObjectCount") && sanctum[0].0.contains("Shrine"));
+        assert_eq!((sanctum[0].1, &sanctum[0].2), (Comparator::GE, &fixed(6)));
+        let shimmer = stated_reads(&card_comparators("Shimmer Dragon"));
+        assert_eq!(shimmer.len(), 1, "{shimmer:?}");
+        assert!(shimmer[0].0.contains("ObjectCount") && shimmer[0].0.contains("Artifact"));
+        assert_eq!((shimmer[0].1, &shimmer[0].2), (Comparator::GE, &fixed(4)));
+        // CR 122.1f: Viridian Betrayers' "an opponent is poisoned".
+        let betrayers = stated_reads(&card_comparators("Viridian Betrayers"));
+        let poison = QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope: CountScope::Opponents,
+        };
+        assert_eq!(
+            betrayers,
+            vec![(
+                format!("{:?}", QuantityExpr::Ref { qty: poison }),
+                Comparator::GE,
+                fixed(1),
+                ReadScope::Source
+            )]
+        );
+    }
+
+    /// CR 101.2 + CR 109.5: Ward of Bones' four prohibitions each compare a count of the affected
+    /// player's permanents with its controller's, read per player.
+    #[test]
+    fn a_per_player_condition_is_stated_for_each_player() {
+        let ward = stated_reads(&card_comparators("Ward of Bones"));
+        assert_eq!(ward.len(), 4, "{ward:?}");
+        for (kind, read) in ["Creature", "Artifact", "Enchantment", "Land"]
+            .iter()
+            .zip(&ward)
+        {
+            assert!(
+                read.0.contains("ScopedPlayer") && read.0.contains(kind),
+                "{read:?}"
+            );
+            assert!(read.2.contains("You") && read.2.contains(kind), "{read:?}");
+            assert_eq!((read.1, read.3), (Comparator::GT, ReadScope::EachPlayer));
+        }
+    }
+
+    #[test]
+    fn unstated_and_unread_conditions_push_what_they_read() {
+        // A positive control: each card parses with the abilities the rows read.
+        let face = |name| {
+            crate::test_support::shared_card_db()
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("the card database carries {name}"))
+        };
+        assert!(face("Gravecrawler")
+            .static_abilities
+            .iter()
+            .all(|d| d.condition.is_none()));
+        assert!(face("Septic Rats")
+            .triggers
+            .iter()
+            .any(|d| d.condition.is_some()));
+        assert_eq!(face("Angelic Arbiter").static_abilities.len(), 2);
+        assert_eq!(card_comparators("Gravecrawler"), Vec::new());
+        // CR 506.2: "defending player is poisoned" is combat-relative.
+        assert_eq!(card_comparators("Septic Rats"), Vec::new());
+        assert_eq!(
+            card_comparators("Angelic Arbiter"),
+            vec![ComparatorRead::Unstated, ComparatorRead::Unstated]
+        );
     }
 }

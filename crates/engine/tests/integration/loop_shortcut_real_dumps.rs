@@ -865,3 +865,212 @@ fn condition_one_refuses_an_off_stride_operand_an_unpredicted_amount_and_a_shape
         })
     ));
 }
+
+/// Plants `name`, owned and controlled by `owner`, in `zone`; a library card goes to the bottom.
+fn plant(state: &mut GameState, owner: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    let db = crate::support::shared_card_db().expect("card db");
+    let face = db
+        .get_face_by_name(name)
+        .unwrap_or_else(|| panic!("{name} in the fixture"));
+    let id = engine::game::deck_loading::create_object_from_card_face(state, face, owner);
+    if zone != Zone::Library {
+        engine::game::zones::remove_from_zone(state, id, Zone::Library, owner);
+        engine::game::zones::add_to_zone(state, id, zone, owner);
+        state.objects.get_mut(&id).expect("planted").zone = zone;
+    }
+    id
+}
+
+/// The certified delta of the first three repetition starts of `captures`, and those starts.
+fn certified_frames(
+    captures: &[engine::game::perf_counters::RepetitionCapture],
+) -> (
+    engine::analysis::repetition_delta::CertifiedDelta,
+    [GameState; 3],
+) {
+    let frames = [0, 1, 2].map(|at| captures[at].start.clone());
+    let [s0, s1, s2] = &frames;
+    let delta = engine::analysis::repetition_delta::certify([s0, s1, s2], identity, P0)
+        .expect("reach: certified");
+    (delta, frames)
+}
+
+/// Magda's board with `planted` applied before the drive; its first three repetition starts,
+/// certified.
+fn magda_planted(
+    planted: impl FnOnce(&mut GameState),
+) -> (
+    engine::analysis::repetition_delta::CertifiedDelta,
+    [GameState; 3],
+) {
+    let mut state = magda();
+    planted(&mut state);
+    assert!(
+        drive_to_offer(&mut state, magda_beat),
+        "no offer at {:?}",
+        state.waiting_for
+    );
+    certified_frames(&captured_take(&mut state, 3))
+}
+
+/// CR 704.5a + CR 800.4a: Niv's 1 damage to P1 on each draw takes P1 out of the game; the loss
+/// arm names the repetition, counted from the third start, in which P1 leaves.
+#[test]
+fn the_loss_arm_names_the_first_departure() {
+    use engine::analysis::repetition_delta::first_breakpoint;
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let captures = captured_take(&mut state, 40);
+    let departure = captures
+        .iter()
+        .position(|capture| capture.end.players[1].is_eliminated)
+        .expect("P1 leaves within the take") as u32
+        + 1;
+    let (delta, frames) = certified_frames(&captures);
+    assert_eq!(
+        first_breakpoint(&delta, &frames[2], 38),
+        Some(departure - 2)
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], departure - 3), None);
+}
+
+/// CR 121.1 + CR 604.1: with P1's life out of reach of the take, the first breakpoint on Niv's
+/// board is the repetition that draws Blasphemous Act ("This spell costs {1} less to cast for
+/// each creature on the battlefield."), whose cost static functions in the hand it lands in.
+#[test]
+fn the_positional_arm_names_the_draw_of_a_card_functioning_in_hand() {
+    use engine::analysis::repetition_delta::first_breakpoint;
+    let mut state = niv();
+    state.players[1].life = 1000;
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let (delta, frames) = certified_frames(&captured_take(&mut state, 3));
+    let library = &frames[2].players[0].library;
+    let act = library
+        .iter()
+        .position(|id| name_of(&frames[2], *id) == "Blasphemous Act")
+        .expect("Blasphemous Act in P0's library") as u32;
+    assert!(
+        act + 1 < library.len() as u32,
+        "reach: drawn before the library runs out"
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(act + 1));
+}
+
+fn artifacts(state: &GameState, controller: PlayerId) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object.controller == controller
+                    && object
+                        .card_types
+                        .core_types
+                        .contains(&engine::types::card_type::CoreType::Artifact)
+            })
+        })
+        .count()
+}
+
+/// CR 101.2 + CR 109.5: Ward of Bones on P1 ("Each opponent who controls more creatures than
+/// you can't cast creature spells. The same is true for artifacts and enchantments.") with
+/// Ornithopters, so P1 controls six artifacts more than P0 at the third start; P0's four
+/// Treasures a repetition first give P0 more artifacts than P1 inside the second repetition.
+#[test]
+fn a_per_player_prohibition_crossing_is_a_breakpoint() {
+    use engine::analysis::repetition_delta::first_breakpoint;
+    use engine::analysis::resource::functioning_comparator_seats_for_tests;
+    let (_, unplanted) = magda_planted(|_| {});
+    let lead = artifacts(&unplanted[2], P0) + 6 - artifacts(&unplanted[2], P1) - 1;
+    let (delta, frames) = magda_planted(|state| {
+        plant(state, P1, "Ward of Bones", Zone::Battlefield);
+        for _ in 0..lead {
+            plant(state, P1, "Ornithopter", Zone::Battlefield);
+        }
+    });
+    assert_eq!(
+        artifacts(&frames[2], P1),
+        artifacts(&frames[2], P0) + 6,
+        "reach: P1 leads by six"
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(2));
+
+    let (delta, frames) = magda_planted(|state| {
+        plant(state, P1, "Ward of Bones", Zone::Battlefield);
+    });
+    assert!(artifacts(&frames[2], P1) < artifacts(&frames[2], P0));
+    let living = frames[2]
+        .players
+        .iter()
+        .filter(|p| !p.is_eliminated)
+        .count();
+    let ward = frames[2]
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| name_of(&frames[2], *id) == "Ward of Bones")
+        .expect("Ward of Bones");
+    assert_eq!(
+        functioning_comparator_seats_for_tests(&frames[2])
+            .iter()
+            .filter(|(source, _)| *source == ward)
+            .count(),
+        4 * living
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), None);
+}
+
+/// `frame` with the card named `name` moved within P1's library to `index`.
+fn reordered(frame: &GameState, name: &str, index: usize) -> GameState {
+    let mut state = frame.clone();
+    let library = &mut state.players[1].library;
+    let at = library
+        .iter()
+        .position(|id| name_of(frame, *id) == name)
+        .expect("the planted card in P1's library");
+    let id = library.remove(at);
+    library.insert(index, id);
+    state
+}
+
+/// CR 701.17a: beside Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card.") Magda's four Treasures a repetition mill each opponent four cards.
+/// A card moved to P1's library index 5 is milled in the second repetition, a breakpoint when
+/// it functions from the graveyard: Narcomoeba's trigger (CR 603.2), Anger's static (CR 113.6b),
+/// Life from the Loam's dredge (CR 702.52a), Darksteel Colossus's replacement of its own move
+/// (CR 614.1a). Training Center's entry replacement does not, so its answer is the unreordered
+/// one: the repetition that mills past the shortest opponent library (CR 701.17b).
+#[test]
+fn a_milled_card_that_functions_from_the_graveyard_is_a_breakpoint() {
+    use engine::analysis::repetition_delta::first_breakpoint;
+    let board = |name: &'static str| {
+        magda_planted(move |state| {
+            plant(state, P0, "Altar of the Brood", Zone::Battlefield);
+            plant(state, P1, name, Zone::Library);
+        })
+    };
+    for name in [
+        "Narcomoeba",
+        "Anger",
+        "Darksteel Colossus",
+        "Life from the Loam",
+    ] {
+        let (delta, frames) = board(name);
+        assert_eq!(
+            first_breakpoint(&delta, &reordered(&frames[2], name, 5), 100),
+            Some(2),
+            "{name}"
+        );
+    }
+    let (delta, frames) = board("Training Center");
+    let shortest = (1..frames[2].players.len())
+        .map(|seat| frames[2].players[seat].library.len())
+        .min()
+        .expect("opponents") as u32;
+    let exhausted = Some(shortest / 4 + 1);
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), exhausted);
+    assert_eq!(
+        first_breakpoint(&delta, &reordered(&frames[2], "Training Center", 5), 100),
+        exhausted
+    );
+}

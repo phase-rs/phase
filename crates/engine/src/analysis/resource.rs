@@ -840,6 +840,58 @@ pub(crate) fn repetition_growth(
     )
 }
 
+/// The states inside a certified segment's two measured repetitions at which some seat's life
+/// changed, in order; `first` is absent when every amount repeats unchanged.
+pub(crate) struct SegmentLegs {
+    pub(crate) first: Option<Vec<GameState>>,
+    pub(crate) second: Vec<GameState>,
+}
+
+impl PeriodicDelta {
+    /// CR 704.3 + CR 732.2a: the period of a certified segment over its repetition starts
+    /// `frames`, the literal the confirmer's replay builds: its first repetition is the one from
+    /// `frames[2]`, the dip is charged over the second repetition's life legs, and an untargeted
+    /// segment charges no slot. No certified segment crosses a turn boundary, so none passes a
+    /// cleanup.
+    pub(crate) fn of_segment(frames: [&GameState; 3], legs: &SegmentLegs) -> PeriodicDelta {
+        fn walk<'a>(
+            start: &'a GameState,
+            inner: &'a [GameState],
+            end: &'a GameState,
+        ) -> Vec<&'a GameState> {
+            std::iter::once(start)
+                .chain(inner)
+                .chain(std::iter::once(end))
+                .collect()
+        }
+        let [s0, s1, s2] = frames;
+        let second = walk(s1, &legs.second, s2);
+        let (growth, seat_life_charge_growth) = match &legs.first {
+            Some(first) => repetition_growth(&walk(s0, first, s1), &second),
+            None => Default::default(),
+        };
+        let period = ResourceVector::published_period(s1, s2);
+        let mut charge: BTreeMap<PlayerId, i64> = period
+            .with_frame_wise_life_loss(&second)
+            .seat_life_charges_at(&[], &[])
+            .into_iter()
+            .collect();
+        for &(seat, step) in &seat_life_charge_growth {
+            *charge.entry(seat).or_insert(0) += step;
+        }
+        PeriodicDelta {
+            delta: period.advanced_by(&growth, 1),
+            // CR 119.3: a magnitude, so a seat it no longer charges leaves the divisor.
+            seat_life_charge: charge.into_iter().filter(|&(_, m)| m > 0).collect(),
+            instructed_mills: period_instructed_mills(s2, s1, s2),
+            growth,
+            seat_life_charge_growth,
+            cleanup: None,
+            ..PeriodicDelta::default()
+        }
+    }
+}
+
 impl PeriodicDelta {
     /// CR 732.2a: repetition `k` of the offer, counted from 1 at its asking frame — the first
     /// repetition's charge plus `k − 1` growths. Every reader that turns this signature into a
@@ -8874,6 +8926,146 @@ fn loop_window_replacement_defs(
     functioning_board_replacement_defs(state)
         .map(|(obj, idx, def)| (Some(obj), idx, def))
         .chain(live_floating_replacement_defs(state).map(|(idx, def)| (None, idx, def)))
+}
+
+/// One comparison a functioning condition reads, bound to the source and seats it is read for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FunctioningComparator {
+    pub(crate) source: ObjectId,
+    pub(crate) controller: PlayerId,
+    /// CR 101.2 + CR 109.5: the player a per-player read is bound to.
+    pub(crate) scoped: Option<PlayerId>,
+    pub(crate) read: crate::game::ability_scan::ComparatorRead,
+}
+
+impl FunctioningComparator {
+    /// Both sides of a stated read on `state`; `None` for an unstated read, or a side that needs
+    /// an event, a target or a source that is gone.
+    pub(crate) fn sides(&self, state: &GameState) -> Option<(i32, i32)> {
+        let crate::game::ability_scan::ComparatorRead::Stated(read) = &self.read else {
+            return None;
+        };
+        let side = |expr| match self.scoped {
+            // CR 109.5: the scoped player is the affected one, "you" the source's controller.
+            Some(seat) => Some(crate::game::quantity::resolve_quantity_scoped(
+                state,
+                expr,
+                self.source,
+                seat,
+                None,
+            )),
+            None => crate::game::quantity::try_resolve_quantity_in_source_context(
+                state,
+                expr,
+                self.controller,
+                self.source,
+            ),
+        };
+        Some((side(&read.lhs)?, side(&read.rhs)?))
+    }
+}
+
+/// `reads` bound to `source` and `controller`; a per-player read becomes one record for each
+/// living seat, a superset of the seats any prohibition affects.
+pub(crate) fn bound_comparators(
+    state: &GameState,
+    source: ObjectId,
+    controller: PlayerId,
+    reads: Vec<crate::game::ability_scan::ComparatorRead>,
+) -> Vec<FunctioningComparator> {
+    use crate::game::ability_scan::{ComparatorRead, ReadScope};
+    let living: Vec<PlayerId> = state
+        .players
+        .iter()
+        .filter(|player| !player.is_eliminated)
+        .map(|player| player.id)
+        .collect();
+    let mut records = Vec::new();
+    for read in reads {
+        let seats = match &read {
+            ComparatorRead::Stated(stated) if stated.scope == ReadScope::EachPlayer => {
+                living.iter().copied().map(Some).collect()
+            }
+            ComparatorRead::Stated(_) | ComparatorRead::Unstated => vec![None],
+        };
+        records.extend(seats.into_iter().map(|scoped| FunctioningComparator {
+            source,
+            controller,
+            scoped,
+            read: read.clone(),
+        }));
+    }
+    records
+}
+
+/// CR 603.4 / CR 604.1 / CR 614.1a / CR 611.2b: every comparison a functioning condition on
+/// `state` reads — over the surfaces the firewall's fire-time scan walks: functioning triggers,
+/// both replacement stores, functioning statics, and transient effects' conditions and
+/// durations.
+pub(crate) fn functioning_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+    use crate::game::ability_scan as scan;
+    let mut records = Vec::new();
+    for (obj, def) in functioning_board_triggers(state) {
+        let mut reads = Vec::new();
+        scan::trigger_definition_comparators(def, &mut reads);
+        records.extend(bound_comparators(state, obj.id, obj.controller, reads));
+    }
+    for (host, _, def) in loop_window_replacement_defs(state) {
+        let mut reads = Vec::new();
+        scan::replacement_definition_comparators(def, &mut reads);
+        let bound = host
+            .map(|obj| (obj.id, obj.controller))
+            .or(def.source_object.zip(def.source_controller));
+        match bound {
+            Some((source, controller)) => {
+                records.extend(bound_comparators(state, source, controller, reads))
+            }
+            // A floating definition with no recorded source has no "you" to read for.
+            None => records.extend(reads.iter().map(|_| FunctioningComparator {
+                source: ObjectId(0),
+                controller: state.active_player,
+                scoped: None,
+                read: scan::ComparatorRead::Unstated,
+            })),
+        }
+    }
+    for obj in state.objects.values().filter(|obj| !obj.is_phased_out()) {
+        for def in obj.static_definitions.iter_all() {
+            if !crate::game::functioning_abilities::static_functions_in_zone(obj, def) {
+                continue;
+            }
+            let mut reads = Vec::new();
+            scan::static_definition_comparators(def, &mut reads);
+            records.extend(bound_comparators(state, obj.id, obj.controller, reads));
+        }
+    }
+    for effect in &state.transient_continuous_effects {
+        let mut reads = Vec::new();
+        if let Some(condition) = &effect.condition {
+            scan::static_condition_comparators(condition, &mut reads);
+        }
+        if let crate::types::ability::Duration::ForAsLongAs { condition } = &effect.duration {
+            scan::static_condition_comparators(condition, &mut reads);
+        }
+        records.extend(bound_comparators(
+            state,
+            effect.source_id,
+            effect.controller,
+            reads,
+        ));
+    }
+    records
+}
+
+/// The (source, scoped seat) pair of each [`functioning_comparators`] record on `state`.
+#[cfg(feature = "test-support")]
+pub fn functioning_comparator_seats_for_tests(
+    state: &GameState,
+) -> Vec<(ObjectId, Option<PlayerId>)> {
+    functioning_comparators(state)
+        .into_iter()
+        .map(|record| (record.source, record.scoped))
+        .collect()
 }
 
 /// CR 614.1d / CR 614.12 / CR 119.3: is any battlefield/command-functioning replacement watching
@@ -29265,5 +29457,215 @@ mod tests {
         );
         assert_eq!(measured_take(&keyed, &charged, PlayerId(2), &none), Some(2));
         assert_eq!(measured_take(&keyed, &charged, PlayerId(3), &p1_gone), None);
+    }
+
+    /// CR 101.2 + CR 109.5: Ward of Bones ("Each opponent who controls more creatures than you
+    /// can't cast creature spells. The same is true for artifacts and enchantments. / Each
+    /// opponent who controls more lands than you can't play lands.") on P1 reads each of its
+    /// four prohibitions once for each living seat.
+    #[test]
+    fn a_per_player_prohibition_is_read_once_for_each_seat() {
+        use crate::game::ability_scan::ComparatorRead;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        let ward = scenario.add_real_card(PlayerId(1), "Ward of Bones", Zone::Battlefield, db);
+        let runner = scenario.build();
+        let records: Vec<FunctioningComparator> = functioning_comparators(runner.state())
+            .into_iter()
+            .filter(|record| record.source == ward)
+            .collect();
+        assert_eq!(records.len(), 8, "{records:?}");
+        for pair in records.chunks(2) {
+            assert_eq!(
+                pair.iter().map(|r| r.scoped).collect::<Vec<_>>(),
+                vec![Some(PlayerId(0)), Some(PlayerId(1))]
+            );
+            assert!(matches!(pair[0].read, ComparatorRead::Stated(_)));
+            assert_eq!(pair[0].read, pair[1].read);
+            assert_eq!(pair[0].controller, PlayerId(1));
+        }
+    }
+
+    /// CR 611.2b: Aquitect's Will ("Put a flood counter on target land. That land is an Island in
+    /// addition to its other types for as long as it has a flood counter on it. If you control a
+    /// Merfolk, draw a card.") leaves a type change whose duration reads its recipient's
+    /// counters, which the record cannot name, so it is one unstated read.
+    #[test]
+    fn a_recipient_relative_duration_is_an_unstated_read() {
+        use crate::game::ability_scan::ComparatorRead;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let land = scenario.add_real_card(PlayerId(0), "Forest", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(PlayerId(0), "Island", Zone::Battlefield, db);
+        }
+        let will = scenario.add_real_card(PlayerId(0), "Aquitect's Will", Zone::Hand, db);
+        let mut runner = scenario.build();
+        assert_eq!(functioning_comparators(runner.state()), Vec::new());
+        runner.cast(will).target_objects(&[land]).resolve();
+        assert_eq!(
+            runner.state().transient_continuous_effects.len(),
+            1,
+            "reach: the type change is installed"
+        );
+        assert_eq!(
+            functioning_comparators(runner.state()),
+            vec![FunctioningComparator {
+                source: will,
+                controller: PlayerId(0),
+                scoped: None,
+                read: ComparatorRead::Unstated,
+            }]
+        );
+    }
+
+    /// The single stated read `reads` holds, bound to `source` and `controller`.
+    fn only_stated(
+        state: &GameState,
+        source: ObjectId,
+        controller: PlayerId,
+        reads: Vec<crate::game::ability_scan::ComparatorRead>,
+    ) -> FunctioningComparator {
+        let mut bound = bound_comparators(state, source, controller, reads);
+        assert_eq!(bound.len(), 1, "{bound:?}");
+        bound.remove(0)
+    }
+
+    /// Whether a stated read holds on `state`.
+    fn holds(record: &FunctioningComparator, state: &GameState) -> bool {
+        let crate::game::ability_scan::ComparatorRead::Stated(read) = &record.read else {
+            panic!("a stated read: {record:?}");
+        };
+        let (lhs, rhs) = record.sides(state).expect("both sides resolve");
+        read.comparator.evaluate(lhs, rhs)
+    }
+
+    /// CR 614.1d: each land's entry replacement threshold, built from the evaluator's
+    /// count, agrees with whether the land enters tapped, on both sides of the threshold and with
+    /// the counted lands on the opponent's side.
+    #[test]
+    fn a_constructed_entry_threshold_agrees_with_the_land_entering_tapped() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        // (land, counted land, threshold count, whether the replacement applies when it holds)
+        let rows: [(&str, &str, usize, bool); 5] = [
+            ("Hinterland Harbor", "Island", 1, false),
+            ("Mystic Sanctuary", "Island", 3, false),
+            ("Abandoned Air Temple", "Plains", 1, false),
+            ("Spirebluff Canal", "Mountain", 3, false),
+            ("Lair of the Hydra", "Forest", 2, true),
+        ];
+        for (land, counted, threshold, applies_when_holds) in rows {
+            for (owner, count) in [
+                (PlayerId(0), threshold - 1),
+                (PlayerId(0), threshold),
+                (PlayerId(1), threshold),
+            ] {
+                let mut scenario = GameScenario::new_n_player(2, 7);
+                scenario.at_phase(Phase::PreCombatMain);
+                for _ in 0..count {
+                    scenario.add_real_card(owner, counted, Zone::Battlefield, db);
+                }
+                let id = scenario.add_real_card(PlayerId(0), land, Zone::Hand, db);
+                let mut runner = scenario.build();
+                let state = runner.state();
+                let mut reads = Vec::new();
+                for def in state.objects[&id].replacement_definitions.iter_all() {
+                    crate::game::ability_scan::replacement_definition_comparators(def, &mut reads);
+                }
+                let record = only_stated(state, id, PlayerId(0), reads);
+                let held = holds(&record, state);
+                let card_id = state.objects[&id].card_id;
+                runner
+                    .act(GameAction::PlayLand {
+                        object_id: id,
+                        card_id,
+                    })
+                    .expect("the land is played");
+                let state = runner.state();
+                assert_eq!(state.objects[&id].zone, Zone::Battlefield, "{land}");
+                assert_eq!(
+                    state.objects[&id].tapped,
+                    held == applies_when_holds,
+                    "{land} with {count} {counted} on {owner:?}: the read held {held}"
+                );
+            }
+        }
+    }
+
+    /// CR 604.1 + CR 122.1f + CR 700.5: a static's constructed threshold agrees with the static
+    /// evaluator on both sides — Thassa, Deep-Dwelling's devotion to blue against five, Viridian
+    /// Betrayers' poisoned opponent, Anger's Mountain.
+    #[test]
+    fn a_constructed_static_threshold_agrees_with_the_static_evaluator() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        type Plant = fn(&mut GameScenario, &crate::database::card_db::CardDatabase, usize);
+        let rows: [(&str, Zone, Plant); 3] = [
+            (
+                "Thassa, Deep-Dwelling",
+                Zone::Battlefield,
+                |scenario, db, n| {
+                    for _ in 0..n {
+                        scenario.add_real_card(
+                            PlayerId(0),
+                            "Delver of Secrets",
+                            Zone::Battlefield,
+                            db,
+                        );
+                    }
+                },
+            ),
+            ("Viridian Betrayers", Zone::Battlefield, |scenario, _, n| {
+                scenario.state.players[1].poison_counters = n as u32;
+            }),
+            ("Anger", Zone::Graveyard, |scenario, db, n| {
+                for _ in 0..n {
+                    scenario.add_real_card(PlayerId(0), "Mountain", Zone::Battlefield, db);
+                }
+            }),
+        ];
+        for (name, zone, plant) in rows {
+            let mut answers = Vec::new();
+            for n in [0, 1, 4, 5] {
+                let mut scenario = GameScenario::new_n_player(2, 7);
+                let id = scenario.add_real_card(PlayerId(0), name, zone, db);
+                plant(&mut scenario, db, n);
+                let runner = scenario.build();
+                let state = runner.state();
+                let obj = &state.objects[&id];
+                let def = obj
+                    .static_definitions
+                    .iter_all()
+                    .find(|def| def.condition.is_some())
+                    .expect("a conditional static");
+                let condition = def.condition.as_ref().expect("its condition");
+                let mut reads = Vec::new();
+                crate::game::ability_scan::static_condition_comparators(condition, &mut reads);
+                let leaf = match condition {
+                    crate::types::ability::StaticCondition::Not { condition } => condition,
+                    other => other,
+                };
+                let record = only_stated(state, id, PlayerId(0), reads);
+                let evaluated =
+                    crate::game::layers::evaluate_condition(state, leaf, PlayerId(0), id);
+                assert_eq!(holds(&record, state), evaluated, "{name} at {n}");
+                answers.push(evaluated);
+            }
+            assert!(
+                answers.contains(&true) && answers.contains(&false),
+                "{name} straddles its threshold: {answers:?}"
+            );
+        }
     }
 }

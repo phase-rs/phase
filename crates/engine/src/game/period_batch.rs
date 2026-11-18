@@ -297,6 +297,15 @@ fn settle_through(
 /// Performs `slice` on `state`: each entry re-recorded and applied in order, layers settled at
 /// its settle points. The appends must equal the slice.
 pub fn apply_slice(state: &mut GameState, slice: &RepetitionSlice) -> Result<(), BatchRefusal> {
+    apply_slice_observing(state, slice, |_| {})
+}
+
+/// [`apply_slice`], handing `observe` the state after each applied entry.
+pub(crate) fn apply_slice_observing(
+    state: &mut GameState,
+    slice: &RepetitionSlice,
+    mut observe: impl FnMut(&GameState),
+) -> Result<(), BatchRefusal> {
     // CR 117.5: an applied slice changes the board the last witnessed settle vouched for.
     state.settle_witness = SettleWitness::default();
     let owned = |pip| {
@@ -316,15 +325,18 @@ pub fn apply_slice(state: &mut GameState, slice: &RepetitionSlice) -> Result<(),
     let mut settles = slice.settles.iter().copied().peekable();
     for entry in &slice.entries {
         settle_through(state, &mut settles, Some(entry.ordinal));
-        let Some(command) = &entry.command else {
-            reopen(&mut state.resolved_rules_journal, slice, entry)?;
-            continue;
-        };
-        rerecord(&mut state.resolved_rules_journal, command).map_err(BatchRefusal::Journal)?;
-        apply_command(state, command).map_err(|refusal| BatchRefusal::Command {
-            ordinal: entry.ordinal,
-            refusal,
-        })?;
+        match &entry.command {
+            Some(command) => {
+                rerecord(&mut state.resolved_rules_journal, command)
+                    .map_err(BatchRefusal::Journal)?;
+                apply_command(state, command).map_err(|refusal| BatchRefusal::Command {
+                    ordinal: entry.ordinal,
+                    refusal,
+                })?;
+            }
+            None => reopen(&mut state.resolved_rules_journal, slice, entry)?,
+        }
+        observe(state);
     }
     settle_through(state, &mut settles, None);
     if RepetitionSlice::appended(&state.resolved_rules_journal, start) == *slice {

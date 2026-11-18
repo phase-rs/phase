@@ -10558,3 +10558,259 @@ fn a_rising_gain_does_not_grow_another_players_excess_damage() {
         );
     }
 }
+
+/// P0's priority frames over `cycles` manual Altar cycles on the Zulaport Cutthroat ("Whenever
+/// this creature or another creature you control dies, each opponent loses 1 life and you gain 1
+/// life.") board from P0 at `life`, beside Phial of Galadriel ("If you would gain life while you
+/// have 5 or less life, you gain twice that much life instead.").
+fn zulaport_phial_frames(life: i32, cycles: usize, db: &CardDatabase) -> Vec<GameState> {
+    let (mut runner, altar, gravecrawler) = altar_board_at("Zulaport Cutthroat", &[life, 20], db);
+    place(runner.state_mut(), P0, "Phial of Galadriel", db);
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..cycles {
+        altar_cycle(&mut runner, altar, gravecrawler);
+        frames.push(runner.state().clone());
+    }
+    frames
+}
+
+/// CR 732.1b: the two-frame query names the measured repetition across which Phial of
+/// Galadriel's "5 or less life" read changes its answer: P0's lives 3, 5, 7 change it in the
+/// second, 5, 7, 8 in the first, and 1, 3, 5 in neither.
+#[test]
+fn two_frame_names_the_repetition_a_read_changes_across() {
+    use engine::analysis::repetition_delta::{two_frame, MeasuredRepetition};
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let from_three = zulaport_phial_frames(3, 3, db);
+    assert_eq!(
+        from_three
+            .iter()
+            .map(|s| s.players[0].life)
+            .collect::<Vec<_>>(),
+        vec![3, 5, 7, 8],
+        "reach: the gain doubles at 5 or less"
+    );
+    fn triple(frames: &[GameState]) -> [&GameState; 3] {
+        [&frames[0], &frames[1], &frames[2]]
+    }
+    assert_eq!(
+        two_frame(triple(&from_three)),
+        Some(MeasuredRepetition::Second)
+    );
+    assert_eq!(
+        two_frame(triple(&from_three[1..])),
+        Some(MeasuredRepetition::First)
+    );
+    let from_one = zulaport_phial_frames(1, 2, db);
+    assert_eq!(
+        from_one
+            .iter()
+            .map(|s| s.players[0].life)
+            .collect::<Vec<_>>(),
+        vec![1, 3, 5]
+    );
+    assert_eq!(two_frame(triple(&from_one)), None);
+}
+
+/// P0's priority frames before each of three repetitions of `repetition` on `runner`, after one
+/// unmeasured repetition (`certify` refuses a pair measured from a scenario's built state).
+fn frames_after_warm_up(
+    runner: &mut GameRunner,
+    mut repetition: impl FnMut(&mut GameRunner),
+) -> [GameState; 3] {
+    repetition(runner);
+    let s0 = runner.state().clone();
+    repetition(runner);
+    let s1 = runner.state().clone();
+    repetition(runner);
+    [s0, s1, runner.state().clone()]
+}
+
+fn p0_lives(frames: &[GameState; 3]) -> [i32; 3] {
+    frames.each_ref().map(|s| s.players[0].life)
+}
+
+/// `first_breakpoint` from the third frame, once the three certify.
+fn breakpoint_from(frames: &[GameState; 3], horizon: u32) -> Option<u32> {
+    use engine::analysis::repetition_delta::{certify, first_breakpoint};
+    let [s0, s1, s2] = frames;
+    let delta = certify([s0, s1, s2], GameState::clone, P0).expect("reach: certified");
+    first_breakpoint(&delta, s2, horizon)
+}
+
+/// Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.", two +1/+1
+/// counters) and Archangel of Thune ("Whenever you gain life, put a +1/+1 counter on each
+/// creature you control.") on P0 in its main phase with `p0` beside them and `p1` on P1, P0 at
+/// `life`; the frames of Spike Feeder's life gain.
+fn feeder_frames(life: i32, p0: &[&str], p1: &[&str], db: &CardDatabase) -> [GameState; 3] {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, life);
+    let feeder = scenario.add_real_card(P0, "Spike Feeder", Zone::Battlefield, db);
+    for name in ["Archangel of Thune"].iter().chain(p0) {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in p1 {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&feeder)
+        .expect("Spike Feeder")
+        .counters
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = runner.state().objects[&feeder]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.kind == AbilityKind::Activated && matches!(*a.effect, Effect::GainLife { .. })
+        })
+        .expect("Spike Feeder's life gain");
+    frames_after_warm_up(&mut runner, |runner| {
+        activate(runner, feeder, index);
+        settle(runner, &|_| 0);
+    })
+}
+
+/// CR 704.5a + CR 614.1a: Basalt Monolith ("{T}: Add {C}{C}{C}." / "{3}: Untap this artifact.")
+/// enchanted by Power Artifact, with Burning-Tree Shaman ("Whenever a player activates an
+/// ability that isn't a mana ability, this creature deals 1 damage to that player.") on P1,
+/// costs P0 1 life a repetition until Angel's Grace ("Until end of turn, damage that would
+/// reduce your life total to less than 1 reduces it to 1 instead.") holds it at 1, where the
+/// repetition's damage no longer takes the life it took.
+#[test]
+fn a_floor_that_changes_the_commands_is_a_breakpoint() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let frames_from = |life: i32| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P0, life);
+        let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
+        scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        let power = place(runner.state_mut(), P0, "Power Artifact", db);
+        attach_to(runner.state_mut(), power, basalt);
+        cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &|_| 0);
+        let mana = ability(runner.state(), basalt, true);
+        let untap = ability(runner.state(), basalt, false);
+        frames_after_warm_up(&mut runner, |runner| {
+            for index in [mana, untap] {
+                activate(runner, basalt, index);
+                settle(runner, &|_| 0);
+            }
+        })
+    };
+    let near = frames_from(5);
+    assert_eq!(p0_lives(&near), [4, 3, 2]);
+    assert_eq!(breakpoint_from(&near, 100), Some(2));
+    let far = frames_from(20);
+    assert_eq!(p0_lives(&far), [19, 18, 17]);
+    assert_eq!(breakpoint_from(&far, 100), Some(17));
+}
+
+/// CR 704.5a: beside Burning-Tree Shaman and P1's Harsh Mentor ("Whenever an opponent activates
+/// an ability of an artifact, creature, or land on the battlefield, if it isn't a mana ability,
+/// this creature deals 2 damage to that player.") each repetition takes P0 down 3 before Spike
+/// Feeder's gain, so P0 dies inside the repetition that starts at 3.
+#[test]
+fn an_in_repetition_dip_is_charged() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let near = feeder_frames(9, &["Burning-Tree Shaman"], &["Harsh Mentor"], db);
+    assert_eq!(p0_lives(&near), [8, 7, 6]);
+    assert_eq!(breakpoint_from(&near, 100), Some(4));
+    let far = feeder_frames(21, &["Burning-Tree Shaman"], &["Harsh Mentor"], db);
+    assert_eq!(p0_lives(&far), [20, 19, 18]);
+    assert_eq!(breakpoint_from(&far, 100), Some(16));
+}
+
+/// CR 614.1a: Phial of Galadriel ("If you would gain life while you have 5 or less life, you
+/// gain twice that much life instead.") reads P0's life when Spike Feeder's gain resolves, after
+/// Harsh Mentor's and Burning-Tree Shaman's damage, so its read first answers at the repetition
+/// whose dip reaches 5, before the dip reaches 0.
+#[test]
+fn a_comparator_crossing_inside_a_repetition_is_a_breakpoint() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let p0 = ["Phial of Galadriel", "Burning-Tree Shaman"];
+    let near = feeder_frames(14, &p0, &["Harsh Mentor"], db);
+    assert_eq!(p0_lives(&near), [13, 12, 11]);
+    assert_eq!(breakpoint_from(&near, 100), Some(4));
+    let far = feeder_frames(21, &p0, &["Harsh Mentor"], db);
+    assert_eq!(p0_lives(&far), [20, 19, 18]);
+    assert_eq!(breakpoint_from(&far, 100), Some(11));
+}
+
+/// CR 614.1a: with no damage beside them, Spike Feeder's gain raises P0's life, so Phial of
+/// Galadriel's "5 or less life" read never changes its answer.
+#[test]
+fn a_rising_life_total_crosses_no_read() {
+    use engine::analysis::resource::functioning_comparator_seats_for_tests;
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let frames = feeder_frames(21, &["Phial of Galadriel"], &[], db);
+    assert_eq!(p0_lives(&frames), [23, 25, 27]);
+    let phial = frames[2]
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| frames[2].objects[id].name == "Phial of Galadriel")
+        .expect("Phial");
+    assert_eq!(
+        functioning_comparator_seats_for_tests(&frames[2])
+            .into_iter()
+            .filter(|(source, _)| *source == phial)
+            .collect::<Vec<_>>(),
+        vec![(phial, None), (phial, None)]
+    );
+    assert_eq!(breakpoint_from(&frames, 100), None);
+}
+
+/// CR 604.1: Angelic Arbiter's "Each opponent who cast a spell this turn can't attack with
+/// creatures." reads a history the query cannot state, so a segment beside it ends at once.
+#[test]
+fn an_unstated_read_ends_the_segment_at_once() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let frames = feeder_frames(20, &[], &["Angelic Arbiter"], db);
+    assert_eq!(breakpoint_from(&frames, 100), Some(1));
+}
+
+/// CR 704.5f + CR 118.3: Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1
+/// damage to any target.", a 0/0 with eight counters) aimed at P1 dies at the repetition that
+/// removes its last counter, before its counters run short and before P1's life runs out.
+#[test]
+fn survival_precedes_the_spend_pool() {
+    let mut board = in_step_hand("Walking Ballista", 8, &[], (20, 20), ping_ability)(
+        LoopDetectionMode::Interactive,
+    );
+    for _ in 0..2000 {
+        if is_offer(board.runner.state()) {
+            break;
+        }
+        (board.step)(&mut board.runner).expect("the board's next action");
+    }
+    assert!(
+        is_offer(board.runner.state()),
+        "reach: the period is offered"
+    );
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    take_recorded(board.runner.state_mut(), 3);
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 3);
+    let frames = [0, 1, 2].map(|at| captures[at].start.clone());
+    let ballista = frames[2]
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| frames[2].objects[id].name == "Walking Ballista")
+        .expect("Walking Ballista");
+    let counters = frames[2].objects[&ballista].counters[&CounterType::Plus1Plus1];
+    assert!(
+        counters < 20,
+        "reach: the counters run out before P1's life"
+    );
+    assert_eq!(breakpoint_from(&frames, 100), Some(counters));
+}

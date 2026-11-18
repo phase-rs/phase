@@ -12,7 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 
-use crate::analysis::resource::{ObjectGrowthVerdict, RecurrenceCover};
+use crate::analysis::resource::{
+    bound_comparators, functioning_comparators, AnnouncedLead, ChargeBound, FunctioningComparator,
+    ObjectGrowthVerdict, PeriodicDelta, RecurrenceCover, SegmentLegs,
+};
 use crate::game::combat::{
     AttackTarget, AttackerInfo, BlockHistoryPair, CombatParticipation, DamageAssignment,
     DamageTarget,
@@ -23,9 +26,9 @@ use crate::game::triggers::{
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
 use crate::types::ability::{
-    CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext, KeywordAction,
-    NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
-    ResolvedCoinBranches, SpellContext, TargetRef, TriggerDefinitionRef,
+    Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
+    KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
+    ResolvedCoinBranches, SpellContext, TargetFilter, TargetRef, TriggerDefinitionRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
@@ -43,7 +46,8 @@ use crate::types::identifiers::{
 };
 use crate::types::mana::{ManaPipId, ManaUnit};
 use crate::types::object_map::ObjectMap;
-use crate::types::player::{Player, PlayerId};
+use crate::types::player::{Player, PlayerCounterKind, PlayerId};
+use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll, ResolutionFrame};
 use crate::types::resolved_commands::{
     ManaPaymentRecipient, ProducedManaUnit, ResolvedAttachmentCommand,
@@ -3885,6 +3889,8 @@ struct Positional {
     index: usize,
     id: ObjectId,
     incarnation: u64,
+    /// The zone the repetition moves the card to.
+    landing: Zone,
 }
 
 /// The pre-existing cards `slice` moves out of a library, each at its position in `start`.
@@ -3894,7 +3900,7 @@ fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> Vec<Positiona
         .iter()
         .filter_map(|entry| match &entry.command {
             Some(ResolvedRulesCommand::ZoneChange(command)) if command.from == Zone::Library => {
-                Some((command.owner, command.object.object_id))
+                Some((command.owner, command.object.object_id, command.to))
             }
             Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
                 edit:
@@ -3904,11 +3910,11 @@ fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> Vec<Positiona
                         ..
                     },
                 cause: _,
-            })) => Some((*player, drawn.object_id)),
+            })) => Some((*player, drawn.object_id, Zone::Hand)),
             _ => None,
         });
     let mut cards: Vec<Positional> = Vec::new();
-    for (owner, id) in moved {
+    for (owner, id, landing) in moved {
         if id.0 >= start.next_object_id || cards.iter().any(|card| card.id == id) {
             continue;
         }
@@ -3923,6 +3929,7 @@ fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> Vec<Positiona
                 index,
                 id,
                 incarnation: object.incarnation,
+                landing,
             });
         }
     }
@@ -4384,22 +4391,46 @@ impl Measured {
         rendered_eq(&self.advanced, &self.slice)
     }
 
-    /// Condition 2: the first repetition advanced and applied to `s1` reaches `s2`.
-    fn certified(self, s1: &GameState, s2: &GameState) -> Option<CertifiedDelta> {
+    /// Condition 2: the first repetition advanced and applied to `s1` reaches `s2`. The
+    /// application samples the segment's watches and life legs at each boundary; a linear leaf's
+    /// first repetition is applied from `s0` and sampled too.
+    fn certified(self, frames: [&GameState; 3], holder: PlayerId) -> Option<CertifiedDelta> {
+        let [s0, s1, s2] = frames;
         if !self.condition_one() {
             return None;
         }
+        let watches = gather_watches(frames, &self.slice);
+        let observed = watches.as_deref().unwrap_or_default();
+        let mut second = Sampler::start(observed, s1);
         let mut applied = s1.clone();
-        crate::game::period_batch::apply_slice(&mut applied, &self.advanced).ok()?;
+        crate::game::period_batch::apply_slice_observing(&mut applied, &self.advanced, |state| {
+            second.sample(state)
+        })
+        .ok()?;
         self.marks.restore_advanced(&self.strides, &mut applied)?;
         if !repetition_state_diff(&applied, s2).is_empty() {
             return None;
         }
-        Some(self.delta_from(s2))
+        let first = match leaf_of(&self.plan) {
+            GrowthLeaf::Constant => None,
+            GrowthLeaf::Linear => {
+                let mut first = Sampler::start(observed, s0);
+                let mut replayed = s0.clone();
+                crate::game::period_batch::apply_slice_observing(
+                    &mut replayed,
+                    &slice_between(s0, s1)?,
+                    |state| first.sample(state),
+                )
+                .ok()?;
+                Some(first)
+            }
+        };
+        let segment = Segment::measure(frames, holder, watches.as_deref(), second, first);
+        Some(self.delta_from(s2, segment))
     }
 
     /// The delta that applies the repetitions after the one starting at `s2`.
-    fn delta_from(self, s2: &GameState) -> CertifiedDelta {
+    fn delta_from(self, s2: &GameState, segment: Segment) -> CertifiedDelta {
         let leaf = leaf_of(&self.plan);
         CertifiedDelta {
             template: self.slice,
@@ -4410,6 +4441,7 @@ impl Measured {
             start: Marks::of(s2),
             start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
             leaf,
+            segment,
         }
     }
 }
@@ -4426,6 +4458,7 @@ pub struct CertifiedDelta {
     start: Marks,
     start_lengths: JournalLengths,
     leaf: GrowthLeaf,
+    segment: Segment,
 }
 
 /// CR 732.2a: certifies that the repetition starting at `frames[2]` and every later one are
@@ -4438,7 +4471,571 @@ pub fn certify(
     holder: PlayerId,
 ) -> Option<CertifiedDelta> {
     Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
-        .certified(frames[1], frames[2])
+        .certified(frames, holder)
+}
+
+/// Which of two measured repetitions a stated condition read changed its answer across.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasuredRepetition {
+    First,
+    Second,
+}
+
+/// The abilities `slice` pushes, each beside the intervening-if its trigger carries.
+fn pushed_abilities(
+    slice: &RepetitionSlice,
+) -> impl Iterator<
+    Item = (
+        &ResolvedAbility,
+        Option<&crate::types::ability::TriggerCondition>,
+    ),
+> {
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
+                StackEntryKind::Spell { ability, .. } => ability.as_deref().map(|a| (a, None)),
+                StackEntryKind::ActivatedAbility { ability, .. } => Some((ability.as_ref(), None)),
+                StackEntryKind::TriggeredAbility {
+                    ability, condition, ..
+                } => Some((ability.as_ref(), condition.as_ref())),
+                StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => None,
+            },
+            _ => None,
+        })
+}
+
+/// CR 608.2c + CR 603.4: the comparisons the abilities `slice` pushes read, bound on `state`.
+fn pushed_comparators(slice: &RepetitionSlice, state: &GameState) -> Vec<FunctioningComparator> {
+    pushed_abilities(slice)
+        .flat_map(|(ability, condition)| {
+            let mut reads = Vec::new();
+            if let Some(condition) = condition {
+                crate::game::ability_scan::trigger_condition_comparators(condition, &mut reads);
+            }
+            crate::game::ability_scan::resolved_ability_comparators(ability, &mut reads);
+            bound_comparators(state, ability.source_id, ability.controller, reads)
+        })
+        .collect()
+}
+
+/// CR 732.1b: the measured repetition across whose start and end frames some stated condition
+/// read changes its answer — the functioning ones at each frame and those of each ability the
+/// repetitions pushed; a read unresolvable at either frame of a pair is skipped.
+pub fn two_frame(frames: [&GameState; 3]) -> Option<MeasuredRepetition> {
+    let [s0, s1, s2] = frames;
+    let mut reads: Vec<FunctioningComparator> = Vec::new();
+    let pushed = [slice_between(s0, s1), slice_between(s1, s2)];
+    for frame in frames {
+        let found = functioning_comparators(frame).into_iter().chain(
+            pushed
+                .iter()
+                .flatten()
+                .flat_map(|slice| pushed_comparators(slice, frame)),
+        );
+        for record in found {
+            if !reads.contains(&record) {
+                reads.push(record);
+            }
+        }
+    }
+    let answers = |frame: &GameState| -> Vec<Option<bool>> {
+        reads
+            .iter()
+            .map(|record| {
+                let crate::game::ability_scan::ComparatorRead::Stated(read) = &record.read else {
+                    return None;
+                };
+                record
+                    .sides(frame)
+                    .map(|(lhs, rhs)| read.comparator.evaluate(lhs, rhs))
+            })
+            .collect()
+    };
+    let changes = |a: &[Option<bool>], b: &[Option<bool>]| {
+        a.iter()
+            .zip(b)
+            .any(|pair| matches!(pair, (Some(x), Some(y)) if x != y))
+    };
+    let [a0, a1, a2] = [s0, s1, s2].map(answers);
+    if changes(&a0, &a1) {
+        Some(MeasuredRepetition::First)
+    } else if changes(&a1, &a2) {
+        Some(MeasuredRepetition::Second)
+    } else {
+        None
+    }
+}
+
+/// CR 118.3: a count a repetition spends from, which cannot go below zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pool {
+    /// CR 122.1: the object's counters of one kind.
+    Counters(ObjectId, CounterType),
+    /// CR 122.1: the player's energy counters.
+    Energy(PlayerId),
+    PlayerCounter(PlayerId, PlayerCounterKind),
+}
+
+/// What one watch reads a signed margin of.
+#[derive(Debug, Clone, PartialEq)]
+enum WatchKey {
+    /// A functioning condition's stated comparison: `lhs − rhs`.
+    Condition(FunctioningComparator),
+    /// CR 704.5f / CR 704.5g / CR 704.5i / CR 704.5v: how far a permanent is from the
+    /// state-based action that would put it into its owner's graveyard.
+    Survival(ObjectId),
+    Pool(Pool),
+}
+
+/// One margin a segment samples, and the comparison its answer is.
+#[derive(Debug, Clone, PartialEq)]
+struct Watch {
+    key: WatchKey,
+    comparator: Comparator,
+}
+
+impl Watch {
+    /// A condition is answered by its stated comparator, a survival above zero, a pool at or
+    /// above it; `None` for an unstated condition, whose margin is unknown.
+    fn of(key: WatchKey) -> Option<Self> {
+        let comparator = match &key {
+            WatchKey::Condition(record) => match &record.read {
+                crate::game::ability_scan::ComparatorRead::Stated(read) => read.comparator,
+                crate::game::ability_scan::ComparatorRead::Unstated => return None,
+            },
+            WatchKey::Survival(_) => Comparator::GT,
+            WatchKey::Pool(_) => Comparator::GE,
+        };
+        Some(Watch { key, comparator })
+    }
+
+    /// The margin on `state`; `None` when it cannot be read there.
+    fn margin(&self, state: &GameState) -> Option<i64> {
+        match &self.key {
+            WatchKey::Condition(record) => record
+                .sides(state)
+                .map(|(lhs, rhs)| i64::from(lhs) - i64::from(rhs)),
+            WatchKey::Survival(id) => survival_margin(state, *id),
+            WatchKey::Pool(Pool::Counters(id, kind)) => state
+                .objects
+                .get(id)
+                .map(|obj| i64::from(obj.counters.get(kind).copied().unwrap_or(0))),
+            WatchKey::Pool(Pool::Energy(player)) => state
+                .players
+                .iter()
+                .find(|p| p.id == *player)
+                .map(|p| i64::from(p.energy)),
+            WatchKey::Pool(Pool::PlayerCounter(player, kind)) => state
+                .players
+                .iter()
+                .find(|p| p.id == *player)
+                .map(|p| i64::from(p.player_counter(kind))),
+        }
+    }
+}
+
+/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v: a battlefield creature's toughness less its
+/// damage, a planeswalker's loyalty, a battle's defense, the least that applies; `None` for any
+/// other object.
+fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
+    use crate::types::card_type::CoreType;
+    let obj = state.objects.get(&id)?;
+    if obj.zone != Zone::Battlefield {
+        return None;
+    }
+    let is = |kind: CoreType| obj.card_types.core_types.contains(&kind);
+    [
+        is(CoreType::Creature)
+            .then_some(obj.toughness)
+            .flatten()
+            .map(|t| i64::from(t).min(i64::from(t) - i64::from(obj.damage_marked))),
+        is(CoreType::Planeswalker)
+            .then_some(obj.loyalty)
+            .flatten()
+            .map(i64::from),
+        is(CoreType::Battle)
+            .then_some(obj.defense)
+            .flatten()
+            .map(i64::from),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+/// What one recorded command contributes to a segment's end.
+#[derive(Debug, Clone, PartialEq)]
+enum CommandKind {
+    /// The loss arm, the positional arm, or nothing reads it.
+    Other,
+    /// The repetition moved a card into a library, shuffled one (CR 701.24a), or removed a player
+    /// (CR 800.4a): its order or its seats are not the next repetition's.
+    Breakpoint,
+    /// CR 613.1: a continuous effect may change any permanent's toughness.
+    EveryPermanent,
+    Watches(Vec<WatchKey>),
+}
+
+/// The kind of `command`.
+fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
+    use ResolvedRulesCommand as C;
+    match command {
+        // CR 118.3: an object counter removed is spent; an object's counters move its survival.
+        C::ObjectCounter(counter) => {
+            let object = counter.object.object_id;
+            let mut keys = vec![WatchKey::Survival(object)];
+            if let ResolvedObjectCounterEdit::Remove { .. } = counter.edit {
+                keys.push(WatchKey::Pool(Pool::Counters(
+                    object,
+                    counter.counter_type.clone(),
+                )));
+            }
+            CommandKind::Watches(keys)
+        }
+        C::PlayerEdit(edit) => match &edit.edit {
+            // CR 704.5a / CR 704.5c: the loss arm's.
+            ResolvedPlayerEdit::Life { .. }
+            | ResolvedPlayerEdit::Counter {
+                kind: PlayerCounterKind::Poison,
+                ..
+            } => CommandKind::Other,
+            ResolvedPlayerEdit::Energy { delta } if *delta < 0 => {
+                CommandKind::Watches(vec![WatchKey::Pool(Pool::Energy(edit.player))])
+            }
+            ResolvedPlayerEdit::Energy { .. } => CommandKind::Other,
+            ResolvedPlayerEdit::Counter { kind, .. } => CommandKind::Watches(vec![WatchKey::Pool(
+                Pool::PlayerCounter(edit.player, *kind),
+            )]),
+            ResolvedPlayerEdit::Speed { .. } => CommandKind::Other,
+        },
+        // CR 701.24a: a library the repetition reordered or randomized.
+        C::ZoneChange(zone_change) if zone_change.to == Zone::Library => CommandKind::Breakpoint,
+        C::LibraryShuffle(_) => CommandKind::Breakpoint,
+        C::PlayerLeave(_) => CommandKind::Breakpoint,
+        C::ContinuousEffect(_) => CommandKind::EveryPermanent,
+        // A move out of a library is the positional arm's; any other moves no watched count.
+        C::ZoneChange(_) => CommandKind::Other,
+        // Only pips the repetition minted certify, so spending them never runs short.
+        C::ManaInsert(_) | C::ManaSpend(_) => CommandKind::Other,
+        // Statuses, attachments, control, entry provenance, ceasing, tokens and information
+        // change no count a watch reads; a toughness they move through layers is read at s₂.
+        C::ObjectStatus(_)
+        | C::ObjectTransform(_)
+        | C::Attachment(_)
+        | C::ControllerOverride(_)
+        | C::EntryProvenance(_)
+        | C::ObjectCease(_)
+        | C::TokenCreation(_)
+        | C::Information(_) => CommandKind::Other,
+        // Bookkeeping of the stack, triggers, frames and ledgers, which condition 1 holds equal.
+        C::DelayedTriggerInstall(_)
+        | C::CombatMembership(_)
+        | C::LedgerEdit(_)
+        | C::FrameTransition(_)
+        | C::TriggerCollection(_)
+        | C::StackPush(_)
+        | C::StackEntryFinalize(_)
+        | C::UncommittedTriggerRemoval(_)
+        | C::StackRemoval(_)
+        | C::StackEntryEdit(_) => CommandKind::Other,
+    }
+}
+
+/// The watches a segment samples, from `s2` and `slice`, the repetition that ends there; `None`
+/// when a functioning read is unstated or a command ends the segment at its first repetition.
+fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Vec<Watch>> {
+    fn push(watches: &mut Vec<Watch>, watch: Watch) {
+        if !watches.contains(&watch) {
+            watches.push(watch);
+        }
+    }
+    let [s0, s1, s2] = frames;
+    let mut watches = Vec::new();
+    for record in functioning_comparators(s2)
+        .into_iter()
+        .chain(pushed_comparators(slice, s2))
+    {
+        push(&mut watches, Watch::of(WatchKey::Condition(record))?);
+    }
+    let mut every_permanent = false;
+    for command in slice
+        .entries
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+    {
+        match command_kind(command) {
+            CommandKind::Other => {}
+            CommandKind::Breakpoint => return None,
+            CommandKind::EveryPermanent => every_permanent = true,
+            CommandKind::Watches(keys) => {
+                for watch in keys.into_iter().filter_map(Watch::of) {
+                    push(&mut watches, watch);
+                }
+            }
+        }
+    }
+    let mut named = BTreeSet::new();
+    slice.clone().operands(&mut |operand| match operand {
+        Operand::Object(id) => {
+            named.insert(*id);
+        }
+        Operand::Amount(_, Some((Balance::Counters(id, _), _)), _) => {
+            named.insert(id);
+        }
+        _ => {}
+    });
+    let mut ids: Vec<ObjectId> = s2.objects.keys().copied().collect();
+    ids.sort();
+    for id in ids {
+        let Some(margin) = survival_margin(s2, id) else {
+            continue;
+        };
+        if every_permanent
+            || named.contains(&id)
+            || [s0, s1]
+                .iter()
+                .any(|frame| survival_margin(frame, id) != Some(margin))
+        {
+            if let Some(watch) = Watch::of(WatchKey::Survival(id)) {
+                push(&mut watches, watch);
+            }
+        }
+    }
+    Some(watches)
+}
+
+/// The margins of each watch and the life legs, sampled at each boundary of one applied
+/// repetition, its start included.
+struct Sampler<'a> {
+    watches: &'a [Watch],
+    margins: Vec<Vec<Option<i64>>>,
+    lives: Vec<i32>,
+    legs: Vec<GameState>,
+}
+
+impl<'a> Sampler<'a> {
+    fn start(watches: &'a [Watch], start: &GameState) -> Self {
+        Sampler {
+            watches,
+            margins: watches.iter().map(|w| vec![w.margin(start)]).collect(),
+            lives: start.players.iter().map(|p| p.life).collect(),
+            legs: Vec::new(),
+        }
+    }
+
+    /// CR 704.3: a boundary of the application, a superset of the repetition's priority points;
+    /// the state is kept wherever a seat's life changed.
+    fn sample(&mut self, state: &GameState) {
+        for (watch, margins) in self.watches.iter().zip(&mut self.margins) {
+            margins.push(watch.margin(state));
+        }
+        let lives: Vec<i32> = state.players.iter().map(|p| p.life).collect();
+        if lives != self.lives {
+            self.lives = lives;
+            self.legs.push(state.clone());
+        }
+    }
+}
+
+/// A watch's start margins V(−1), V(0), V(1) over the three frames and each boundary's offset
+/// from its repetition's start margin, `[o(−1), o(0)]`.
+#[derive(Debug, Clone)]
+struct SampledWatch {
+    comparator: Comparator,
+    margins: [i64; 3],
+    offsets: Vec<[i64; 2]>,
+}
+
+/// Where a certified segment's quantities cross, as `certify` measured them.
+#[derive(Debug, Clone, Default)]
+struct Segment {
+    holder: PlayerId,
+    loss: PeriodicDelta,
+    /// `None` when the segment ends at its first repetition.
+    watches: Option<Vec<SampledWatch>>,
+}
+
+impl Segment {
+    fn measure(
+        frames: [&GameState; 3],
+        holder: PlayerId,
+        watches: Option<&[Watch]>,
+        second: Sampler<'_>,
+        first: Option<Sampler<'_>>,
+    ) -> Self {
+        let sampled = watches.map(|watches| {
+            watches
+                .iter()
+                .enumerate()
+                .filter_map(|(at, watch)| {
+                    let [v0, v1, v2] = frames.map(|frame| watch.margin(frame));
+                    let (v0, v1, v2) = (v0?, v1?, v2?);
+                    let second: Vec<i64> =
+                        second.margins[at].iter().copied().collect::<Option<_>>()?;
+                    let first: Vec<i64> = match &first {
+                        Some(first) => first.margins[at].iter().copied().collect::<Option<_>>()?,
+                        None => second.iter().map(|m| m - v1 + v0).collect(),
+                    };
+                    (first.len() == second.len()).then(|| SampledWatch {
+                        comparator: watch.comparator,
+                        margins: [v0, v1, v2],
+                        offsets: first
+                            .iter()
+                            .zip(&second)
+                            .map(|(a, b)| [a - v0, b - v1])
+                            .collect(),
+                    })
+                })
+                .collect()
+        });
+        let legs = SegmentLegs {
+            first: first.map(|first| first.legs),
+            second: second.legs,
+        };
+        Segment {
+            holder,
+            loss: PeriodicDelta::of_segment(frames, &legs),
+            watches: sampled,
+        }
+    }
+}
+
+/// CR 732.2a: the first repetition r in `1..=horizon` from the segment's start at some boundary
+/// of which `comparator` answers the extrapolated margin differently than at that boundary in the
+/// measured second repetition (r = 0). The start margin V(r) is the quadratic through
+/// `margins` = V(−1), V(0), V(1); boundary j's offset from it grows by `o_j(0) − o_j(−1)`.
+fn margin_crossing(
+    margins: [i64; 3],
+    offsets: &[[i64; 2]],
+    comparator: Comparator,
+    horizon: u32,
+) -> Option<u32> {
+    let [v0, v1, v2] = margins;
+    let step = v2.saturating_sub(v1);
+    let bend = step.saturating_sub(v1.saturating_sub(v0));
+    let answer = |margin: i64| comparator.evaluate(margin.signum() as i32, 0);
+    let measured: Vec<bool> = offsets
+        .iter()
+        .map(|&[_, o0]| answer(v1.saturating_add(o0)))
+        .collect();
+    let mut start = v2;
+    for r in 1..=horizon {
+        let reps = i64::from(r);
+        let crosses = offsets.iter().zip(&measured).any(|(&[om1, o0], &was)| {
+            let offset = o0.saturating_add(reps.saturating_mul(o0.saturating_sub(om1)));
+            answer(start.saturating_add(offset)) != was
+        });
+        if crosses {
+            return Some(r);
+        }
+        start = start
+            .saturating_add(step)
+            .saturating_add(reps.saturating_mul(bend));
+    }
+    None
+}
+
+/// CR 603.2 + CR 113.6k / CR 113.6b / CR 614.1a: whether `card`, moved from its library to
+/// `landing`, has a trigger, replacement or static that functions there or from the library,
+/// or a self-scoped replacement of its move there.
+fn functions_where_moved(card: &GameObject, landing: Zone) -> bool {
+    use crate::game::functioning_abilities::{
+        replacement_functions_from_zone, static_functions_from_zone,
+    };
+    use crate::game::triggers::trigger_definition_functions_in_zone;
+    card.trigger_definitions.iter_all().any(|entry| {
+        trigger_definition_functions_in_zone(entry.definition(), landing)
+            || trigger_definition_functions_in_zone(entry.definition(), Zone::Library)
+    }) || card.replacement_definitions.iter_all().any(|def| {
+        replacement_functions_from_zone(def, Zone::Library)
+            || replacement_functions_from_zone(def, landing)
+            || (def.event == ReplacementEvent::Moved
+                && def.valid_card == Some(TargetFilter::SelfRef)
+                && def.destination_zone == Some(landing))
+    }) || card
+        .static_definitions
+        .iter_all()
+        .any(|def| static_functions_from_zone(card, def, landing))
+}
+
+/// CR 121.1 + CR 701.17a: the first repetition from `frame` within `horizon` that would move a
+/// card from a library position its library no longer holds (CR 104.3c, CR 701.17b), or a card
+/// whose abilities function where it lands.
+fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) -> Option<u32> {
+    if cards.is_empty() {
+        return None;
+    }
+    let mut libraries: BTreeMap<PlayerId, Vec<ObjectId>> = frame
+        .players
+        .iter()
+        .map(|player| (player.id, player.library.iter().copied().collect()))
+        .collect();
+    for k in 1..=horizon {
+        let mut moved = Vec::new();
+        for card in cards {
+            let next = libraries
+                .get(&card.owner)
+                .and_then(|library| library.get(card.index))
+                .copied();
+            let Some(next) = next else {
+                return Some(k);
+            };
+            if frame
+                .objects
+                .get(&next)
+                .is_none_or(|obj| functions_where_moved(obj, card.landing))
+            {
+                return Some(k);
+            }
+            moved.push((card.owner, next));
+        }
+        for (owner, id) in moved {
+            if let Some(library) = libraries.get_mut(&owner) {
+                library.retain(|card| *card != id);
+            }
+        }
+    }
+    None
+}
+
+/// CR 732.1b + CR 704.3: the first repetition, counted from `frame` (1 is the next), within
+/// `horizon`, that must be performed rather than applied — the least of the loss arm's first
+/// departure, the first watched crossing, and the positional arm's; `Some(1)` on a frame the
+/// delta does not apply from.
+pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32) -> Option<u32> {
+    if !delta.starts_at(frame) {
+        return Some(1);
+    }
+    let segment = &delta.segment;
+    let Some(watches) = &segment.watches else {
+        return (horizon >= 1).then_some(1);
+    };
+    let loss = segment
+        .loss
+        .elimination_cascade(
+            frame,
+            segment.holder,
+            None,
+            None,
+            &[],
+            ChargeBound::Ceiling,
+            AnnouncedLead::None,
+        )
+        .and_then(|cascade| cascade.entries.first().map(|entry| entry.repetition));
+    let watched = watches
+        .iter()
+        .filter_map(|watch| {
+            margin_crossing(watch.margins, &watch.offsets, watch.comparator, horizon)
+        })
+        .min();
+    let positional = positional_crossing(&delta.positional, frame, horizon);
+    [loss, watched, positional]
+        .into_iter()
+        .flatten()
+        .filter(|&repetition| repetition <= horizon)
+        .min()
 }
 
 impl CertifiedDelta {
@@ -4540,7 +5137,7 @@ fn probe_certification(
     let measured = Measured::of(frames, normalize, holder, predictions, edit)?;
     let leaf = leaf_of(&measured.plan);
     let condition_one = measured.condition_one();
-    let certified = measured.certified(frames[1], frames[2]).is_some();
+    let certified = measured.certified(frames, holder).is_some();
     Some(CertificationProbe {
         leaf,
         condition_one,
@@ -4559,7 +5156,7 @@ pub fn predicted_slices_for_tests(
     starts: &[&GameState],
 ) -> Option<Vec<RepetitionSlice>> {
     let delta = Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
-        .delta_from(frames[2]);
+        .delta_from(frames[2], Segment::default());
     let mut advancing = delta.advancing();
     starts
         .iter()
@@ -5189,5 +5786,132 @@ mod tests {
             format!("{:?}", unverified.players[0].mana_pool)
         );
         assert_eq!(reported(&base, &unverified), ["players.*.mana_pool"]);
+    }
+}
+
+#[cfg(test)]
+mod breakpoint_tests {
+    use super::*;
+    use crate::game::scenario::GameScenario;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::ability::{AbilityKind, Effect};
+    use crate::types::phase::Phase;
+
+    /// The commands of one activation of `card`'s first activated ability whose effect `pick`
+    /// accepts, beside two Swamps and a Swamp in P0's graveyard, and the watches its slice
+    /// gathers over frames whose first two are the board before it.
+    fn activated(
+        card: &str,
+        counters: u32,
+        pick: impl Fn(&Effect) -> bool,
+    ) -> (Vec<ResolvedRulesCommand>, Option<Vec<Watch>>) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(PlayerId(0), "Swamp", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(PlayerId(0), "Swamp", Zone::Graveyard, db);
+        let source = scenario.add_real_card(PlayerId(0), card, Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        if counters > 0 {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&source)
+                .expect("the source")
+                .counters
+                .insert(CounterType::Plus1Plus1, counters);
+        }
+        let index = runner.state().objects[&source]
+            .abilities
+            .iter()
+            .position(|a| a.kind == AbilityKind::Activated && pick(&a.effect))
+            .expect("the activated ability");
+        let before = runner.state().clone();
+        runner.activate(source, index).resolve();
+        let after = runner.state().clone();
+        let slice = slice_between(&before, &after).expect("one turn");
+        let commands = slice
+            .entries
+            .iter()
+            .filter_map(|entry| entry.command.clone())
+            .collect();
+        (commands, gather_watches([&before, &before, &after], &slice))
+    }
+
+    /// CR 701.24a: Elixir of Immortality ("{2}, {T}: You gain 5 life. Shuffle this artifact and
+    /// your graveyard into their owner's library.") randomizes a library, so its repetition ends
+    /// the segment; Spike Feeder's "Remove a +1/+1 counter from this creature: You gain 2 life."
+    /// shuffles nothing and spends a pool.
+    #[test]
+    fn a_library_shuffle_is_a_breakpoint_and_a_counter_spend_is_not() {
+        let (commands, watches) = activated("Elixir of Immortality", 0, |_| true);
+        let shuffles: Vec<CommandKind> = commands
+            .iter()
+            .filter(|command| matches!(command, ResolvedRulesCommand::LibraryShuffle(_)))
+            .map(command_kind)
+            .collect();
+        assert_eq!(shuffles, vec![CommandKind::Breakpoint]);
+        assert_eq!(watches, None);
+
+        let (commands, watches) = activated("Spike Feeder", 2, |effect| {
+            matches!(effect, Effect::GainLife { .. })
+        });
+        assert!(commands
+            .iter()
+            .all(|command| command_kind(command) != CommandKind::Breakpoint));
+        let watches = watches.expect("no breakpoint");
+        assert!(
+            watches
+                .iter()
+                .any(|watch| matches!(watch.key, WatchKey::Pool(Pool::Counters(..)))),
+            "{watches:?}"
+        );
+    }
+
+    fn energy(delta: i32) -> ResolvedRulesCommand {
+        ResolvedRulesCommand::PlayerEdit(ResolvedPlayerEditCommand {
+            player: PlayerId(0),
+            edit: ResolvedPlayerEdit::Energy { delta },
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(1)),
+        })
+    }
+
+    /// CR 118.3: Aether Hub's "{T}, Pay {E}: Add one mana of any color." spends P0's energy,
+    /// which cannot go below zero; a gain spends nothing.
+    #[test]
+    fn an_energy_spend_is_a_pool() {
+        assert_eq!(
+            command_kind(&energy(-1)),
+            CommandKind::Watches(vec![WatchKey::Pool(Pool::Energy(PlayerId(0)))])
+        );
+        assert_eq!(command_kind(&energy(1)), CommandKind::Other);
+    }
+
+    /// CR 119.3: Serra Ascendant ("As long as you have 30 or more life, this creature gets +5/+5
+    /// and has flying.") read beside Aetherflux Reservoir ("Whenever you cast a spell, you gain 1
+    /// life for each spell you've cast this turn."), at lives 11, 13, 16 (margins life − 30).
+    #[test]
+    fn the_linear_walk_extrapolates_the_second_difference_and_the_offset_growth() {
+        let margins = [-19, -17, -14];
+        let start_only = [[0, 0]];
+        assert_eq!(
+            margin_crossing(margins, &start_only, Comparator::GE, 20),
+            Some(4)
+        );
+        assert_eq!(
+            margin_crossing(margins, &start_only, Comparator::GE, 3),
+            None
+        );
+        let after_gain = [[0, 0], [2, 3]];
+        assert_eq!(
+            margin_crossing(margins, &after_gain, Comparator::GE, 20),
+            Some(3)
+        );
+        assert_eq!(
+            margin_crossing(margins, &after_gain, Comparator::GE, 2),
+            None
+        );
     }
 }
