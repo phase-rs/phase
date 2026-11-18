@@ -1149,6 +1149,35 @@ fn met_copy_instead_run_resolves_in_one_bulk_boundary() {
     }
 }
 
+/// CR 117.5 + CR 704.3: each member boundary is a priority checkpoint, so a
+/// bulk run's journal carries every settle point the sequential run records,
+/// including those at the boundaries whose checkpoints the run elides. The
+/// Insect branch settles inside each member's resolution; the copy branch
+/// settles only at the checkpoint.
+#[test]
+fn bulk_run_journals_the_settle_points_of_its_elided_checkpoints() {
+    for lands in [0, 5] {
+        let s0 = landfall_board(lands, |s| scutes(s, RUN));
+        assert_eq!(s0.stack.len(), RUN, "reach guard: {RUN} Scute triggers");
+        let reference = sequential(s0.clone());
+        let bulk = resolve_all(s0);
+        assert_eq!(
+            bulk.counters.bulk_entries, RUN as u64,
+            "reach guard ({lands} lands): every entry resolves in bulk"
+        );
+        assert_eq!(
+            bulk.counters.passes, 3,
+            "reach guard ({lands} lands): P0's Resolve All pass, then one bulk \
+             boundary of {RUN} members (member 1's checkpoint and the caller's)"
+        );
+        assert_eq!(
+            bulk.state.resolved_rules_journal.settles(),
+            reference.state.resolved_rules_journal.settles(),
+            "{lands} lands"
+        );
+    }
+}
+
 /// L-FIX-C: a copy-branch token reaches its member's checkpoint unlayered,
 /// and Intangible Virtue makes it 2/2 there (CR 613.4c). The intervening-if
 /// (CR 603.4) is false for member 1 (one token) and true for members 2..6:

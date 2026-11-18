@@ -4500,6 +4500,9 @@ fn resolve_bulk_members(
         return None;
     }
 
+    // CR 117.5 + CR 704.3: each elided checkpoint settles where member 1's did.
+    let checkpoint_settled = bulk.resolved_rules_journal.settles().last()
+        == Some(&bulk.resolved_rules_journal.next_command_ordinal());
     let collection = super::triggers::BulkMemberTriggerCollection::prepare(&bulk);
     let mut last_member_start = 0;
     for (index, member) in members.iter().enumerate().skip(1) {
@@ -4525,6 +4528,9 @@ fn resolve_bulk_members(
         }
         last_member_start = member_start;
         if index + 1 < members.len() {
+            if checkpoint_settled {
+                bulk.resolved_rules_journal.record_settle();
+            }
             let member_events = bulk_events[member_start..].to_vec();
             if !collection.collect(&mut bulk, &member_events).is_empty() {
                 return Some(BulkMemberRun::StoppedAt { index });
