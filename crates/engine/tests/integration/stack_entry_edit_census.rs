@@ -78,6 +78,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "types/resolution.rs",
         "migrate_legacy_change_zone_performers",
     ),
+    ("types/resolution.rs", "migrate_legacy_prospective_entrants"),
 ];
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {

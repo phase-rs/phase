@@ -931,7 +931,7 @@ pub fn slice_between(a: &GameState, b: &GameState) -> Option<RepetitionSlice> {
 pub(crate) enum Allocator {
     CommandOrdinal,
     NodeOrdinal,
-    /// CR 400.7 + CR 111.1: a moved object or a new token is a new object with a fresh id.
+    /// CR 111.1: a new token is a new object with a fresh id; a moved object keeps its id under a new incarnation (CR 400.7).
     Object,
     /// CR 613.7: a fresh timestamp orders the new object or effect after every earlier one.
     Timestamp,
