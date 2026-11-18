@@ -1109,7 +1109,7 @@ pub(crate) enum ReadingRef<'a> {
     I32(&'a mut i32),
 }
 
-/// The resource kind a recorded amount, or a magnitude read off it, belongs to.
+/// The resource kind a recorded amount belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ResourceKey {
     Life,
