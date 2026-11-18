@@ -1687,8 +1687,8 @@ pub enum ResolvedStackRemovalReplayInvariantError {
 
 /// Semantic command payload currently carried by a resolved-rules journal entry.
 ///
-/// Additional command families are intentionally added by their owning P2
-/// authority rather than by a central replay dispatcher.
+/// Each family applies through its owner's `apply_resolved_*`, routed by
+/// [`crate::game::period_batch::apply_command`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ResolvedRulesCommand {
     ManaInsert(ResolvedManaInsertCommand),
@@ -2388,6 +2388,8 @@ pub struct ResolvedRulesJournal {
     nodes: im::Vector<SettlementNode>,
     produced_mana: im::Vector<ProducedManaUnit>,
     spent_mana: im::Vector<SpentManaUnit>,
+    /// The command ordinal at each layer settlement the performed path ran between commands.
+    settles: im::Vector<ResolvedCommandOrdinal>,
     index: JournalIndex,
 }
 
@@ -2474,6 +2476,8 @@ struct ResolvedRulesJournalWire {
     produced_mana: im::Vector<ProducedManaUnit>,
     #[serde(default)]
     spent_mana: im::Vector<SpentManaUnit>,
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    settles: im::Vector<ResolvedCommandOrdinal>,
 }
 
 impl Serialize for ResolvedRulesJournal {
@@ -2488,6 +2492,7 @@ impl Serialize for ResolvedRulesJournal {
             nodes: self.nodes.clone(),
             produced_mana: self.produced_mana.clone(),
             spent_mana: self.spent_mana.clone(),
+            settles: self.settles.clone(),
         }
         .serialize(serializer)
     }
@@ -2506,6 +2511,7 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
             nodes: wire.nodes,
             produced_mana: wire.produced_mana,
             spent_mana: wire.spent_mana,
+            settles: wire.settles,
             index: JournalIndex::default(),
         };
         journal.rebuild_index();
@@ -2531,6 +2537,18 @@ impl ResolvedRulesJournal {
 
     pub fn spent_mana(&self) -> &im::Vector<SpentManaUnit> {
         &self.spent_mana
+    }
+
+    pub fn settles(&self) -> &im::Vector<ResolvedCommandOrdinal> {
+        &self.settles
+    }
+
+    /// CR 613.1: records that derived characteristics were settled before the next command.
+    pub fn record_settle(&mut self) {
+        let next = self.next_command_ordinal();
+        if self.settles.last() != Some(&next) {
+            self.settles.push_back(next);
+        }
     }
 
     /// The entries from `start` on; empty when `start` is past the end, as it is once a turn
@@ -3249,6 +3267,20 @@ impl ResolvedRulesJournal {
                     "command entries are duplicate or nonmonotonic".to_string(),
                 ));
             }
+        }
+        if self
+            .settles
+            .iter()
+            .zip(self.settles.iter().skip(1))
+            .any(|(a, b)| a > b)
+            || self
+                .settles
+                .last()
+                .is_some_and(|last| last.0 > self.next_command_ordinal)
+        {
+            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                "settle points are decreasing or past the next command".to_string(),
+            ));
         }
         for (expected, node) in self.nodes.iter().enumerate() {
             if node.ordinal != SettlementNodeOrdinal(expected as u64)
@@ -5005,5 +5037,37 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&journal).unwrap()).unwrap();
         assert_leave_only("reloaded", &reloaded);
         assert!(!ResolvedRulesJournal::default().records_player_leave_move(&key(0)));
+    }
+
+    #[test]
+    fn settle_points_load_only_nondecreasing_and_within_the_ordinals() {
+        let mut journal = ResolvedRulesJournal::default();
+        journal.record_settle();
+        journal.begin_proposal().unwrap();
+        journal.record_settle();
+        journal.record_settle();
+        journal.begin_proposal().unwrap();
+        journal.record_settle();
+        assert_eq!(
+            journal.settles().iter().map(|o| o.0).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        let reload = |journal: &ResolvedRulesJournal| {
+            serde_json::from_value::<ResolvedRulesJournal>(serde_json::to_value(journal).unwrap())
+        };
+        assert_eq!(reload(&journal).unwrap(), journal);
+
+        for settles in [[1, 0], [0, 3]] {
+            let mut bad = journal.clone();
+            bad.settles = settles.into_iter().map(ResolvedCommandOrdinal).collect();
+            assert!(
+                matches!(
+                    bad.validate_serialized_authority(),
+                    Err(ResolvedRulesJournalError::InvalidSerializedAuthority(_))
+                ),
+                "{settles:?}"
+            );
+            assert!(reload(&bad).is_err(), "{settles:?}");
+        }
     }
 }

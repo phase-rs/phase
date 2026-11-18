@@ -764,7 +764,7 @@ pub(crate) fn scry_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
-fn increment_decimal(value: &str) -> Option<String> {
+pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
     }

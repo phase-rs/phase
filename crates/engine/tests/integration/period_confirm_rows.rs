@@ -9093,6 +9093,76 @@ fn a_life_gaining_period_is_offered_within_the_representable_life_total() {
     assert!(uncapped > capacity, "{uncapped}");
 }
 
+/// CR 613.1: Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") beside
+/// Archangel of Thune ("Whenever you gain life, put a +1/+1 counter on each creature you
+/// control."). Each taken repetition's journal slice, re-applied from its start with layers
+/// settled at its recorded settle points, reproduces its counter records.
+#[test]
+fn spike_thune_slice_reapplies_its_counter_records() {
+    use engine::analysis::repetition_delta::{repetition_state_diff, slice_between};
+    use engine::types::resolved_commands::{
+        ResolvedObjectCounterEdit, ResolvedRulesCommand, ResolvedRulesJournal,
+    };
+    let db = shared_card_db().expect("the checked-in fixture holds both cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let feeder = scenario.add_real_card(P0, "Spike Feeder", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Archangel of Thune", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&feeder)
+        .expect("Spike Feeder")
+        .counters
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = runner.state().objects[&feeder]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.kind == AbilityKind::Activated && matches!(*a.effect, Effect::GainLife { .. })
+        })
+        .expect("Spike Feeder's life gain");
+    for _ in 0..8 {
+        if is_offer(runner.state()) {
+            break;
+        }
+        activate(&mut runner, feeder, index);
+        settle(&mut runner, &|_| 0);
+    }
+    assert!(is_offer(runner.state()), "reach: the period is offered");
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    take_recorded(runner.state_mut(), 2);
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 2);
+
+    for capture in &captures {
+        let slice = slice_between(&capture.start, &capture.end).expect("one turn");
+        assert!(slice.entries.iter().any(|entry| matches!(&entry.command,
+            Some(ResolvedRulesCommand::ObjectCounter(command))
+                if matches!(command.edit, ResolvedObjectCounterEdit::Add { .. }))));
+        assert!(!slice.settles.is_empty(), "the repetition settled layers");
+        let mut applied = capture.start.clone();
+        assert_eq!(
+            engine::game::period_batch::apply_slice(&mut applied, &slice),
+            Ok(())
+        );
+        let reloaded: ResolvedRulesJournal = serde_json::from_value(
+            serde_json::to_value(&applied.resolved_rules_journal).expect("serializes"),
+        )
+        .expect("the applied journal validates");
+        assert_eq!(reloaded, applied.resolved_rules_journal);
+        let differing: BTreeSet<String> = repetition_state_diff(&applied, &capture.end)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        // Allocator marks are set by the caller that measured their strides.
+        assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
+    }
+}
+
 /// CR 701.17a + CR 701.17b + CR 121.1: beside Altar of the Brood and Moldervine Reclamation the
 /// period mills P1 one card and draws P0 one, so its preview mills P1 no more than its library
 /// holds, states P0's draws, and its certificate names no decking win; with P1's library as long

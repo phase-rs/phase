@@ -2066,3 +2066,135 @@ fn stack_entry_edits_compose_in_entry_order() {
     let prompt = prompt.expect("Deflecting Swat offers new targets");
     assert_edit_composes(&pre, &prompt, runner.state(), shock);
 }
+
+/// The ordinals of the `ObjectCounter` commands recorded on `object` from entry `from` on, with
+/// their counter types.
+fn counter_commands(
+    state: &GameState,
+    object: ObjectId,
+    from: usize,
+) -> Vec<(
+    engine::types::resolved_commands::ResolvedCommandOrdinal,
+    CounterType,
+)> {
+    state
+        .resolved_rules_journal
+        .entries_since(from)
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ObjectCounter(command))
+                if command.object.object_id == object =>
+            {
+                Some((entry.ordinal, command.counter_type.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Unexpected Fangs cast at Grizzly Bears and resolved, beside a Spike Feeder with its two +1/+1
+/// counters: the runner, the Bears and the Feeder.
+fn fangs_resolved_on_bears() -> (GameRunner, ObjectId, ObjectId) {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = crate::support::shared_card_db().expect("the checked-in fixture holds the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let fangs = scenario.add_real_card(P0, "Unexpected Fangs", Zone::Hand, db);
+    let feeder = scenario.add_real_card(P0, "Spike Feeder", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&feeder)
+        .unwrap()
+        .counters
+        .insert(CounterType::Plus1Plus1, 2);
+    runner.cast(fangs).target_object(bears).resolve();
+    (runner, bears, feeder)
+}
+
+/// CR 613.1 + CR 608.2c: Unexpected Fangs ("Put a +1/+1 counter and a lifelink counter on target
+/// creature.") settles layers between its two counter deliveries, and the journal records that
+/// settle point between their commands. Spike Feeder's "Remove a +1/+1 counter from this
+/// creature: You gain 2 life." removes its counter with layers already settled, so no point is
+/// recorded at that command.
+#[test]
+fn fangs_settles_between_its_two_counters() {
+    use engine::types::ability::{AbilityKind, Effect};
+
+    let (mut runner, bears, feeder) = fangs_resolved_on_bears();
+    let counters = counter_commands(runner.state(), bears, 0);
+    assert_eq!(counters.len(), 2, "{counters:?}");
+    let (plus, lifelink) = (counters[0].0, counters[1].0);
+    assert_eq!(counters[0].1, CounterType::Plus1Plus1);
+    let settles = runner.state().resolved_rules_journal.settles().clone();
+    assert_eq!(
+        settles
+            .iter()
+            .filter(|point| plus < **point && **point <= lifelink)
+            .count(),
+        1,
+        "{settles:?} between {plus:?} and {lifelink:?}"
+    );
+
+    let gain = runner.state().objects[&feeder]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.kind == AbilityKind::Activated && matches!(*a.effect, Effect::GainLife { .. })
+        })
+        .expect("Spike Feeder's life gain");
+    let life = runner.state().players[0].life;
+    let activation = runner.state().resolved_rules_journal.entries().len();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: feeder,
+            ability_index: gain,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("the counter-removal ability activates");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, life + 2);
+    let removal = counter_commands(runner.state(), feeder, activation);
+    assert_eq!(removal.len(), 1, "{removal:?}");
+    assert!(
+        !runner
+            .state()
+            .resolved_rules_journal
+            .settles()
+            .contains(&removal[0].0),
+        "no settle point at the removal's command"
+    );
+}
+
+/// A checked restore of the resolved Unexpected Fangs board derives layers for the loaded state
+/// without recording a settle point, so the restored journal keeps the saved one's.
+#[test]
+fn a_checked_restore_keeps_the_settle_points() {
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+
+    let (runner, _, _) = fangs_resolved_on_bears();
+    let saved = runner.state().resolved_rules_journal.clone();
+    assert!(
+        saved
+            .settles()
+            .last()
+            .is_some_and(|last| last.0 < saved.next_command_ordinal().0),
+        "reach: a point recorded at the restore would follow the saved ones, {:?}",
+        saved.settles()
+    );
+    let wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the board serializes");
+    let restored = serde_json::from_value::<PersistedGameState>(wire)
+        .expect("the save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .expect("the save is admitted")
+        .finalize_immediately()
+        .expect("the save finalizes");
+    assert_eq!(restored.resolved_rules_journal.settles(), saved.settles());
+}

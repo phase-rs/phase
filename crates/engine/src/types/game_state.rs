@@ -12975,13 +12975,20 @@ pub enum LayersDirty {
     EnteredObjects(BTreeSet<ObjectId>),
     /// A full battlefield re-evaluation is required.
     Full,
+    /// Derived characteristics were never computed for this content: the first
+    /// flush derives them fully, which is no settle a performed write caused.
+    Underived,
 }
 
 impl LayersDirty {
-    /// Constructor used as the `#[serde(default)]` for the field: deserialized
-    /// snapshots conservatively rebuild fully on first flush.
     pub fn full() -> Self {
         Self::Full
+    }
+
+    /// Constructor used as the `#[serde(default)]` for the field: a deserialized
+    /// snapshot rebuilds fully on first flush.
+    pub fn underived() -> Self {
+        Self::Underived
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -12995,6 +13002,7 @@ impl LayersDirty {
     pub fn mark_entered(&mut self, id: ObjectId) {
         match self {
             Self::Full => {}
+            Self::Underived => *self = Self::Full,
             Self::Clean => *self = Self::EnteredObjects(BTreeSet::from([id])),
             Self::EnteredObjects(s) => {
                 s.insert(id);
@@ -26383,11 +26391,9 @@ declare_game_state! {
     pub pending_token_battlefield_entry: Option<PendingTokenBattlefieldEntry>,
 
     // Layer system
-    // CONSERVATIVE: deserialized snapshots (e.g. the WASM-export repro) rebuild
-    // fully on first flush. The previous `bool` field serialized as `true`
-    // initially; skipping + defaulting to `Full` preserves that intent without
-    // serializing the (derived) entered-object set.
-    #[serde(skip, default = "LayersDirty::full")]
+    // Deserialized snapshots (e.g. the WASM-export repro) carry no derived state,
+    // so they default to `Underived` and rebuild fully on first flush.
+    #[serde(skip, default = "LayersDirty::underived")]
     pub layers_dirty: LayersDirty,
     /// CR 611.3a: whether the cached layer results evaluated a condition that reads the step in
     /// progress. Derived and eq-excluded; `true` until a full pass answers, so unknown re-evaluates.
@@ -37117,7 +37123,7 @@ impl GameState {
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
             pending_token_battlefield_entry: None,
-            layers_dirty: LayersDirty::full(),
+            layers_dirty: LayersDirty::underived(),
             layers_read_current_step: layers_read_current_step_unknown(),
             static_gate_truth: im::HashMap::new(),
             trigger_index: TriggerIndex::default(),
@@ -38651,7 +38657,7 @@ impl GameState {
         clone.interaction_generation = 0;
         clone.next_interaction_serial = "1".to_string();
         clone.active_interaction_slots.clear();
-        clone.layers_dirty = LayersDirty::full();
+        clone.layers_dirty = LayersDirty::underived();
         clone.public_state_dirty = PublicStateDirty::all_dirty();
         clone.play_trace = None;
         // Hidden-search privacy provenance is action-scoped event-filtering state,

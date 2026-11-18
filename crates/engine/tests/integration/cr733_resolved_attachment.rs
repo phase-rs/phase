@@ -1125,3 +1125,68 @@ fn rootwater_attachment_owner_does_not_leak_into_later_aura_exit() {
     assert_eq!(replay.objects[&recipients[1]].power, Some(5));
     assert_eq!(replay.transient_continuous_effects.len(), 2);
 }
+
+/// CR 702.6a: Bonesplitter ("Equipped creature gets +2/+0. / Equip {1}") equipped to Grizzly
+/// Bears. The activation's journal slice re-applied from its start reaches its end: the settle the
+/// attachment runs belongs to its command, so re-applying the command re-runs it.
+#[test]
+fn an_equip_slice_reapplies_from_its_start() {
+    use engine::analysis::repetition_delta::{repetition_state_diff, slice_between};
+    use engine::game::period_batch::apply_slice;
+    use engine::game::printed_cards::rehydrate_game_from_card_db;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::AbilityKind;
+    use engine::types::zones::Zone;
+
+    let db = crate::support::shared_card_db().expect("the checked-in fixture holds both cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    let equip = runner.state().objects[&bonesplitter]
+        .abilities
+        .iter()
+        .position(|ability| ability.kind == AbilityKind::Activated)
+        .expect("Bonesplitter's equip ability");
+    let pre = runner.state().clone();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bonesplitter,
+            ability_index: equip,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("Equip {1} is activatable with the Mountain untapped");
+    runner.advance_until_stack_empty();
+    let post = runner.state().clone();
+    assert_eq!(post.objects[&bears].power, Some(4));
+
+    let slice = slice_between(&pre, &post).expect("one turn's journal extends the other");
+    let attachments: Vec<_> = slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::Attachment(command)) => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].attachment.object_id, bonesplitter);
+    assert_eq!(
+        attachments[0].resulting_host,
+        Some(AttachTarget::Object(bears))
+    );
+
+    let mut applied = pre.clone();
+    assert_eq!(apply_slice(&mut applied, &slice), Ok(()));
+    // Allocator marks are set by the caller that measured their strides.
+    assert_eq!(
+        repetition_state_diff(&applied, &post)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["next_object_id"]
+    );
+}

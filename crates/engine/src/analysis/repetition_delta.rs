@@ -6,13 +6,41 @@
 //! outside the comparison is bound `_` below with the rule that makes it no part of the
 //! position. Both sides are clones (analysis mutates no live state), brought to the same derived
 //! state first by [`recompute_derived`] and the action-boundary clears.
+//!
+//! A repetition's delta is the journal slice it appended ([`slice_between`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 
+use crate::game::combat::{
+    AttackTarget, AttackerInfo, CombatParticipation, DamageAssignment, DamageTarget,
+};
+use crate::game::game_object::AttachTarget;
+use crate::types::ability::{TargetRef, TriggerDefinitionRef};
+use crate::types::events::PlayerActionKind;
 use crate::types::game_state::GameState;
+use crate::types::game_state::{
+    AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AttachmentSnapshot,
+    DamageRecord, LKISnapshot, SpellCastRecord,
+};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::mana::{ManaPipId, ManaUnit};
 use crate::types::object_map::ObjectMap;
 use crate::types::player::Player;
+use crate::types::resolved_commands::{
+    ManaPaymentRecipient, ProducedManaUnit, ResolvedAttachmentCommand,
+    ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry,
+    ResolvedCommandOrdinal, ResolvedControllerOverrideCommand, ResolvedEntryProvenanceCommand,
+    ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
+    ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryShuffleCommand,
+    ResolvedManaInsertCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
+    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
+    ResolvedObjectStatusCommand, ResolvedObjectTransformCommand, ResolvedPlayerEdit,
+    ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand, ResolvedRulesJournal,
+    ResolvedTokenCreationCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
+    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
+    SettlementNodeOrdinal, SpentManaUnit,
+};
 
 /// One differing field. `sub` names the differing field of an `objects` or `players` entry,
 /// collapsed over which entry it was.
@@ -788,6 +816,1143 @@ fn debug_fields(text: &str) -> BTreeMap<&str, Vec<&str>> {
     fields
 }
 
+/// The journal records one repetition appended, in journal order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepetitionSlice {
+    pub entries: im::Vector<ResolvedCommandJournalEntry>,
+    pub nodes: im::Vector<SettlementNode>,
+    pub produced: im::Vector<ProducedManaUnit>,
+    pub spent: im::Vector<SpentManaUnit>,
+    pub settles: im::Vector<ResolvedCommandOrdinal>,
+}
+
+/// The lengths of a journal's record vectors.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JournalLengths {
+    entries: usize,
+    nodes: usize,
+    produced: usize,
+    spent: usize,
+    settles: usize,
+}
+
+impl JournalLengths {
+    pub(crate) fn of(journal: &ResolvedRulesJournal) -> Self {
+        Self {
+            entries: journal.entries().len(),
+            nodes: journal.nodes().len(),
+            produced: journal.produced_mana().len(),
+            spent: journal.spent_mana().len(),
+            settles: journal.settles().len(),
+        }
+    }
+}
+
+impl RepetitionSlice {
+    /// What `journal` holds past `start`, by position.
+    pub(crate) fn appended(journal: &ResolvedRulesJournal, start: JournalLengths) -> Self {
+        Self {
+            entries: journal.entries().skip(start.entries),
+            nodes: journal.nodes().skip(start.nodes),
+            produced: journal.produced_mana().skip(start.produced),
+            spent: journal.spent_mana().skip(start.spent),
+            settles: journal.settles().skip(start.settles),
+        }
+    }
+}
+
+/// The slice `b`'s journal appended to `a`'s, or `None` unless `b`'s journal extends `a`'s
+/// record for record within `a`'s turn: the turn boundary truncates the journal and restarts its
+/// ordinals, so a new turn's first records can repeat the last turn's.
+pub fn slice_between(a: &GameState, b: &GameState) -> Option<RepetitionSlice> {
+    fn extends<T: PartialEq + Clone>(a: &im::Vector<T>, b: &im::Vector<T>) -> bool {
+        a.len() <= b.len() && a.iter().eq(b.iter().take(a.len()))
+    }
+    let same_turn = a.turn_number == b.turn_number;
+    let (a, b) = (&a.resolved_rules_journal, &b.resolved_rules_journal);
+    (same_turn
+        && extends(a.entries(), b.entries())
+        && extends(a.nodes(), b.nodes())
+        && extends(a.produced_mana(), b.produced_mana())
+        && extends(a.spent_mana(), b.spent_mana())
+        && extends(a.settles(), b.settles()))
+    .then(|| RepetitionSlice::appended(b, JournalLengths::of(a)))
+}
+
+/// A high-water mark a repetition mints identities from; each operand it minted advances by the
+/// mark's stride.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::EnumIter)]
+pub(crate) enum Allocator {
+    CommandOrdinal,
+    NodeOrdinal,
+    /// CR 400.7 + CR 111.1: a moved object or a new token is a new object with a fresh id.
+    Object,
+    /// CR 613.7: a fresh timestamp orders the new object or effect after every earlier one.
+    Timestamp,
+    Pip,
+    DelayedTriggerToken,
+    DelayedTriggerInstance,
+    ExtraPhase,
+    SpellAnnouncement,
+    LogicalZoneChangeGroup,
+    TrackedSet,
+    DrawSequenceFrame,
+    DiscardFrame,
+    PostReplacementFrame,
+}
+
+impl Allocator {
+    fn read(self, state: &GameState) -> u64 {
+        match self {
+            Self::CommandOrdinal => state.resolved_rules_journal.next_command_ordinal().0,
+            Self::NodeOrdinal => {
+                state
+                    .resolved_rules_journal
+                    .next_settlement_node_ordinal()
+                    .0
+            }
+            Self::Object => state.next_object_id,
+            Self::Timestamp => state.next_timestamp,
+            Self::Pip => state.next_pip_id,
+            Self::DelayedTriggerToken => state.next_delayed_trigger_token,
+            Self::DelayedTriggerInstance => state.next_delayed_trigger_instance,
+            Self::ExtraPhase => state.next_extra_phase_id,
+            Self::SpellAnnouncement => state.next_spell_announcement,
+            Self::LogicalZoneChangeGroup => state.next_logical_zone_change_group_id,
+            Self::TrackedSet => state.next_tracked_set_id,
+            Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
+            Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
+            Self::PostReplacementFrame => state.resolution_stack.last_post_replacement_frame_id(),
+        }
+    }
+
+    fn write(self, state: &mut GameState, value: u64) {
+        match self {
+            // Re-recording allocates the journal's own ordinals.
+            Self::CommandOrdinal | Self::NodeOrdinal => {}
+            Self::Object => state.next_object_id = value,
+            Self::Timestamp => state.next_timestamp = value,
+            Self::Pip => state.next_pip_id = value,
+            Self::DelayedTriggerToken => state.next_delayed_trigger_token = value,
+            Self::DelayedTriggerInstance => state.next_delayed_trigger_instance = value,
+            Self::ExtraPhase => state.next_extra_phase_id = value,
+            Self::SpellAnnouncement => state.next_spell_announcement = value,
+            Self::LogicalZoneChangeGroup => state.next_logical_zone_change_group_id = value,
+            Self::TrackedSet => state.next_tracked_set_id = value,
+            Self::DrawSequenceFrame => state
+                .resolution_stack
+                .restore_next_draw_sequence_frame_id(value),
+            Self::DiscardFrame => state.resolution_stack.restore_next_discard_frame_id(value),
+            Self::PostReplacementFrame => state
+                .resolution_stack
+                .restore_last_post_replacement_frame_id(value),
+        }
+    }
+}
+
+/// Every allocator's mark on one frame. The interaction serial is a decimal string, kept beside
+/// its generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marks {
+    numeric: BTreeMap<Allocator, u64>,
+    interaction_generation: u64,
+    interaction_serial: String,
+}
+
+/// How far each mark moved over one repetition; the serial's in `increment_decimal` steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Strides {
+    numeric: BTreeMap<Allocator, u64>,
+    interaction_serial: u64,
+}
+
+impl Marks {
+    pub(crate) fn of(state: &GameState) -> Self {
+        use strum::IntoEnumIterator;
+        Self {
+            numeric: Allocator::iter().map(|a| (a, a.read(state))).collect(),
+            interaction_generation: state.interaction_generation,
+            interaction_serial: state.next_interaction_serial.clone(),
+        }
+    }
+
+    /// An allocator operand at or above its mark here was minted in the repetition and advances
+    /// by the stride; a smaller one names something older and stays. `None` on overflow.
+    pub(crate) fn advance_minted(
+        &self,
+        strides: &Strides,
+        allocator: Allocator,
+        value: &mut u64,
+    ) -> Option<()> {
+        if *value >= self.numeric[&allocator] {
+            *value = value.checked_add(strides.numeric[&allocator])?;
+        }
+        Some(())
+    }
+
+    /// Sets every mark of `state` to this one advanced by `strides`; `None` when the serial would
+    /// roll over into the next generation.
+    pub(crate) fn restore_advanced(&self, strides: &Strides, state: &mut GameState) -> Option<()> {
+        let mut serial = self.interaction_serial.clone();
+        for _ in 0..strides.interaction_serial {
+            serial = crate::game::interaction::increment_decimal(&serial)?;
+        }
+        for (&allocator, &mark) in &self.numeric {
+            allocator.write(state, mark.checked_add(strides.numeric[&allocator])?);
+        }
+        state.interaction_generation = self.interaction_generation;
+        state.next_interaction_serial = serial;
+        Some(())
+    }
+}
+
+impl Strides {
+    /// The marks' movement from `s1` to `s2`; `None` when one moved backwards or the serial
+    /// changed generation.
+    pub(crate) fn measure(s1: &GameState, s2: &GameState) -> Option<Self> {
+        let (a, b) = (Marks::of(s1), Marks::of(s2));
+        let numeric = a
+            .numeric
+            .iter()
+            .map(|(&allocator, &mark)| Some((allocator, b.numeric[&allocator].checked_sub(mark)?)))
+            .collect::<Option<_>>()?;
+        if a.interaction_generation != b.interaction_generation {
+            return None;
+        }
+        Some(Self {
+            numeric,
+            interaction_serial: serial_steps(&a.interaction_serial, &b.interaction_serial)?,
+        })
+    }
+}
+
+/// The `increment_decimal` steps from serial `from` to serial `to`; `None` when `to` is smaller
+/// or not reached.
+fn serial_steps(from: &str, to: &str) -> Option<u64> {
+    let below = |a: &str, b: &str| (a.len(), a) < (b.len(), b);
+    let mut current = from.to_string();
+    let mut steps = 0;
+    while current != to {
+        if !below(&current, to) {
+            return None;
+        }
+        current = crate::game::interaction::increment_decimal(&current)?;
+        steps += 1;
+    }
+    Some(steps)
+}
+
+/// Where a numeric operand is stored.
+pub(crate) enum ReadingRef<'a> {
+    U8(&'a mut u8),
+    U32(&'a mut u32),
+    U64(&'a mut u64),
+    Usize(&'a mut usize),
+    I32(&'a mut i32),
+}
+
+/// The resource kind a recorded amount, or a magnitude read off it, belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ResourceKey {
+    Life,
+    Energy,
+    Counters,
+}
+
+/// One integer a slice records, by how it moves from one repetition to the next.
+pub(crate) enum Operand<'a> {
+    /// Drawn from an allocator: minted in the repetition when at or above its mark.
+    Id(Allocator, &'a mut u64),
+    Object(&'a mut ObjectId),
+    /// The incarnation of the named object, as recorded before the object's id is visited.
+    Incarnation(ObjectId, &'a mut u64),
+    /// A count or magnitude read off the state.
+    Reading(Option<ResourceKey>, ReadingRef<'a>),
+    /// A recorded change to a resource.
+    Amount(ResourceKey, ReadingRef<'a>),
+}
+
+/// The operand-advance authority: every integer operand a slice record carries, in a fixed
+/// order. Destructuring is exhaustive, so a new field fails to compile until classified; a field
+/// bound `_` carries no operand, or carries one only inside rules text, copiable values or a
+/// frame, and is compared whole, so a difference there refuses the delta.
+pub(crate) trait AdvanceOperands {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>));
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for Option<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        if let Some(value) = self {
+            value.operands(f);
+        }
+    }
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for Vec<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        self.iter_mut().for_each(|value| value.operands(f));
+    }
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for Box<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        self.as_mut().operands(f);
+    }
+}
+
+impl AdvanceOperands for ObjectId {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::Object(self));
+    }
+}
+
+impl AdvanceOperands for ObjectIncarnationRef {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object_id,
+            incarnation,
+        } = self;
+        f(Operand::Incarnation(*object_id, incarnation));
+        f(Operand::Object(object_id));
+    }
+}
+
+impl AdvanceOperands for ResolvedCommandOrdinal {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::Id(Allocator::CommandOrdinal, &mut self.0));
+    }
+}
+
+impl AdvanceOperands for SettlementNodeOrdinal {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::Id(Allocator::NodeOrdinal, &mut self.0));
+    }
+}
+
+impl AdvanceOperands for ManaPipId {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::Id(Allocator::Pip, &mut self.0));
+    }
+}
+
+fn reading(f: &mut impl FnMut(Operand<'_>), value: ReadingRef<'_>) {
+    f(Operand::Reading(None, value));
+}
+
+impl AdvanceOperands for RulesExecutionNodeRef {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Proposal(ordinal) | Self::PlayerLeave(ordinal) => ordinal.operands(f),
+            Self::ActivatedMana(ordinal)
+            | Self::TriggeredMana(ordinal)
+            | Self::Payment(ordinal) => ordinal.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for ManaPaymentRecipient {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Object(object) => object.operands(f),
+            Self::Player(_) => {}
+        }
+    }
+}
+
+impl AdvanceOperands for TriggerDefinitionRef {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source,
+            occurrence: _,
+        } = self;
+        source.operands(f);
+    }
+}
+
+impl AdvanceOperands for RulesExecutionNodeKind {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Proposal | Self::PlayerLeave => {}
+            Self::ActivatedMana { source } => source.operands(f),
+            Self::TriggeredMana { source, trigger } => {
+                source.operands(f);
+                trigger.operands(f);
+            }
+            Self::Payment {
+                payer: _,
+                recipient,
+            } => recipient.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for SettlementNode {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            ordinal,
+            identity,
+            kind,
+            caused_by,
+            depends_on,
+            bundle_parent,
+            produced_pips,
+            spent_pips,
+            journal_ordinals,
+        } = self;
+        ordinal.operands(f);
+        identity.operands(f);
+        kind.operands(f);
+        caused_by.operands(f);
+        depends_on.operands(f);
+        bundle_parent.operands(f);
+        produced_pips.operands(f);
+        spent_pips.operands(f);
+        journal_ordinals.operands(f);
+    }
+}
+
+impl AdvanceOperands for ManaUnit {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            color: _,
+            source_id,
+            pip_id,
+            supertype: _,
+            source_could_produce_two_or_more_colors: _,
+            restrictions: _,
+            grants: _,
+            expiry: _,
+        } = self;
+        source_id.operands(f);
+        pip_id.operands(f);
+    }
+}
+
+impl AdvanceOperands for ProducedManaUnit {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { unit, producer } = self;
+        unit.operands(f);
+        producer.operands(f);
+    }
+}
+
+impl AdvanceOperands for SpentManaUnit {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            unit,
+            producer,
+            payment,
+            recipient,
+        } = self;
+        unit.operands(f);
+        producer.operands(f);
+        payment.operands(f);
+        recipient.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedManaInsertCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            unit,
+            producer,
+        } = self;
+        unit.operands(f);
+        producer.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedManaSpentUnit {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { unit, producer } = self;
+        unit.operands(f);
+        producer.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedManaSpendCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            payer: _,
+            recipient,
+            payment,
+            units,
+        } = self;
+        recipient.operands(f);
+        payment.operands(f);
+        units.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedPlayerEditCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            edit,
+            cause,
+        } = self;
+        match edit {
+            ResolvedPlayerEdit::Life { delta } => {
+                f(Operand::Amount(ResourceKey::Life, ReadingRef::I32(delta)))
+            }
+            ResolvedPlayerEdit::Energy { delta } => {
+                f(Operand::Amount(ResourceKey::Energy, ReadingRef::I32(delta)))
+            }
+            ResolvedPlayerEdit::Counter { kind: _, delta } => f(Operand::Amount(
+                ResourceKey::Counters,
+                ReadingRef::I32(delta),
+            )),
+            ResolvedPlayerEdit::Speed { old: _, new: _ } => {}
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedObjectStatusCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            status: _,
+            expected_old: _,
+            new: _,
+            cause,
+        } = self;
+        object.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedObjectCounterCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            counter_type: _,
+            expected_old,
+            edit,
+            cause,
+        } = self;
+        object.operands(f);
+        f(Operand::Reading(
+            Some(ResourceKey::Counters),
+            ReadingRef::U32(expected_old),
+        ));
+        match edit {
+            ResolvedObjectCounterEdit::Add { actor: _, count }
+            | ResolvedObjectCounterEdit::Remove { count } => f(Operand::Amount(
+                ResourceKey::Counters,
+                ReadingRef::U32(count),
+            )),
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedObjectTransformCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            expected_old_transformed: _,
+            resulting_transformed: _,
+            resulting_timestamp,
+            resulting_transformation_count,
+            cause,
+        } = self;
+        object.operands(f);
+        f(Operand::Id(Allocator::Timestamp, resulting_timestamp));
+        reading(f, ReadingRef::U32(resulting_transformation_count));
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for AttachTarget {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Object(object) => object.operands(f),
+            Self::Player(_) => {}
+        }
+    }
+}
+
+impl AdvanceOperands for ResolvedAttachmentCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            attachment,
+            expected_old_host,
+            resulting_host,
+            resulting_timestamp,
+            cause,
+        } = self;
+        attachment.operands(f);
+        expected_old_host.operands(f);
+        resulting_host.operands(f);
+        if let Some(timestamp) = resulting_timestamp {
+            f(Operand::Id(Allocator::Timestamp, timestamp));
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for AttackTarget {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Planeswalker(object) | Self::Battle(object) => object.operands(f),
+            Self::Player(_) => {}
+        }
+    }
+}
+
+impl AdvanceOperands for AttackerInfo {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object_id,
+            defending_player: _,
+            attack_target,
+            blocked: _,
+            band_id: _,
+        } = self;
+        object_id.operands(f);
+        attack_target.operands(f);
+    }
+}
+
+impl AdvanceOperands for DamageAssignment {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { target, amount } = self;
+        match target {
+            DamageTarget::Object(object) => object.operands(f),
+            DamageTarget::Player(_) => {}
+        }
+        f(Operand::Reading(
+            Some(ResourceKey::Life),
+            ReadingRef::U32(amount),
+        ));
+    }
+}
+
+impl AdvanceOperands for CombatParticipation {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            attacking,
+            blocking,
+            blocked_by,
+            damage_assignments,
+            attacked_by,
+            outgoing_attack_target_identity,
+        } = self;
+        attacking.operands(f);
+        blocking.operands(f);
+        blocked_by.operands(f);
+        damage_assignments.operands(f);
+        attacked_by.operands(f);
+        if let Some(identity) = outgoing_attack_target_identity {
+            identity.operands(f);
+        }
+    }
+}
+
+impl AdvanceOperands for ResolvedCombatMembershipCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            edit,
+            cause,
+        } = self;
+        object.operands(f);
+        match edit {
+            ResolvedCombatMembershipEdit::Attack {
+                resulting_defending_player: _,
+                resulting_attack_target,
+                resulting_attack_target_identity,
+            } => {
+                resulting_attack_target.operands(f);
+                resulting_attack_target_identity.operands(f);
+            }
+            ResolvedCombatMembershipEdit::Block {
+                resulting_attacker,
+                expected_attacker_blocked: _,
+            } => resulting_attacker.operands(f),
+            ResolvedCombatMembershipEdit::MarkBlocked => {}
+            ResolvedCombatMembershipEdit::Remove {
+                expected_participation,
+            } => expected_participation.operands(f),
+            ResolvedCombatMembershipEdit::RetireAttacked {
+                expected_attacked_by,
+            } => expected_attacked_by.operands(f),
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedControllerOverrideCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            expected_old_base_controller: _,
+            expected_old_controller: _,
+            resulting_controller: _,
+            zone_change_index,
+            battlefield_entry_index,
+            cause,
+        } = self;
+        object.operands(f);
+        for index in [zone_change_index, battlefield_entry_index]
+            .into_iter()
+            .flatten()
+        {
+            reading(f, ReadingRef::Usize(index));
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedEntryProvenanceCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            expected_old_source,
+            resulting_source,
+            cause,
+        } = self;
+        object.operands(f);
+        expected_old_source.operands(f);
+        resulting_source.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedObjectCeaseCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            expected_zone: _,
+            owner: _,
+            cause,
+        } = self;
+        object.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedPlayerLeaveCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { player: _, cause } = self;
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedTokenCreationCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            owner: _,
+            entry_timestamp,
+            entry_turn: _,
+            body: _,
+            resulting_tapped: _,
+            entry_choices: _,
+            resulting_next_object_id,
+            cause,
+        } = self;
+        object.operands(f);
+        f(Operand::Id(Allocator::Timestamp, entry_timestamp));
+        f(Operand::Id(Allocator::Object, resulting_next_object_id));
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedInformationCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            occurrences,
+            audience: _,
+            lifetime,
+            edit: _,
+            cause,
+        } = self;
+        occurrences.operands(f);
+        match lifetime {
+            ResolvedInformationLifetime::UntilStackObjectLeaves { stack_entry } => {
+                stack_entry.operands(f)
+            }
+            ResolvedInformationLifetime::UntilActionBoundary
+            | ResolvedInformationLifetime::UntilZoneChange => {}
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for SpellCastRecord {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            name: _,
+            core_types: _,
+            supertypes: _,
+            subtypes: _,
+            keywords: _,
+            colors: _,
+            mana_value: _,
+            has_x_in_cost: _,
+            has_adventure: _,
+            from_zone: _,
+            from_outside_game: _,
+            cast_variant: _,
+            was_kicked: _,
+            spell_object_id,
+            prepared_copy_source,
+        } = self;
+        spell_object_id.operands(f);
+        prepared_copy_source.operands(f);
+    }
+}
+
+impl AdvanceOperands for AbilityUsageKey {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source,
+            provenance,
+            description: _,
+            fingerprint: _,
+            grant_chain,
+        } = self;
+        source.operands(f);
+        provenance.operands(f);
+        grant_chain.operands(f);
+    }
+}
+
+impl AdvanceOperands for AttachmentSnapshot {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object_id,
+            identity,
+            controller: _,
+            kind: _,
+        } = self;
+        object_id.operands(f);
+        identity.operands(f);
+    }
+}
+
+impl AdvanceOperands for LKISnapshot {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            name: _,
+            token_image_ref: _,
+            power,
+            toughness,
+            base_power,
+            base_toughness,
+            mana_value: _,
+            controller: _,
+            owner: _,
+            card_types: _,
+            subtypes: _,
+            supertypes: _,
+            keywords: _,
+            colors: _,
+            chosen_attributes: _,
+            counters,
+            tapped: _,
+            is_suspected: _,
+            was_prepared: _,
+            attachments,
+            intensity,
+        } = self;
+        for value in [power, toughness, base_power, base_toughness]
+            .into_iter()
+            .flatten()
+        {
+            reading(f, ReadingRef::I32(value));
+        }
+        let mut counters: Vec<_> = counters.iter_mut().collect();
+        counters.sort_by(|a, b| a.0.cmp(b.0));
+        for (_, count) in counters {
+            f(Operand::Reading(
+                Some(ResourceKey::Counters),
+                ReadingRef::U32(count),
+            ));
+        }
+        attachments.operands(f);
+        reading(f, ReadingRef::U32(intensity));
+    }
+}
+
+impl AdvanceOperands for ActivationTargetFact {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Player(_) => {}
+            Self::Object { id, lki } => {
+                id.operands(f);
+                lki.operands(f);
+            }
+        }
+    }
+}
+
+impl AdvanceOperands for AbilityActivationRecord {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            activator: _,
+            source,
+            source_lki,
+            source_zone: _,
+            ability_tag: _,
+            is_loyalty_ability: _,
+            activation_cost: _,
+            targets,
+        } = self;
+        source.operands(f);
+        source_lki.operands(f);
+        targets.operands(f);
+    }
+}
+
+impl AdvanceOperands for DamageRecord {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source_id,
+            source_controller: _,
+            target,
+            target_controller: _,
+            target_incarnation,
+            source_incarnation,
+            amount,
+            is_combat: _,
+            source_name: _,
+            source_core_types: _,
+            source_subtypes: _,
+            source_supertypes: _,
+            source_keywords: _,
+            source_power,
+            source_toughness,
+            source_colors: _,
+            source_mana_value: _,
+            source_controller_snapshot: _,
+            source_owner: _,
+            source_zone: _,
+            excess,
+        } = self;
+        if let Some(incarnation) = source_incarnation {
+            f(Operand::Incarnation(*source_id, incarnation));
+        }
+        source_id.operands(f);
+        if let (TargetRef::Object(object), Some(incarnation)) = (&*target, target_incarnation) {
+            f(Operand::Incarnation(*object, incarnation));
+        }
+        match target {
+            TargetRef::Object(object) => object.operands(f),
+            TargetRef::Player(_) => {}
+        }
+        f(Operand::Amount(ResourceKey::Life, ReadingRef::U32(amount)));
+        for value in [source_power, source_toughness].into_iter().flatten() {
+            reading(f, ReadingRef::I32(value));
+        }
+        f(Operand::Reading(
+            Some(ResourceKey::Life),
+            ReadingRef::U32(excess),
+        ));
+    }
+}
+
+impl AdvanceOperands for PlayerActionKind {
+    fn operands(&mut self, _: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::AcceptedOptionalEffect
+            | Self::SearchedLibrary
+            | Self::Scry
+            | Self::Surveil
+            | Self::CollectEvidence
+            | Self::ShuffledLibrary
+            | Self::Proliferate
+            | Self::Investigate
+            | Self::Forage
+            | Self::Draw => {}
+        }
+    }
+}
+
+impl AdvanceOperands for ResolvedTurnTally {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::AbilityResolved {
+                source,
+                ability_index: _,
+            } => source.operands(f),
+            Self::ObjectTapped { object } | Self::CounterPlacement { object } => object.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for ResolvedTriggerLedgerEdit {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::OncePerTurn
+            | Self::OncePerGame
+            | Self::OncePerOpponentPerTurn { opponent: _ }
+            | Self::IndicatedActionTaken { player: _ } => {}
+            Self::MaxTimesPerTurn { expected_old } => reading(f, ReadingRef::U32(expected_old)),
+            Self::BatchedZoneChanges {
+                turn_zone_change_keys,
+            } => {
+                for (_, index) in turn_zone_change_keys {
+                    reading(f, ReadingRef::Usize(index));
+                }
+            }
+        }
+    }
+}
+
+impl AdvanceOperands for ResolvedLedgerEditCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { edit, cause } = self;
+        match edit {
+            ResolvedLedgerEdit::SpellCast {
+                player: _,
+                record,
+                expected_turn_count,
+                expected_game_count,
+                expected_turn_history_len,
+                expected_game_history_len,
+            } => {
+                record.operands(f);
+                reading(f, ReadingRef::U8(expected_turn_count));
+                for value in [
+                    expected_game_count,
+                    expected_turn_history_len,
+                    expected_game_history_len,
+                ] {
+                    reading(f, ReadingRef::U32(value));
+                }
+            }
+            ResolvedLedgerEdit::AbilityActivated {
+                key,
+                expected_turn_count,
+                expected_game_count,
+                record,
+                expected_turn_history_len,
+            } => {
+                key.operands(f);
+                reading(f, ReadingRef::U32(expected_turn_count));
+                reading(f, ReadingRef::U32(expected_game_count));
+                record.operands(f);
+                if let Some(len) = expected_turn_history_len {
+                    reading(f, ReadingRef::U32(len));
+                }
+            }
+            ResolvedLedgerEdit::CrimeCommitted {
+                player: _,
+                expected_turn_count,
+            } => reading(f, ReadingRef::U32(expected_turn_count)),
+            ResolvedLedgerEdit::TriggerFired { trigger, edit } => {
+                trigger.operands(f);
+                edit.operands(f);
+            }
+            ResolvedLedgerEdit::OncePerTurnPermission {
+                source,
+                permission: _,
+            } => source.operands(f),
+            ResolvedLedgerEdit::CardsDrawn {
+                player: _,
+                drawn_object,
+                attempted_empty_library: _,
+                expected_has_drawn_this_turn: _,
+                resulting_has_drawn_this_turn: _,
+                expected_cards_drawn_this_turn,
+                resulting_cards_drawn_this_turn,
+                expected_cards_drawn_this_step,
+                resulting_cards_drawn_this_step,
+                expected_drew_from_empty_library: _,
+                resulting_drew_from_empty_library: _,
+                expected_drawn_cards_len,
+                resulting_drawn_cards_len,
+                expected_first_card_drawn_this_turn,
+                resulting_first_card_drawn_this_turn,
+            } => {
+                drawn_object.operands(f);
+                for value in [
+                    expected_cards_drawn_this_turn,
+                    resulting_cards_drawn_this_turn,
+                    expected_cards_drawn_this_step,
+                    resulting_cards_drawn_this_step,
+                    expected_drawn_cards_len,
+                    resulting_drawn_cards_len,
+                ] {
+                    reading(f, ReadingRef::U32(value));
+                }
+                expected_first_card_drawn_this_turn.operands(f);
+                resulting_first_card_drawn_this_turn.operands(f);
+            }
+            ResolvedLedgerEdit::LoopDecisionTallied {
+                counter: _,
+                expected_old,
+            } => reading(f, ReadingRef::U64(expected_old)),
+            ResolvedLedgerEdit::TurnTally {
+                tally,
+                expected_old,
+            } => {
+                tally.operands(f);
+                reading(f, ReadingRef::U32(expected_old));
+            }
+            ResolvedLedgerEdit::PlayerActionRecorded {
+                player: _,
+                action,
+                expected_len,
+            } => {
+                action.operands(f);
+                reading(f, ReadingRef::U32(expected_len));
+            }
+            ResolvedLedgerEdit::DamageDealt {
+                record,
+                expected_len,
+            } => {
+                record.operands(f);
+                reading(f, ReadingRef::U32(expected_len));
+            }
+            ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedLibraryShuffleCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            precondition_order,
+            resulting_order,
+            pre_word_pos: _,
+            post_word_pos: _,
+            cause,
+        } = self;
+        precondition_order.operands(f);
+        resulting_order.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedFrameTransitionCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            transition: _,
+            cause,
+        } = self;
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for RetainedStickerTimestamp {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            locator: _,
+            prior_timestamp,
+            timestamp,
+        } = self;
+        f(Operand::Id(Allocator::Timestamp, prior_timestamp));
+        f(Operand::Id(Allocator::Timestamp, timestamp));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,6 +1971,197 @@ mod tests {
             Zone::Battlefield,
         );
         (state, bear)
+    }
+
+    fn rendered(value: &mut impl AdvanceOperands) -> Vec<String> {
+        let number = |value: &ReadingRef<'_>| match value {
+            ReadingRef::U8(v) => u64::from(**v),
+            ReadingRef::U32(v) => u64::from(**v),
+            ReadingRef::U64(v) => **v,
+            ReadingRef::Usize(v) => **v as u64,
+            ReadingRef::I32(v) => **v as u64,
+        };
+        let mut out = Vec::new();
+        value.operands(&mut |operand| {
+            out.push(match operand {
+                Operand::Id(allocator, v) => format!("Id({allocator:?}, {v})"),
+                Operand::Object(id) => format!("Object({})", id.0),
+                Operand::Incarnation(id, v) => format!("Incarnation({}, {v})", id.0),
+                Operand::Reading(key, v) => format!("Reading({key:?}, {})", number(&v)),
+                Operand::Amount(key, v) => format!("Amount({key:?}, {})", number(&v)),
+            })
+        });
+        out
+    }
+
+    fn counter(object: u64, cause: u64) -> ResolvedObjectCounterCommand {
+        ResolvedObjectCounterCommand {
+            object: ObjectIncarnationRef::of(ObjectId(object), 2),
+            counter_type: crate::types::counter::CounterType::Plus1Plus1,
+            expected_old: 3,
+            edit: ResolvedObjectCounterEdit::Add {
+                actor: PlayerId(0),
+                count: 1,
+            },
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(cause)),
+        }
+    }
+
+    fn tap(object: u64, cause: u64) -> ResolvedObjectStatusCommand {
+        ResolvedObjectStatusCommand {
+            object: ObjectIncarnationRef::of(ObjectId(object), 0),
+            status: crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            expected_old: false,
+            new: true,
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(cause)),
+        }
+    }
+
+    #[test]
+    fn the_walker_classifies_each_operand_of_a_command() {
+        assert_eq!(
+            rendered(&mut counter(5, 10)),
+            [
+                "Incarnation(5, 2)",
+                "Object(5)",
+                "Reading(Some(Counters), 3)",
+                "Amount(Counters, 1)",
+                "Id(CommandOrdinal, 10)",
+            ]
+        );
+        let mut unit = crate::types::mana::ManaUnit::new(
+            crate::types::mana::ManaType::Colorless,
+            ObjectId(40),
+            false,
+            Vec::new(),
+        );
+        unit.pip_id = ManaPipId(7);
+        let mut insert = ResolvedManaInsertCommand {
+            player: PlayerId(0),
+            unit,
+            producer: RulesExecutionNodeRef::TriggeredMana(SettlementNodeOrdinal(4)),
+        };
+        assert_eq!(
+            rendered(&mut insert),
+            ["Object(40)", "Id(Pip, 7)", "Id(NodeOrdinal, 4)"]
+        );
+    }
+
+    /// Frames before and after a repetition that minted three objects and four journal entries.
+    fn stride_frames() -> (GameState, GameState) {
+        let mut s1 = GameState::new_two_player(7);
+        s1.next_object_id = 40;
+        for _ in 0..10 {
+            s1.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let mut s2 = s1.clone();
+        s2.next_object_id = 43;
+        for _ in 0..4 {
+            s2.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        (s1, s2)
+    }
+
+    #[test]
+    fn minted_operands_advance_by_the_stride_and_older_ones_stay() {
+        let (s1, s2) = stride_frames();
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+        let start = Marks::of(&s1);
+        let advanced =
+            |mut commands: (ResolvedObjectStatusCommand, ResolvedObjectCounterCommand)| {
+                let mut advance = |operand: Operand<'_>| match operand {
+                    Operand::Id(allocator, value) => {
+                        start.advance_minted(&strides, allocator, value).unwrap()
+                    }
+                    Operand::Object(id) => start
+                        .advance_minted(&strides, Allocator::Object, &mut id.0)
+                        .unwrap(),
+                    Operand::Incarnation(..) | Operand::Reading(..) | Operand::Amount(..) => {}
+                };
+                commands.0.operands(&mut advance);
+                commands.1.operands(&mut advance);
+                commands
+            };
+        // The minted Treasure (41) and the repetition's own proposal (10) advance; the older
+        // creature (5) and the earlier proposal (2) stay.
+        assert_eq!(
+            advanced((tap(41, 10), counter(5, 2))),
+            (tap(44, 14), counter(5, 2))
+        );
+        assert_ne!(
+            advanced((tap(41, 10), counter(5, 2))),
+            (tap(45, 14), counter(5, 2)),
+            "an off-stride minted id"
+        );
+    }
+
+    #[test]
+    fn strides_measure_each_mark_and_the_serial_in_steps() {
+        let (mut s1, mut s2) = stride_frames();
+        s1.next_interaction_serial = "8".to_string();
+        s2.next_interaction_serial = "12".to_string();
+        s2.next_timestamp = s1.next_timestamp + 2;
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+        assert_eq!(strides.numeric[&Allocator::Object], 3);
+        assert_eq!(strides.numeric[&Allocator::CommandOrdinal], 4);
+        assert_eq!(strides.numeric[&Allocator::Timestamp], 2);
+        assert_eq!(strides.numeric[&Allocator::DrawSequenceFrame], 0);
+        assert_eq!(strides.interaction_serial, 4);
+
+        let mut s3 = s2.clone();
+        Marks::of(&s2)
+            .restore_advanced(&strides, &mut s3)
+            .expect("no rollover");
+        assert_eq!(s3.next_object_id, 46);
+        assert_eq!(s3.next_timestamp, s2.next_timestamp + 2);
+        assert_eq!(s3.next_interaction_serial, "16");
+
+        let refused = |edit: fn(&mut GameState)| {
+            let mut s2 = s2.clone();
+            edit(&mut s2);
+            Strides::measure(&s1, &s2)
+        };
+        assert_eq!(refused(|s| s.interaction_generation += 1), None);
+        assert_eq!(
+            refused(|s| s.next_interaction_serial = "7".to_string()),
+            None
+        );
+        assert_eq!(
+            refused(|s| s.next_interaction_serial = "08".to_string()),
+            None
+        );
+        assert_eq!(refused(|s| s.next_object_id = 39), None);
+
+        let mut full = s2.clone();
+        full.next_interaction_serial = "9".repeat(32);
+        assert_eq!(
+            Marks::of(&full).restore_advanced(&strides, &mut s3),
+            None,
+            "the serial would roll over into the next generation"
+        );
+    }
+
+    #[test]
+    fn a_slice_spans_one_turn_of_the_journal() {
+        let (mut a, _) = board();
+        a.resolved_rules_journal.begin_proposal().unwrap();
+        let mut b = a.clone();
+        b.resolved_rules_journal.begin_proposal().unwrap();
+        let slice = slice_between(&a, &b).expect("a within-turn pair has a slice");
+        assert_eq!((slice.entries.len(), slice.nodes.len()), (1, 1));
+
+        let mut next = b.clone();
+        next.turn_number += 1;
+        next.reset_resolved_rules_journal();
+        assert_eq!(slice_between(&b, &next), None, "truncated");
+        next.resolved_rules_journal.begin_proposal().unwrap();
+        next.resolved_rules_journal.begin_proposal().unwrap();
+        assert_eq!(
+            next.resolved_rules_journal.entries(),
+            b.resolved_rules_journal.entries(),
+            "the next turn restarts the same records"
+        );
+        assert_eq!(slice_between(&a, &next), None, "restarted");
     }
 
     fn reported(a: &GameState, b: &GameState) -> Vec<String> {

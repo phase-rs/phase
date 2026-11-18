@@ -5734,6 +5734,14 @@ fn flush_layers_with_retirement_owner(
             super::perf_counters::record_layers_full_eval();
             evaluate_layers_with_retirement_owner(state, retirement_owner);
             super::public_state::mark_public_state_all_dirty(state);
+            record_settle_point(state, retirement_owner);
+        }
+        // CR 613.1: the first derivation of loaded or constructed content settles no write, so
+        // it records no settle point.
+        LayersDirty::Underived => {
+            super::perf_counters::record_layers_full_eval();
+            evaluate_layers_with_retirement_owner(state, retirement_owner);
+            super::public_state::mark_public_state_all_dirty(state);
         }
         LayersDirty::EnteredObjects(ids) => {
             if ids.is_empty() {
@@ -5744,7 +5752,20 @@ fn flush_layers_with_retirement_owner(
             // so its reads add to the record.
             let read = record_step_reads(|| flush_entered_objects(state, &ids, retirement_owner));
             state.layers_read_current_step |= read;
+            record_settle_point(state, retirement_owner);
         }
+    }
+}
+
+/// CR 613.1: journals where derived characteristics were settled between commands, after the
+/// settle, so every retirement it journaled precedes the point.
+fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    match retirement_owner {
+        StateDurationRetirementOwner::LayerSettlement => {
+            state.resolved_rules_journal.record_settle();
+        }
+        // Part of its attachment command: replaying the command re-runs this settle.
+        StateDurationRetirementOwner::AttachmentCommand => {}
     }
 }
 
@@ -9991,6 +10012,7 @@ fn flush_lapsed_durations(state: &mut GameState, retirement_owner: StateDuration
         super::perf_counters::record_layers_full_eval();
         evaluate_layers_with_retirement_owner(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
+        record_settle_point(state, retirement_owner);
     }
 }
 
@@ -34468,7 +34490,9 @@ mod state_duration_retirement_recording_tests {
                 runner.state().next_end_effect_group_id,
             );
             flush_layers(runner.state_mut());
-            assert_eq!(runner.state().resolved_rules_journal, before);
+            let journal = &runner.state().resolved_rules_journal;
+            assert_eq!(journal.entries(), before.entries());
+            assert_eq!(journal.nodes(), before.nodes());
             assert_eq!(
                 allocators,
                 (

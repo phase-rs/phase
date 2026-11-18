@@ -263,7 +263,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // the entered objects' display is recomputed. The entry's own
     // `ZoneChanged` event is also handled by GATE 2 below.
     match &state.layers_dirty {
-        crate::types::game_state::LayersDirty::Full => {
+        crate::types::game_state::LayersDirty::Full
+        | crate::types::game_state::LayersDirty::Underived => {
             mark_public_state_all_dirty(state);
             return;
         }
