@@ -4938,26 +4938,28 @@ fn margin_crossing(
 }
 
 /// CR 603.2 + CR 113.6k / CR 113.6b / CR 614.1a: whether `card`, moved from its library to
-/// `landing`, has a trigger, replacement or static that functions there or from the library,
-/// or a self-scoped replacement of its move there.
+/// `landing`, has a trigger, replacement or static that functions there and not from the library
+/// (so a CDA, functioning in all zones by CR 604.3, never does), or a self-scoped replacement of
+/// its move there.
 fn functions_where_moved(card: &GameObject, landing: Zone) -> bool {
     use crate::game::functioning_abilities::{
         replacement_functions_from_zone, static_functions_from_zone,
     };
     use crate::game::triggers::trigger_definition_functions_in_zone;
+    let changes = |functions_from: &dyn Fn(Zone) -> bool| {
+        functions_from(landing) && !functions_from(Zone::Library)
+    };
     card.trigger_definitions.iter_all().any(|entry| {
-        trigger_definition_functions_in_zone(entry.definition(), landing)
-            || trigger_definition_functions_in_zone(entry.definition(), Zone::Library)
+        changes(&|zone| trigger_definition_functions_in_zone(entry.definition(), zone))
     }) || card.replacement_definitions.iter_all().any(|def| {
-        replacement_functions_from_zone(def, Zone::Library)
-            || replacement_functions_from_zone(def, landing)
+        changes(&|zone| replacement_functions_from_zone(def, zone))
             || (def.event == ReplacementEvent::Moved
                 && def.valid_card == Some(TargetFilter::SelfRef)
                 && def.destination_zone == Some(landing))
     }) || card
         .static_definitions
         .iter_all()
-        .any(|def| static_functions_from_zone(card, def, landing))
+        .any(|def| changes(&|zone| static_functions_from_zone(card, def, zone)))
 }
 
 /// CR 121.1 + CR 701.17a: the first repetition from `frame` within `horizon` that would move a

@@ -17841,7 +17841,7 @@ fn gate_binding_diverges_at_fire_time(condition: &AbilityCondition) -> bool {
 /// CR 603.4: the `QuantityExpr` half of [`gate_binding_diverges_at_fire_time`].
 /// Exhaustive over `QuantityExpr` so a new arithmetic wrapper cannot hide a
 /// divergent leaf; the leaf test is [`quantity_ref_binding_diverges`].
-fn quantity_expr_binding_diverges(expr: &QuantityExpr) -> bool {
+pub(crate) fn quantity_expr_binding_diverges(expr: &QuantityExpr) -> bool {
     match expr {
         QuantityExpr::Ref { qty } => quantity_ref_binding_diverges(qty),
         QuantityExpr::Offset { inner, .. }
@@ -18218,7 +18218,7 @@ fn card_type_set_source_binding_diverges(source: &CardTypeSetSource) -> bool {
 /// (`oracle_trigger::static_condition_to_trigger_condition` substitutes `FilterProp::Another` →
 /// `FilterProp::OtherThanTriggerObject` on the fire-time leg only — CR 603.4, Valakut's ruling —
 /// so one printed "two or more OTHER creatures" counts a different population on each leg).
-fn filter_binding_diverges(filter: &TargetFilter) -> bool {
+pub(crate) fn filter_binding_diverges(filter: &TargetFilter) -> bool {
     // EXHAUSTIVE and wildcard-free, matching `object_scope_unbound_at_fire_time` /
     // `player_scope_unbound_at_fire_time` / `quantity_ref_binding_diverges`: a new `TargetFilter`
     // variant must be adjudicated here rather than silently defaulting to "cannot diverge". When

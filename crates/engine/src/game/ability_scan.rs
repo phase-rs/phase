@@ -10234,6 +10234,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
     }
 }
 
+use crate::game::triggers::{filter_binding_diverges, quantity_expr_binding_diverges};
 use crate::types::ability::{
     AggregateFunction, Comparator, DevotionColors, ReplacementDefinition, StaticDefinition,
 };
@@ -10263,11 +10264,13 @@ pub(crate) struct ConditionComparator {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ComparatorRead {
     Stated(ConditionComparator),
-    /// It reads a count or a projected resource no `QuantityRef` states, so its margin is
+    /// It reads a count no `QuantityRef` states, or a binding a frame lacks, so its margin is
     /// unknown.
     Unstated,
 }
 
+/// CR 608.2h / CR 603.4 / CR 109.5: a side needing a resolution referent, the triggering event or,
+/// on a source read, an unbound "that player" is `Unstated`, since a frame binds none of them.
 fn stated_triple(
     out: &mut Vec<ComparatorRead>,
     lhs: &QuantityExpr,
@@ -10275,6 +10278,15 @@ fn stated_triple(
     rhs: &QuantityExpr,
     scope: ReadScope,
 ) {
+    let unbound = |side: &QuantityExpr| {
+        let axes = scan_quantity_expr(side, ScanMode::LoopFirewall);
+        crate::game::quantity::quantity_expr_uses_resolution_only_object_scope(side)
+            || axes.event
+            || (scope == ReadScope::Source && axes.that_player)
+    };
+    if unbound(lhs) || unbound(rhs) {
+        return out.push(ComparatorRead::Unstated);
+    }
     out.push(ComparatorRead::Stated(ConditionComparator {
         lhs: lhs.clone(),
         comparator,
@@ -10448,6 +10460,15 @@ pub(crate) fn static_condition_comparators(
     out: &mut Vec<ComparatorRead>,
 ) {
     match condition {
+        // CR 603.4: a read whose binding diverges is unknown at a frame.
+        StaticCondition::QuantityComparison { lhs, rhs, .. }
+            if quantity_expr_binding_diverges(lhs) || quantity_expr_binding_diverges(rhs) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
+        StaticCondition::IsPresent {
+            filter: Some(filter),
+        } if filter_binding_diverges(filter) => out.push(ComparatorRead::Unstated),
         StaticCondition::QuantityComparison {
             lhs,
             comparator,
@@ -10674,6 +10695,17 @@ pub(crate) fn trigger_condition_comparators(
 /// self-replacement's included.
 fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<ComparatorRead>) {
     match condition {
+        // CR 608.2c + CR 603.4: a read whose binding diverges is unknown at a frame.
+        AbilityCondition::QuantityCheck { lhs, rhs, .. }
+            if quantity_expr_binding_diverges(lhs) || quantity_expr_binding_diverges(rhs) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
+        AbilityCondition::ControllerControlsMatching { filter }
+            if filter_binding_diverges(filter) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
         AbilityCondition::QuantityCheck {
             lhs,
             comparator,
@@ -16389,8 +16421,8 @@ mod poison_condition_scan_tests {
 mod comparator_query_tests {
     use super::*;
 
-    /// Every comparison a printed card's triggers, replacements and statics read, from the card
-    /// database's parse of its Oracle text.
+    /// Every comparison a printed card's triggers, replacements, statics and abilities read, from
+    /// the card database's parse of its Oracle text.
     fn card_comparators(name: &str) -> Vec<ComparatorRead> {
         let face = crate::test_support::shared_card_db()
             .get_face_by_name(name)
@@ -16404,6 +16436,9 @@ mod comparator_query_tests {
         }
         for def in &face.static_abilities {
             static_definition_comparators(def, &mut out);
+        }
+        for def in &face.abilities {
+            ability_definition_comparators(def, &mut out);
         }
         out
     }
@@ -16495,21 +16530,78 @@ mod comparator_query_tests {
                 .get_face_by_name(name)
                 .unwrap_or_else(|| panic!("the card database carries {name}"))
         };
-        assert!(face("Gravecrawler")
+        assert!(face("Storied Veteran")
             .static_abilities
             .iter()
-            .all(|d| d.condition.is_none()));
+            .any(|d| matches!(d.mode, StaticMode::GraveyardCastPermission { .. })));
         assert!(face("Septic Rats")
             .triggers
             .iter()
             .any(|d| d.condition.is_some()));
         assert_eq!(face("Angelic Arbiter").static_abilities.len(), 2);
-        assert_eq!(card_comparators("Gravecrawler"), Vec::new());
+        // Storied Veteran's "You may cast this card from your graveyard." states no condition.
+        assert_eq!(card_comparators("Storied Veteran"), Vec::new());
         // CR 506.2: "defending player is poisoned" is combat-relative.
         assert_eq!(card_comparators("Septic Rats"), Vec::new());
         assert_eq!(
             card_comparators("Angelic Arbiter"),
             vec![ComparatorRead::Unstated, ComparatorRead::Unstated]
         );
+    }
+
+    /// Gravecrawler's "You may cast this card from your graveyard as long as you control a
+    /// Zombie." compares a count of Zombies you control with one.
+    #[test]
+    fn a_graveyard_permissions_presence_condition_is_stated() {
+        let gravecrawler = stated_reads(&card_comparators("Gravecrawler"));
+        assert_eq!(gravecrawler.len(), 1, "{gravecrawler:?}");
+        let (lhs, comparator, rhs, scope) = &gravecrawler[0];
+        for part in [
+            "ObjectCount",
+            "Zombie",
+            "You",
+            "InZone { zone: Battlefield }",
+        ] {
+            assert!(lhs.contains(part), "{lhs}");
+        }
+        assert_eq!(
+            (*comparator, rhs, *scope),
+            (Comparator::GE, &fixed(1), ReadScope::Source)
+        );
+    }
+
+    /// CR 608.2h + CR 603.4 + CR 109.5: a read a frame cannot bind is `Unstated`, never dropped —
+    /// Hellfire Mongrel's "if that player has two or fewer cards in hand", Alms Collector's "If an
+    /// opponent would draw two or more cards", Thought-Stalker Warlock's "If they lost life this
+    /// turn" of its target opponent, Expand the Sphere's "If you put fewer than two lands onto the
+    /// battlefield this way", Brass Knuckles' "as long as two or more Equipment are attached to
+    /// it", and Bolg's Company's printed "another Goblin". Frame-readable reads stay `Stated`.
+    #[test]
+    fn a_read_a_frame_cannot_bind_is_unstated() {
+        use ComparatorRead::Unstated;
+        let cards = [
+            "Hellfire Mongrel",
+            "Alms Collector",
+            "Thought-Stalker Warlock",
+            "Expand the Sphere",
+            "Brass Knuckles",
+            "Bolg's Company",
+        ];
+        assert_eq!(
+            cards.map(card_comparators),
+            [
+                vec![Unstated],
+                vec![Unstated],
+                vec![Unstated, Unstated],
+                vec![Unstated],
+                vec![Unstated],
+                vec![Unstated],
+            ]
+        );
+        for name in ["Hinterland Harbor", "Mystic Sanctuary"] {
+            let reads = card_comparators(name);
+            assert_eq!(stated_reads(&reads).len(), 1, "{name}: {reads:?}");
+            assert_eq!(reads.len(), 1, "{name}: {reads:?}");
+        }
     }
 }

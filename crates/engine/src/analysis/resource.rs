@@ -8939,29 +8939,21 @@ pub(crate) struct FunctioningComparator {
 }
 
 impl FunctioningComparator {
-    /// Both sides of a stated read on `state`; `None` for an unstated read, or a side that needs
-    /// an event, a target or a source that is gone.
+    /// Both sides of a stated read on `state`; `None` only for an unstated read.
     pub(crate) fn sides(&self, state: &GameState) -> Option<(i32, i32)> {
         let crate::game::ability_scan::ComparatorRead::Stated(read) = &self.read else {
             return None;
         };
         let side = |expr| match self.scoped {
             // CR 109.5: the scoped player is the affected one, "you" the source's controller.
-            Some(seat) => Some(crate::game::quantity::resolve_quantity_scoped(
-                state,
-                expr,
-                self.source,
-                seat,
-                None,
-            )),
-            None => crate::game::quantity::try_resolve_quantity_in_source_context(
-                state,
-                expr,
-                self.controller,
-                self.source,
-            ),
+            Some(seat) => {
+                crate::game::quantity::resolve_quantity_scoped(state, expr, self.source, seat, None)
+            }
+            None => {
+                crate::game::quantity::resolve_quantity(state, expr, self.controller, self.source)
+            }
         };
-        Some((side(&read.lhs)?, side(&read.rhs)?))
+        Some((side(&read.lhs), side(&read.rhs)))
     }
 }
 
@@ -29603,8 +29595,8 @@ mod tests {
     }
 
     /// CR 604.1 + CR 122.1f + CR 700.5: a static's constructed threshold agrees with the static
-    /// evaluator on both sides — Thassa, Deep-Dwelling's devotion to blue against five, Viridian
-    /// Betrayers' poisoned opponent, Anger's Mountain.
+    /// evaluator on both sides of four seats — Thassa, Deep-Dwelling's devotion to blue against
+    /// five, Viridian Betrayers' poisoned opponent (P2, not the first), Anger's Mountain.
     #[test]
     fn a_constructed_static_threshold_agrees_with_the_static_evaluator() {
         use crate::game::scenario::GameScenario;
@@ -29627,7 +29619,7 @@ mod tests {
                 },
             ),
             ("Viridian Betrayers", Zone::Battlefield, |scenario, _, n| {
-                scenario.state.players[1].poison_counters = n as u32;
+                scenario.state.players[2].poison_counters = n as u32;
             }),
             ("Anger", Zone::Graveyard, |scenario, db, n| {
                 for _ in 0..n {
@@ -29638,7 +29630,7 @@ mod tests {
         for (name, zone, plant) in rows {
             let mut answers = Vec::new();
             for n in [0, 1, 4, 5] {
-                let mut scenario = GameScenario::new_n_player(2, 7);
+                let mut scenario = GameScenario::new_n_player(4, 7);
                 let id = scenario.add_real_card(PlayerId(0), name, zone, db);
                 plant(&mut scenario, db, n);
                 let runner = scenario.build();

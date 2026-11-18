@@ -3246,6 +3246,15 @@ fn evaluate_condition_inner(
             designation_player(state, player, controller, source_id, context)
                 .is_some_and(|player| eval_has_boon(state, player))
         }
+        // CR 122.1f + CR 102.3: "an opponent is poisoned" holds when any opponent is.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                },
+        } => crate::game::players::opponents(state, controller)
+            .into_iter()
+            .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= 1),
         // CR 122.1f + CR 810.10a: "player is poisoned" reads the scoped
         // player's poison total; in Two-Headed Giant a player is poisoned
         // through their team's shared total, matching every other poison read.

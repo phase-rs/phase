@@ -934,11 +934,12 @@ fn the_loss_arm_names_the_first_departure() {
     assert_eq!(first_breakpoint(&delta, &frames[2], departure - 3), None);
 }
 
-/// CR 121.1 + CR 604.1: with P1's life out of reach of the take, the first breakpoint on Niv's
-/// board is the repetition that draws Blasphemous Act ("This spell costs {1} less to cast for
-/// each creature on the battlefield."), whose cost static functions in the hand it lands in.
+/// CR 121.1 + CR 113.6b: with P1's life out of reach of the take, drawing Blasphemous Act ("This
+/// spell costs {1} less to cast for each creature on the battlefield.") on Niv's board is no
+/// breakpoint, its cost static functioning from the library as from the hand. No printed card
+/// enters the class by being drawn; the nearest is Stormfront Riders.
 #[test]
-fn the_positional_arm_names_the_draw_of_a_card_functioning_in_hand() {
+fn drawing_a_card_that_functions_from_the_library_too_is_no_breakpoint() {
     use engine::analysis::repetition_delta::first_breakpoint;
     let mut state = niv();
     state.players[1].life = 1000;
@@ -953,7 +954,7 @@ fn the_positional_arm_names_the_draw_of_a_card_functioning_in_hand() {
         act + 1 < library.len() as u32,
         "reach: drawn before the library runs out"
     );
-    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(act + 1));
+    assert_eq!(first_breakpoint(&delta, &frames[2], act + 1), None);
 }
 
 fn artifacts(state: &GameState, controller: PlayerId) -> usize {
@@ -1035,11 +1036,14 @@ fn reordered(frame: &GameState, name: &str, index: usize) -> GameState {
 
 /// CR 701.17a: beside Altar of the Brood ("Whenever another permanent you control enters, each
 /// opponent mills a card.") Magda's four Treasures a repetition mill each opponent four cards.
-/// A card moved to P1's library index 5 is milled in the second repetition, a breakpoint when
-/// it functions from the graveyard: Narcomoeba's trigger (CR 603.2), Anger's static (CR 113.6b),
-/// Life from the Loam's dredge (CR 702.52a), Darksteel Colossus's replacement of its own move
-/// (CR 614.1a). Training Center's entry replacement does not, so its answer is the unreordered
-/// one: the repetition that mills past the shortest opponent library (CR 701.17b).
+/// A card moved to P1's library index 5 is milled in the second repetition, a breakpoint when it
+/// has a definition functioning from the graveyard and not from the library: Narcomoeba's
+/// trigger (CR 603.2), Anger's static and Gravecrawler's graveyard cast permission (CR 113.6b),
+/// Life from the Loam's dredge (CR 702.52a), or Darksteel Colossus's replacement of its own move
+/// (CR 614.1a). Unreordered, the first such card is Arden Angel, milled in the sixth; Adeline,
+/// Resplendent Cathar, milled in the first, is none, her power CDA functioning in all zones
+/// (CR 604.3). Training Center's entry replacement is none either; at index 5 it delays Arden
+/// Angel to the seventh.
 #[test]
 fn a_milled_card_that_functions_from_the_graveyard_is_a_breakpoint() {
     use engine::analysis::repetition_delta::first_breakpoint;
@@ -1054,8 +1058,15 @@ fn a_milled_card_that_functions_from_the_graveyard_is_a_breakpoint() {
         "Anger",
         "Darksteel Colossus",
         "Life from the Loam",
+        "Gravecrawler",
     ] {
         let (delta, frames) = board(name);
+        assert_eq!(
+            name_of(&frames[2], frames[2].players[2].library[3]),
+            "Adeline, Resplendent Cathar",
+            "reach: milled in the first repetition"
+        );
+        assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6), "{name}");
         assert_eq!(
             first_breakpoint(&delta, &reordered(&frames[2], name, 5), 100),
             Some(2),
@@ -1063,14 +1074,24 @@ fn a_milled_card_that_functions_from_the_graveyard_is_a_breakpoint() {
         );
     }
     let (delta, frames) = board("Training Center");
-    let shortest = (1..frames[2].players.len())
-        .map(|seat| frames[2].players[seat].library.len())
-        .min()
-        .expect("opponents") as u32;
-    let exhausted = Some(shortest / 4 + 1);
-    assert_eq!(first_breakpoint(&delta, &frames[2], 100), exhausted);
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6));
     assert_eq!(
         first_breakpoint(&delta, &reordered(&frames[2], "Training Center", 5), 100),
-        exhausted
+        Some(7)
     );
+}
+
+/// CR 104.3c + CR 701.17b: with P1's library cut to its first eight cards, the third repetition
+/// mills past its end, before the first card in class is milled in the sixth.
+#[test]
+fn a_mill_past_the_end_of_a_library_is_a_breakpoint() {
+    use engine::analysis::repetition_delta::first_breakpoint;
+    let (delta, frames) = magda_planted(|state| {
+        plant(state, P0, "Altar of the Brood", Zone::Battlefield);
+        plant(state, P1, "Training Center", Zone::Library);
+    });
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6));
+    let mut cut = frames[2].clone();
+    cut.players[1].library.truncate(8);
+    assert_eq!(first_breakpoint(&delta, &cut, 100), Some(3));
 }

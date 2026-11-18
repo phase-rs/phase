@@ -10814,3 +10814,26 @@ fn survival_precedes_the_spend_pool() {
     );
     assert_eq!(breakpoint_from(&frames, 100), Some(counters));
 }
+
+/// CR 122.1f + CR 102.3: Viridian Betrayers ("This creature has infect as long as an opponent is
+/// poisoned.") on P0 of four seats has infect when any one opponent has a poison counter, and not
+/// when only its controller has one.
+#[test]
+fn an_opponent_with_a_poison_counter_is_poisoned() {
+    let db = shared_card_db().expect("the checked-in fixture holds Viridian Betrayers");
+    let infect_with_poison_on = |seat: usize| {
+        let mut scenario = GameScenario::new_n_player(4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let betrayers = scenario.add_real_card(P0, "Viridian Betrayers", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.state_mut().players[seat].poison_counters = 1;
+        engine::game::layers::mark_layers_full(runner.state_mut());
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner.state().objects[&betrayers].has_keyword(&Keyword::Infect)
+    };
+    assert_eq!(
+        [2, 3, 0].map(infect_with_poison_on),
+        [true, true, false],
+        "the poison counter on P2, on P3, on P0"
+    );
+}
