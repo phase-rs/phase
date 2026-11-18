@@ -17,6 +17,7 @@ use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::format::FormatConfig;
+use crate::types::game_state::PostReplacementDrainStack;
 use crate::types::game_state::{
     ActionResult, CastPaymentMode, CastingVariant, PendingCast, ProductionOverride,
     TargetSelectionProgress, WaitingFor,
@@ -9374,6 +9375,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_tapped_permanents: Vec::new(),
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
@@ -9826,6 +9828,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_tapped_permanents: Vec::new(),
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
