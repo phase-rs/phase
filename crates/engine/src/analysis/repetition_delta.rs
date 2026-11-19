@@ -36,10 +36,11 @@ use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
 use crate::types::game_state::GameState;
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
-    AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, CastOccurrence,
-    DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileSnapshot, ManaSpentSourceSnapshot,
-    MayTriggerOrigin, SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind,
-    TransientContinuousEffect, TriggerSourceContext, ZoneChangeCombatStatus, ZoneChangeRecord,
+    AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
+    CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileSnapshot,
+    ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement, SpellCastRecord, StackEntry,
+    StackEntryKind, TransientContinuousEffect, TriggerSourceContext, ZoneChangeCombatStatus,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -51,23 +52,25 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll, ResolutionFrame};
 use crate::types::resolved_commands::{
-    ManaPaymentRecipient, ProducedManaUnit, ResolvedAttachmentCommand,
-    ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry,
-    ResolvedCommandOrdinal, ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
-    ResolvedContinuousEffectRetirementCommand, ResolvedControllerOverrideCommand,
-    ResolvedDelayedTriggerCommand, ResolvedEntryProvenanceCommand, ResolvedFrameTransition,
+    CastStamp, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit, ProducedManaUnit,
+    ResolvedAttachmentCommand, ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit,
+    ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectCommand,
+    ResolvedContinuousEffectEdit, ResolvedContinuousEffectRetirementCommand,
+    ResolvedControllerOverrideCommand, ResolvedDelayedTriggerCommand, ResolvedFrameTransition,
     ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
     ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryShuffleCommand,
-    ResolvedManaInsertCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
-    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
-    ResolvedObjectStatusCommand, ResolvedObjectTransformCommand, ResolvedPlayerEdit,
-    ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand, ResolvedRulesCommand,
+    ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaSpendCommand,
+    ResolvedManaSpentUnit, ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand,
+    ResolvedObjectCounterEdit, ResolvedObjectProvenanceCommand, ResolvedObjectStatusCommand,
+    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
+    ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand,
     ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
     ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
     ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
     ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
-    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
-    SettlementNodeOrdinal, SpentManaUnit,
+    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
+    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
+    SpentManaUnit,
 };
 use crate::types::zones::Zone;
 
@@ -1589,17 +1592,152 @@ impl AdvanceOperands for ResolvedControllerOverrideCommand {
     }
 }
 
-impl AdvanceOperands for ResolvedEntryProvenanceCommand {
+impl AdvanceOperands for ResolvedObjectProvenanceCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
             object,
-            expected_old_source,
-            resulting_source,
+            edit,
             cause,
         } = self;
         object.operands(f);
-        expected_old_source.operands(f);
-        resulting_source.operands(f);
+        match edit {
+            ObjectProvenanceEdit::EntrySource { old, new } => {
+                old.operands(f);
+                new.operands(f);
+            }
+            ObjectProvenanceEdit::Cast { old, new } => {
+                old.operands(f);
+                new.operands(f);
+            }
+            ObjectProvenanceEdit::PlayedFrom { old: _, new: _ }
+            | ObjectProvenanceEdit::Discarded { old: _, new: _ } => {}
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for CastStamp {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            cast_from_zone: _,
+            cast_controller: _,
+            cost_x_paid: _,
+            convoked_creatures,
+            kickers_paid: _,
+            gift_recipient: _,
+            chosen_modes: _,
+            additional_cost_payments: _,
+            additional_cost_payment_count: _,
+            cast_timing_permission: _,
+            cast_permission_enter_tapped: _,
+            cast_variant_paid: _,
+            phyrexian_life_paid: _,
+            fused_split_spell: _,
+            mana_spent_to_cast: _,
+            mana_spent_to_cast_amount: _,
+            colors_spent_to_cast: _,
+            mana_spent_source_snapshots,
+            cast_cost_paid_object,
+            spell_announcement,
+            cast_occurrence,
+            cast_spell_keywords: _,
+            cast_casualty_grant_sources,
+            cast_face_committed: _,
+        } = self;
+        convoked_creatures.operands(f);
+        mana_spent_source_snapshots.operands(f);
+        cast_cost_paid_object.operands(f);
+        spell_announcement.operands(f);
+        cast_occurrence.operands(f);
+        cast_casualty_grant_sources.operands(f);
+    }
+}
+
+impl AdvanceOperands for BattlefieldEntryRecord {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object_id,
+            name: _,
+            core_types: _,
+            subtypes: _,
+            supertypes: _,
+            colors: _,
+            keywords: _,
+            controller: _,
+            face_state: _,
+        } = self;
+        object_id.operands(f);
+    }
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for ResolvedRowRewrite<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            index,
+            expected_old,
+            resulting,
+        } = self;
+        reading(f, ReadingRef::Usize(index));
+        expected_old.operands(f);
+        resulting.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedZoneRecordCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { edit, cause } = self;
+        match edit {
+            ResolvedZoneRecordEdit::Append {
+                record,
+                battlefield_entry,
+                expected_index,
+            } => {
+                record.operands(f);
+                battlefield_entry.operands(f);
+                reading(f, ReadingRef::Usize(expected_index));
+            }
+            ResolvedZoneRecordEdit::Sacrificed {
+                record,
+                player: _,
+                expected_len,
+            } => {
+                record.operands(f);
+                reading(f, ReadingRef::U32(expected_len));
+            }
+            ResolvedZoneRecordEdit::ObservationSettled {
+                position,
+                observation,
+            } => {
+                reading(f, ReadingRef::Usize(position));
+                observation.operands(f);
+            }
+            ResolvedZoneRecordEdit::IncarnationAdvanced { object, step: _ } => object.operands(f),
+            ResolvedZoneRecordEdit::Rewrite {
+                zone_change,
+                battlefield_entry,
+            } => {
+                zone_change.operands(f);
+                battlefield_entry.operands(f);
+            }
+        }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedManaPoolEditCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            units,
+            cause,
+        } = self;
+        for ResolvedPoolUnitEdit { old, edit } in units {
+            old.operands(f);
+            match edit {
+                PoolUnitEdit::Lost => {}
+                PoolUnitEdit::Reshaped(new) => new.operands(f),
+            }
+        }
         cause.operands(f);
     }
 }
@@ -1866,6 +2004,7 @@ impl AdvanceOperands for ResolvedTurnTally {
                 ability_index: _,
             } => source.operands(f),
             Self::ObjectTapped { object } | Self::CounterPlacement { object } => object.operands(f),
+            Self::ManaSpentOnSpells { player: _ } | Self::CardsDiscarded { player: _ } => {}
         }
     }
 }
@@ -1976,6 +2115,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
             ResolvedLedgerEdit::TurnTally {
                 tally,
                 expected_old,
+                by: _,
             } => {
                 tally.operands(f);
                 reading(f, ReadingRef::U32(expected_old));
@@ -1996,6 +2136,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 reading(f, ReadingRef::U32(expected_len));
             }
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
+            ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
         }
         cause.operands(f);
     }
@@ -2839,6 +2980,7 @@ impl AdvanceOperands for ResolvedZoneChangeCommand {
             destination_position,
             owner: _,
             rebound_from: _,
+            command_container: _,
             entry_timestamp,
             retained_sticker_timestamps,
             turn_zone_change_index,
@@ -3034,7 +3176,7 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::ContinuousEffect(command) => command.operands(f),
             Self::CombatMembership(command) => command.operands(f),
             Self::ControllerOverride(command) => command.operands(f),
-            Self::EntryProvenance(command) => command.operands(f),
+            Self::ObjectProvenance(command) => command.operands(f),
             Self::ObjectCease(command) => command.operands(f),
             Self::PlayerLeave(command) => command.operands(f),
             Self::TokenCreation(command) => command.operands(f),
@@ -3049,6 +3191,8 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::UncommittedTriggerRemoval(command) => command.operands(f),
             Self::StackRemoval(command) => command.operands(f),
             Self::StackEntryEdit(command) => command.operands(f),
+            Self::ZoneRecord(command) => command.operands(f),
+            Self::ManaPoolEdit(command) => command.operands(f),
         }
     }
 }
@@ -4392,6 +4536,16 @@ impl Measured {
         rendered_eq(&self.advanced, &self.slice)
     }
 
+    /// The first repetition advanced and applied to `s1`, its marks restored; `observe` sees each
+    /// boundary of the application.
+    fn reapplied(&self, s1: &GameState, observe: impl FnMut(&GameState)) -> Option<GameState> {
+        let mut applied = s1.clone();
+        crate::game::period_batch::apply_slice_observing(&mut applied, &self.advanced, observe)
+            .ok()?;
+        self.marks.restore_advanced(&self.strides, &mut applied)?;
+        Some(applied)
+    }
+
     /// Condition 2: the first repetition advanced and applied to `s1` reaches `s2`. The
     /// application samples the segment's watches and life legs at each boundary; a linear leaf's
     /// first repetition is applied from `s0` and sampled too.
@@ -4403,12 +4557,7 @@ impl Measured {
         let watches = gather_watches(frames, &self.slice);
         let observed = watches.as_deref().unwrap_or_default();
         let mut second = Sampler::start(observed, s1);
-        let mut applied = s1.clone();
-        crate::game::period_batch::apply_slice_observing(&mut applied, &self.advanced, |state| {
-            second.sample(state)
-        })
-        .ok()?;
-        self.marks.restore_advanced(&self.strides, &mut applied)?;
+        let applied = self.reapplied(s1, |state| second.sample(state))?;
         if !repetition_state_diff(&applied, s2).is_empty() {
             return None;
         }
@@ -4550,6 +4699,20 @@ pub fn certify(
 ) -> Option<CertifiedDelta> {
     Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
         .certified(frames, holder)
+}
+
+/// Condition 2's residual over `frames`: the fields where the first repetition advanced and
+/// applied to `frames[1]` differs from `frames[2]`; `None` when the repetitions do not measure or
+/// the application refuses.
+#[cfg(feature = "test-support")]
+pub fn condition_two_residual_for_tests(
+    frames: [&GameState; 3],
+    normalize: impl Fn(&GameState) -> GameState,
+    holder: PlayerId,
+) -> Option<Vec<RepetitionField>> {
+    let measured = Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?;
+    let applied = measured.reapplied(frames[1], |_| {})?;
+    Some(repetition_state_diff(&applied, frames[2]))
 }
 
 /// Which of two measured repetitions a stated condition read changed its answer across.
@@ -4797,13 +4960,15 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         C::ZoneChange(_) => CommandKind::Other,
         // Only pips the repetition minted certify, so spending them never runs short.
         C::ManaInsert(_) | C::ManaSpend(_) => CommandKind::Other,
-        // Statuses, attachments, control, entry provenance, ceasing, tokens and information
-        // change no count a watch reads; a toughness they move through layers is read at s₂.
+        // Statuses, attachments, control, provenance, ceasing, tokens, information and pool
+        // losses change no count a watch reads; a toughness they move through layers is read
+        // at s₂.
         C::ObjectStatus(_)
         | C::ObjectTransform(_)
         | C::Attachment(_)
         | C::ControllerOverride(_)
-        | C::EntryProvenance(_)
+        | C::ObjectProvenance(_)
+        | C::ManaPoolEdit(_)
         | C::ObjectCease(_)
         | C::TokenCreation(_)
         | C::Information(_) => CommandKind::Other,
@@ -4817,7 +4982,8 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         | C::StackEntryFinalize(_)
         | C::UncommittedTriggerRemoval(_)
         | C::StackRemoval(_)
-        | C::StackEntryEdit(_) => CommandKind::Other,
+        | C::StackEntryEdit(_)
+        | C::ZoneRecord(_) => CommandKind::Other,
     }
 }
 

@@ -347,12 +347,12 @@ pub(crate) fn push_copy_to_stack(
         // CR 707.10 + CR 400.7: a copy is a new spell, so it gets its own
         // identity rather than the original's.
         let announcement = state.mint_spell_announcement();
-        if let Some(object) = state.objects.get_mut(&entry.id) {
-            object.cast_occurrence = None;
+        super::zones::stamp_cast(state, entry.id, |stamp| {
+            stamp.cast_occurrence = None;
             // CR 707.10: the copy wasn't cast, so it wasn't cast "this way".
-            object.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
-            object.spell_announcement = Some(announcement);
-        }
+            stamp.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+            stamp.spell_announcement = Some(announcement);
+        });
         if let Some(ability) = entry.ability_mut() {
             ability.set_cast_occurrence_recursive(None);
         }
@@ -547,9 +547,9 @@ pub(crate) fn rewrite_stack_object_x(
         | StackEntryKind::CombatDamage { .. } => {}
     });
     if spell {
-        if let Some(obj) = state.objects.get_mut(&entry_id) {
-            obj.cost_x_paid = Some(to);
-        }
+        super::zones::stamp_cast(state, entry_id, |stamp| {
+            stamp.cost_x_paid = Some(to);
+        });
         if let Some(paid) = state.stack_paid_facts.get_mut(&entry_id) {
             paid.x_value = Some(to);
         }
@@ -1202,6 +1202,19 @@ pub(crate) fn effective_stack_ability<'a>(
         ability: None,
         is_pending: false,
     }
+}
+
+/// Stamps the alternative cost paid to cast the spell that became `object_id`,
+/// on this turn.
+fn stamp_cast_variant_paid(
+    state: &mut GameState,
+    object_id: ObjectId,
+    paid: crate::types::ability::CastVariantPaid,
+) {
+    let turn = state.turn_number;
+    super::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_variant_paid = Some((paid, turn));
+    });
 }
 
 pub(crate) fn restore_alternative_spell_normal_face(
@@ -3232,12 +3245,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // variants (Sneak/Evoke/Escape), but those have no ETB-replacement
             // gate; web-slinging does, so its write must precede `replace_event`.
             if let CastingVariant::WebSlinging { .. } = casting_variant {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::WebSlinging,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::WebSlinging,
+                );
             }
 
             // CR 702.33d + CR 400.7d + CR 603.4: Normalize the authoritative
@@ -3251,21 +3263,23 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // on-resolve Spell ability) have `ability == None`, so the stack
             // object's already-stamped value is left untouched.
             if let Some(ability) = ability.as_ref() {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.kickers_paid = ability.context.kickers_paid.clone();
-                    obj.gift_recipient = ability.context.gift_recipient;
-                    obj.additional_cost_payment_count =
+                let caster = entry.controller;
+                super::zones::stamp_cast(state, entry.id, |stamp| {
+                    stamp.kickers_paid = ability.context.kickers_paid.clone();
+                    stamp.gift_recipient = ability.context.gift_recipient;
+                    stamp.additional_cost_payment_count =
                         ability.context.additional_cost_payment_count;
-                    obj.additional_cost_payments = ability.context.additional_cost_payments.clone();
+                    stamp.additional_cost_payments =
+                        ability.context.additional_cost_payments.clone();
                     // CR 400.7d: carry the object paid as a cost to cast this
                     // spell (e.g. the emerge-sacrificed creature) onto the stack
                     // object so the `CastLinkSnapshot` restores it onto the
                     // resulting permanent (Adipose Offspring). `cost_paid_object`
                     // is a field on the resolving `ResolvedAbility` itself, not
                     // on its `context`.
-                    obj.cast_cost_paid_object = ability.cost_paid_object.clone();
+                    stamp.cast_cost_paid_object = ability.cost_paid_object.clone();
                     if let Some(cast_from_zone) = ability.context.cast_from_zone {
-                        obj.cast_from_zone = Some(cast_from_zone);
+                        stamp.cast_from_zone = Some(cast_from_zone);
                     }
                     // CR 601.2a: "that player becomes its controller" — the CASTER, a
                     // historical fact keyed by every "if you cast it" rider on the resulting
@@ -3274,9 +3288,8 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     // `sub_ability` / `else_ability`; it never touches `context.cast_
                     // controller`, so the preferred arm is unchanged and this fallback still
                     // answers the CR 112.2 by-default caster.
-                    obj.cast_controller =
-                        ability.context.cast_controller.or(Some(entry.controller));
-                }
+                    stamp.cast_controller = ability.context.cast_controller.or(Some(caster));
+                });
             }
             match super::replacement::replace_event(state, proposed, events) {
                 super::replacement::ReplacementResult::Execute(event) => {
@@ -3762,12 +3775,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // object (CR 400.7) and re-casts from exile use
                 // `CastingVariant::Normal`, so the warp tag never persists past
                 // the cast turn's end-step exile.
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Warp,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Warp,
+                );
             }
 
             // CR 702.190b: Sneak-cast permanent enters tapped (already seeded on
@@ -3778,12 +3790,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // Sneak }` trigger/ability condition fires on resolved Sneak casts
             // regardless of card type.
             if let CastingVariant::Sneak { placement, .. } = casting_variant {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Sneak,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Sneak,
+                );
                 if let Some(p) = placement {
                     super::combat::place_attacking_alongside(
                         state,
@@ -3802,11 +3813,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // CR 702.74a: Evoke-cast permanent gets the `cast_variant_paid` tag
             // so the synthesized intervening-if ETB sacrifice trigger fires.
             if casting_variant == CastingVariant::Evoke {
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Evoke,
+                );
                 if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Evoke,
-                        state.turn_number,
-                    ));
                     // CR 702.74a + CR 611.2 + CR 604.1: install the ETB-sac on
                     // the resolving permanent for granted evoke (keyword lived
                     // on the spell, not the permanent). Idempotent no-op for
@@ -3829,12 +3841,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // illegal-target → resolved as creature) — the audit trail is the
             // *cost* paid, not the form at ETB.
             if casting_variant == CastingVariant::Bestow {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Bestow,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Bestow,
+                );
             }
 
             // CR 702.138b: Escape-cast permanent is tagged so the "unless it
@@ -3844,12 +3855,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // permanent 'escaped' if that spell ... was cast from a graveyard
             // with an escape ability."
             if casting_variant == CastingVariant::Escape {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Escape,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Escape,
+                );
             }
 
             // CR 702.117a: Surge-cast permanent is tagged so "if its surge cost
@@ -3857,12 +3867,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // can distinguish a surge cast from a hard-cast. The intervening-if
             // re-checks at resolution (CR 603.4) and the marker must be present.
             if casting_variant == CastingVariant::Surge {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Surge,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Surge,
+                );
             }
 
             // CR 702.137a: Spectacle-cast permanent is tagged so "if its
@@ -3870,12 +3879,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // "...instead" clauses (Rix Maadi Reveler) can distinguish a
             // spectacle cast from a hard-cast.
             if casting_variant == CastingVariant::Spectacle {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Spectacle,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Spectacle,
+                );
             }
 
             // CR 702.76a: Prowl-cast permanent is tagged so "if its prowl cost
@@ -3883,12 +3891,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // cast from a hard-cast. The intervening-if re-checks at resolution
             // (CR 603.4) and the marker must be present.
             if casting_variant == CastingVariant::Prowl {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Prowl,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Prowl,
+                );
             }
 
             // CR 702.176a: Impending-cast permanent gets the `cast_variant_paid`
@@ -3896,12 +3903,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // The "not a creature" layer fixup and the end-step counter-removal
             // trigger both gate on this marker being present.
             if casting_variant == CastingVariant::Impending {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Impending,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Impending,
+                );
             }
 
             // CR 702.62a: Suspend-cast permanent gets the `cast_variant_paid`
@@ -3918,12 +3924,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // a Threaten-style control swap flips the predicate false and the
             // static is gathered out of layer evaluation.
             if casting_variant == CastingVariant::Suspend {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Suspend,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Suspend,
+                );
 
                 let is_creature = state
                     .objects
@@ -3964,12 +3969,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // resolution; the marker is read by
             // `AbilityCondition::CastVariantPaid` / `CastVariantPaidInstead`.
             if casting_variant == CastingVariant::Emerge {
-                if let Some(obj) = state.objects.get_mut(&entry.id) {
-                    obj.cast_variant_paid = Some((
-                        crate::types::ability::CastVariantPaid::Emerge,
-                        state.turn_number,
-                    ));
-                }
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::Emerge,
+                );
             }
 
             // CR 702.109a: a dash-cast permanent gains haste and is returned to

@@ -301,12 +301,25 @@ pub fn record_turn_tally(
     state: &mut GameState,
     tally: ResolvedTurnTally,
 ) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
+    record_turn_tally_by(state, tally, 1)
+}
+
+/// Record an increase of `by` in the per-turn tally `tally` names; zero records nothing.
+pub fn record_turn_tally_by(
+    state: &mut GameState,
+    tally: ResolvedTurnTally,
+    by: u32,
+) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
+    if by == 0 {
+        return Ok(());
+    }
     let expected_old = turn_tally_count(state, tally);
     resolve_and_apply_ledger_edit(
         state,
         ResolvedLedgerEdit::TurnTally {
             tally,
             expected_old,
+            by,
         },
     )
 }
@@ -333,6 +346,12 @@ fn turn_tally_count(state: &GameState, tally: ResolvedTurnTally) -> u32 {
         ResolvedTurnTally::ObjectTapped { object } => state.object_tap_count_this_turn.get(&object),
         ResolvedTurnTally::CounterPlacement { object } => {
             state.object_counter_placement_count_this_turn.get(&object)
+        }
+        ResolvedTurnTally::ManaSpentOnSpells { player } => {
+            state.mana_spent_on_spells_this_turn.get(&player)
+        }
+        ResolvedTurnTally::CardsDiscarded { player } => {
+            state.cards_discarded_this_turn_by_player.get(&player)
         }
     };
     count.copied().unwrap_or(0)
@@ -715,6 +734,7 @@ pub fn apply_resolved_ledger_edit(
         ResolvedLedgerEdit::TurnTally {
             tally,
             expected_old,
+            by,
         } => {
             let found = turn_tally_count(state, *tally);
             if found != *expected_old {
@@ -725,7 +745,7 @@ pub fn apply_resolved_ledger_edit(
                 });
             }
             let next = expected_old
-                .checked_add(1)
+                .checked_add(*by)
                 .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
             match *tally {
                 ResolvedTurnTally::AbilityResolved {
@@ -743,6 +763,14 @@ pub fn apply_resolved_ledger_edit(
                     state
                         .object_counter_placement_count_this_turn
                         .insert(object, next);
+                }
+                ResolvedTurnTally::ManaSpentOnSpells { player } => {
+                    state.mana_spent_on_spells_this_turn.insert(player, next);
+                }
+                ResolvedTurnTally::CardsDiscarded { player } => {
+                    state
+                        .cards_discarded_this_turn_by_player
+                        .insert(player, next);
                 }
             }
         }
@@ -796,6 +824,25 @@ pub fn apply_resolved_ledger_edit(
             if !state.creatures_fought_this_turn.insert(*fighter) {
                 return Err(
                     ResolvedLedgerEditReplayInvariantError::CreatureAlreadyFought(*fighter),
+                );
+            }
+        }
+        ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => {
+            // CR 903.9a: only that occurrence, still in a graveyard or exile and
+            // not already declined, can be declined.
+            let eligible = state.objects.get(&commander.object_id).is_some_and(|obj| {
+                ObjectIncarnationRef::from_object(obj) == *commander
+                    && matches!(obj.zone, Zone::Graveyard | Zone::Exile)
+            });
+            if !eligible
+                || !state
+                    .commander_declined_zone_return
+                    .insert(commander.object_id)
+            {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::CommanderReturnNotDeclinable(
+                        *commander,
+                    ),
                 );
             }
         }

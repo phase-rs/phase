@@ -84,15 +84,16 @@ use super::resolution::{
     ResolutionStack, ResolutionStackError, ResolutionStateWire,
 };
 use super::resolved_commands::{
-    ManaPaymentRecipient, ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
-    ResolvedContinuousEffectEditReplayInvariantError, ResolvedContinuousEffectReplayInvariantError,
-    ResolvedContinuousEffectRetirementCommand, ResolvedContinuousEffectRetirementInvariantError,
-    ResolvedFrameTransition, ResolvedFrameTransitionCommand,
-    ResolvedFrameTransitionReplayInvariantError, ResolvedInformationAudience,
-    ResolvedInformationCommand, ResolvedInformationEdit, ResolvedInformationLifetime,
-    ResolvedInformationReplayInvariantError, ResolvedLoopDecisionCounter,
-    ResolvedManaInsertCommand, ResolvedManaReplayInvariantError, ResolvedManaSpendCommand,
-    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
+    ManaPaymentRecipient, PoolUnitEdit, ResolvedContinuousEffectCommand,
+    ResolvedContinuousEffectEdit, ResolvedContinuousEffectEditReplayInvariantError,
+    ResolvedContinuousEffectReplayInvariantError, ResolvedContinuousEffectRetirementCommand,
+    ResolvedContinuousEffectRetirementInvariantError, ResolvedFrameTransition,
+    ResolvedFrameTransitionCommand, ResolvedFrameTransitionReplayInvariantError,
+    ResolvedInformationAudience, ResolvedInformationCommand, ResolvedInformationEdit,
+    ResolvedInformationLifetime, ResolvedInformationReplayInvariantError,
+    ResolvedLoopDecisionCounter, ResolvedManaInsertCommand, ResolvedManaPoolEditCommand,
+    ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedPlayerEdit,
+    ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit,
     ResolvedRngReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
     RulesExecutionNodeRef,
 };
@@ -37610,6 +37611,65 @@ impl GameState {
                 }
             },
         )
+    }
+
+    /// Records-then-applies the loss or reshape of `units` in `player`'s pool; an
+    /// empty edit records nothing.
+    pub(crate) fn resolve_and_apply_mana_pool_edit(
+        &mut self,
+        player: PlayerId,
+        units: Vec<ResolvedPoolUnitEdit>,
+    ) -> Result<(), ResolvedManaReplayInvariantError> {
+        if units.is_empty() {
+            return Ok(());
+        }
+        let command = ResolvedManaPoolEditCommand {
+            player,
+            units,
+            cause: self.current_or_begin_rules_execution_node(),
+        };
+        self.apply_resolved_mana_pool_edit(&command)?;
+        self.resolved_rules_journal
+            .record_mana_pool_edit(command)
+            .expect("resolved mana-pool edit must have a live journal cause");
+        Ok(())
+    }
+
+    /// CR 106.4 + CR 500.5: applies one exact non-payment pool edit, each named
+    /// unit checked present with its recorded shape before it is lost or
+    /// reshaped in its slot.
+    pub fn apply_resolved_mana_pool_edit(
+        &mut self,
+        command: &ResolvedManaPoolEditCommand,
+    ) -> Result<(), ResolvedManaReplayInvariantError> {
+        let player = self
+            .players
+            .iter_mut()
+            .find(|candidate| candidate.id == command.player)
+            .ok_or(ResolvedManaReplayInvariantError::UnknownPlayer(
+                command.player,
+            ))?;
+        for unit in &command.units {
+            let applied = match &unit.edit {
+                PoolUnitEdit::Lost => player.mana_pool.lose_exact(&unit.old),
+                PoolUnitEdit::Reshaped(new) => {
+                    player.mana_pool.reshape_exact(&unit.old, new.clone())
+                }
+            };
+            applied.map_err(|error| match error {
+                crate::types::mana::ExactManaRemovalError::DuplicatePip(pip) => {
+                    ResolvedManaReplayInvariantError::DuplicateSpentManaPip(pip)
+                }
+                crate::types::mana::ExactManaRemovalError::MissingPip(pip) => {
+                    ResolvedManaReplayInvariantError::MissingExactManaUnit(pip)
+                }
+                crate::types::mana::ExactManaRemovalError::MismatchedUnit(pip) => {
+                    ResolvedManaReplayInvariantError::MismatchedExactManaUnit(pip)
+                }
+            })?;
+        }
+        self.layers_dirty.mark_full();
+        Ok(())
     }
 
     fn advance_pip_high_water(

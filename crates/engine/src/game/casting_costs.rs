@@ -155,11 +155,9 @@ pub(crate) fn stamp_cast_occurrence_on_stack_spell(
 ) -> Result<(), EngineError> {
     validate_cast_occurrence_stack_spell_carrier(state, object_id)?;
 
-    state
-        .objects
-        .get_mut(&object_id)
-        .expect("validated stack spell object exists")
-        .cast_occurrence = Some(occurrence);
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_occurrence = Some(occurrence);
+    });
     if let Some(ability) = state
         .stack
         .iter_mut()
@@ -3476,9 +3474,9 @@ fn refresh_deferred_cast_cost_paid_object(
     let Some(refreshed) = CostPaidObjectSnapshot::recapture_from_live(state, carrier_id) else {
         return;
     };
-    if let Some(spell_obj) = state.objects.get_mut(&pending.object_id) {
-        spell_obj.cast_cost_paid_object = Some(refreshed);
-    }
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.cast_cost_paid_object = Some(refreshed);
+    });
 }
 
 /// CR 400.7d: PUBLISH the SPELL object's `cast_cost_paid_object` carrier — the
@@ -3506,9 +3504,9 @@ fn stamp_spell_cast_cost_paid_object(
     if pending.activation_ability_index.is_some() {
         return;
     }
-    if let Some(spell_obj) = state.objects.get_mut(&pending.object_id) {
-        spell_obj.cast_cost_paid_object = Some(snapshot);
-    }
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.cast_cost_paid_object = Some(snapshot);
+    });
 }
 
 /// CR 400.7j + CR 701.9c: the settled cost-paid referent a completed discard
@@ -15302,9 +15300,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
                     .count() as u32
             })
             .unwrap_or(0);
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.phyrexian_life_paid = phyrexian_life_paid;
-        }
+        crate::game::zones::stamp_cast(state, object_id, |stamp| {
+            stamp.phyrexian_life_paid = phyrexian_life_paid;
+        });
     }
 
     let cast_transformed = cascade_cast_transformed
@@ -15322,9 +15320,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // not just the front half. Set explicitly (`== Fuse`) for every cast so a
     // previously cancelled fuse can never leave a stale marker on a later,
     // non-fused cast of the same card object.
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.fused_split_spell = casting_variant == CastingVariant::Fuse;
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.fused_split_spell = casting_variant == CastingVariant::Fuse;
+    });
 
     if prepaid_actual_mana_spent.is_none() {
         let resume_at_resolution_depth = state.resolution_stack.len();
@@ -15582,75 +15580,60 @@ fn finalize_cast_with_phyrexian_choices_inner(
         ability.effect,
         crate::types::ability::Effect::Unimplemented { .. }
     ) && ability.targets.is_empty();
+    let stack_ability = (!is_placeholder).then_some(ability);
+    let cast_timing = cast_timing_permission.map(|route| (route.permission(), state.turn_number));
     // CR 601.2a + CR 601.2i: every cast spell carries its cast provenance on
     // the object itself, not only on its ability context. The engine-synthesized
     // `WasCast` guard on the spell's own cast triggers (Cascade, CR 702.85a) is
     // rechecked when the trigger resolves, while the spell is still on the
     // stack and before `stack.rs` copies the context onto the resolving spell.
     // Copies never reach here (CR 707.10: a copy of a spell isn't cast).
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.cast_from_zone = Some(source_zone);
-        obj.cast_controller = Some(player);
-    }
-    let stack_ability = (!is_placeholder).then_some(ability);
-
-    // CR 107.3m: Apply the paid-X snapshot to the object (after the placeholder
-    // branch has already taken a mutable borrow). Done unconditionally so that
-    // non-placeholder paths (permanents whose on-resolve ability also references
-    // CostXPaid, e.g. future cards) share the same source-of-truth lookup.
-    if let Some(x) = cost_x_paid {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cost_x_paid = Some(x);
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_from_zone = Some(source_zone);
+        stamp.cast_controller = Some(player);
+        // CR 107.3m: Stash the paid X value on the permanent so replacement
+        // effects ("enters with X counters") and ETB triggers that reference
+        // the cost X (`QuantityRef::CostXPaid`) resolve after the spell leaves
+        // the stack, placeholder or real ability alike.
+        if let Some(x) = cost_x_paid {
+            stamp.cost_x_paid = Some(x);
         }
-    }
-    if !convoked_creatures.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.convoked_creatures = convoked_creatures;
+        if !convoked_creatures.is_empty() {
+            stamp.convoked_creatures = convoked_creatures;
         }
-    }
-    // CR 603.4 + CR 702.33d: Stamp kicker payments onto the spell-on-stack
-    // object so cast-triggers ("When you cast this spell, if it was kicked,
-    // ...") can evaluate their intervening-'if' AdditionalCostPaid condition.
-    // Cast-triggers resolve BEFORE the spell does (CR 603.3), so the
-    // permanent-entry stamp in stack.rs is too late for them. The stamped
-    // Vec<KickerVariant> also carries multikicker counts (CR 702.33c). Mirrors
-    // the cost_x_paid / convoked_creatures stamps directly above.
-    if !kickers_paid.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.kickers_paid.clone_from(&kickers_paid);
+        // CR 603.4 + CR 702.33d: Stamp kicker payments onto the spell-on-stack
+        // object so cast-triggers ("When you cast this spell, if it was kicked,
+        // ...") can evaluate their intervening-'if' AdditionalCostPaid
+        // condition. Cast-triggers resolve BEFORE the spell does (CR 603.3), so
+        // the permanent-entry stamp in stack.rs is too late for them. The
+        // stamped Vec<KickerVariant> also carries multikicker counts
+        // (CR 702.33c).
+        if !kickers_paid.is_empty() {
+            stamp.kickers_paid.clone_from(&kickers_paid);
         }
-    }
-    // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object (kickers_paid
-    // pattern) so delivery / future permanent ETB consumers can read it after the
-    // spell leaves the stack.
-    if gift_recipient.is_some() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.gift_recipient = gift_recipient;
+        // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object
+        // (kickers_paid pattern) so delivery / future permanent ETB consumers
+        // can read it after the spell leaves the stack.
+        if gift_recipient.is_some() {
+            stamp.gift_recipient = gift_recipient;
         }
-    }
-    // CR 700.2a + CR 700.2d + CR 601.2b: Stamp chosen modal-mode indices onto the
-    // spell-on-stack object so cast-triggers (Riku: "the number of times you chose
-    // a mode for that spell") read the mode count. Cast-triggers resolve before the
-    // spell — see the kickers_paid stamp directly above for the CR-603 ordering
-    // rationale, which is why a permanent-entry stamp would be too late. Empty for
-    // non-modal spells.
-    if !chosen_modes.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.chosen_modes.clone_from(&chosen_modes);
+        // CR 700.2a + CR 700.2d + CR 601.2b: Stamp chosen modal-mode indices
+        // onto the spell-on-stack object so cast-triggers (Riku: "the number of
+        // times you chose a mode for that spell") read the mode count. Empty
+        // for non-modal spells.
+        if !chosen_modes.is_empty() {
+            stamp.chosen_modes.clone_from(&chosen_modes);
         }
-    }
-    if additional_cost_payment_count > 0 {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.additional_cost_payment_count = additional_cost_payment_count;
-            obj.additional_cost_payments
+        if additional_cost_payment_count > 0 {
+            stamp.additional_cost_payment_count = additional_cost_payment_count;
+            stamp
+                .additional_cost_payments
                 .clone_from(&additional_cost_payments);
         }
-    }
-    if let Some(route) = cast_timing_permission {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_timing_permission = Some((route.permission(), state.turn_number));
+        if let Some(timing) = cast_timing {
+            stamp.cast_timing_permission = Some(timing);
         }
-    }
+    });
 
     let exile_play_permission_source = if source_zone == Zone::Exile {
         state.objects.get(&object_id).and_then(|obj| {
@@ -15883,9 +15866,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // which `replacement::find_applicable_replacements` offers as a CR 616.1
     // candidate when it resolves onto the battlefield. Stack-scoped: cleared at
     // every Stack exit and on a copy (CR 707.10).
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.cast_permission_enter_tapped = static_perm_entry_riders.enter_tapped;
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_permission_enter_tapped = static_perm_entry_riders.enter_tapped;
+    });
 
     // CR 205.1b + CR 613.1d: A `CastFromZone` grant whose rider was "… is a
     // [type] in addition to its other types" records the
@@ -15932,35 +15915,32 @@ fn finalize_cast_with_phyrexian_choices_inner(
         super::layers::flush_layers(state);
     }
 
-    if casting_variant == CastingVariant::Foretell {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Foretell,
-                state.turn_number,
-            ));
-        }
-    }
     // CR 702.176a: Tag the stack object so stack resolution can read the impending
     // cost-paid marker and place time counters when the permanent enters.
-    if casting_variant == CastingVariant::Impending {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Impending,
-                state.turn_number,
-            ));
-        }
-    }
     // CR 702.187b + CR 608.2c: tag the on-stack spell with the mayhem alt-cost
     // marker so a resolving sorcery's own "if this spell's mayhem cost was paid,
     // … instead" modal reads it via `ability.source_id`. Sorceries never enter
     // the battlefield, so the `stack.rs` ETB re-stamp path does not apply — this
     // finalize-time stamp is authoritative.
-    if casting_variant == CastingVariant::Mayhem {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Mayhem,
-                state.turn_number,
-            ));
+    for (variant, paid) in [
+        (
+            CastingVariant::Foretell,
+            crate::types::ability::CastVariantPaid::Foretell,
+        ),
+        (
+            CastingVariant::Impending,
+            crate::types::ability::CastVariantPaid::Impending,
+        ),
+        (
+            CastingVariant::Mayhem,
+            crate::types::ability::CastVariantPaid::Mayhem,
+        ),
+    ] {
+        if casting_variant == variant {
+            let turn = state.turn_number;
+            crate::game::zones::stamp_cast(state, object_id, |stamp| {
+                stamp.cast_variant_paid = Some((paid, turn));
+            });
         }
     }
     // CR 702.102b + CR 709.4d: A fused split spell on the stack has the combined
@@ -16294,12 +16274,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 700.14: Track cumulative mana spent on spells this turn for Expend triggers.
     // Uses actual mana deducted from pool (accounts for cost reduction, convoke, etc.).
     if actual_mana_spent > 0 {
-        let cumulative = state
-            .mana_spent_on_spells_this_turn
-            .entry(player)
-            .or_insert(0);
-        *cumulative += actual_mana_spent;
-        let new_cumulative = *cumulative;
+        crate::game::ledger::record_turn_tally_by(
+            state,
+            crate::types::resolved_commands::ResolvedTurnTally::ManaSpentOnSpells { player },
+            actual_mana_spent,
+        )
+        .expect("mana-spent tally precondition is read from the live ledger");
+        let new_cumulative = state.mana_spent_on_spells_this_turn[&player];
         events.push(GameEvent::ManaExpended {
             player_id: player,
             amount_spent: actual_mana_spent,
@@ -20880,9 +20861,9 @@ fn stamp_convoked_creatures(
     if convoked_creatures.is_empty() {
         return;
     }
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.convoked_creatures = convoked_creatures.to_vec();
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.convoked_creatures = convoked_creatures.to_vec();
+    });
 }
 
 /// CR 107.4f + CR 601.2f: Resume cast completion after the caster submits their

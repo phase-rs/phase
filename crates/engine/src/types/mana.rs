@@ -946,6 +946,40 @@ impl ManaPool {
         Ok(())
     }
 
+    /// The minimum slot holding `unit`'s pip, refused unless it holds `unit`'s shape.
+    fn exact_slot(&self, unit: &ManaUnit) -> Result<PoolSlot, ExactManaRemovalError> {
+        let (shape, pip) = unit.clone().into_shape_and_pip();
+        match self
+            .walk()
+            .filter_map(|entry| entry.first_slot_of(pip).map(|slot| (slot, &entry.shape)))
+            .min_by_key(|(slot, _)| *slot)
+        {
+            Some((slot, found)) if *found == shape => Ok(slot),
+            Some(_) => Err(ExactManaRemovalError::MismatchedUnit(pip)),
+            None => Err(ExactManaRemovalError::MissingPip(pip)),
+        }
+    }
+
+    /// Removes `unit` from its slot, keeping every other unit's slot.
+    pub(crate) fn lose_exact(&mut self, unit: &ManaUnit) -> Result<(), ExactManaRemovalError> {
+        let slot = self.exact_slot(unit)?;
+        self.take_slot(slot);
+        Ok(())
+    }
+
+    /// Replaces `old` with `new` in `old`'s slot.
+    pub(crate) fn reshape_exact(
+        &mut self,
+        old: &ManaUnit,
+        new: ManaUnit,
+    ) -> Result<(), ExactManaRemovalError> {
+        let slot = self.exact_slot(old)?;
+        self.take_slot(slot);
+        let (shape, pip) = new.into_shape_and_pip();
+        self.insert_at(slot, shape, pip);
+        Ok(())
+    }
+
     pub fn is_verified(&self) -> bool {
         self.provenance == PoolProvenance::Verified
     }

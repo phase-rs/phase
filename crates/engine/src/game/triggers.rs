@@ -20848,7 +20848,7 @@ fn zone_changed_condition_provenance_is_coherent(event: &GameEvent) -> bool {
 /// (`game/casting_costs.rs`, `game/stack.rs`) and so are captured by the
 /// Stack->Battlefield snapshot. It does NOT hold universally: for example
 /// `entered_via_ability_source` (behind `TriggerCondition::PlacedByAbilitySource`)
-/// is written AFTER the move, inside `apply_resolved_entry_provenance`, so the record
+/// is written AFTER the move, inside `apply_resolved_object_provenance`, so the record
 /// context never carries it and this helper's `Latched` branch would report
 /// `None` for it. Any migration of another condition arm onto this helper MUST
 /// first establish that the provenance it reads is stamped pre-move.

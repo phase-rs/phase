@@ -13,10 +13,12 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
-    ResolvedControllerOverrideCommand, ResolvedControllerOverrideReplayInvariantError,
-    ResolvedEntryProvenanceCommand, ResolvedEntryProvenanceReplayInvariantError,
-    ResolvedObjectCeaseCommand, ResolvedObjectCeaseReplayInvariantError, ResolvedZoneChangeCommand,
-    ResolvedZoneChangeReplayInvariantError, RetainedStickerTimestamp,
+    CastStamp, CommandContainer, ObjectProvenanceEdit, ResolvedControllerOverrideCommand,
+    ResolvedControllerOverrideReplayInvariantError, ResolvedObjectCeaseCommand,
+    ResolvedObjectCeaseReplayInvariantError, ResolvedObjectProvenanceCommand,
+    ResolvedObjectProvenanceReplayInvariantError, ResolvedRowRewrite, ResolvedZoneChangeCommand,
+    ResolvedZoneChangeReplayInvariantError, ResolvedZoneRecordCommand, ResolvedZoneRecordEdit,
+    ResolvedZoneRecordReplayInvariantError, RetainedStickerTimestamp,
 };
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -958,40 +960,39 @@ fn zone_container_len(
     state: &GameState,
     zone: Zone,
     owner: PlayerId,
-    object_id: ObjectId,
+    container: Option<CommandContainer>,
 ) -> usize {
+    let player = |seat: PlayerId| {
+        state
+            .players
+            .iter()
+            .find(|player| player.id == seat)
+            .expect("zone command owner exists")
+    };
     match zone {
         // CR 400.1 + CR 400.3: a shared pile is measured in its holder's container.
         Zone::Library => state.library_of(owner).len(),
-        Zone::Hand => state
-            .players
-            .iter()
-            .find(|player| player.id == owner)
-            .expect("zone command owner exists")
-            .hand
-            .len(),
+        Zone::Hand => player(owner).hand.len(),
         Zone::Graveyard => state.graveyard_of(owner).len(),
         Zone::Battlefield => state.battlefield.len(),
         Zone::Stack => state.stack.len(),
         Zone::Exile => state.exile.len(),
-        Zone::Command => {
-            let object = state
-                .objects
-                .get(&object_id)
-                .expect("zone command object exists");
-            let player = state
-                .players
-                .iter()
-                .find(|player| player.id == owner)
-                .expect("zone command owner exists");
-            if object.in_attraction_deck {
-                player.attraction_deck.len()
-            } else if object.in_contraption_deck {
-                player.contraption_deck.len()
-            } else {
-                state.command_zone.len()
-            }
-        }
+        Zone::Command => match container.expect("a command-zone move names its container") {
+            CommandContainer::CommandZone => state.command_zone.len(),
+            CommandContainer::AttractionDeck(seat) => player(seat).attraction_deck.len(),
+            CommandContainer::ContraptionDeck(seat) => player(seat).contraption_deck.len(),
+        },
+    }
+}
+
+/// CR 408.1: the command-zone container `object` occupies by its deck flags.
+fn command_container_of(object: &GameObject, owner: PlayerId) -> CommandContainer {
+    if object.in_attraction_deck {
+        CommandContainer::AttractionDeck(owner)
+    } else if object.in_contraption_deck {
+        CommandContainer::ContraptionDeck(owner)
+    } else {
+        CommandContainer::CommandZone
     }
 }
 
@@ -1001,9 +1002,16 @@ fn destination_position_after_removal(
     from: Zone,
     to: Zone,
     owner: PlayerId,
+    container: Option<CommandContainer>,
 ) -> usize {
-    let destination_len = zone_container_len(state, to, owner, object_id);
-    if from == to {
+    let destination_len = zone_container_len(state, to, owner, container);
+    let leaves_destination = from == to
+        && (to != Zone::Command
+            || state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| Some(command_container_of(object, owner)) == container));
+    if leaves_destination {
         destination_len
             .checked_sub(1)
             .expect("moving object must occupy its source container")
@@ -1206,8 +1214,20 @@ pub fn resolve_and_apply_zone_change(
     };
     let installed_owner = receiver.unwrap_or(owner);
     let rebound_from = (installed_owner != owner).then_some(owner);
-    let destination_position =
-        destination_position_after_removal(state, object_id, from, to, installed_owner);
+    let command_container = (to == Zone::Command).then(|| {
+        command_container_of(
+            state.objects.get(&object_id).expect("validated object"),
+            installed_owner,
+        )
+    });
+    let destination_position = destination_position_after_removal(
+        state,
+        object_id,
+        from,
+        to,
+        installed_owner,
+        command_container,
+    );
     let turn_zone_change_index = state.zone_changes_this_turn.len();
     zone_change_record.entered_incarnation =
         (to == Zone::Battlefield).then_some(resulting_incarnation);
@@ -1226,6 +1246,7 @@ pub fn resolve_and_apply_zone_change(
         destination_position,
         owner: installed_owner,
         rebound_from,
+        command_container,
         entry_timestamp: timestamps.entry,
         retained_sticker_timestamps: timestamps.retained,
         turn_zone_change_index,
@@ -1432,6 +1453,7 @@ pub fn apply_resolved_zone_change(
         command.from,
         command.to,
         command.owner,
+        command.command_container,
     );
     let linked_idle_copy = (command.from == Zone::Battlefield)
         .then(|| {
@@ -1478,6 +1500,25 @@ pub fn apply_resolved_zone_change(
         state.drop_stack_bound_reveals_for_occurrence(command.object);
     }
     remove_from_zone(state, command.object.object_id, command.from, command.owner);
+    if let Some(container) = command.command_container {
+        let object = state
+            .objects
+            .get_mut(&command.object.object_id)
+            .expect("validated zone command object remains live");
+        // CR 717.6a: an Attraction sent to the command zone joins the junkyard
+        // pile, apart from its Attraction deck.
+        if container == CommandContainer::CommandZone {
+            object.in_attraction_deck = false;
+        }
+        if command_container_of(object, command.owner) != container {
+            return Err(
+                ResolvedZoneChangeReplayInvariantError::CommandContainerMismatch {
+                    expected: container,
+                    found: command_container_of(object, command.owner),
+                },
+            );
+        }
+    }
     add_to_zone(state, command.object.object_id, command.to, command.owner);
 
     let object = state
@@ -3842,56 +3883,253 @@ pub(crate) fn stamp_battlefield_entry_provenance(
     let Some(object) = state.objects.get(&object_id) else {
         return;
     };
-    let reference = ObjectIncarnationRef::from_object(object);
-    let expected_old_source = object.entered_via_ability_source;
-    // CR 603.6a: re-stamping the source already recorded changes nothing.
-    if expected_old_source == Some(source_id) {
+    let edit = ObjectProvenanceEdit::EntrySource {
+        old: object.entered_via_ability_source,
+        new: source_id,
+    };
+    resolve_and_apply_object_provenance(state, object_id, edit);
+}
+
+/// CR 601.2a–i: records-then-applies one edit of the cast fields on `object_id`'s
+/// current occurrence; an edit that changes nothing records nothing.
+pub(crate) fn stamp_cast(
+    state: &mut GameState,
+    object_id: ObjectId,
+    edit: impl FnOnce(&mut CastStamp),
+) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    let old = CastStamp::of(object);
+    let mut new = old.clone();
+    edit(&mut new);
+    resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        ObjectProvenanceEdit::Cast {
+            old: Box::new(old),
+            new: Box::new(new),
+        },
+    );
+}
+
+/// Records-then-applies `edit` on `object_id`'s current occurrence, unless it
+/// changes nothing.
+pub(crate) fn resolve_and_apply_object_provenance(
+    state: &mut GameState,
+    object_id: ObjectId,
+    edit: ObjectProvenanceEdit,
+) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    if edit.changes_nothing() {
         return;
     }
-
-    let command = ResolvedEntryProvenanceCommand {
-        object: reference,
-        expected_old_source,
-        resulting_source: source_id,
+    let command = ResolvedObjectProvenanceCommand {
+        object: ObjectIncarnationRef::from_object(object),
+        edit,
         cause: state.current_or_begin_rules_execution_node(),
     };
-    apply_resolved_entry_provenance(state, &command)
+    apply_resolved_object_provenance(state, &command)
         .expect("the freshly read object must satisfy its own provenance precondition");
     state
         .resolved_rules_journal
-        .record_entry_provenance(command)
-        .expect("resolved entry provenance must have a live journal cause");
+        .record_object_provenance(command)
+        .expect("resolved object provenance must have a live journal cause");
 }
 
-/// Installs one already-resolved CR 603.6a provenance stamp verbatim.
-pub fn apply_resolved_entry_provenance(
+/// Installs one already-resolved provenance stamp verbatim.
+pub fn apply_resolved_object_provenance(
     state: &mut GameState,
-    command: &ResolvedEntryProvenanceCommand,
-) -> Result<(), ResolvedEntryProvenanceReplayInvariantError> {
+    command: &ResolvedObjectProvenanceCommand,
+) -> Result<(), ResolvedObjectProvenanceReplayInvariantError> {
     let object_id = command.object.object_id;
-    let object = state.objects.get(&object_id).ok_or(
-        ResolvedEntryProvenanceReplayInvariantError::UnknownObject(object_id),
+    let object = state.objects.get_mut(&object_id).ok_or(
+        ResolvedObjectProvenanceReplayInvariantError::UnknownObject(object_id),
     )?;
     let found = ObjectIncarnationRef::from_object(object);
     if found != command.object {
-        return Err(ResolvedEntryProvenanceReplayInvariantError::StaleObject {
+        return Err(ResolvedObjectProvenanceReplayInvariantError::StaleObject {
             expected: command.object,
             found,
         });
     }
-    if object.entered_via_ability_source != command.expected_old_source {
-        return Err(
-            ResolvedEntryProvenanceReplayInvariantError::SourcePreconditionMismatch {
-                expected: command.expected_old_source,
-                found: object.entered_via_ability_source,
-            },
-        );
+    let mismatch = || ResolvedObjectProvenanceReplayInvariantError::PreconditionMismatch(found);
+    match &command.edit {
+        ObjectProvenanceEdit::EntrySource { old, new } => {
+            if object.entered_via_ability_source != *old {
+                return Err(mismatch());
+            }
+            object.entered_via_ability_source = Some(*new);
+        }
+        ObjectProvenanceEdit::Cast { old, new } => {
+            if CastStamp::of(object) != **old {
+                return Err(mismatch());
+            }
+            new.as_ref().clone().install(object);
+        }
+        ObjectProvenanceEdit::PlayedFrom { old, new } => {
+            if object.played_from_zone != *old {
+                return Err(mismatch());
+            }
+            object.played_from_zone = *new;
+        }
+        ObjectProvenanceEdit::Discarded { old, new } => {
+            if object.discarded_turn != *old {
+                return Err(mismatch());
+            }
+            object.discarded_turn = *new;
+        }
     }
+    Ok(())
+}
+
+/// Records-then-applies one zone-ledger edit.
+pub fn resolve_and_apply_zone_record_edit(
+    state: &mut GameState,
+    edit: ResolvedZoneRecordEdit,
+) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
+    let command = ResolvedZoneRecordCommand {
+        edit,
+        cause: state.current_or_begin_rules_execution_node(),
+    };
+    apply_resolved_zone_record_edit(state, &command)?;
     state
-        .objects
-        .get_mut(&object_id)
-        .expect("the validated object must remain present")
-        .entered_via_ability_source = Some(command.resulting_source);
+        .resolved_rules_journal
+        .record_zone_record(command)
+        .expect("resolved zone record must have a live journal cause");
+    Ok(())
+}
+
+/// Installs one already-resolved zone-ledger edit; no edit raises an event.
+pub fn apply_resolved_zone_record_edit(
+    state: &mut GameState,
+    command: &ResolvedZoneRecordCommand,
+) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
+    use ResolvedZoneRecordReplayInvariantError as E;
+    match &command.edit {
+        ResolvedZoneRecordEdit::Append {
+            record,
+            battlefield_entry,
+            expected_index,
+        } => {
+            let found = state.zone_changes_this_turn.len();
+            if found != *expected_index || record.turn_zone_change_index != found {
+                return Err(E::IndexMismatch {
+                    expected: *expected_index,
+                    found,
+                });
+            }
+            if record.recorded_turn_number != state.turn_number {
+                return Err(E::RecordedTurnMismatch {
+                    expected: record.recorded_turn_number,
+                    found: state.turn_number,
+                });
+            }
+            state
+                .zone_changes_this_turn
+                .push_back(record.as_ref().clone());
+            state.record_zone_change_library_knowledge_stamp(record);
+            if let Some(entry) = battlefield_entry {
+                state
+                    .battlefield_entries_this_turn
+                    .push_back(entry.as_ref().clone());
+            }
+        }
+        ResolvedZoneRecordEdit::Sacrificed {
+            record,
+            player,
+            expected_len,
+        } => {
+            let found =
+                u32::try_from(state.sacrificed_permanents_this_turn.len()).unwrap_or(u32::MAX);
+            if found != *expected_len {
+                return Err(E::LengthMismatch {
+                    expected: *expected_len,
+                    found,
+                });
+            }
+            state
+                .sacrificed_permanents_this_turn
+                .push_back(record.as_ref().clone());
+            if record.core_types.contains(&CoreType::Artifact) {
+                state
+                    .players_who_sacrificed_artifact_this_turn
+                    .insert(*player);
+            }
+        }
+        ResolvedZoneRecordEdit::ObservationSettled {
+            position,
+            observation,
+        } => {
+            if !state
+                .zone_changes_this_turn
+                .get(*position)
+                .is_some_and(|row| row.to_zone == Zone::Battlefield)
+            {
+                return Err(E::NotAnEntryRow(*position));
+            }
+            if state.battlefield_entry_observations.contains_key(position) {
+                return Err(E::AlreadyObserved(*position));
+            }
+            state
+                .battlefield_entry_observations
+                .insert(*position, observation.as_ref().clone());
+        }
+        ResolvedZoneRecordEdit::IncarnationAdvanced { object, step } => {
+            let live = state
+                .objects
+                .get_mut(&object.object_id)
+                .ok_or(E::UnknownObject(object.object_id))?;
+            let found = ObjectIncarnationRef::from_object(live);
+            if found != *object {
+                return Err(E::StaleObject {
+                    expected: *object,
+                    found,
+                });
+            }
+            live.incarnation = live
+                .incarnation
+                .checked_add(*step)
+                .ok_or(E::IncarnationOverflow)?;
+        }
+        ResolvedZoneRecordEdit::Rewrite {
+            zone_change,
+            battlefield_entry,
+        } => {
+            fn holds<T: PartialEq>(
+                rows: &im::Vector<T>,
+                rewrite: &ResolvedRowRewrite<T>,
+            ) -> Result<(), ResolvedZoneRecordReplayInvariantError>
+            where
+                T: Clone,
+            {
+                match rows.get(rewrite.index) {
+                    Some(row) if *row == rewrite.expected_old => Ok(()),
+                    _ => Err(ResolvedZoneRecordReplayInvariantError::RowMismatch(
+                        rewrite.index,
+                    )),
+                }
+            }
+            if let Some(rewrite) = zone_change {
+                holds(&state.zone_changes_this_turn, rewrite)?;
+            }
+            if let Some(rewrite) = battlefield_entry {
+                holds(&state.battlefield_entries_this_turn, rewrite)?;
+            }
+            if let Some(rewrite) = zone_change {
+                state
+                    .zone_changes_this_turn
+                    .set(rewrite.index, rewrite.resulting.clone());
+            }
+            if let Some(rewrite) = battlefield_entry {
+                state
+                    .battlefield_entries_this_turn
+                    .set(rewrite.index, rewrite.resulting.clone());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -8334,19 +8572,14 @@ mod hand_entry_rebind_tests {
             "a rebind out of a zone no format shares"
         );
 
-        for from in [Zone::Library, Zone::Graveyard, Zone::Exile] {
+        // CR 305.1: a land play rebinds from wherever it is played, an opponent's hand included.
+        for from in [Zone::Library, Zone::Graveyard, Zone::Exile, Zone::Hand] {
             let (_, played, _, _) = rebound_move(from, Zone::Battlefield);
             assert!(
                 journal_is_accepted(journal_wire(&played)),
                 "a land-play rebind out of {from:?}"
             );
         }
-
-        let (_, from_hand, _, _) = rebound_move(Zone::Hand, Zone::Battlefield);
-        assert!(
-            !journal_is_accepted(journal_wire(&from_hand)),
-            "a Battlefield rebind out of Hand"
-        );
     }
 
     fn accepts_with_record_edit(state: &GameState, path: &[&str], value: PlayerId) -> bool {

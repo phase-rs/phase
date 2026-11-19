@@ -561,7 +561,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 | crate::types::resolved_commands::ResolvedRulesCommand::ContinuousEffect(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::CombatMembership(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ControllerOverride(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::EntryProvenance(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectProvenance(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCease(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::PlayerLeave(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_)
@@ -573,6 +573,8 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 | crate::types::resolved_commands::ResolvedRulesCommand::UncommittedTriggerRemoval(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackRemoval(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryEdit(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ZoneRecord(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ManaPoolEdit(_)
             ) => false,
         })
 }
@@ -1609,7 +1611,8 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::Attachment(_)
                     | C::ObjectTransform(_)
                     | C::ControllerOverride(_)
-                    | C::ObjectCease(_),
+                    | C::ObjectCease(_)
+                    | C::ManaPoolEdit(_),
                 ) => true,
                 None
                 | Some(
@@ -1617,7 +1620,7 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::DelayedTriggerInstall(_)
                     | C::ContinuousEffect(_)
                     | C::CombatMembership(_)
-                    | C::EntryProvenance(_)
+                    | C::ObjectProvenance(_)
                     | C::PlayerLeave(_)
                     | C::TokenCreation(_)
                     | C::Information(_)
@@ -1629,7 +1632,8 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::StackEntryFinalize(_)
                     | C::UncommittedTriggerRemoval(_)
                     | C::StackRemoval(_)
-                    | C::StackEntryEdit(_),
+                    | C::StackEntryEdit(_)
+                    | C::ZoneRecord(_),
                 ) => false,
             }
         });

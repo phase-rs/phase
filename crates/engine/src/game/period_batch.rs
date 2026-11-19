@@ -25,10 +25,10 @@ use crate::types::resolved_commands::{
     ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectEdit,
     ResolvedContinuousEffectEditReplayInvariantError,
     ResolvedControllerOverrideReplayInvariantError, ResolvedDelayedTriggerReplayInvariantError,
-    ResolvedEntryProvenanceReplayInvariantError, ResolvedFrameTransitionReplayInvariantError,
-    ResolvedInformationReplayInvariantError, ResolvedLedgerEditReplayInvariantError,
-    ResolvedLibraryShuffleReplayInvariantError, ResolvedManaReplayInvariantError,
-    ResolvedObjectCeaseReplayInvariantError, ResolvedObjectCounterReplayInvariantError,
+    ResolvedFrameTransitionReplayInvariantError, ResolvedInformationReplayInvariantError,
+    ResolvedLedgerEditReplayInvariantError, ResolvedLibraryShuffleReplayInvariantError,
+    ResolvedManaReplayInvariantError, ResolvedObjectCeaseReplayInvariantError,
+    ResolvedObjectCounterReplayInvariantError, ResolvedObjectProvenanceReplayInvariantError,
     ResolvedObjectStatusReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
     ResolvedPlayerEditReplayInvariantError, ResolvedPlayerLeaveReplayInvariantError,
     ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
@@ -36,7 +36,7 @@ use crate::types::resolved_commands::{
     ResolvedStackPushReplayInvariantError, ResolvedStackRemovalReplayInvariantError,
     ResolvedTokenCreationReplayInvariantError, ResolvedTriggerCollectionReplayInvariantError,
     ResolvedUncommittedTriggerRemovalReplayInvariantError, ResolvedZoneChangeReplayInvariantError,
-    RulesExecutionNodeKind,
+    ResolvedZoneRecordReplayInvariantError, RulesExecutionNodeKind,
 };
 
 use super::layers;
@@ -55,7 +55,7 @@ pub enum CommandRefusal {
     ContinuousEffect(ResolvedContinuousEffectEditReplayInvariantError),
     CombatMembership(ResolvedCombatMembershipReplayInvariantError),
     ControllerOverride(ResolvedControllerOverrideReplayInvariantError),
-    EntryProvenance(ResolvedEntryProvenanceReplayInvariantError),
+    ObjectProvenance(ResolvedObjectProvenanceReplayInvariantError),
     ObjectCease(ResolvedObjectCeaseReplayInvariantError),
     PlayerLeave(ResolvedPlayerLeaveReplayInvariantError),
     TokenCreation(ResolvedTokenCreationReplayInvariantError),
@@ -70,6 +70,8 @@ pub enum CommandRefusal {
     UncommittedTriggerRemoval(ResolvedUncommittedTriggerRemovalReplayInvariantError),
     StackRemoval(ResolvedStackRemovalReplayInvariantError),
     StackEntryEdit(ResolvedStackEntryEditReplayInvariantError),
+    ZoneRecord(ResolvedZoneRecordReplayInvariantError),
+    ManaPoolEdit(ResolvedManaReplayInvariantError),
 }
 
 /// Why a slice did not apply. After any refusal the state is partly written and is discarded.
@@ -137,8 +139,8 @@ pub fn apply_command(
         C::ControllerOverride(command) => {
             zones::apply_resolved_controller_override(state, command).map_err(R::ControllerOverride)
         }
-        C::EntryProvenance(command) => {
-            zones::apply_resolved_entry_provenance(state, command).map_err(R::EntryProvenance)
+        C::ObjectProvenance(command) => {
+            zones::apply_resolved_object_provenance(state, command).map_err(R::ObjectProvenance)
         }
         C::ObjectCease(command) => {
             zones::apply_resolved_object_cease(state, command).map_err(R::ObjectCease)
@@ -188,6 +190,12 @@ pub fn apply_command(
             stack::apply_resolved_stack_entry_edit(state, command.as_ref())
                 .map_err(R::StackEntryEdit)
         }
+        C::ZoneRecord(command) => {
+            zones::apply_resolved_zone_record_edit(state, command.as_ref()).map_err(R::ZoneRecord)
+        }
+        C::ManaPoolEdit(command) => state
+            .apply_resolved_mana_pool_edit(command)
+            .map_err(R::ManaPoolEdit),
     }
 }
 
@@ -229,7 +237,7 @@ fn rerecord(
         C::ControllerOverride(command) => journal
             .record_controller_override(command.clone())
             .map(drop),
-        C::EntryProvenance(command) => journal.record_entry_provenance(command.clone()).map(drop),
+        C::ObjectProvenance(command) => journal.record_object_provenance(command.clone()).map(drop),
         C::ObjectCease(command) => journal.record_object_cease(command.clone()).map(drop),
         C::PlayerLeave(command) => journal.record_player_leave(command.clone()).map(drop),
         C::TokenCreation(command) => journal
@@ -262,6 +270,10 @@ fn rerecord(
         C::StackEntryEdit(command) => journal
             .record_stack_entry_edit(command.as_ref().clone())
             .map(drop),
+        C::ZoneRecord(command) => journal
+            .record_zone_record(command.as_ref().clone())
+            .map(drop),
+        C::ManaPoolEdit(command) => journal.record_mana_pool_edit(command.clone()).map(drop),
     }
 }
 

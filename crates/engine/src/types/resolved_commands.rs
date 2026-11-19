@@ -8,30 +8,35 @@ use std::collections::HashSet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::game::combat::{AttackTarget, CombatParticipation};
-use crate::game::game_object::AttachTarget;
+use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(feature = "test-support")]
 use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
-use super::ability::{ChosenAttribute, ContinuousModification, TriggerDefinitionRef};
+use super::ability::{
+    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
+    ContinuousModification, CostPaidObjectSnapshot, KickerVariant, TriggerDefinitionRef,
+};
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::PlayerActionKind;
 use super::game_state::{
-    CastOccurrence, DamageRecord, DelayedTrigger, SpellCastRecord, StackEntry, StackEntryKind,
-    StackPaidSnapshot, TransientContinuousEffect, ZoneChangeRecord,
+    BattlefieldEntryRecord, CastOccurrence, DamageRecord, DelayedTrigger, ManaSpentSourceSnapshot,
+    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
+    TransientContinuousEffect, TriggerSourceContext, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
     ObjectIncarnationRef, TriggerFiring, LEGACY_INCARNATION,
 };
-use super::mana::{ManaPipId, ManaUnit};
+use super::keywords::Keyword;
+use super::mana::{ColoredManaCount, ManaPipId, ManaUnit};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::proposed_event::{CopyTokenSpec, TokenSpec};
 use super::resolution::{FrameKind, ResolutionFrame, ResolutionStackError};
 use super::stickers::StickerLocator;
-use super::zones::Zone;
+use super::zones::{EtbTapState, Zone};
 
 /// Globally ordered identity of a resolved command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -88,6 +93,32 @@ pub struct ResolvedManaSpendCommand {
     pub recipient: ManaPaymentRecipient,
     pub payment: RulesExecutionNodeRef,
     pub units: Vec<ResolvedManaSpentUnit>,
+}
+
+/// What happens to one unit a pool edit names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PoolUnitEdit {
+    /// CR 106.4 + CR 500.5: the unit leaves the pool unspent.
+    Lost,
+    /// CR 500.5: the unit stays in its slot with this shape, same pip.
+    Reshaped(ManaUnit),
+}
+
+/// One unit of a pool edit: the unit as it stands, pip included, and its fate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedPoolUnitEdit {
+    pub old: ManaUnit,
+    pub edit: PoolUnitEdit,
+}
+
+/// One exact change to a player's pool that is not a payment: a unit lost or
+/// reshaped with no recipient and no payment node (CR 118.3a governs payment;
+/// CR 500.5 + CR 703.4q the step-end loss).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedManaPoolEditCommand {
+    pub player: PlayerId,
+    pub units: Vec<ResolvedPoolUnitEdit>,
+    pub cause: RulesExecutionNodeRef,
 }
 
 /// One resolved scalar change to a player's rules-visible resources.
@@ -684,39 +715,223 @@ pub enum ResolvedControllerOverrideReplayInvariantError {
     MissingBattlefieldEntryRecord(usize),
 }
 
-/// One exact CR 603.6a battlefield-entry provenance stamp.
-///
-/// The entering permanent records which ability put it there so anti-recursion
-/// intervening-ifs ("if it wasn't put onto the battlefield with this ability")
-/// can exclude the permanents that very ability placed. A replay that dropped the
-/// stamp would let those abilities re-trigger off their own output.
-///
-/// `resulting_source` is not an `Option`: the delivery tail stamps only
-/// ability-driven entries, and `reset_for_battlefield_entry` has already cleared
-/// the field, so a recorded stamp always installs a concrete source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedEntryProvenanceCommand {
+/// CR 601.2a–i: every field a cast stamps on its spell object, read and installed
+/// whole, so a stamp's precondition is the whole record it edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CastStamp {
+    pub cast_from_zone: Option<Zone>,
+    pub cast_controller: Option<PlayerId>,
+    pub cost_x_paid: Option<u32>,
+    pub convoked_creatures: Vec<ObjectId>,
+    pub kickers_paid: Vec<KickerVariant>,
+    pub gift_recipient: Option<PlayerId>,
+    pub chosen_modes: Vec<usize>,
+    pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
+    pub additional_cost_payment_count: u32,
+    pub cast_timing_permission: Option<(CastTimingPermission, u32)>,
+    pub cast_permission_enter_tapped: EtbTapState,
+    pub cast_variant_paid: Option<(CastVariantPaid, u32)>,
+    pub phyrexian_life_paid: u32,
+    pub fused_split_spell: bool,
+    pub mana_spent_to_cast: bool,
+    pub mana_spent_to_cast_amount: u32,
+    pub colors_spent_to_cast: ColoredManaCount,
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+    pub cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
+    pub spell_announcement: Option<SpellAnnouncement>,
+    pub cast_occurrence: Option<CastOccurrence>,
+    pub cast_spell_keywords: Vec<Keyword>,
+    pub cast_casualty_grant_sources: Vec<ObjectId>,
+    pub cast_face_committed: bool,
+}
+
+impl CastStamp {
+    pub fn of(object: &GameObject) -> Self {
+        Self {
+            cast_from_zone: object.cast_from_zone,
+            cast_controller: object.cast_controller,
+            cost_x_paid: object.cost_x_paid,
+            convoked_creatures: object.convoked_creatures.clone(),
+            kickers_paid: object.kickers_paid.clone(),
+            gift_recipient: object.gift_recipient,
+            chosen_modes: object.chosen_modes.clone(),
+            additional_cost_payments: object.additional_cost_payments.clone(),
+            additional_cost_payment_count: object.additional_cost_payment_count,
+            cast_timing_permission: object.cast_timing_permission.clone(),
+            cast_permission_enter_tapped: object.cast_permission_enter_tapped,
+            cast_variant_paid: object.cast_variant_paid.clone(),
+            phyrexian_life_paid: object.phyrexian_life_paid,
+            fused_split_spell: object.fused_split_spell,
+            mana_spent_to_cast: object.mana_spent_to_cast,
+            mana_spent_to_cast_amount: object.mana_spent_to_cast_amount,
+            colors_spent_to_cast: object.colors_spent_to_cast.clone(),
+            mana_spent_source_snapshots: object.mana_spent_source_snapshots.clone(),
+            cast_cost_paid_object: object.cast_cost_paid_object.clone(),
+            spell_announcement: object.spell_announcement,
+            cast_occurrence: object.cast_occurrence,
+            cast_spell_keywords: object.cast_spell_keywords.clone(),
+            cast_casualty_grant_sources: object.cast_casualty_grant_sources.clone(),
+            cast_face_committed: object.cast_face_committed,
+        }
+    }
+
+    pub(crate) fn install(self, object: &mut GameObject) {
+        let Self {
+            cast_from_zone,
+            cast_controller,
+            cost_x_paid,
+            convoked_creatures,
+            kickers_paid,
+            gift_recipient,
+            chosen_modes,
+            additional_cost_payments,
+            additional_cost_payment_count,
+            cast_timing_permission,
+            cast_permission_enter_tapped,
+            cast_variant_paid,
+            phyrexian_life_paid,
+            fused_split_spell,
+            mana_spent_to_cast,
+            mana_spent_to_cast_amount,
+            colors_spent_to_cast,
+            mana_spent_source_snapshots,
+            cast_cost_paid_object,
+            spell_announcement,
+            cast_occurrence,
+            cast_spell_keywords,
+            cast_casualty_grant_sources,
+            cast_face_committed,
+        } = self;
+        object.cast_from_zone = cast_from_zone;
+        object.cast_controller = cast_controller;
+        object.cost_x_paid = cost_x_paid;
+        object.convoked_creatures = convoked_creatures;
+        object.kickers_paid = kickers_paid;
+        object.gift_recipient = gift_recipient;
+        object.chosen_modes = chosen_modes;
+        object.additional_cost_payments = additional_cost_payments;
+        object.additional_cost_payment_count = additional_cost_payment_count;
+        object.cast_timing_permission = cast_timing_permission;
+        object.cast_permission_enter_tapped = cast_permission_enter_tapped;
+        object.cast_variant_paid = cast_variant_paid;
+        object.phyrexian_life_paid = phyrexian_life_paid;
+        object.fused_split_spell = fused_split_spell;
+        object.mana_spent_to_cast = mana_spent_to_cast;
+        object.mana_spent_to_cast_amount = mana_spent_to_cast_amount;
+        object.colors_spent_to_cast = colors_spent_to_cast;
+        object.mana_spent_source_snapshots = mana_spent_source_snapshots;
+        object.cast_cost_paid_object = cast_cost_paid_object;
+        object.spell_announcement = spell_announcement;
+        object.cast_occurrence = cast_occurrence;
+        object.cast_spell_keywords = cast_spell_keywords;
+        object.cast_casualty_grant_sources = cast_casualty_grant_sources;
+        object.cast_face_committed = cast_face_committed;
+    }
+}
+
+/// One provenance stamp on an object occurrence, as old and new values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ObjectProvenanceEdit {
+    /// CR 603.6a: the ability whose resolution put the permanent onto the
+    /// battlefield. `new` is not an `Option`: only ability-driven entries are
+    /// stamped, on a field the entry reset already cleared.
+    EntrySource {
+        old: Option<ObjectId>,
+        new: ObjectId,
+    },
+    /// CR 601.2a–i: the fields the cast stamps on its spell.
+    Cast {
+        old: Box<CastStamp>,
+        new: Box<CastStamp>,
+    },
+    /// CR 305.1: the zone a land was played from.
+    PlayedFrom {
+        old: Option<Zone>,
+        new: Option<Zone>,
+    },
+    /// CR 701.9a: the turn a card was discarded.
+    Discarded { old: Option<u32>, new: Option<u32> },
+}
+
+impl ObjectProvenanceEdit {
+    pub fn changes_nothing(&self) -> bool {
+        match self {
+            Self::EntrySource { old, new } => *old == Some(*new),
+            Self::Cast { old, new } => old == new,
+            Self::PlayedFrom { old, new } => old == new,
+            Self::Discarded { old, new } => old == new,
+        }
+    }
+}
+
+/// One exact provenance stamp on an object occurrence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ObjectProvenanceWire")]
+pub struct ResolvedObjectProvenanceCommand {
     pub object: ObjectIncarnationRef,
-    pub expected_old_source: Option<ObjectId>,
-    pub resulting_source: ObjectId,
+    pub edit: ObjectProvenanceEdit,
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Typed failure while applying one already-resolved entry-provenance stamp.
+/// The current shape, or the entry-source stamp saves wrote before the other
+/// stamps joined it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ObjectProvenanceWire {
+    Current {
+        object: ObjectIncarnationRef,
+        edit: ObjectProvenanceEdit,
+        cause: RulesExecutionNodeRef,
+    },
+    EntrySource {
+        object: ObjectIncarnationRef,
+        expected_old_source: Option<ObjectId>,
+        resulting_source: ObjectId,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl From<ObjectProvenanceWire> for ResolvedObjectProvenanceCommand {
+    fn from(wire: ObjectProvenanceWire) -> Self {
+        match wire {
+            ObjectProvenanceWire::Current {
+                object,
+                edit,
+                cause,
+            } => Self {
+                object,
+                edit,
+                cause,
+            },
+            ObjectProvenanceWire::EntrySource {
+                object,
+                expected_old_source,
+                resulting_source,
+                cause,
+            } => Self {
+                object,
+                edit: ObjectProvenanceEdit::EntrySource {
+                    old: expected_old_source,
+                    new: resulting_source,
+                },
+                cause,
+            },
+        }
+    }
+}
+
+/// Typed failure while applying one already-resolved provenance stamp.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolvedEntryProvenanceReplayInvariantError {
-    #[error("entry-provenance command references an unknown object {0:?}")]
+pub enum ResolvedObjectProvenanceReplayInvariantError {
+    #[error("object-provenance command references an unknown object {0:?}")]
     UnknownObject(ObjectId),
-    #[error("entry-provenance occurrence mismatch: expected {expected:?}, found {found:?}")]
+    #[error("object-provenance occurrence mismatch: expected {expected:?}, found {found:?}")]
     StaleObject {
         expected: ObjectIncarnationRef,
         found: ObjectIncarnationRef,
     },
-    #[error("entry-provenance precondition mismatch: expected {expected:?}, found {found:?}")]
-    SourcePreconditionMismatch {
-        expected: Option<ObjectId>,
-        found: Option<ObjectId>,
-    },
+    #[error("object-provenance precondition mismatch on {0:?}")]
+    PreconditionMismatch(ObjectIncarnationRef),
 }
 
 /// One exact CR 704.5d / CR 704.5e cease-to-exist removal.
@@ -1019,6 +1234,14 @@ pub enum ResolvedTurnTally {
     CounterPlacement {
         object: ObjectId,
     },
+    /// CR 700.14: the mana this player spent on spells this turn.
+    ManaSpentOnSpells {
+        player: PlayerId,
+    },
+    /// CR 701.9a: the cards this player discarded this turn.
+    CardsDiscarded {
+        player: PlayerId,
+    },
 }
 
 /// A named once-per-turn permission slot consumed by a completed play or cast.
@@ -1107,10 +1330,12 @@ pub enum ResolvedLedgerEdit {
         counter: ResolvedLoopDecisionCounter,
         expected_old: u64,
     },
-    /// One increment of a per-turn tally from its prior value.
+    /// One increase of a per-turn tally by `by` from its prior value.
     TurnTally {
         tally: ResolvedTurnTally,
         expected_old: u32,
+        #[serde(default = "one_u32")]
+        by: u32,
     },
     /// Append one player action to this turn's action history.
     PlayerActionRecorded {
@@ -1126,6 +1351,13 @@ pub enum ResolvedLedgerEdit {
     },
     /// CR 701.14a: this creature fought this turn.
     CreatureFought { fighter: ObjectIncarnationRef },
+    /// CR 903.9a: the owner declined to put this commander, in a graveyard or
+    /// exile, into the command zone.
+    CommanderZoneReturnDeclined { commander: ObjectIncarnationRef },
+}
+
+fn one_u32() -> u32 {
+    1
 }
 
 /// One exact per-event ledger mutation with its causal node.
@@ -1158,6 +1390,16 @@ pub struct RetainedStickerTimestamp {
     pub timestamp: u64,
 }
 
+/// CR 408.1: the command-zone container a move into the command zone enters.
+/// The ordinary command zone also holds CR 717.6a's junkyard pile; an
+/// Attraction deck is CR 717.2's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandContainer {
+    CommandZone,
+    AttractionDeck(PlayerId),
+    ContraptionDeck(PlayerId),
+}
+
 /// One exact transition of an object occurrence between zone containers.
 ///
 /// CR 400.7: the command binds the source occurrence and its resulting
@@ -1178,6 +1420,9 @@ pub struct ResolvedZoneChangeCommand {
     /// `EntryOwnership::ActorOwns`); `None` when ownership is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebound_from: Option<PlayerId>,
+    /// The container entered; `Some` exactly when `to` is the command zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_container: Option<CommandContainer>,
     pub entry_timestamp: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_sticker_timestamps: Option<Vec<RetainedStickerTimestamp>>,
@@ -1275,6 +1520,88 @@ pub enum ResolvedZoneChangeReplayInvariantError {
     },
     #[error("zone-change installed incarnation mismatch: expected {expected}, found {found}")]
     ResultingIncarnationMismatch { expected: u64, found: u64 },
+    #[error("zone-change command container mismatch: expected {expected:?}, found {found:?}")]
+    CommandContainerMismatch {
+        expected: CommandContainer,
+        found: CommandContainer,
+    },
+}
+
+/// One row rewrite: the row at `index` changes from `expected_old` to `resulting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRowRewrite<T> {
+    pub index: usize,
+    pub expected_old: T,
+    pub resulting: T,
+}
+
+/// One zone-ledger edit for an object that is not moving, each reading its
+/// precondition from the frame it lands on and raising no event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedZoneRecordEdit {
+    /// CR 400.7: append a zone-change row, and the battlefield-entry row of an
+    /// entry, exactly as supplied.
+    Append {
+        record: Box<ZoneChangeRecord>,
+        battlefield_entry: Option<Box<BattlefieldEntryRecord>>,
+        expected_index: usize,
+    },
+    /// CR 701.21a: append one sacrificed-permanent row; an artifact's row also
+    /// records that `player` sacrificed an artifact this turn.
+    Sacrificed {
+        record: Box<ZoneChangeRecord>,
+        player: PlayerId,
+        expected_len: u32,
+    },
+    /// CR 603.10: settle the observation of the unobserved battlefield entry
+    /// at zone-change `position`.
+    ObservationSettled {
+        position: usize,
+        observation: Box<TriggerSourceContext>,
+    },
+    /// CR 400.7: the occurrence becomes `step` incarnations newer in place.
+    IncarnationAdvanced {
+        object: ObjectIncarnationRef,
+        step: u64,
+    },
+    /// Rewrite a recorded zone-change row, battlefield-entry row, or both.
+    Rewrite {
+        zone_change: Option<Box<ResolvedRowRewrite<ZoneChangeRecord>>>,
+        battlefield_entry: Option<Box<ResolvedRowRewrite<BattlefieldEntryRecord>>>,
+    },
+}
+
+/// One exact zone-ledger edit with its causal node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedZoneRecordCommand {
+    pub edit: ResolvedZoneRecordEdit,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved zone-ledger edit.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedZoneRecordReplayInvariantError {
+    #[error("zone-record append index mismatch: expected {expected}, found {found}")]
+    IndexMismatch { expected: usize, found: usize },
+    #[error("zone-record recorded-turn mismatch: expected {expected}, found {found}")]
+    RecordedTurnMismatch { expected: u32, found: u32 },
+    #[error("zone-record sacrificed length mismatch: expected {expected}, found {found}")]
+    LengthMismatch { expected: u32, found: u32 },
+    #[error("zone-record names no battlefield-entry row at {0}")]
+    NotAnEntryRow(usize),
+    #[error("zone-record entry row {0} is already observed")]
+    AlreadyObserved(usize),
+    #[error("zone-record references an unknown object {0:?}")]
+    UnknownObject(ObjectId),
+    #[error("zone-record occurrence mismatch: expected {expected:?}, found {found:?}")]
+    StaleObject {
+        expected: ObjectIncarnationRef,
+        found: ObjectIncarnationRef,
+    },
+    #[error("zone-record incarnation step overflows")]
+    IncarnationOverflow,
+    #[error("zone-record rewrite precondition mismatch at row {0}")]
+    RowMismatch(usize),
 }
 
 /// One bounded structural transition of the resolution-frame stack.
@@ -1703,7 +2030,8 @@ pub enum ResolvedRulesCommand {
     ContinuousEffect(Box<ResolvedContinuousEffectEdit>),
     CombatMembership(ResolvedCombatMembershipCommand),
     ControllerOverride(ResolvedControllerOverrideCommand),
-    EntryProvenance(ResolvedEntryProvenanceCommand),
+    #[serde(alias = "EntryProvenance")]
+    ObjectProvenance(ResolvedObjectProvenanceCommand),
     ObjectCease(ResolvedObjectCeaseCommand),
     PlayerLeave(ResolvedPlayerLeaveCommand),
     TokenCreation(Box<ResolvedTokenCreationCommand>),
@@ -1718,6 +2046,8 @@ pub enum ResolvedRulesCommand {
     UncommittedTriggerRemoval(Box<ResolvedUncommittedTriggerRemovalCommand>),
     StackRemoval(Box<ResolvedStackRemovalCommand>),
     StackEntryEdit(Box<ResolvedStackEntryEditCommand>),
+    ZoneRecord(Box<ResolvedZoneRecordCommand>),
+    ManaPoolEdit(ResolvedManaPoolEditCommand),
 }
 
 /// An append-only trigger collection command has no replay-time precondition.
@@ -2101,6 +2431,7 @@ pub enum ResolvedLedgerEditReplayInvariantError {
         found: u32,
     },
     CreatureAlreadyFought(ObjectIncarnationRef),
+    CommanderReturnNotDeclinable(ObjectIncarnationRef),
 }
 
 impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
@@ -2169,6 +2500,10 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
             Self::CreatureAlreadyFought(fighter) => {
                 write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
             }
+            Self::CommanderReturnNotDeclinable(commander) => write!(
+                f,
+                "resolved decline names a commander not awaiting a return: {commander:?}"
+            ),
         }
     }
 }
@@ -3011,15 +3346,34 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// Records one exact CR 603.6a entry-provenance stamp under its causal node.
-    pub fn record_entry_provenance(
+    /// Records one exact provenance stamp under its causal node.
+    pub fn record_object_provenance(
         &mut self,
-        command: ResolvedEntryProvenanceCommand,
+        command: ResolvedObjectProvenanceCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
         self.append_command(
             command.cause,
-            ResolvedRulesCommand::EntryProvenance(command),
+            ResolvedRulesCommand::ObjectProvenance(command),
         )
+    }
+
+    /// Records one exact zone-ledger edit under its causal node.
+    pub fn record_zone_record(
+        &mut self,
+        command: ResolvedZoneRecordCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::ZoneRecord(Box::new(command)),
+        )
+    }
+
+    /// Records one exact non-payment pool edit under its causal node.
+    pub fn record_mana_pool_edit(
+        &mut self,
+        command: ResolvedManaPoolEditCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::ManaPoolEdit(command))
     }
 
     /// Records one exact CR 704.5d cease-to-exist removal under its causal node.
@@ -3378,7 +3732,7 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::ContinuousEffect(_)
                 | ResolvedRulesCommand::CombatMembership(_)
                 | ResolvedRulesCommand::ControllerOverride(_)
-                | ResolvedRulesCommand::EntryProvenance(_)
+                | ResolvedRulesCommand::ObjectProvenance(_)
                 | ResolvedRulesCommand::ObjectCease(_)
                 | ResolvedRulesCommand::PlayerLeave(_)
                 | ResolvedRulesCommand::TokenCreation(_)
@@ -3392,7 +3746,9 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::StackEntryFinalize(_)
                 | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
                 | ResolvedRulesCommand::StackRemoval(_)
-                | ResolvedRulesCommand::StackEntryEdit(_) => {}
+                | ResolvedRulesCommand::StackEntryEdit(_)
+                | ResolvedRulesCommand::ZoneRecord(_)
+                | ResolvedRulesCommand::ManaPoolEdit(_) => {}
             }
         }
         for node in &self.nodes {
@@ -3796,15 +4152,42 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::EntryProvenance(command) => {
-                // CR 603.6a: a stamp that names the source the object was already
-                // stamped with recorded nothing.
+            ResolvedRulesCommand::ObjectProvenance(command) => {
+                // A stamp that leaves every value as it was recorded nothing.
                 if entry.node != command.cause
-                    || command.expected_old_source == Some(command.resulting_source)
+                    || command.object.incarnation == LEGACY_INCARNATION
+                    || command.edit.changes_nothing()
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "entry-provenance command re-stamps the same source, or has an unrelated \
-                         cause"
+                        "object-provenance command changes nothing, has a legacy identity, or \
+                         has an unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::ZoneRecord(command) => {
+                if entry.node != command.cause || zone_record_edit_is_invalid(&command.edit) {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "zone-record command has an impossible edit or unrelated cause".to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::ManaPoolEdit(command) => {
+                let mut pips = HashSet::new();
+                // CR 106.4: each named unit is one stamped pip, changed exactly once.
+                if entry.node != command.cause
+                    || command.units.is_empty()
+                    || command.units.iter().any(|unit| {
+                        unit.old.pip_id.0 == 0
+                            || !pips.insert(unit.old.pip_id)
+                            || matches!(&unit.edit, PoolUnitEdit::Reshaped(new)
+                                if new.pip_id != unit.old.pip_id
+                                    || exact_mana_unit_eq(new, &unit.old))
+                    })
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "mana-pool edit is empty, repeats or misstamps a pip, reshapes to the \
+                         same unit, or has an unrelated cause"
                             .to_string(),
                     ));
                 }
@@ -4063,20 +4446,29 @@ fn zone_change_command_is_invalid(command: &ResolvedZoneChangeCommand) -> bool {
         || (command.to == Zone::Battlefield
             && record.entered_incarnation != Some(command.resulting_incarnation))
         || (command.to != Zone::Battlefield && record.entered_incarnation.is_some())
-        || command.rebound_from.is_some_and(|previous| {
-            // The rebind changes the owner and is a Hand entry out of one of the
-            // two zones a format can share, or a land play (CR 305.1) from a zone
-            // a land can be played from.
-            previous == command.owner
-                || !matches!(
-                    (command.from, command.to),
-                    (Zone::Library | Zone::Graveyard, Zone::Hand)
-                        | (
-                            Zone::Library | Zone::Graveyard | Zone::Exile,
-                            Zone::Battlefield
-                        )
-                )
-        })
+        || command.command_container.is_some() != (command.to == Zone::Command)
+        || matches!(
+            command.command_container,
+            Some(CommandContainer::AttractionDeck(player) | CommandContainer::ContraptionDeck(player))
+                if player != command.owner
+        )
+        || command
+            .rebound_from
+            .is_some_and(|previous| previous == command.owner || !rebinds(command.from, command.to))
+}
+
+/// The moves `zone_pipeline::entry_receiver` rebinds to a non-owner: a Hand
+/// entry out of a zone a format can share; any cast (CR 601.2a: the card moves
+/// "from where it is to the stack"); and a land play (CR 305.1) from wherever a
+/// land can be played.
+fn rebinds(from: Zone, to: Zone) -> bool {
+    match (from, to) {
+        (Zone::Library | Zone::Graveyard, Zone::Hand) => true,
+        (Zone::Stack, Zone::Stack) => false,
+        (_, Zone::Stack) => true,
+        (Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Hand, Zone::Battlefield) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
@@ -4180,12 +4572,45 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
             ..
         } => turn_zone_change_keys.is_empty() || has_duplicate_values(turn_zone_change_keys),
         ResolvedLedgerEdit::LoopDecisionTallied { expected_old, .. } => *expected_old == u64::MAX,
-        ResolvedLedgerEdit::TurnTally { expected_old, .. } => *expected_old == u32::MAX,
+        ResolvedLedgerEdit::TurnTally {
+            expected_old, by, ..
+        } => *by == 0 || expected_old.checked_add(*by).is_none(),
         ResolvedLedgerEdit::PlayerActionRecorded { expected_len, .. }
         | ResolvedLedgerEdit::DamageDealt { expected_len, .. } => *expected_len == u32::MAX,
         ResolvedLedgerEdit::TriggerFired { .. }
         | ResolvedLedgerEdit::OncePerTurnPermission { .. }
-        | ResolvedLedgerEdit::CreatureFought { .. } => false,
+        | ResolvedLedgerEdit::CreatureFought { .. }
+        | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
+    }
+}
+
+fn zone_record_edit_is_invalid(edit: &ResolvedZoneRecordEdit) -> bool {
+    match edit {
+        ResolvedZoneRecordEdit::Append {
+            record,
+            battlefield_entry,
+            expected_index,
+        } => {
+            record.turn_zone_change_index != *expected_index
+                || (battlefield_entry.is_some() && record.to_zone != Zone::Battlefield)
+        }
+        ResolvedZoneRecordEdit::Sacrificed { expected_len, .. } => *expected_len == u32::MAX,
+        ResolvedZoneRecordEdit::ObservationSettled { .. } => false,
+        ResolvedZoneRecordEdit::IncarnationAdvanced { object, step } => {
+            *step == 0 || object.incarnation == LEGACY_INCARNATION
+        }
+        ResolvedZoneRecordEdit::Rewrite {
+            zone_change,
+            battlefield_entry,
+        } => {
+            (zone_change.is_none() && battlefield_entry.is_none())
+                || zone_change
+                    .as_ref()
+                    .is_some_and(|row| row.expected_old == row.resulting)
+                || battlefield_entry
+                    .as_ref()
+                    .is_some_and(|row| row.expected_old == row.resulting)
+        }
     }
 }
 
@@ -4200,6 +4625,7 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
             drawn_object: Some(object),
             ..
         } | ResolvedLedgerEdit::CreatureFought { fighter: object }
+            | ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander: object }
             if object.incarnation == LEGACY_INCARNATION
     )
 }
@@ -5038,6 +5464,7 @@ mod tests {
             destination_position: 0,
             owner,
             rebound_from: None,
+            command_container: None,
             entry_timestamp: None,
             retained_sticker_timestamps: None,
             turn_zone_change_index,
