@@ -443,8 +443,7 @@ pub(crate) fn apply_zone_exit_cleanup(
 }
 
 /// CR 400.7: the departing object's own reset, then, on a battlefield exit, the
-/// end of its controller-bound riders and its printed-values revert. Runs once
-/// per move that makes a new object, after [`apply_zone_exit_cleanup`].
+/// end of its controller-bound riders and its printed-values revert.
 pub(crate) fn finish_object_departure(
     state: &mut GameState,
     object_id: ObjectId,
