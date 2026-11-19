@@ -10506,6 +10506,50 @@ fn assert_last_take_applied(label: &str) {
     );
 }
 
+/// CR 732.1b: runs `take` on a copy of `board` normally and on another inside
+/// `PerformEveryRepetition`; the two boards agree under `repetition_state_diff`, their outputs
+/// agree, and each take delivers the same repetitions either way. Returns the normal board, its
+/// output and its take records.
+pub(crate) fn taken_both_ways<T: std::fmt::Debug>(
+    board: &GameState,
+    take: impl Fn(&mut GameState) -> T,
+) -> (GameState, T, Vec<TakeCostRecord>) {
+    let run = |every: bool| {
+        let mut state = board.clone();
+        let from = take_cost_records().len();
+        let out = {
+            let _every = every.then(engine::game::period_batch::PerformEveryRepetition::enter);
+            take(&mut state)
+        };
+        (state, out, take_cost_records().split_off(from))
+    };
+    let (batched, out, records) = run(false);
+    let (performed, performed_out, performed_records) = run(true);
+    assert_eq!(
+        engine::analysis::repetition_delta::repetition_state_diff(&batched, &performed),
+        vec![]
+    );
+    assert_eq!(format!("{out:?}"), format!("{performed_out:?}"));
+    let delivered = |records: &[TakeCostRecord]| {
+        records
+            .iter()
+            .map(|take| {
+                (
+                    take.count,
+                    take.delivered,
+                    take.cycles.len() + take.applied as usize,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(delivered(&records), delivered(&performed_records));
+    assert!(
+        performed_records.iter().all(|take| take.applied == 0),
+        "{performed_records:?}"
+    );
+    (batched, out, records)
+}
+
 /// **V5b — CR 732.2a: an unsigned proposal keeps COMMIT-AND-STOP at a mid-drive departure.**
 ///
 /// The row above covers the GUARD's half of the population boundary — no signature, no derived
@@ -13020,11 +13064,17 @@ fn a_departure_kefka_entry_order_does_not_move_its_count() {
             )
         );
         let library = library_len(&state, P0);
-        r6a_declare_and_accept_all(&mut state, P0, 8);
+        let (state, (), records) =
+            taken_both_ways(&state, |state| r6a_declare_and_accept_all(state, P0, 8));
         assert_eq!(
             (state.waiting_for.clone(), library_len(&state, P0)),
             (WaitingFor::GameOver { winner: Some(P0) }, library)
         );
+        // The first two windows refuse, so the one slide is spent and the take falls back.
+        let [take] = &records[..] else {
+            panic!("one take: {records:?}")
+        };
+        assert_eq!((take.count, take.delivered, take.applied), (8, 8, 0));
     }
 }
 

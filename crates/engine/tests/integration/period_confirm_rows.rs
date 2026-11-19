@@ -8001,49 +8001,11 @@ fn periods_the_counted_road_does_not_take_stay_refused() {
 fn a_period_costing_life_is_counted_until_a_floor_holds_the_life_total() {
     let Some(db) = shared_card_db() else { return };
     for take_first in [false, true] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.with_life(P0, 5);
-        let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
-        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
-        let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
-        scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
-        for seat in [P0, P1] {
-            for _ in 0..10 {
-                scenario.add_real_card(seat, "Wastes", Zone::Library, db);
-            }
-        }
-        let mut runner = scenario.build();
-        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-        let power = place(runner.state_mut(), P0, "Power Artifact", db);
-        attach_to(runner.state_mut(), power, basalt);
-        cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
-        settle(&mut runner, &|_| 0);
-        let mana = ability(runner.state(), basalt, true);
-        let untap = ability(runner.state(), basalt, false);
-        let mut offers = Vec::new();
-        for _ in 0..4 {
-            for index in [mana, untap] {
-                activate(&mut runner, basalt, index);
-                settle(&mut runner, &|_| 0);
-                let state = runner.state();
-                if let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for {
-                    let capacity = schema.deliverable_capacity;
-                    offers.push((
-                        state.players[0].life,
-                        schema.is_bounded().then_some(capacity),
-                    ));
-                    if take_first && offers.len() == 1 {
-                        take(&mut runner, capacity);
-                        assert_eq!(runner.state().players[0].life, 1);
-                    } else {
-                        act(&mut runner, GameAction::DeclineShortcut);
-                        // An offer can stand at a window with the untap still on the stack.
-                        settle(&mut runner, &|_| 0);
-                    }
-                }
-            }
-        }
+        let offers: Vec<_> = floor_offers(db, take_first)
+            .0
+            .into_iter()
+            .map(|(life, capacity, _)| (life, capacity))
+            .collect();
         let expected: &[(i32, Option<u32>)] = if take_first {
             &[(4, Some(25)), (1, None), (1, None), (1, None)]
         } else {
@@ -8051,6 +8013,67 @@ fn a_period_costing_life_is_counted_until_a_floor_holds_the_life_total() {
         };
         assert_eq!(offers[..4], *expected, "take first: {take_first}");
     }
+}
+
+/// The Basalt Monolith + Power Artifact period beside Burning-Tree Shaman and Angel's Grace, P0
+/// at 5, played through four untap cycles with every offer declined or, with `take_first`, its
+/// first offer taken: each offer's life total, bounded capacity and count, and the take records.
+fn floor_offers(
+    db: &CardDatabase,
+    take_first: bool,
+) -> (
+    Vec<(i32, Option<u32>, IterationCount)>,
+    Vec<engine::game::perf_counters::TakeCostRecord>,
+) {
+    let from = engine::game::perf_counters::take_cost_records().len();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 5);
+    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
+    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Wastes", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let power = place(runner.state_mut(), P0, "Power Artifact", db);
+    attach_to(runner.state_mut(), power, basalt);
+    cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|_| 0);
+    let mana = ability(runner.state(), basalt, true);
+    let untap = ability(runner.state(), basalt, false);
+    let mut offers = Vec::new();
+    for _ in 0..4 {
+        for index in [mana, untap] {
+            activate(&mut runner, basalt, index);
+            settle(&mut runner, &|_| 0);
+            let state = runner.state();
+            if let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for {
+                let capacity = schema.deliverable_capacity;
+                offers.push((
+                    state.players[0].life,
+                    schema.is_bounded().then_some(capacity),
+                    schema.iteration_count.clone(),
+                ));
+                if take_first && offers.len() == 1 {
+                    take(&mut runner, capacity);
+                    assert_eq!(runner.state().players[0].life, 1);
+                } else {
+                    act(&mut runner, GameAction::DeclineShortcut);
+                    // An offer can stand at a window with the untap still on the stack.
+                    settle(&mut runner, &|_| 0);
+                }
+            }
+        }
+    }
+    (
+        offers,
+        engine::game::perf_counters::take_cost_records().split_off(from),
+    )
 }
 
 /// CR 119.4 + CR 732.2a: Aggravated Assault paid by hand through Treasonous Ogre ("Pay 3 life:
@@ -9179,48 +9202,12 @@ fn counted_capacity(
     )
 }
 
-/// The capacity of the first offer Angel's Grace, Basalt Monolith and Power Artifact make with P0
-/// at 5 life beside P1's Burning-Tree Shaman.
-fn angels_grace_first_capacity() -> u32 {
-    let db = shared_card_db().expect("card db");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_life(P0, 5);
-    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
-    let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
-    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
-    for seat in [P0, P1] {
-        for _ in 0..10 {
-            scenario.add_real_card(seat, "Wastes", Zone::Library, db);
-        }
-    }
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    let power = place(runner.state_mut(), P0, "Power Artifact", db);
-    attach_to(runner.state_mut(), power, basalt);
-    cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
-    settle(&mut runner, &|_| 0);
-    let mana = ability(runner.state(), basalt, true);
-    let untap = ability(runner.state(), basalt, false);
-    for _ in 0..4 {
-        for index in [mana, untap] {
-            activate(&mut runner, basalt, index);
-            settle(&mut runner, &|_| 0);
-            if let WaitingFor::LoopShortcut { schema, .. } = &runner.state().waiting_for {
-                assert_eq!(runner.state().players[0].life, 4, "reach: the first offer");
-                return schema.deliverable_capacity;
-            }
-        }
-    }
-    panic!("reach: the period is offered");
-}
-
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its
-/// certified stretch applied up to the repetition that cannot pay; the Angel's Grace period stands
-/// at the cap either way.
+/// certified stretch applied up to the repetition that cannot pay. The Angel's Grace period's
+/// offers, one counted from its slid window, and the count its take delivers are the same either
+/// way.
 #[test]
 fn a_counted_period_counts_what_its_repetitions_reach() {
     let ballista = in_step_hand("Walking Ballista", 8, &[], (20, 20), ping_ability);
@@ -9233,12 +9220,40 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
     assert!(batch.applied > 0, "{batch:?}");
     assert_eq!(every.applied, 0, "{every:?}");
 
-    let grace = angels_grace_first_capacity();
-    let grace_performed = {
-        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
-        angels_grace_first_capacity()
+    let db = shared_card_db().expect("card db");
+    let delivered = |takes: &[engine::game::perf_counters::TakeCostRecord]| {
+        takes
+            .iter()
+            .map(|take| {
+                (
+                    take.count,
+                    take.delivered,
+                    take.cycles.len() + take.applied as usize,
+                )
+            })
+            .collect::<Vec<_>>()
     };
-    assert_eq!((grace, grace_performed), (25, 25));
+    for take_first in [false, true] {
+        let before = engine::game::perf_counters::period_batch_counters();
+        let (offers, takes) = floor_offers(db, take_first);
+        let batch = engine::game::perf_counters::period_batch_counters().since(before);
+        let (performed_offers, performed_takes) = {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            floor_offers(db, take_first)
+        };
+        assert_eq!(offers[0], (4, Some(25), IterationCount::Fixed(25)));
+        assert_eq!(offers, performed_offers, "take first: {take_first}");
+        assert!(batch.applied > 0, "take first: {take_first}: {batch:?}");
+        assert_eq!(delivered(&takes), delivered(&performed_takes));
+        assert_eq!(
+            delivered(&takes),
+            if take_first {
+                vec![(25, 25, 25)]
+            } else {
+                vec![]
+            }
+        );
+    }
 }
 
 /// CR 613.1: Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") beside

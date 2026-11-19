@@ -489,10 +489,11 @@ impl Performing<'_, '_> {
 
 /// CR 732.1b + CR 732.2c: performs `until` repetitions of `repetition` from `state`, the frame
 /// after `start` of them, reaching what performing each would reach. Each segment's first two
-/// repetitions are performed and measured; a certified segment is applied in closed form up to its
-/// first breakpoint, the next pin boundary or the last repetition, each of which is performed; any
-/// other segment is performed repetition by repetition. With `record`, each performed repetition
-/// appends its marker and its events.
+/// repetitions are performed and measured; a segment whose first measured window refuses with no
+/// breakpoint slides once, and stays performed repetition by repetition only when the slid window
+/// also refuses. A certified segment is applied in closed form up to its first breakpoint, the next
+/// pin boundary or the last repetition, each of which is performed. With `record`, each performed
+/// repetition appends its marker and its events.
 pub(crate) fn perform(
     state: &mut GameState,
     repetition: &Repetition<'_>,
@@ -540,7 +541,7 @@ pub(crate) fn perform(
         PeriodReach::InStep => true,
         PeriodReach::Combat | PeriodReach::ExtraTurn => false,
     };
-    loop {
+    'segments: loop {
         let to_go = left(&run.count);
         if to_go == 0 {
             break;
@@ -555,30 +556,47 @@ pub(crate) fn perform(
             }
             continue;
         }
-        let s0 = state.clone();
+        let mut s0 = state.clone();
         if !run.one(state) {
             break;
         }
-        let s1 = state.clone();
-        let orders = repetition.orders_applied();
+        let mut s1 = state.clone();
+        let mut orders = repetition.orders_applied();
         if !run.one(state) {
             break;
         }
-        // CR 603.3b: the run's order memory is no part of the state a delta certifies.
-        if repetition.orders_applied() != orders {
-            batching = false;
-            continue;
-        }
-        let Some(delta) = certify(
-            [&s0, &s1, state],
-            |frame| repetition.normalize(frame),
-            repetition.holder(),
-        ) else {
-            match two_frame([&s0, &s1, state]) {
-                Some(MeasuredRepetition::First | MeasuredRepetition::Second) => {}
-                None => batching = false,
+        let mut slid = false;
+        let delta = loop {
+            // CR 603.3b: the run's order memory is no part of the state a delta certifies.
+            if repetition.orders_applied() != orders {
+                batching = false;
+                continue 'segments;
             }
-            continue;
+            if let Some(delta) = certify(
+                [&s0, &s1, state],
+                |frame| repetition.normalize(frame),
+                repetition.holder(),
+            ) {
+                break delta;
+            }
+            if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
+                two_frame([&s0, &s1, state])
+            {
+                continue 'segments;
+            }
+            // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so the
+            // segment slides once to the window one repetition later, where one more repetition,
+            // a stretch and the performed last one still fit before the count and any boundary.
+            if slid || left(&run.count) < 3 || near_boundary(run.count.repetitions) {
+                batching = false;
+                continue 'segments;
+            }
+            slid = true;
+            s0 = std::mem::replace(&mut s1, state.clone());
+            orders = repetition.orders_applied();
+            if !run.one(state) {
+                break 'segments;
+            }
         };
         let second = ResourceVector::period(&s1, state);
         let growth = ResourceVector::delta(&ResourceVector::period(&s0, &s1), &second);

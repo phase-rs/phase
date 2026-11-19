@@ -30,7 +30,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::loop_shortcut::{
-    arm_responders, gunzip_dump, reach_2p_blight_priest_drain_offer, restore_dump,
+    arm_responders, gunzip_dump, reach_2p_blight_priest_drain_offer, restore_dump, taken_both_ways,
 };
 use crate::loop_shortcut_drain_boards::weird_drain_board;
 
@@ -212,7 +212,14 @@ fn a_place_at_the_proposed_count_is_refused_and_the_place_below_it_is_answered()
         "the queued seat answers the SHORTENED count, so its own range ends one below it"
     );
 
-    respond(&mut state, ShortcutResponse::Accept).expect("the last seat accepts");
+    let (state, (), records) = taken_both_ways(&state, |state| {
+        respond(state, ShortcutResponse::Accept).expect("the last seat accepts")
+    });
+    let [take] = &records[..] else {
+        panic!("one take: {records:?}")
+    };
+    assert_eq!((take.count, take.delivered), (count - 1, count - 1));
+    assert!(take.applied > 0, "{take:?}");
     assert_eq!(
         state.waiting_for,
         WaitingFor::Priority { player: responder },
@@ -612,7 +619,17 @@ fn a_restored_over_cap_proposal_refuses_what_it_cannot_drive_and_admits_the_repa
         next,
         "CR 732.2b: the shortened proposal is put to the seat still queued"
     );
-    respond(&mut state, ShortcutResponse::Accept).expect("the last seat accepts");
+    let (state, (), records) = taken_both_ways(&state, |state| {
+        respond(state, ShortcutResponse::Accept).expect("the last seat accepts")
+    });
+    let [take] = &records[..] else {
+        panic!("one take: {records:?}")
+    };
+    assert_eq!(
+        (take.count, take.delivered),
+        (admitted_place, admitted_place)
+    );
+    assert!(take.applied > 0, "{take:?}");
     assert_eq!(
         state
             .players
@@ -936,6 +953,7 @@ fn the_published_range_and_the_reducer_agree_below_the_budget_and_part_above_it(
     let mut admitted = 0usize;
     let mut refused = 0usize;
     let mut no_choice = 0usize;
+    let mut takes = Vec::new();
     let bare: fn(&mut GameState) = |_| {};
 
     for mut state in [arm_responders, bare].into_iter().flat_map(|prepare| {
@@ -963,8 +981,8 @@ fn the_published_range_and_the_reducer_agree_below_the_budget_and_part_above_it(
             places.end().saturating_add(1),
         ];
         for place in probes {
-            let mut board = state.clone();
-            let reply = shorten(&mut board, place);
+            let (_, reply, records) = taken_both_ways(&state, |board| shorten(board, place));
+            takes.extend(records);
             let honored = reply.is_ok();
             let published = interaction_admits(&state, place);
             if place <= cap {
@@ -1016,6 +1034,11 @@ fn the_published_range_and_the_reducer_agree_below_the_budget_and_part_above_it(
         no_choice > 0,
         "reach-guard on the no-choice refusal: no published place was refused for a responder \
          with nothing but a pass"
+    );
+    let long: Vec<_> = takes.iter().filter(|take| take.count > 3).collect();
+    assert!(
+        !long.is_empty() && long.iter().all(|take| take.applied > 0),
+        "every take long enough to hold a stretch applies one: {long:?}"
     );
 
     let Some(mut state) = crate::mandatory_loop_draws::two_targets_without_end_window() else {
@@ -1161,6 +1184,15 @@ fn shortening_to_a_place_reaches_the_board_declaring_it_outright_reaches() {
         )];
         shortened_events.push(accept_out(&mut shortened));
         let shortened_events: Vec<_> = shortened_events.into_iter().flatten().collect();
+        if k > 1 {
+            let take = engine::game::perf_counters::take_cost_records()
+                .pop()
+                .expect("the shortened take is recorded");
+            assert!(
+                take.count == k && take.applied > 0,
+                "reach at k={k}: {take:?}"
+            );
+        }
 
         assert_ne!(
             board_by_seat(&declared),
@@ -1437,7 +1469,7 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
 #[test]
 fn an_in_cap_place_drives_its_cycles() {
     let below = 5u32;
-    let mut short = priest_window(IterationCount::Fixed(19));
+    let short = priest_window(IterationCount::Fixed(19));
     let (shortener, _) = window(&short);
     let victim_before = short
         .players
@@ -1459,16 +1491,17 @@ fn an_in_cap_place_drives_its_cycles() {
         "reach-guard: one cycle of this loop must move a life total, got {per_cycle:?}"
     );
 
-    engine::game::perf_counters::reset();
-    shorten(&mut short, below).expect("an in-cap place is in range");
-    let records = engine::game::perf_counters::take_cost_records();
+    let (short, (), records) = taken_both_ways(&short, |state| {
+        shorten(state, below).expect("an in-cap place is in range")
+    });
     let [take] = &records[..] else {
-        panic!("one take since the last reset: {records:?}")
+        panic!("one take: {records:?}")
     };
-    assert_eq!(
-        (take.count, take.delivered, take.cycles.len(), take.applied),
-        (below, below, below as usize, 0),
-        "a take whose first measured pair refuses performs every repetition"
+    assert_eq!((take.count, take.delivered), (below, below));
+    assert!(
+        take.applied > 0,
+        "a take whose first measured window refuses slides once and applies the slid window's \
+         stretch: {take:?}"
     );
     assert_eq!(
         short
