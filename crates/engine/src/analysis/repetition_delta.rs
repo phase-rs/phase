@@ -4578,9 +4578,9 @@ enum Predictions {
     Disabled,
 }
 
-/// The indices of `measured` a prediction covers. Amounts of one subject and rise are
-/// interchangeable (CR 119.3, CR 122.1), so each takes one remaining prediction of its subject and
-/// rise.
+/// The indices of `measured` a prediction covers. Each amount takes one remaining prediction of its
+/// subject and rise; amounts that move one balance by one rise are interchangeable (CR 119.3,
+/// CR 122.1).
 fn covered(
     measured: &[(AmountSubject, i128)],
     mut predicted: Vec<(AmountSubject, i128)>,
