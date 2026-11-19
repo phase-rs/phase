@@ -21,10 +21,11 @@ use crate::game::combat::{
     DamageTarget,
 };
 use crate::game::game_object::{AttachTarget, GameObject};
-use crate::game::period_batch::BatchRefusal;
+use crate::game::period_batch::{apply_slice_settling, BatchRefusal, Settles};
 use crate::game::triggers::{
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
+use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
     Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
     KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
@@ -4426,11 +4427,86 @@ impl Measured {
             }
         };
         let segment = Segment::measure(frames, holder, watches.as_deref(), second, first);
-        Some(self.delta_from(s2, segment))
+        let settles = self.settles(frames);
+        Some(self.delta_from(s2, segment, settles))
+    }
+
+    /// CR 613.1 + CR 732.2c: where the applied repetitions settle. The engine reads CR 732.2c as
+    /// no player receiving priority inside a stretch, so a settle there is owed only to a read of
+    /// derived state by what the stretch applies or by the next settle's own comparison with the
+    /// last. `AtEnd` needs the measured pair, applied from `s0` with no settle, to reach `s2`, and
+    /// no functioning dynamic quantity to apply to a recipient of its counter adds, whose record
+    /// copies that recipient's characteristics.
+    fn settles(&self, frames: [&GameState; 3]) -> Settles {
+        let [s0, s1, s2] = frames;
+        let Some(first) = slice_between(s0, s1) else {
+            return Settles::AtEachPoint;
+        };
+        let unread = || {
+            let mut applied = s0.clone();
+            apply_slice_settling(&mut applied, &first, Settles::AtEnd, |_| {}).ok()?;
+            Marks::of(s0).restore_advanced(&Strides::measure(s0, s1)?, &mut applied)?;
+            apply_slice_settling(&mut applied, &self.advanced, Settles::AtEnd, |_| {}).ok()?;
+            self.marks.restore_advanced(&self.strides, &mut applied)?;
+            repetition_state_diff(&applied, s2).is_empty().then_some(())
+        };
+        let recipients: BTreeSet<ObjectId> = [&first, &self.advanced]
+            .into_iter()
+            .flat_map(|slice| &slice.entries)
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::ObjectCounter(ResolvedObjectCounterCommand {
+                    object,
+                    edit: ResolvedObjectCounterEdit::Add { .. },
+                    ..
+                })) => Some(object.object_id),
+                _ => None,
+            })
+            .collect();
+        // CR 611.3a: a quantified effect applies to whatever its affected filter admits, judged
+        // with the controller the layers use.
+        let unquantified = || {
+            let quantified: Vec<_> = frames
+                .iter()
+                .map(|frame| {
+                    layers::collect_shared_active_continuous_effects_matching(frame, |m| {
+                        quantity::continuous_modification_dynamic_quantity(m).is_some()
+                    })
+                    .0
+                })
+                .collect();
+            recipients.iter().all(|&id| {
+                let mut present = frames
+                    .iter()
+                    .zip(&quantified)
+                    .filter(|(frame, _)| frame.objects.contains_key(&id))
+                    .peekable();
+                present.peek().is_some()
+                    && present.all(|(frame, effects)| {
+                        !effects.iter().any(|effect| {
+                            let controller =
+                                layers::active_effect_condition_controller(frame, effect);
+                            filter::matches_target_filter(
+                                frame,
+                                id,
+                                &effect.affected_filter,
+                                &filter::FilterContext::from_source_with_controller(
+                                    effect.source_id,
+                                    controller,
+                                ),
+                            )
+                        })
+                    })
+            })
+        };
+        if unread().is_some() && unquantified() {
+            Settles::AtEnd
+        } else {
+            Settles::AtEachPoint
+        }
     }
 
     /// The delta that applies the repetitions after the one starting at `s2`.
-    fn delta_from(self, s2: &GameState, segment: Segment) -> CertifiedDelta {
+    fn delta_from(self, s2: &GameState, segment: Segment, settles: Settles) -> CertifiedDelta {
         let leaf = leaf_of(&self.plan);
         CertifiedDelta {
             template: self.slice,
@@ -4442,6 +4518,7 @@ impl Measured {
             start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
             leaf,
             segment,
+            settles,
         }
     }
 }
@@ -4459,6 +4536,7 @@ pub struct CertifiedDelta {
     start_lengths: JournalLengths,
     leaf: GrowthLeaf,
     segment: Segment,
+    settles: Settles,
 }
 
 /// CR 732.2a: certifies that the repetition starting at `frames[2]` and every later one are
@@ -5045,6 +5123,10 @@ impl CertifiedDelta {
         self.leaf
     }
 
+    pub fn settles(&self) -> Settles {
+        self.settles
+    }
+
     /// Whether `state` is the frame the delta applies from.
     pub(crate) fn starts_at(&self, state: &GameState) -> bool {
         Marks::of(state) == self.start
@@ -5157,8 +5239,11 @@ pub fn predicted_slices_for_tests(
     holder: PlayerId,
     starts: &[&GameState],
 ) -> Option<Vec<RepetitionSlice>> {
-    let delta = Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
-        .delta_from(frames[2], Segment::default());
+    let delta = Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?.delta_from(
+        frames[2],
+        Segment::default(),
+        Settles::AtEachPoint,
+    );
     let mut advancing = delta.advancing();
     starts
         .iter()

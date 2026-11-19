@@ -8015,16 +8015,15 @@ fn a_period_costing_life_is_counted_until_a_floor_holds_the_life_total() {
     }
 }
 
+type FloorOffers = (
+    Vec<(i32, Option<u32>, IterationCount)>,
+    Vec<engine::game::perf_counters::TakeCostRecord>,
+);
+
 /// The Basalt Monolith + Power Artifact period beside Burning-Tree Shaman and Angel's Grace, P0
 /// at 5, played through four untap cycles with every offer declined or, with `take_first`, its
 /// first offer taken: each offer's life total, bounded capacity and count, and the take records.
-fn floor_offers(
-    db: &CardDatabase,
-    take_first: bool,
-) -> (
-    Vec<(i32, Option<u32>, IterationCount)>,
-    Vec<engine::game::perf_counters::TakeCostRecord>,
-) {
+fn floor_offers(db: &CardDatabase, take_first: bool) -> FloorOffers {
     let from = engine::game::perf_counters::take_cost_records().len();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -9331,12 +9330,213 @@ fn spike_thune_slice_reapplies_its_counter_records() {
     let delta =
         engine::analysis::repetition_delta::certify([s[0], s[1], s[2]], GameState::clone, P0)
             .expect("certified");
+    assert_eq!(
+        delta.settles(),
+        engine::game::period_batch::Settles::AtEachPoint
+    );
     let mut applied = s[2].clone();
     assert_eq!(
         engine::game::period_batch::apply(&mut applied, &delta, 1),
         Ok(())
     );
     assert!(repetition_state_diff(&applied, s[3]).is_empty());
+}
+
+/// P0's Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") with two
+/// counters beside `with`, P1 at `p1_life`, its life gain activated until the period is offered.
+fn spike_feeder_offer(p1_life: i32, with: &[(PlayerId, &str)]) -> GameState {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, p1_life);
+    let feeder = scenario.add_real_card(P0, "Spike Feeder", Zone::Battlefield, db);
+    for &(seat, name) in with {
+        scenario.add_real_card(seat, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&feeder)
+        .expect("Spike Feeder")
+        .counters
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = runner.state().objects[&feeder]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.kind == AbilityKind::Activated && matches!(*a.effect, Effect::GainLife { .. })
+        })
+        .expect("Spike Feeder's life gain");
+    for _ in 0..8 {
+        if is_offer(runner.state()) {
+            break;
+        }
+        activate(&mut runner, feeder, index);
+        settle(&mut runner, &|_| 0);
+    }
+    assert!(is_offer(runner.state()), "reach: the period is offered");
+    runner.state().clone()
+}
+
+/// The starts of three repetitions performed from `offer`, and the settle verdict of the delta
+/// certified over them.
+fn measured_settles(offer: &GameState) -> (Vec<GameState>, engine::game::period_batch::Settles) {
+    let mut state = offer.clone();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take_recorded(&mut state, 3);
+    }
+    let starts: Vec<GameState> = engine::game::perf_counters::take_repetition_captures()
+        .into_iter()
+        .map(|capture| capture.start)
+        .collect();
+    assert_eq!(starts.len(), 3);
+    let delta = engine::analysis::repetition_delta::certify(
+        [&starts[0], &starts[1], &starts[2]],
+        GameState::clone,
+        P0,
+    )
+    .expect("certified");
+    let settles = delta.settles();
+    (starts, settles)
+}
+
+/// The take of `n` from `offer` with the period batch counters it moved, asserting it reaches
+/// what performing every repetition reaches.
+fn take_both_ways(
+    offer: &GameState,
+    n: u32,
+) -> (GameState, engine::game::perf_counters::PeriodBatchCounters) {
+    use engine::analysis::repetition_delta::repetition_state_diff;
+    let mut normal = offer.clone();
+    let counted = engine::game::perf_counters::period_batch_counters();
+    take_recorded(&mut normal, n);
+    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
+    let mut performed = offer.clone();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take_recorded(&mut performed, n);
+    }
+    assert_eq!(
+        repetition_state_diff(&normal, &performed),
+        vec![],
+        "take of {n}"
+    );
+    (normal, counted)
+}
+
+fn battlefield_id(state: &GameState, name: &str) -> ObjectId {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == name)
+        .unwrap_or_else(|| panic!("{name} is on the battlefield"))
+}
+
+/// CR 613.1 + CR 119.3: Spike Feeder with two counters beside Archangel of Thune ("Whenever you
+/// gain life, put a +1/+1 counter on each creature you control."). Each repetition's counter
+/// records copy power its own counters raised, so its applied stretches settle at each point and
+/// reach what performing every repetition reaches.
+#[test]
+fn a_stretch_whose_counter_records_read_layered_values_settles_at_each_point() {
+    let offer = spike_feeder_offer(20, &[(P0, "Archangel of Thune")]);
+    let thune = battlefield_id(&offer, "Archangel of Thune");
+    let feeder = battlefield_id(&offer, "Spike Feeder");
+    let plus = |state: &GameState, id: ObjectId| {
+        state.objects[&id]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    for n in [6u32, 12, 30] {
+        let (taken, counted) = take_both_ways(&offer, n);
+        assert!(counted.applied > 0, "take of {n}");
+        assert_eq!(taken.players[0].life, offer.players[0].life + 2 * n as i32);
+        assert_eq!(plus(&taken, thune), plus(&offer, thune) + n);
+        assert_eq!(plus(&taken, feeder), 2);
+    }
+}
+
+/// CR 613.1 + CR 613.4a + CR 613.4c: Heliod, Sun-Crowned ("Whenever you gain life, put a +1/+1
+/// counter on target creature or enchantment you control.") aimed at Malignus ("Malignus's power
+/// and toughness are each equal to half the highest life total among your opponents, rounded
+/// up.") in Sanguine Bond and Exquisite Blood's loop, started by Bottle Gnomes ("Sacrifice this
+/// creature: You gain 3 life."). Malignus's power can hold over the measured pair and move on a
+/// later repetition, so the stretch settles at each point. Malignus under P1 beside Spike Feeder
+/// takes no counter, so that stretch settles at its end.
+#[test]
+fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
+    use engine::game::period_batch::Settles;
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let heliod_offer = |p1_life: i32| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, p1_life);
+        for name in ["Sanguine Bond", "Exquisite Blood", "Heliod, Sun-Crowned"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let malignus = scenario.add_real_card(P0, "Malignus", Zone::Battlefield, db);
+        let gnomes = scenario.add_real_card(P0, "Bottle Gnomes", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let index = runner.state().objects[&gnomes]
+            .abilities
+            .iter()
+            .position(|a| {
+                a.kind == AbilityKind::Activated && matches!(*a.effect, Effect::GainLife { .. })
+            })
+            .expect("Bottle Gnomes' life gain");
+        activate(&mut runner, gnomes, index);
+        settle(&mut runner, &names(&[malignus]));
+        assert!(is_offer(runner.state()), "reach: the period is offered");
+        (runner.state().clone(), malignus)
+    };
+
+    let (offer, malignus) = heliod_offer(401);
+    let (starts, settles) = measured_settles(&offer);
+    let measured = engine::analysis::repetition_delta::slice_between(&starts[0], &starts[1])
+        .expect("one turn");
+    assert!(!measured.settles.is_empty());
+    assert_eq!(
+        starts[1]
+            .counter_added_this_turn
+            .last()
+            .map(|record| record.object_id),
+        Some(malignus)
+    );
+    assert_eq!(
+        starts[0].objects[&malignus].power,
+        starts[1].objects[&malignus].power
+    );
+    assert_eq!(settles, Settles::AtEachPoint);
+    let (offer, _) = heliod_offer(400);
+    let (_, counted) = take_both_ways(&offer, 20);
+    assert!(counted.applied > 0);
+
+    let offer = spike_feeder_offer(
+        400,
+        &[
+            (P0, "Sanguine Bond"),
+            (P0, "Exquisite Blood"),
+            (P1, "Malignus"),
+        ],
+    );
+    let malignus = battlefield_id(&offer, "Malignus");
+    assert_eq!(measured_settles(&offer).1, Settles::AtEnd);
+    for n in [20u32, 60] {
+        let (taken, counted) = take_both_ways(&offer, n);
+        assert!(counted.recorded > 0, "take of {n}");
+        assert_ne!(
+            taken.objects[&malignus].power,
+            offer.objects[&malignus].power
+        );
+    }
 }
 
 /// CR 701.17a + CR 701.17b + CR 121.1: beside Altar of the Brood and Moldervine Reclamation the

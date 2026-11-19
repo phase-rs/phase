@@ -1,7 +1,8 @@
 //! Application of a measured repetition. Each recorded command is re-recorded through its
 //! family's journal recorder and applied through its owner's applier; derived characteristics are
-//! settled where the performed path settled them. Analysis measures the repetition; this module
-//! is the one writer that performs it on a state.
+//! settled where the performed path settled them, or once at the end when the delta's [`Settles`]
+//! says nothing applied reads them. Analysis measures the repetition; this module is the one
+//! writer that performs it on a state.
 
 use std::collections::BTreeSet;
 
@@ -290,18 +291,39 @@ fn reopen(
     reopened.map(drop).map_err(BatchRefusal::Journal)
 }
 
-/// CR 613.1: a full settle at each recorded settle point the application has reached.
+/// Where an application settles derived characteristics (CR 613.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settles {
+    /// A full settle at each recorded settle point, where the performed path settled.
+    AtEachPoint,
+    /// Each point is recorded and none is settled: nothing the application applies reads
+    /// derived state such a settle would change. The caller settles once at the end.
+    AtEnd,
+}
+
+/// CR 613.1: each recorded settle point the application has reached, settled or recorded.
 fn settle_through(
     state: &mut GameState,
     settles: &mut std::iter::Peekable<impl Iterator<Item = ResolvedCommandOrdinal>>,
     reached: Option<ResolvedCommandOrdinal>,
+    mode: Settles,
 ) {
     while settles
         .next_if(|point| reached.is_none_or(|reached| *point <= reached))
         .is_some()
     {
-        layers::mark_layers_full(state);
-        layers::flush_layers(state);
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| match mode {
+            Settles::AtEachPoint => c.settled += 1,
+            Settles::AtEnd => c.recorded += 1,
+        });
+        match mode {
+            Settles::AtEachPoint => {
+                layers::mark_layers_full(state);
+                layers::flush_layers(state);
+            }
+            Settles::AtEnd => state.resolved_rules_journal.record_settle(),
+        }
     }
 }
 
@@ -315,6 +337,16 @@ pub fn apply_slice(state: &mut GameState, slice: &RepetitionSlice) -> Result<(),
 pub(crate) fn apply_slice_observing(
     state: &mut GameState,
     slice: &RepetitionSlice,
+    observe: impl FnMut(&GameState),
+) -> Result<(), BatchRefusal> {
+    apply_slice_settling(state, slice, Settles::AtEachPoint, observe)
+}
+
+/// [`apply_slice_observing`], settling as `mode` says.
+pub(crate) fn apply_slice_settling(
+    state: &mut GameState,
+    slice: &RepetitionSlice,
+    mode: Settles,
     mut observe: impl FnMut(&GameState),
 ) -> Result<(), BatchRefusal> {
     // CR 117.5: an applied slice changes the board the last witnessed settle vouched for.
@@ -335,7 +367,7 @@ pub(crate) fn apply_slice_observing(
     let start = JournalLengths::of(&state.resolved_rules_journal);
     let mut settles = slice.settles.iter().copied().peekable();
     for entry in &slice.entries {
-        settle_through(state, &mut settles, Some(entry.ordinal));
+        settle_through(state, &mut settles, Some(entry.ordinal), mode);
         match &entry.command {
             Some(command) => {
                 rerecord(&mut state.resolved_rules_journal, command)
@@ -349,7 +381,7 @@ pub(crate) fn apply_slice_observing(
         }
         observe(state);
     }
-    settle_through(state, &mut settles, None);
+    settle_through(state, &mut settles, None, mode);
     if RepetitionSlice::appended(&state.resolved_rules_journal, start) == *slice {
         Ok(())
     } else {
@@ -358,7 +390,8 @@ pub(crate) fn apply_slice_observing(
 }
 
 /// CR 732.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
-/// applying their advanced journal slices, from the frame its last measured repetition ended at.
+/// applying their advanced journal slices, from the frame its last measured repetition ended at,
+/// settling as the delta's [`CertifiedDelta::settles`] says.
 pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<(), BatchRefusal> {
     if !delta.starts_at(state) {
         return Err(BatchRefusal::StaleFrame);
@@ -367,7 +400,7 @@ pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<()
     for _ in 0..k {
         let marks = Marks::of(state);
         let slice = advancing.advance(state)?;
-        apply_slice(state, &slice)?;
+        apply_slice_settling(state, &slice, delta.settles(), |_| {})?;
         marks
             .restore_advanced(advancing.strides(), state)
             .ok_or(BatchRefusal::Unrepresentable)?;

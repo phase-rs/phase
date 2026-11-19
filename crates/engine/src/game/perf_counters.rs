@@ -761,6 +761,8 @@ thread_local! {
         Cell::new(PeriodBatchCounters {
             performed: 0,
             applied: 0,
+            settled: 0,
+            recorded: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1732,6 +1734,10 @@ pub(crate) fn take_applied(k: u32) {
 pub struct PeriodBatchCounters {
     pub performed: u64,
     pub applied: u64,
+    /// Settle points a slice application settled.
+    pub settled: u64,
+    /// Settle points a slice application recorded without settling.
+    pub recorded: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -1741,6 +1747,8 @@ impl PeriodBatchCounters {
         Self {
             performed: self.performed - earlier.performed,
             applied: self.applied - earlier.applied,
+            settled: self.settled - earlier.settled,
+            recorded: self.recorded - earlier.recorded,
         }
     }
 }

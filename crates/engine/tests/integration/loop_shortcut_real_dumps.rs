@@ -247,7 +247,9 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
 
     let offer = state.clone();
     let before = treasures(&state, P0);
+    let counted = engine::game::perf_counters::period_batch_counters();
     let (taken, _, record) = recorded_take(&offer, MAX_SHORTCUT_CYCLES_MIRROR);
+    let large = engine::game::perf_counters::period_batch_counters().since(counted);
     assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(taken.phase, Phase::PostCombatMain);
     assert_eq!(
@@ -261,7 +263,13 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
         record.applied
     );
 
+    let counted = engine::game::perf_counters::period_batch_counters();
     let (batched, batched_events, _) = recorded_take(&offer, 6);
+    let small = engine::game::perf_counters::period_batch_counters().since(counted);
+    // CR 613.1: an applied stretch whose delta settles at its end settles no more at 1000
+    // repetitions than at 6.
+    assert!(large.recorded > 0);
+    assert_eq!(large.settled, small.settled);
     let (performed, performed_events, _) = {
         let _every = engine::game::period_batch::PerformEveryRepetition::enter();
         recorded_take(&offer, 6)
@@ -984,12 +992,16 @@ fn magda_frames(count: u32) -> Vec<GameState> {
 
 /// CR 732.2a + CR 111.1: Magda's measured delta, applied three times from the third
 /// repetition's start, reaches the fifth repetition's end with three repetitions' Treasures.
+/// CR 613.1: its only counter recipient is Tezzeret, Cruel Captain ("Whenever an artifact you
+/// control enters, put a loyalty counter on Tezzeret."), which no dynamic quantity applies to, so
+/// the stretch settles once at its end; Dragon Man, Reformed Robot's quantity functions from the
+/// library but applies to no recipient.
 #[test]
 fn magda_repetition_delta_reaches_the_performed_repetitions() {
     use engine::analysis::repetition_delta::{certify, slice_between};
-    use engine::game::period_batch::{apply, BatchRefusal};
+    use engine::game::period_batch::{apply, BatchRefusal, Settles};
     use engine::types::resolved_commands::{
-        ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedRulesJournal,
+        ResolvedLedgerEdit, ResolvedObjectCounterEdit, ResolvedRulesCommand, ResolvedRulesJournal,
     };
     let s = magda_frames(5);
     assert_eq!(s.len(), 6);
@@ -1005,6 +1017,34 @@ fn magda_repetition_delta_reaches_the_performed_repetitions() {
             if matches!(edit.edit, ResolvedLedgerEdit::TurnTally { .. }))));
 
     let delta = certify([&s[0], &s[1], &s[2]], identity, P0).expect("certified");
+    assert_eq!(delta.settles(), Settles::AtEnd);
+    let recipients: std::collections::BTreeSet<&str> = [(0, 1), (1, 2)]
+        .into_iter()
+        .flat_map(|(a, b)| slice_between(&s[a], &s[b]).expect("one turn").entries)
+        .filter_map(|entry| match entry.command {
+            Some(ResolvedRulesCommand::ObjectCounter(command))
+                if matches!(command.edit, ResolvedObjectCounterEdit::Add { .. }) =>
+            {
+                Some(s[2].objects[&command.object.object_id].name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recipients,
+        std::collections::BTreeSet::from(["Tezzeret, Cruel Captain"])
+    );
+    for frame in &s[..3] {
+        let dragon_man = frame
+            .objects
+            .values()
+            .find(|object| object.name == "Dragon Man, Reformed Robot")
+            .expect("Dragon Man, Reformed Robot is in the dump");
+        assert_eq!(
+            (dragon_man.zone, dragon_man.owner),
+            (Zone::Library, PlayerId(3))
+        );
+    }
     let mut applied = s[2].clone();
     assert_eq!(apply(&mut applied, &delta, 3), Ok(()));
     assert_eq!(differing(&applied, &s[5]), names(&[]));
