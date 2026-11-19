@@ -36668,11 +36668,16 @@ impl GameState {
             return false;
         }
 
-        if let Some(record) = self.zone_changes_this_turn.get_mut(occurrence.ledger_index) {
-            if let Some(context) = record.trigger_source_context.as_mut() {
-                context.face_down = true;
-            }
-        }
+        let rewrite = crate::game::zones::row_rewrite(
+            &self.zone_changes_this_turn,
+            occurrence.ledger_index,
+            |record| {
+                if let Some(context) = record.trigger_source_context.as_mut() {
+                    context.face_down = true;
+                }
+            },
+        );
+        crate::game::zones::rewrite_zone_rows(self, rewrite, None);
         let object = self
             .objects
             .get_mut(&member.object_id)

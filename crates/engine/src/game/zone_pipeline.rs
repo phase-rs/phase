@@ -5121,9 +5121,10 @@ fn deliver_replaced_batch_member(
         // convoke / cast-timing memory (the pre-pipeline stack.rs epilogue ran
         // after the counter blocks and was skipped by their early returns).
         if let Some(link) = cast_link {
-            if let Some(obj) = state.objects.get_mut(&object_id) {
-                obj.cast_from_zone = link.cast_from_zone;
-                obj.cast_controller = link.cast_controller;
+            let turn = state.turn_number;
+            zones::stamp_cast(state, object_id, |stamp| {
+                stamp.cast_from_zone = link.cast_from_zone;
+                stamp.cast_controller = link.cast_controller;
                 // CR 603.4: trigger conditions compare the stamp against the
                 // CURRENT turn (`triggers.rs` reads `(permission, turn)`), so
                 // re-stamp with the resolution turn — mirroring the
@@ -5131,15 +5132,15 @@ fn deliver_replaced_batch_member(
                 // resolution turn are always equal (the stack empties before a
                 // turn ends), so this also preserves the captured value.
                 if let Some(permission) = link.cast_timing_permission {
-                    obj.cast_timing_permission = Some((permission, state.turn_number));
+                    stamp.cast_timing_permission = Some((permission, turn));
                 }
-                obj.kickers_paid = link.kickers_paid;
-                obj.gift_recipient = link.gift_recipient;
-                obj.additional_cost_payment_count = link.additional_cost_payment_count;
-                obj.additional_cost_payments = link.additional_cost_payments;
-                obj.convoked_creatures = link.convoked_creatures;
-                obj.cast_cost_paid_object = link.cast_cost_paid_object;
-            }
+                stamp.kickers_paid = link.kickers_paid;
+                stamp.gift_recipient = link.gift_recipient;
+                stamp.additional_cost_payment_count = link.additional_cost_payment_count;
+                stamp.additional_cost_payments = link.additional_cost_payments;
+                stamp.convoked_creatures = link.convoked_creatures;
+                stamp.cast_cost_paid_object = link.cast_cost_paid_object;
+            });
         }
         // CR 707.10f + CR 608.3f: The is_copy→is_token flip for a resolving
         // permanent-spell copy now happens UPSTREAM in `stack.rs::resolve_top`,
@@ -10465,7 +10466,7 @@ mod hand_entry_receiver_tests {
         );
         assert_eq!(state.objects[&attraction].zone, Zone::Command);
         assert_eq!(state.objects[&attraction].owner, P0);
-        assert_eq!(rebound_owners(&state), vec![Some(P0)]);
+        assert_eq!(rebound_owners(&state), vec![Some(P0), None]);
     }
 
     /// Two P0-owned pile cards requested into P1's hand, each under an optional

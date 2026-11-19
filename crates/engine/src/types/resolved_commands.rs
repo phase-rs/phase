@@ -1112,6 +1112,54 @@ pub enum ResolvedTokenCreationReplayInvariantError {
     UnreplayableCopyModifications { object: ObjectId, count: usize },
 }
 
+/// CR 707.10 + CR 707.12 + CR 722.3c: one copy birth on the stack or in exile.
+/// The body is the copy as its writer built it; replay inserts it verbatim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCopyCreationCommand {
+    pub body: Box<GameObject>,
+    /// The `next_object_id` high-water after the copy's id was drawn.
+    pub resulting_next_object_id: u64,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved copy birth.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedCopyCreationReplayInvariantError {
+    #[error("copy-creation command would overwrite live object {0:?}")]
+    ObjectAlreadyExists(ObjectId),
+    #[error("copy-creation command references an unknown owner {0:?}")]
+    UnknownOwner(PlayerId),
+    #[error("copy-creation id {id:?} is not below its recorded high-water {high_water}")]
+    IdAboveHighWater { id: ObjectId, high_water: u64 },
+    #[error("copy-creation body is born in {0:?}, not on the stack or in exile")]
+    UnsupportedZone(Zone),
+}
+
+/// CR 401.4 + CR 701.22a: one arrangement of cards that stay in a library.
+/// CR 701.20d: `retired_reveals` are the occurrences the arrangement reordered;
+/// each one still revealed stops being revealed and becomes a new object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedLibraryArrangementCommand {
+    pub player: PlayerId,
+    pub precondition_order: Vec<ObjectId>,
+    pub resulting_order: Vec<ObjectId>,
+    pub retired_reveals: Vec<ObjectIncarnationRef>,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved library arrangement.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedLibraryArrangementReplayInvariantError {
+    #[error("library arrangement references an unknown player {0:?}")]
+    UnknownPlayer(PlayerId),
+    #[error("library arrangement precondition order does not match the live library")]
+    OrderMismatch,
+    #[error("library arrangement resulting order is not a permutation of its precondition")]
+    NotAPermutation,
+    #[error("library arrangement retires a stale occurrence {0:?}")]
+    StaleReveal(ObjectIncarnationRef),
+}
+
 /// The audience that received one exact revealed-card fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedInformationAudience {
@@ -1520,6 +1568,8 @@ pub enum ResolvedZoneChangeReplayInvariantError {
     },
     #[error("zone-change installed incarnation mismatch: expected {expected}, found {found}")]
     ResultingIncarnationMismatch { expected: u64, found: u64 },
+    #[error("zone-change names a library position for a move into {0:?}")]
+    PositionedNonLibraryDestination(Zone),
     #[error("zone-change command container mismatch: expected {expected:?}, found {found:?}")]
     CommandContainerMismatch {
         expected: CommandContainer,
@@ -2048,6 +2098,8 @@ pub enum ResolvedRulesCommand {
     StackEntryEdit(Box<ResolvedStackEntryEditCommand>),
     ZoneRecord(Box<ResolvedZoneRecordCommand>),
     ManaPoolEdit(ResolvedManaPoolEditCommand),
+    CopyCreation(Box<ResolvedCopyCreationCommand>),
+    LibraryArrangement(ResolvedLibraryArrangementCommand),
 }
 
 /// An append-only trigger collection command has no replay-time precondition.
@@ -3368,6 +3420,28 @@ impl ResolvedRulesJournal {
         )
     }
 
+    /// Records one exact copy birth under its causal node.
+    pub fn record_copy_creation(
+        &mut self,
+        command: ResolvedCopyCreationCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::CopyCreation(Box::new(command)),
+        )
+    }
+
+    /// Records one exact library arrangement under its causal node.
+    pub fn record_library_arrangement(
+        &mut self,
+        command: ResolvedLibraryArrangementCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::LibraryArrangement(command),
+        )
+    }
+
     /// Records one exact non-payment pool edit under its causal node.
     pub fn record_mana_pool_edit(
         &mut self,
@@ -3748,7 +3822,9 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::StackRemoval(_)
                 | ResolvedRulesCommand::StackEntryEdit(_)
                 | ResolvedRulesCommand::ZoneRecord(_)
-                | ResolvedRulesCommand::ManaPoolEdit(_) => {}
+                | ResolvedRulesCommand::ManaPoolEdit(_)
+                | ResolvedRulesCommand::CopyCreation(_)
+                | ResolvedRulesCommand::LibraryArrangement(_) => {}
             }
         }
         for node in &self.nodes {
@@ -3967,6 +4043,37 @@ impl ResolvedRulesJournal {
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "ledger command has an impossible edit, legacy identity, or unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::CopyCreation(command) => {
+                // CR 707.10: the copy's id lies below the high-water its draw set.
+                if entry.node != command.cause
+                    || command.body.id.0 >= command.resulting_next_object_id
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "copy-creation command has an impossible id high-water, or an \
+                         unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::LibraryArrangement(command) => {
+                let mut sorted_old = command.precondition_order.clone();
+                let mut sorted_new = command.resulting_order.clone();
+                sorted_old.sort();
+                sorted_new.sort();
+                if entry.node != command.cause
+                    || sorted_old != sorted_new
+                    || command
+                        .retired_reveals
+                        .iter()
+                        .any(|occurrence| occurrence.incarnation == LEGACY_INCARNATION)
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "library arrangement is not a permutation, retires a legacy identity, \
+                         or has an unrelated cause"
                             .to_string(),
                     ));
                 }

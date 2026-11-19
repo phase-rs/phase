@@ -12778,16 +12778,18 @@ fn apply_non_priority_pass_action(
                             // `apply_zone_exit_cleanup` reverts when leaving the stack.
                             obj.modal_back_face = true;
                         }
-                        // CR 601.2b (#7565): remember that THIS cast's face choice is
-                        // made so the handle_play_land / handle_cast_spell re-entry
-                        // does not re-prompt. A transient flag, NOT
-                        // `back_face.layout_kind = None`: that erasure was permanent,
-                        // so a recast from hand (Rescue, bounce) silently auto-picked
-                        // the front face and every other layout_kind consumer went
-                        // blind. Cleared on any zone change off the stack and on
-                        // cancel.
-                        obj.cast_face_committed = true;
                     }
+                    // CR 601.2b (#7565): remember that THIS cast's face choice is
+                    // made so the handle_play_land / handle_cast_spell re-entry
+                    // does not re-prompt. A transient flag, NOT
+                    // `back_face.layout_kind = None`: that erasure was permanent,
+                    // so a recast from hand (Rescue, bounce) silently auto-picked
+                    // the front face and every other layout_kind consumer went
+                    // blind. Cleared on any zone change off the stack and on
+                    // cancel.
+                    crate::game::zones::stamp_cast(state, *object_id, |stamp| {
+                        stamp.cast_face_committed = true;
+                    });
                     if let Some(permission_index) = resolution_permission {
                         let result = casting::continue_resolution_modal_face_choice(
                             state,
@@ -18498,9 +18500,21 @@ fn park_land_played_for_deferred_entry(
 }
 
 fn mark_land_played_from_zone(state: &mut GameState, object_id: ObjectId, zone: Zone) {
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.played_from_zone = Some(zone);
-    }
+    let Some(old) = state
+        .objects
+        .get(&object_id)
+        .map(|obj| obj.played_from_zone)
+    else {
+        return;
+    };
+    crate::game::zones::resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        crate::types::resolved_commands::ObjectProvenanceEdit::PlayedFrom {
+            old,
+            new: Some(zone),
+        },
+    );
 }
 
 fn record_land_played_from_zone(

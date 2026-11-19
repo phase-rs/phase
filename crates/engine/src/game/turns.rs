@@ -871,6 +871,26 @@ fn enter_phase(
 /// (one prompt per drain iteration, each to its own controller). Guards on a NON-EMPTY
 /// list so a stale empty-`Vec` entry (never produced by the register/take/clear API) could
 /// not re-prompt forever.
+/// CR 500.5 + CR 703.4q: records-then-applies the edits `plan` makes of
+/// `player`'s pool; a seat no longer in the game has none.
+fn edit_pool(
+    state: &mut GameState,
+    player: PlayerId,
+    plan: impl FnOnce(
+        &crate::types::mana::ManaPool,
+    ) -> Vec<crate::types::resolved_commands::ResolvedPoolUnitEdit>,
+) {
+    let edits = state
+        .players
+        .iter()
+        .find(|candidate| candidate.id == player)
+        .map(|candidate| plan(&candidate.mana_pool))
+        .unwrap_or_default();
+    state
+        .resolve_and_apply_mana_pool_edit(player, edits)
+        .expect("each edited unit was read from the live pool");
+}
+
 fn next_apnap_player_with_pending_materialization(state: &GameState) -> Option<PlayerId> {
     super::players::apnap_order(state).into_iter().find(|p| {
         state
@@ -1268,16 +1288,14 @@ pub(super) fn drain_pending_phase_transition_progress(
         // route the still-unspent units through the ordinary empty-pool event.
         // Clearing only the marker preserves composition with any other active
         // retain / transform handler and lets Yurlok count actual loss.
-        if let Some(player) = state.players.iter_mut().find(|p| p.id == player_id) {
-            if burns {
-                player
-                    .mana_pool
-                    .retain_across_phase_group_steps(previous_phase, next_phase_for_retention);
-            }
-            player
-                .mana_pool
-                .clear_expired_retention_markers(previous_phase, next_phase_for_retention);
+        if burns {
+            edit_pool(state, player_id, |pool| {
+                pool.retain_across_phase_group_steps(previous_phase, next_phase_for_retention)
+            });
         }
+        edit_pool(state, player_id, |pool| {
+            pool.clear_expired_retention_markers(previous_phase, next_phase_for_retention)
+        });
 
         // Scan active step-end mana handlers for this player. Inlines the
         // logic previously in `static_abilities::player_step_end_mana_handlers`:
@@ -3384,10 +3402,11 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
     // CR 514.2: EndOfTurn mana retention survives the End → Cleanup phase
     // boundary and expires as part of this cleanup action. The units remain in
     // the pool until the ordinary CR 500.5 / CR 703.4q cleanup-exit drain.
-    for player in &mut state.players {
-        player
-            .mana_pool
-            .clear_expired_end_of_turn_retention_markers();
+    let seats: Vec<PlayerId> = state.players.iter().map(|player| player.id).collect();
+    for seat in seats {
+        edit_pool(state, seat, |pool| {
+            pool.clear_expired_end_of_turn_retention_markers()
+        });
     }
 
     // CR 613.1b: recompute layer-2 control now the effect is gone, then emit the

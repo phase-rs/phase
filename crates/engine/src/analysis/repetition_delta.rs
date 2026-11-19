@@ -56,21 +56,21 @@ use crate::types::resolved_commands::{
     ResolvedAttachmentCommand, ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit,
     ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectCommand,
     ResolvedContinuousEffectEdit, ResolvedContinuousEffectRetirementCommand,
-    ResolvedControllerOverrideCommand, ResolvedDelayedTriggerCommand, ResolvedFrameTransition,
-    ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
-    ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryShuffleCommand,
-    ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaSpendCommand,
-    ResolvedManaSpentUnit, ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand,
-    ResolvedObjectCounterEdit, ResolvedObjectProvenanceCommand, ResolvedObjectStatusCommand,
-    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand,
-    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
-    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
-    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
-    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
-    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
-    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
-    SpentManaUnit,
+    ResolvedControllerOverrideCommand, ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand,
+    ResolvedFrameTransition, ResolvedFrameTransitionCommand, ResolvedInformationCommand,
+    ResolvedInformationLifetime, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
+    ResolvedLibraryArrangementCommand, ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand,
+    ResolvedManaPoolEditCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
+    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
+    ResolvedObjectProvenanceCommand, ResolvedObjectStatusCommand, ResolvedObjectTransformCommand,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand,
+    ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
+    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
+    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
+    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
+    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
+    ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
+    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit,
 };
 use crate::types::zones::Zone;
 
@@ -2158,6 +2158,41 @@ impl AdvanceOperands for ResolvedLibraryShuffleCommand {
     }
 }
 
+impl AdvanceOperands for ResolvedLibraryArrangementCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            precondition_order,
+            resulting_order,
+            retired_reveals,
+            cause,
+        } = self;
+        precondition_order.operands(f);
+        resulting_order.operands(f);
+        retired_reveals.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedCopyCreationCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            body,
+            resulting_next_object_id,
+            cause,
+        } = self;
+        // Every other body field is compared whole.
+        f(Operand::Incarnation(body.id, &mut body.incarnation));
+        f(Operand::Object(&mut body.id));
+        body.prepared_copy_source.operands(f);
+        body.spell_announcement.operands(f);
+        body.cast_occurrence.operands(f);
+        f(Operand::Id(Allocator::Timestamp, &mut body.timestamp));
+        f(Operand::Id(Allocator::Object, resulting_next_object_id));
+        cause.operands(f);
+    }
+}
+
 impl AdvanceOperands for ResolvedFrameTransitionCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { transition, cause } = self;
@@ -3193,6 +3228,8 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::StackEntryEdit(command) => command.operands(f),
             Self::ZoneRecord(command) => command.operands(f),
             Self::ManaPoolEdit(command) => command.operands(f),
+            Self::CopyCreation(command) => command.operands(f),
+            Self::LibraryArrangement(command) => command.operands(f),
         }
     }
 }
@@ -4953,7 +4990,7 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         },
         // CR 701.24a: a library the repetition reordered or randomized.
         C::ZoneChange(zone_change) if zone_change.to == Zone::Library => CommandKind::Breakpoint,
-        C::LibraryShuffle(_) => CommandKind::Breakpoint,
+        C::LibraryShuffle(_) | C::LibraryArrangement(_) => CommandKind::Breakpoint,
         C::PlayerLeave(_) => CommandKind::Breakpoint,
         C::ContinuousEffect(_) => CommandKind::EveryPermanent,
         // A move out of a library is the positional arm's; any other moves no watched count.
@@ -4971,6 +5008,7 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         | C::ManaPoolEdit(_)
         | C::ObjectCease(_)
         | C::TokenCreation(_)
+        | C::CopyCreation(_)
         | C::Information(_) => CommandKind::Other,
         // Bookkeeping of the stack, triggers, frames and ledgers, which condition 1 holds equal.
         C::DelayedTriggerInstall(_)

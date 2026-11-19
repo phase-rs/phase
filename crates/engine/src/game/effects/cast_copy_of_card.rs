@@ -277,7 +277,7 @@ fn cast_one_copy(
     // fresh-cast no-payment baseline; a future variant that actually pays
     // mana for the copy must stamp AFTER this reset.
     copy.clear_cast_payment_stamps();
-    state.objects.insert(copy_id, copy);
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy);
 
     // CR 611.2f + CR 707.12: This cast path bypasses `finalize_cast`, so snapshot
     // the copy's effective keywords here (mirroring the finalize_cast snapshot at

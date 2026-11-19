@@ -646,28 +646,29 @@ fn refresh_meld_entry_records(
             }
         }
     }
-    if let Some(record) = state
+    let zone_change = state
         .zone_changes_this_turn
-        .iter_mut()
-        .rev()
-        .find(|record| record.object_id == source_id && record.to_zone == Zone::Battlefield)
-    {
-        refresh(record);
-    }
-    if let Some(record) = state
+        .iter()
+        .rposition(|record| record.object_id == source_id && record.to_zone == Zone::Battlefield)
+        .and_then(|index| {
+            crate::game::zones::row_rewrite(&state.zone_changes_this_turn, index, refresh)
+        });
+    let battlefield_entry = state
         .battlefield_entries_this_turn
-        .iter_mut()
-        .rev()
-        .find(|record| record.object_id == source_id)
-    {
-        record.name = object.name.clone();
-        record.core_types = object.card_types.core_types.clone();
-        record.subtypes = object.card_types.subtypes.clone();
-        record.supertypes = object.card_types.supertypes.clone();
-        record.colors = object.color.clone();
-        record.keywords = object.keywords.clone();
-        record.controller = object.controller;
-    }
+        .iter()
+        .rposition(|record| record.object_id == source_id)
+        .and_then(|index| {
+            crate::game::zones::row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+                record.name = object.name.clone();
+                record.core_types = object.card_types.core_types.clone();
+                record.subtypes = object.card_types.subtypes.clone();
+                record.supertypes = object.card_types.supertypes.clone();
+                record.colors = object.color.clone();
+                record.keywords = object.keywords.clone();
+                record.controller = object.controller;
+            })
+        });
+    crate::game::zones::rewrite_zone_rows(state, zone_change, battlefield_entry);
 }
 
 pub(crate) fn finish_deferred_meld_resolution(

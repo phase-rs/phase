@@ -535,7 +535,10 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         .entries_since(journal_start)
         .iter()
         .any(|entry| match entry.command.as_ref() {
-            Some(crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(_)) => true,
+            Some(
+                crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::LibraryArrangement(_),
+            ) => true,
             Some(crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(change)) => {
                 change.to == Zone::Library
                     || (change.from == Zone::Library && change.to != Zone::Stack)
@@ -565,6 +568,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCease(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::PlayerLeave(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::CopyCreation(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::FrameTransition(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::TriggerCollection(_)
@@ -1612,6 +1616,7 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::ObjectTransform(_)
                     | C::ControllerOverride(_)
                     | C::ObjectCease(_)
+                    | C::CopyCreation(_)
                     | C::ManaPoolEdit(_),
                 ) => true,
                 None
@@ -1626,6 +1631,7 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::Information(_)
                     | C::LedgerEdit(_)
                     | C::LibraryShuffle(_)
+                    | C::LibraryArrangement(_)
                     | C::FrameTransition(_)
                     | C::TriggerCollection(_)
                     | C::StackPush(_)

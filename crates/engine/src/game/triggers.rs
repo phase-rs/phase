@@ -6933,18 +6933,19 @@ fn mirror_logical_zone_change_entry_stamps(state: &mut GameState, group: &Logica
         if record.recorded_turn_number != state.turn_number {
             continue;
         }
-        let Some(row) = state
-            .zone_changes_this_turn
-            .get_mut(record.turn_zone_change_index)
-        else {
-            continue;
-        };
-        if row.object_id == *object_id
-            && row.from_zone == Some(*from)
-            && row.to_zone == Zone::Battlefield
-        {
-            row.co_entered = record.co_entered.clone();
-        }
+        let rewrite = crate::game::zones::row_rewrite(
+            &state.zone_changes_this_turn,
+            record.turn_zone_change_index,
+            |row| {
+                if row.object_id == *object_id
+                    && row.from_zone == Some(*from)
+                    && row.to_zone == Zone::Battlefield
+                {
+                    row.co_entered = record.co_entered.clone();
+                }
+            },
+        );
+        crate::game::zones::rewrite_zone_rows(state, rewrite, None);
     }
 
     let restamp = |event: &mut GameEvent| {
@@ -10246,13 +10247,16 @@ fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTrigge
 /// that bounced) since their cast provenance is no longer meaningful, and is
 /// cleared on battlefield exit by `reset_for_battlefield_exit`.
 pub(super) fn clear_post_collection_transients(state: &mut GameState) {
-    state.objects.update_where(
-        |_, obj| {
+    let cleared: Vec<(ObjectId, crate::types::resolved_commands::CastStamp)> = state
+        .objects
+        .iter()
+        .filter(|(_, obj)| {
             obj.mana_spent_to_cast
                 || (!matches!(obj.zone, Zone::Battlefield | Zone::Stack)
                     && (obj.cast_from_zone.is_some() || obj.has_cast_payment_stamps()))
-        },
-        |_, obj| {
+        })
+        .map(|(id, obj)| {
+            let mut obj = obj.clone();
             if !matches!(obj.zone, Zone::Battlefield | Zone::Stack) {
                 obj.cast_from_zone = None;
                 // CR 601.2h + CR 603.4 + CR 107.4e (issue #5943): the payment
@@ -10268,8 +10272,12 @@ pub(super) fn clear_post_collection_transients(state: &mut GameState) {
                 obj.clear_cast_payment_stamps();
             }
             obj.mana_spent_to_cast = false;
-        },
-    );
+            (*id, crate::types::resolved_commands::CastStamp::of(&obj))
+        })
+        .collect();
+    for (id, stamp) in cleared {
+        crate::game::zones::stamp_cast(state, id, |live| *live = stamp);
+    }
 }
 
 /// CR 603.3b: Outcome of the per-controller ordering pass for a freshly
@@ -62850,12 +62858,32 @@ mod object_sweep_sharing_tests {
         object_mut(&mut state, ids[1]).cast_from_zone = Some(Zone::Hand);
         object_mut(&mut state, ids[3]).cast_from_zone = Some(Zone::Hand);
         object_mut(&mut state, ids[4]).phyrexian_life_paid = 2;
+        let journal = state.resolved_rules_journal.clone();
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[3], ids[4]],
-            clear_post_collection_transients,
+            |state| {
+                clear_post_collection_transients(state);
+                // The reference sweep journals nothing; the edits are checked below.
+                state.resolved_rules_journal = journal;
+            },
             reference_clear_post_collection_transients,
         );
+        let mut journaled = state.clone();
+        clear_post_collection_transients(&mut journaled);
+        let mut edited: Vec<ObjectId> = journaled
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry.command.as_ref()? {
+                crate::types::resolved_commands::ResolvedRulesCommand::ObjectProvenance(edit) => {
+                    Some(edit.object.object_id)
+                }
+                _ => None,
+            })
+            .collect();
+        edited.sort();
+        assert_eq!(edited, [ids[0], ids[3], ids[4]]);
     }
 }
 

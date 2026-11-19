@@ -15993,11 +15993,6 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let expected_old_paid_facts = state
         .stack_paid_facts
         .insert(object_id, resulting_paid_facts.clone());
-    let expected_old_cast_occurrence = state
-        .objects
-        .get(&object_id)
-        .and_then(|object| object.cast_occurrence);
-
     let crime_candidate = deferred_life_resume_pending
         .is_some_and(|pending| pending.crime_candidate)
         || super::casting::targets_commit_crime(state, &announced_targets, player);
@@ -16238,6 +16233,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
     )
     .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    // The stamp journals its own provenance edit, so the finalization's
+    // precondition is the occurrence that edit left.
+    let expected_old_cast_occurrence = state
+        .objects
+        .get(&object_id)
+        .and_then(|object| object.cast_occurrence);
 
     // Record the resolved-command finalization only after the ledger has minted
     // and the shared authority has stamped the occurrence, so replay reproduces

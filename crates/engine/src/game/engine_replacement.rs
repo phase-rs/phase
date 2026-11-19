@@ -6912,17 +6912,21 @@ pub(crate) fn apply_pending_spell_resolution(
     // conditions like "if you cast it from your hand".
     // CR 702.33d + CR 702.33f: Propagate kicker payments so ETB
     // replacement / triggered abilities can gate on which kickers were paid.
-    if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-        obj.cast_from_zone = ctx.cast_from_zone;
-        obj.cast_controller = ctx.cast_controller;
+    let turn = state.turn_number;
+    crate::game::zones::stamp_cast(state, ctx.object_id, |stamp| {
+        stamp.cast_from_zone = ctx.cast_from_zone;
+        stamp.cast_controller = ctx.cast_controller;
         if let Some(permission) = ctx.cast_timing_permission {
-            obj.cast_timing_permission = Some((permission, state.turn_number));
+            stamp.cast_timing_permission = Some((permission, turn));
         }
-        obj.kickers_paid.clone_from(&ctx.kickers_paid);
-        obj.additional_cost_payment_count = ctx.additional_cost_payment_count;
-        obj.additional_cost_payments
+        stamp.kickers_paid.clone_from(&ctx.kickers_paid);
+        stamp.additional_cost_payment_count = ctx.additional_cost_payment_count;
+        stamp
+            .additional_cost_payments
             .clone_from(&ctx.additional_cost_payments);
-        obj.convoked_creatures.clone_from(&ctx.convoked_creatures);
+        stamp.convoked_creatures.clone_from(&ctx.convoked_creatures);
+    });
+    if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
         crate::database::synthesis::ensure_paid_offspring_etb_copy_triggers(obj);
     }
 
@@ -7015,12 +7019,11 @@ pub(crate) fn apply_pending_spell_resolution(
     // for permanent spells; non-permanent Sneak casts (instants/sorceries)
     // get only the `cast_variant_paid` tag and resolve normally.
     if let CastingVariant::Sneak { placement, .. } = ctx.casting_variant {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Sneak,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::Sneak,
+        );
         if let Some(p) = placement {
             let mut events = Vec::new();
             super::combat::place_attacking_alongside(
@@ -7034,23 +7037,21 @@ pub(crate) fn apply_pending_spell_resolution(
     }
 
     if let CastingVariant::WebSlinging { .. } = ctx.casting_variant {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::WebSlinging,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::WebSlinging,
+        );
     }
 
     // CR 702.74a: Evoke-cast permanent gets the `cast_variant_paid` tag so the
     // synthesized intervening-if ETB sacrifice trigger fires once it enters.
     if ctx.casting_variant == CastingVariant::Evoke {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Evoke,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::Evoke,
+        );
     }
 }
 
@@ -7202,14 +7203,27 @@ pub(super) fn apply_etb_counters(
         .as_ref()
         .and_then(|pending| pending.proposed.affected_object_id())
         == Some(object_id);
-    if !replacement_choice_for_object {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            if obj.has_keyword(&Keyword::Compleated) {
-                obj.phyrexian_life_paid = 0;
-            }
-        }
+    if !replacement_choice_for_object
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.has_keyword(&Keyword::Compleated))
+    {
+        crate::game::zones::stamp_cast(state, object_id, |stamp| stamp.phyrexian_life_paid = 0);
     }
     true
+}
+
+/// CR 601.2f: tags the permanent with the alternative cost its spell was cast for this turn.
+pub(crate) fn stamp_cast_variant_paid(
+    state: &mut GameState,
+    object_id: ObjectId,
+    variant: crate::types::ability::CastVariantPaid,
+) {
+    let turn = state.turn_number;
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_variant_paid = Some((variant, turn));
+    });
 }
 
 pub fn find_copy_targets(

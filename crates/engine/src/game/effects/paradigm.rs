@@ -204,7 +204,7 @@ pub fn cast_paradigm_copy(
     // reset the cast-payment stamps inherited from the exiled source's cast.
     copy_obj.clear_cast_payment_stamps();
     // Back-face is preserved from clone — not needed for copy behavior.
-    state.objects.insert(copy_id, copy_obj);
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy_obj);
 
     // CR 707.10: Build a ResolvedAbility from the paradigm source's ability
     // definition preserving sub-ability chains, optional flags, and duration

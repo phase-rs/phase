@@ -161,7 +161,7 @@ pub fn resolve(
             top_entry.entry.ability(),
             &all_creature_types,
         );
-        state.objects.insert(copy_id, copy_obj);
+        crate::game::zones::resolve_and_apply_copy_creation(state, copy_obj);
     }
 
     // CR 707.10: The copy has the same characteristics as the original, but its

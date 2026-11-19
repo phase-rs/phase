@@ -748,9 +748,9 @@ fn apply_compleated_replacement(
             mut applied,
         } if object_id == rid.source => {
             applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
-            if let Some(obj) = state.objects.get_mut(&rid.source) {
-                obj.phyrexian_life_paid = 0;
-            }
+            crate::game::zones::stamp_cast(state, rid.source, |stamp| {
+                stamp.phyrexian_life_paid = 0;
+            });
             events.push(GameEvent::ReplacementApplied {
                 source_id: rid.source,
                 event_type: ReplacementEvent::AddCounter.to_string(),

@@ -24,9 +24,10 @@ use crate::types::resolved_commands::{
     ResolvedAttachmentReplayInvariantError, ResolvedCombatMembershipReplayInvariantError,
     ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectEdit,
     ResolvedContinuousEffectEditReplayInvariantError,
-    ResolvedControllerOverrideReplayInvariantError, ResolvedDelayedTriggerReplayInvariantError,
-    ResolvedFrameTransitionReplayInvariantError, ResolvedInformationReplayInvariantError,
-    ResolvedLedgerEditReplayInvariantError, ResolvedLibraryShuffleReplayInvariantError,
+    ResolvedControllerOverrideReplayInvariantError, ResolvedCopyCreationReplayInvariantError,
+    ResolvedDelayedTriggerReplayInvariantError, ResolvedFrameTransitionReplayInvariantError,
+    ResolvedInformationReplayInvariantError, ResolvedLedgerEditReplayInvariantError,
+    ResolvedLibraryArrangementReplayInvariantError, ResolvedLibraryShuffleReplayInvariantError,
     ResolvedManaReplayInvariantError, ResolvedObjectCeaseReplayInvariantError,
     ResolvedObjectCounterReplayInvariantError, ResolvedObjectProvenanceReplayInvariantError,
     ResolvedObjectStatusReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
@@ -72,6 +73,8 @@ pub enum CommandRefusal {
     StackEntryEdit(ResolvedStackEntryEditReplayInvariantError),
     ZoneRecord(ResolvedZoneRecordReplayInvariantError),
     ManaPoolEdit(ResolvedManaReplayInvariantError),
+    CopyCreation(ResolvedCopyCreationReplayInvariantError),
+    LibraryArrangement(ResolvedLibraryArrangementReplayInvariantError),
 }
 
 /// Why a slice did not apply. After any refusal the state is partly written and is discarded.
@@ -196,6 +199,12 @@ pub fn apply_command(
         C::ManaPoolEdit(command) => state
             .apply_resolved_mana_pool_edit(command)
             .map_err(R::ManaPoolEdit),
+        C::CopyCreation(command) => {
+            zones::apply_resolved_copy_creation(state, command.as_ref()).map_err(R::CopyCreation)
+        }
+        C::LibraryArrangement(command) => {
+            zones::apply_resolved_library_arrangement(state, command).map_err(R::LibraryArrangement)
+        }
     }
 }
 
@@ -274,6 +283,12 @@ fn rerecord(
             .record_zone_record(command.as_ref().clone())
             .map(drop),
         C::ManaPoolEdit(command) => journal.record_mana_pool_edit(command.clone()).map(drop),
+        C::CopyCreation(command) => journal
+            .record_copy_creation(command.as_ref().clone())
+            .map(drop),
+        C::LibraryArrangement(command) => journal
+            .record_library_arrangement(command.clone())
+            .map(drop),
     }
 }
 

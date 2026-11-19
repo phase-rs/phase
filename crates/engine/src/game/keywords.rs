@@ -1626,9 +1626,10 @@ pub(crate) fn finish_ninjutsu_entry(
         // CR 702.49: Track which alt-cost variant was paid this turn on the
         // cast-variant-paid tag (placement + tapped + summoning sickness is
         // delegated to the shared helper).
-        if let Some(obj) = state.objects.get_mut(&ninjutsu_obj_id) {
-            obj.cast_variant_paid = Some((cast_variant, state.turn_number));
-        }
+        let turn = state.turn_number;
+        crate::game::zones::stamp_cast(state, ninjutsu_obj_id, |stamp| {
+            stamp.cast_variant_paid = Some((cast_variant, turn));
+        });
 
         // CR 702.49c: Place onto combat.attackers alongside the returned creature's
         // defender WITHOUT firing AttackersDeclared (no "whenever ~ attacks" triggers).

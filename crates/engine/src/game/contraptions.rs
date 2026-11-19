@@ -187,7 +187,6 @@ pub(crate) fn finish_contraption_assembly(
     events: &mut Vec<GameEvent>,
 ) {
     if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.in_contraption_deck = false;
         obj.contraption_sprocket = (obj.zone == Zone::Battlefield).then_some(sprocket);
     }
     if state
@@ -308,13 +307,6 @@ fn assemble_one_onto_sprocket(
             "assemble target {object_id:?} is not the top Contraption"
         )));
     }
-    state
-        .players
-        .iter_mut()
-        .find(|candidate| candidate.id == player)
-        .and_then(|candidate| candidate.contraption_deck.pop_front())
-        .expect("front Contraption was present");
-
     match super::zone_pipeline::move_object(
         state,
         super::zone_pipeline::ZoneMoveRequest::effect(object_id, Zone::Battlefield, source_id),

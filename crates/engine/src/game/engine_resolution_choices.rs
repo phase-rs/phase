@@ -2629,22 +2629,21 @@ pub(super) fn handle_resolution_choice(
                 .copied()
                 .collect();
             let holder = state.zone_storage_seat(Zone::Library, player);
-            let player_state = state
-                .players
-                .iter_mut()
-                .find(|candidate| candidate.id == holder)
-                .expect("player exists");
-            // allow-raw-zone: scry reorder never leaves the library (CR 701.22a).
-            player_state.library.retain(|id| !all_cards.contains(id));
-            for (index, &card_id) in top_cards.iter().enumerate() {
-                // allow-raw-zone: scry reorder never leaves the library (CR 701.22a).
-                player_state.library.insert(index, card_id);
-            }
-            for &card_id in &bottom_cards {
-                // allow-raw-zone: scry reorder never leaves the library (CR 701.22a).
-                player_state.library.push_back(card_id);
-            }
+            // CR 701.22a: the kept cards on top in the chosen order, the rest on the bottom.
+            let arrangement: Vec<ObjectId> = top_cards
+                .iter()
+                .copied()
+                .chain(
+                    state
+                        .library_of(holder)
+                        .iter()
+                        .copied()
+                        .filter(|id| !all_cards.contains(id)),
+                )
+                .chain(bottom_cards.iter().copied())
+                .collect();
             state.advance_library_knowledge_epoch(player);
+            zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[]);
             // CR 701.22a + CR 701.22d: a scry event occurs only after the
             // controller has completed its top/bottom choices. Keep both the
             // clamped look count and an explicit `Some(0)` bottom count on the
@@ -5265,61 +5264,56 @@ pub(super) fn handle_resolution_choice(
                 .copied()
                 .collect();
             if kept_destination == Some(Zone::Library) {
-                let move_unkept_to = {
-                    let holder = state.zone_storage_seat(Zone::Library, library_owner);
-                    let player_state = state
-                        .players
-                        .iter_mut()
-                        .find(|candidate| candidate.id == holder)
-                        .expect("player exists");
-                    // CR 701.20e: a ROUTED remainder is lifted out with the kept
-                    // cards so it can be re-delivered (bottom or another zone). A
-                    // SILENT remainder is never moved, so only the kept cards leave
-                    // their slots — the unchosen ones keep the positions they
-                    // already had, relative to every card the instruction never
-                    // touched.
-                    // allow-raw-zone: looked-at cards remain library objects until a keep decision (CR 701.20b/e).
-                    player_state.library.retain(|id| {
-                        if rest_remainder.is_route() {
-                            !cards.contains(id)
-                        } else {
-                            !kept.contains(id)
+                let holder = state.zone_storage_seat(Zone::Library, library_owner);
+                // CR 401.2: `rest_split_top_count` is deliberately not
+                // consulted on this branch. It only exists for a remainder
+                // whose position within the library is still open, and
+                // this branch is the reorder form (`kept_destination ==
+                // Some(Library)`) whose text has ALREADY named both
+                // positions — the kept cards go on top and the remainder
+                // to the bottom in the same instruction, leaving nothing
+                // to split. The parser never emits both together.
+                let move_unkept_to = match rest_destination {
+                    Some(Zone::Library) => {
+                        if rest_order == DigRestOrder::Random {
+                            // CR 400.5 + CR 608.2c: Randomize exactly the
+                            // unchosen pile immediately before bottom placement.
+                            // The arrangement replays without this draw, so a
+                            // replay fails closed on the stream it left behind.
+                            unkept.shuffle(state.rng.draw(RandomDraw::Placement));
                         }
-                    });
-                    for (index, &card_id) in kept.iter().enumerate() {
-                        // allow-raw-zone: looked-at cards remain library objects until a keep decision (CR 701.20b/e).
-                        player_state.library.insert(index, card_id);
+                        None
                     }
-                    // CR 401.2: `rest_split_top_count` is deliberately not
-                    // consulted on this branch. It only exists for a remainder
-                    // whose position within the library is still open, and
-                    // this branch is the reorder form (`kept_destination ==
-                    // Some(Library)`) whose text has ALREADY named both
-                    // positions — the kept cards go on top and the remainder
-                    // to the bottom in the same instruction, leaving nothing
-                    // to split. The parser never emits both together.
-                    match rest_destination {
-                        Some(Zone::Library) => {
-                            if rest_order == DigRestOrder::Random {
-                                // CR 400.5 + CR 608.2c: Randomize exactly the
-                                // unchosen pile immediately before bottom placement.
-                                unkept.shuffle(state.rng.draw(RandomDraw::Placement));
-                            }
-                            for &obj_id in &unkept {
-                                // allow-raw-zone: looked-at cards remain library objects until a keep decision (CR 701.20b/e).
-                                player_state.library.push_back(obj_id);
-                            }
-                            None
-                        }
-                        Some(zone) => Some(zone),
-                        // CR 701.20e: a silent remainder is never moved, so the
-                        // graveyard default does not apply to it. The unchosen
-                        // cards were never lifted out of the library above, so
-                        // they are already back in the positions they had.
-                        None if !rest_remainder.is_route() => None,
-                        None => Some(Zone::Graveyard),
-                    }
+                    Some(zone) => Some(zone),
+                    // CR 701.20e: a silent remainder is never moved, so the
+                    // graveyard default does not apply to it.
+                    None if !rest_remainder.is_route() => None,
+                    None => Some(Zone::Graveyard),
                 };
+                // CR 701.20e: the kept cards go on top. A remainder bound for the
+                // bottom goes there; one bound for another zone stays just below
+                // the kept cards until its own zone change delivers it, and a
+                // SILENT remainder keeps the positions it already had relative to
+                // every card the instruction never touched.
+                let rest_of_library = state.library_of(holder).iter().copied().filter(|id| {
+                    !kept.contains(id) && !(rest_remainder.is_route() && unkept.contains(id))
+                });
+                let arrangement: Vec<ObjectId> = match (rest_remainder.is_route(), move_unkept_to) {
+                    (false, _) => kept.iter().copied().chain(rest_of_library).collect(),
+                    (true, None) => kept
+                        .iter()
+                        .copied()
+                        .chain(rest_of_library)
+                        .chain(unkept.iter().copied())
+                        .collect(),
+                    (true, Some(_)) => kept
+                        .iter()
+                        .copied()
+                        .chain(unkept.iter().copied())
+                        .chain(rest_of_library)
+                        .collect(),
+                };
+                zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[]);
                 // CR 701.20d: This direct library reorder has the same
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
@@ -9593,7 +9587,17 @@ pub(super) fn handle_resolution_choice(
                     }
                 }
             } else {
-                state.commander_declined_zone_return.insert(commander_id);
+                // CR 903.9a: the owner leaves the commander where it is.
+                let commander = crate::types::identifiers::ObjectIncarnationRef::from_object(
+                    &state.objects[&commander_id],
+                );
+                crate::game::ledger::resolve_and_apply_ledger_edit(
+                    state,
+                    crate::types::resolved_commands::ResolvedLedgerEdit::CommanderZoneReturnDeclined {
+                        commander,
+                    },
+                )
+                .expect("the offered commander awaits its return");
                 ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority {
                     player: super::engine::living_priority_seat(state),
                 })

@@ -368,8 +368,10 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::ObjectCease(_)
             | ResolvedRulesCommand::PlayerLeave(_)
             | ResolvedRulesCommand::TokenCreation(_)
+            | ResolvedRulesCommand::CopyCreation(_)
             | ResolvedRulesCommand::LedgerEdit(_)
             | ResolvedRulesCommand::LibraryShuffle(_)
+            | ResolvedRulesCommand::LibraryArrangement(_)
             | ResolvedRulesCommand::ZoneChange(_)
             | ResolvedRulesCommand::Information(_)
             | ResolvedRulesCommand::FrameTransition(_)
@@ -1433,31 +1435,6 @@ fn reapply(pre: &GameState, post: &GameState) -> GameState {
     replay
 }
 
-/// `pre` with the slice's tally, history, damage, fight and batched-zone-change ledger edits
-/// applied; the rest of a cast board's slice is not applied, since its zone changes refuse with
-/// `TurnRecordIndexMismatch`.
-fn reapply_routed_ledger_edits(pre: &GameState, post: &GameState) -> GameState {
-    let mut replay = pre.clone();
-    let routed = ledger_edits(pre, post, |edit| {
-        matches!(
-            edit,
-            ResolvedLedgerEdit::LoopDecisionTallied { .. }
-                | ResolvedLedgerEdit::TurnTally { .. }
-                | ResolvedLedgerEdit::PlayerActionRecorded { .. }
-                | ResolvedLedgerEdit::DamageDealt { .. }
-                | ResolvedLedgerEdit::CreatureFought { .. }
-                | ResolvedLedgerEdit::TriggerFired {
-                    edit: engine::types::resolved_commands::ResolvedTriggerLedgerEdit::BatchedZoneChanges { .. },
-                    ..
-                }
-        )
-    });
-    for edit in &routed {
-        engine::game::ledger::apply_resolved_ledger_edit(&mut replay, edit).unwrap();
-    }
-    replay
-}
-
 fn differing(a: &GameState, b: &GameState) -> Vec<String> {
     engine::analysis::repetition_delta::repetition_state_diff(a, b)
         .iter()
@@ -1745,7 +1722,7 @@ fn a_two_kind_placement_replays_one_counter_placement() {
         "creatures_fought_this_turn",
         "batched_zone_change_trigger_fired",
     ];
-    let left: Vec<_> = differing(&reapply_routed_ledger_edits(&on_stack, &post), &post)
+    let left: Vec<_> = differing(&reapply(&on_stack, &post), &post)
         .into_iter()
         .filter(|field| routed.contains(&field.as_str()))
         .collect();
