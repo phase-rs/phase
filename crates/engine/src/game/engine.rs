@@ -7291,7 +7291,8 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
 /// predicted one that ends the game or removes the controller is committed as the last cycle
 /// (CR 104.2a, CR 800.4).
 ///
-/// The events of every committed cycle are appended to `events`; a dropped cycle's are not.
+/// The events of every committed performed repetition are appended to `events`; an applied
+/// repetition emits none, and a dropped one's are not.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_persistent_axis_collapse(
     state: &mut GameState,

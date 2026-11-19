@@ -620,7 +620,7 @@ pub(crate) fn perform(
             // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so the
             // segment slides once to the window one repetition later, where one more repetition,
             // a stretch and the performed last one still fit before the count and any boundary.
-            if slid || left(&run.count) < 3 || near_boundary(run.count.repetitions) {
+            if slid || left(&run.count) < 3 || near_boundary(run.count.repetitions - 1) {
                 batching = false;
                 continue 'segments;
             }

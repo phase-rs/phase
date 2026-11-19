@@ -9529,14 +9529,16 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
     );
     let malignus = battlefield_id(&offer, "Malignus");
     assert_eq!(measured_settles(&offer).1, Settles::AtEnd);
-    for n in [20u32, 60] {
+    let settled = [20u32, 60].map(|n| {
         let (taken, counted) = take_both_ways(&offer, n);
-        assert!(counted.recorded > 0, "take of {n}");
+        assert!(counted.applied > 0, "take of {n}");
         assert_ne!(
             taken.objects[&malignus].power,
             offer.objects[&malignus].power
         );
-    }
+        counted.settled
+    });
+    assert_eq!(settled[0], settled[1]);
 }
 
 /// CR 701.17a + CR 701.17b + CR 121.1: beside Altar of the Brood and Moldervine Reclamation the
