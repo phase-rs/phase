@@ -7268,9 +7268,10 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
 }
 
 /// CR 732.2a: perform a confirmed period `n` times at the take through `period_batch::perform`,
-/// committing whole repetitions. The simulation guard is HELD
-/// across the whole drive so `period_confirm::perform_cycle`'s internal `apply_action` never
-/// recurses into the shortcut offer/detection hooks (`in_simulation_probe` gates those only).
+/// committing whole repetitions. The simulation guard is HELD across the whole drive so each
+/// performed repetition's internal `apply_action` (`period_confirm::Repetition::perform_one`)
+/// never recurses into the shortcut offer/detection hooks (`in_simulation_probe` gates those
+/// only).
 ///
 /// **What the abort implements.** CR 732.2a bounds a
 /// proposal to choices "that may be legally taken based on the current game state and the
