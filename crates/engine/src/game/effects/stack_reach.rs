@@ -986,6 +986,29 @@ fn proposed_events(
                 applied: Default::default(),
             })
             .collect(),
+        // CR 614.1a: "instead" effects may replace the gain (Boon Reflection,
+        // Tainted Remedy).
+        Effect::GainLife { .. } => players
+            .map(|player_id| ProposedEvent::LifeGain {
+                player_id,
+                amount: 1,
+                applied: Default::default(),
+            })
+            .collect(),
+        // CR 614.1a: the energy placement `energy::add_energy_core` proposes,
+        // which counter "instead" effects may replace (Lae'zel, Vlaakith's
+        // Champion; Vorinclex, Monstrous Raider).
+        Effect::GainEnergy { .. } => players
+            .map(|player_id| ProposedEvent::AddCounter {
+                placement: CounterPlacement::Energy {
+                    actor: bound.controller,
+                    player_id,
+                    cause: CounterCause::ResolvingEffect,
+                },
+                count: 1,
+                applied: Default::default(),
+            })
+            .collect(),
         // CR 701.17a: only a top-edge move into a graveyard is a mill, so only it
         // proposes `Mill`. Any other edge (Cellar Door; Grenzo, Dungeon Warden)
         // is an ordinary library→zone move of a hidden card, which
@@ -1168,6 +1191,16 @@ fn node_acted_on(
                 .map(TargetRef::Player)
                 .collect()
         }
+        // CR 119.3: the player whose life total the gain adjusts.
+        Effect::GainLife { player, .. } => {
+            super::life::resolve_life_loss_target(state, bound, Some(player))
+                .into_iter()
+                .map(TargetRef::Player)
+                .collect()
+        }
+        // CR 107.14 + CR 122.1: `energy::resolve_gain` puts the energy counters
+        // on the controller.
+        Effect::GainEnergy { .. } => vec![TargetRef::Player(bound.controller)],
         Effect::Mill { target, .. } => super::resolve_player_for_context_ref(state, bound, target)
             .into_iter()
             .map(TargetRef::Player)

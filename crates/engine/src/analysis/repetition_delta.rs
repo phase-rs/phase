@@ -21,7 +21,9 @@ use crate::game::combat::{
     DamageTarget,
 };
 use crate::game::game_object::{AttachTarget, GameObject};
-use crate::game::period_batch::{apply_slice_settling, BatchRefusal, Settles};
+use crate::game::period_batch::{
+    apply_slice_observing, apply_slice_settling, BatchRefusal, Settles,
+};
 use crate::game::triggers::{
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
@@ -1133,6 +1135,32 @@ pub(crate) enum Balance {
     /// CR 122.1: counters with the same name are interchangeable, so an object holds one balance
     /// per kind.
     Counters(ObjectId, CounterType),
+    /// CR 107.14 + CR 122.1: a player's energy counters.
+    Energy(PlayerId),
+    /// CR 122.1: counters of one kind on a player.
+    PlayerCounters(PlayerId, PlayerCounterKind),
+}
+
+/// What a recorded amount changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AmountSubject {
+    /// A balance, with the sign the amount moves it by as the amount rises.
+    Balance(Balance, i128),
+    /// CR 120.1: damage dealt to the recipient, whose results are recorded as their own amounts.
+    Damage(TargetRef),
+}
+
+impl AmountSubject {
+    /// The resource kind the amount belongs to.
+    fn key(&self) -> ResourceKey {
+        match self {
+            Self::Balance(Balance::Life(_), _) | Self::Damage(_) => ResourceKey::Life,
+            Self::Balance(Balance::Energy(_), _) => ResourceKey::Energy,
+            Self::Balance(Balance::Counters(..) | Balance::PlayerCounters(..), _) => {
+                ResourceKey::Counters
+            }
+        }
+    }
 }
 
 /// One operand a slice records, by how it moves from one repetition to the next.
@@ -1144,9 +1172,8 @@ pub(crate) enum Operand<'a> {
     Incarnation(ObjectId, &'a mut u64),
     /// A count or magnitude read off the state, with the balance it reads when it reads one.
     Reading(Option<Balance>, ReadingRef<'a>),
-    /// A recorded change to a resource, with the balance a reading sees it move and the sign it
-    /// moves that balance by as the amount rises.
-    Amount(ResourceKey, Option<(Balance, i128)>, ReadingRef<'a>),
+    /// A recorded change to a resource, with what it changes.
+    Amount(AmountSubject, ReadingRef<'a>),
     /// The named object's card characteristics in a zone-change record follow, up to the
     /// record's `CardSnapshotEnd`.
     CardSnapshot(ObjectId),
@@ -1374,19 +1401,17 @@ impl AdvanceOperands for ResolvedPlayerEditCommand {
             cause,
         } = self;
         match edit {
+            // The deltas are signed, so each rises as its balance does.
             ResolvedPlayerEdit::Life { delta } => f(Operand::Amount(
-                ResourceKey::Life,
-                Some((Balance::Life(*player), 1)),
+                AmountSubject::Balance(Balance::Life(*player), 1),
                 ReadingRef::I32(delta),
             )),
             ResolvedPlayerEdit::Energy { delta } => f(Operand::Amount(
-                ResourceKey::Energy,
-                None,
+                AmountSubject::Balance(Balance::Energy(*player), 1),
                 ReadingRef::I32(delta),
             )),
-            ResolvedPlayerEdit::Counter { kind: _, delta } => f(Operand::Amount(
-                ResourceKey::Counters,
-                None,
+            ResolvedPlayerEdit::Counter { kind, delta } => f(Operand::Amount(
+                AmountSubject::Balance(Balance::PlayerCounters(*player, *kind), 1),
                 ReadingRef::I32(delta),
             )),
             ResolvedPlayerEdit::Speed { old: _, new: _ } => {}
@@ -1429,8 +1454,7 @@ impl AdvanceOperands for ResolvedObjectCounterCommand {
             ResolvedObjectCounterEdit::Remove { count } => (count, -1),
         };
         f(Operand::Amount(
-            ResourceKey::Counters,
-            Some((balance, sign)),
+            AmountSubject::Balance(balance, sign),
             ReadingRef::U32(count),
         ));
         cause.operands(f);
@@ -1966,8 +1990,7 @@ impl AdvanceOperands for DamageRecord {
         }
         // CR 120.3a + CR 120.3c: the life or loyalty damage takes is recorded as its own edit.
         f(Operand::Amount(
-            ResourceKey::Life,
-            None,
+            AmountSubject::Damage(target.clone()),
             ReadingRef::U32(amount),
         ));
         for value in [source_power, source_toughness].into_iter().flatten() {
@@ -2794,9 +2817,12 @@ impl AdvanceOperands for AssignedCombatDamage {
             AssignedDamageRecipient::Object(object) => object.operands(f),
             AssignedDamageRecipient::Player(_) => {}
         }
+        let recipient = match target {
+            AssignedDamageRecipient::Object(object) => TargetRef::Object(object.object_id),
+            AssignedDamageRecipient::Player(player) => TargetRef::Player(*player),
+        };
         f(Operand::Amount(
-            ResourceKey::Life,
-            None,
+            AmountSubject::Damage(recipient),
             ReadingRef::U32(amount),
         ));
     }
@@ -4269,12 +4295,12 @@ enum Track {
     Moves(Balance, i128),
 }
 
-/// Visits the value operands of `slice` in walk order, but those inside the card snapshot of a
-/// card in `positional`, which re-capturing replaces.
+/// Visits the value operands of `slice` in walk order, with each amount's subject, but those
+/// inside the card snapshot of a card in `positional`, which re-capturing replaces.
 fn value_slots(
     slice: &mut RepetitionSlice,
     positional: &[ObjectId],
-    mut f: impl FnMut(Slot, Option<Track>, ReadingRef<'_>),
+    mut f: impl FnMut(Slot, Option<Track>, Option<&AmountSubject>, ReadingRef<'_>),
 ) {
     let mut in_card = false;
     slice.operands(&mut |operand| match operand {
@@ -4282,14 +4308,18 @@ fn value_slots(
         Operand::CardSnapshotEnd(_) => in_card = false,
         _ if in_card => {}
         Operand::Incarnation(id, value) if !positional.contains(&id) => {
-            f(Slot::Incarnation, None, ReadingRef::U64(value));
+            f(Slot::Incarnation, None, None, ReadingRef::U64(value));
         }
-        Operand::Reading(balance, value) => f(Slot::Reading, balance.map(Track::Reads), value),
-        Operand::Amount(key, moves, value) => f(
-            Slot::Amount(key),
-            moves.map(|(balance, sign)| Track::Moves(balance, sign)),
-            value,
-        ),
+        Operand::Reading(balance, value) => {
+            f(Slot::Reading, balance.map(Track::Reads), None, value)
+        }
+        Operand::Amount(subject, value) => {
+            let track = match &subject {
+                AmountSubject::Balance(balance, sign) => Some(Track::Moves(balance.clone(), *sign)),
+                AmountSubject::Damage(_) => None,
+            };
+            f(Slot::Amount(subject.key()), track, Some(&subject), value)
+        }
         Operand::Id(..) | Operand::Object(_) | Operand::Incarnation(..) => {}
     });
 }
@@ -4297,10 +4327,20 @@ fn value_slots(
 fn slot_values(slice: &RepetitionSlice, positional: &[ObjectId]) -> Vec<(Slot, i128)> {
     let mut slice = slice.clone();
     let mut values = Vec::new();
-    value_slots(&mut slice, positional, |slot, _, value| {
+    value_slots(&mut slice, positional, |slot, _, _, value| {
         values.push((slot, value.get()))
     });
     values
+}
+
+/// The subject of each value operand [`value_slots`] visits that is an amount.
+fn slot_subjects(slice: &RepetitionSlice, positional: &[ObjectId]) -> Vec<Option<AmountSubject>> {
+    let mut slice = slice.clone();
+    let mut subjects = Vec::new();
+    value_slots(&mut slice, positional, |_, _, subject, _| {
+        subjects.push(subject.cloned())
+    });
+    subjects
 }
 
 /// How far one value operand moves per repetition.
@@ -4320,7 +4360,7 @@ fn advance_values(
     repetition: i128,
 ) -> Result<(), BatchRefusal> {
     let mut tracks = Vec::new();
-    value_slots(slice, positional, |_, track, _| tracks.push(track));
+    value_slots(slice, positional, |_, track, _, _| tracks.push(track));
     let growth = |balance: &Balance| -> i128 {
         plan.iter()
             .zip(&tracks)
@@ -4332,7 +4372,7 @@ fn advance_values(
     };
     let mut planned = plan.iter();
     let mut represented = true;
-    value_slots(slice, positional, |slot, track, mut value| {
+    value_slots(slice, positional, |slot, track, _, mut value| {
         let Some(step) = planned.next().filter(|step| step.slot == slot) else {
             represented = false;
             return;
@@ -4361,16 +4401,53 @@ pub enum GrowthLeaf {
     Linear,
 }
 
-/// The resource a triggered ability's effect changes and the quantity it changes it by, signed
-/// as the recorded amount moves when the quantity rises.
-fn trigger_quantity(effect: &Effect) -> Option<(ResourceKey, &QuantityExpr, i128)> {
+/// The quantity a triggered ability's effect changes a resource by, signed as the recorded amount
+/// moves when the quantity rises, and the subject of the amount it records for each of `acted_on`
+/// it can change.
+fn trigger_quantity<'e>(
+    effect: &'e Effect,
+    acted_on: &[TargetRef],
+) -> Option<(&'e QuantityExpr, i128, Vec<AmountSubject>)> {
+    let players = |balance: fn(PlayerId) -> Balance| -> Vec<AmountSubject> {
+        acted_on
+            .iter()
+            .filter_map(|target| match target {
+                TargetRef::Player(player) => Some(AmountSubject::Balance(balance(*player), 1)),
+                TargetRef::Object(_) => None,
+            })
+            .collect()
+    };
     match effect {
-        Effect::GainLife { amount, .. } | Effect::DealDamage { amount, .. } => {
-            Some((ResourceKey::Life, amount, 1))
-        }
-        Effect::LoseLife { amount, .. } => Some((ResourceKey::Life, amount, -1)),
-        Effect::PutCounter { count, .. } => Some((ResourceKey::Counters, count, 1)),
-        Effect::GainEnergy { amount } => Some((ResourceKey::Energy, amount, 1)),
+        Effect::GainLife { amount, .. } => Some((amount, 1, players(Balance::Life))),
+        Effect::LoseLife { amount, .. } => Some((amount, -1, players(Balance::Life))),
+        Effect::GainEnergy { amount } => Some((amount, 1, players(Balance::Energy))),
+        Effect::DealDamage { amount, .. } => Some((
+            amount,
+            1,
+            acted_on
+                .iter()
+                .cloned()
+                .map(AmountSubject::Damage)
+                .collect(),
+        )),
+        Effect::PutCounter {
+            count,
+            counter_type,
+            ..
+        } => Some((
+            count,
+            1,
+            acted_on
+                .iter()
+                .filter_map(|target| match target {
+                    TargetRef::Object(object) => Some(AmountSubject::Balance(
+                        Balance::Counters(*object, counter_type.clone()),
+                        1,
+                    )),
+                    TargetRef::Player(_) => None,
+                })
+                .collect(),
+        )),
         _ => None,
     }
 }
@@ -4411,27 +4488,86 @@ fn linear_prediction(
     (b - a == c - b).then_some(b - a)
 }
 
-/// The per-repetition rise of each amount the slice's triggered abilities record, by resource.
+/// The per-repetition rise of each amount the slice's triggered abilities record, by subject.
 fn linear_predictions(
     slice: &RepetitionSlice,
     frames: [&GameState; 3],
-) -> Vec<(ResourceKey, i128)> {
-    slice
+) -> Vec<(AmountSubject, i128)> {
+    let rising: Vec<(ObjectId, &Effect, i128)> = slice
         .entries
         .iter()
         .filter_map(|entry| match &entry.command {
             Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
-                StackEntryKind::TriggeredAbility { ability, .. } => Some(ability),
+                StackEntryKind::TriggeredAbility { ability, .. } => Some((push.entry.id, ability)),
                 _ => None,
             },
             _ => None,
         })
-        .filter_map(|ability| {
-            let (key, expr, sign) = trigger_quantity(&ability.effect)?;
+        .filter_map(|(id, ability)| {
+            let (expr, sign, _) = trigger_quantity(&ability.effect, &[])?;
             let rise = linear_prediction(expr, frames, ability.controller, ability.source_id)?;
-            Some((key, sign * rise))
+            (rise != 0).then_some((id, &ability.effect, sign * rise))
+        })
+        .collect();
+    if rising.is_empty() {
+        return Vec::new();
+    }
+    let acted_on = prediction_subjects(slice, frames[1]);
+    rising
+        .into_iter()
+        .flat_map(|(id, effect, by)| {
+            let subjects = acted_on
+                .get(&id)
+                .and_then(|targets| trigger_quantity(effect, targets))
+                .map(|(_, _, subjects)| subjects)
+                .unwrap_or_default();
+            subjects.into_iter().map(move |subject| (subject, by))
         })
         .collect()
+}
+
+/// What the root of each triggered ability `slice` pushes and resolves acts on, keyed by its stack
+/// entry: answered on `slice` re-applied from `s1`, at the board just before the entry's
+/// `StackRemoval`, where its resolution begins (CR 405.5) and every choice made as it was put on
+/// the stack is made (CR 603.3d).
+fn prediction_subjects(
+    slice: &RepetitionSlice,
+    s1: &GameState,
+) -> BTreeMap<ObjectId, Vec<TargetRef>> {
+    let mut pushed = BTreeSet::new();
+    let mut before_removal = BTreeMap::new();
+    for (index, entry) in slice.entries.iter().enumerate() {
+        match &entry.command {
+            Some(ResolvedRulesCommand::StackPush(push))
+                if matches!(push.entry.kind, StackEntryKind::TriggeredAbility { .. }) =>
+            {
+                pushed.insert(push.entry.id);
+            }
+            // The push precedes the removal, so `index` is at least 1.
+            Some(ResolvedRulesCommand::StackRemoval(removal))
+                if pushed.contains(&removal.entry.id) =>
+            {
+                before_removal.insert(index - 1, removal.entry.id);
+            }
+            _ => {}
+        }
+    }
+    let mut acted_on = BTreeMap::new();
+    let mut state = s1.clone();
+    let mut index = 0;
+    // A refusal leaves each entry whose observation it precedes without subjects.
+    let _ = apply_slice_observing(&mut state, slice, |board| {
+        if let Some(id) = before_removal.get(&index) {
+            if let Some(entry) = board.stack.iter().find(|entry| entry.id == *id) {
+                let reach = crate::game::effects::stack_reach::stack_entry_node_reach(board, entry);
+                if let Some(root) = reach.into_iter().next() {
+                    acted_on.insert(*id, root.acted_on);
+                }
+            }
+        }
+        index += 1;
+    });
+    acted_on
 }
 
 /// Whether amounts are predicted, or every differing amount is left unmatched.
@@ -4442,11 +4578,33 @@ enum Predictions {
     Disabled,
 }
 
+/// The indices of `measured` a prediction covers. Amounts of one subject and rise are
+/// interchangeable (CR 119.3, CR 122.1), so each takes one remaining prediction of its subject and
+/// rise.
+fn covered(
+    measured: &[(AmountSubject, i128)],
+    mut predicted: Vec<(AmountSubject, i128)>,
+) -> Vec<usize> {
+    measured
+        .iter()
+        .enumerate()
+        .filter(|(_, amount)| {
+            predicted
+                .iter()
+                .position(|prediction| prediction == *amount)
+                .map(|at| predicted.swap_remove(at))
+                .is_some()
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// Keeps each differing amount's measured increment where a leaf predicts it and zeroes the
 /// rest, so an unpredicted amount fails condition 1.
 fn predict_amounts(
     plan: &mut [Planned],
     slice: &RepetitionSlice,
+    positional: &[ObjectId],
     frames: [&GameState; 3],
     normalize: &impl Fn(&GameState) -> GameState,
     holder: PlayerId,
@@ -4465,24 +4623,18 @@ fn predict_amounts(
         #[cfg(feature = "test-support")]
         Predictions::Disabled => differing,
         Predictions::Enabled => {
-            let linear: Vec<Planned> = linear_predictions(slice, frames)
+            let subjects = slot_subjects(slice, positional);
+            let (indices, measured): (Vec<usize>, Vec<(AmountSubject, i128)>) = differing
+                .iter()
+                .filter_map(|&index| Some((index, (subjects.get(index)?.clone()?, plan[index].by))))
+                .unzip();
+            let covered: Vec<usize> = covered(&measured, linear_predictions(slice, frames))
                 .into_iter()
-                .map(|(key, by)| Planned {
-                    slot: Slot::Amount(key),
-                    by,
-                })
+                .map(|at| indices[at])
                 .collect();
-            let measured: Vec<Planned> = differing.iter().map(|&index| plan[index]).collect();
-            let count = |among: &[Planned], pair: Planned| {
-                among.iter().filter(|&&other| other == pair).count()
-            };
-            // A prediction carries no subject, so it may stand only for an amount no other amount
-            // could be.
             let unmatched: Vec<usize> = differing
                 .into_iter()
-                .filter(|&index| {
-                    count(&measured, plan[index]) != 1 || count(&linear, plan[index]) != 1
-                })
+                .filter(|index| !covered.contains(index))
                 .collect();
             // CR 613.4c: the growth-read arm certifies a constant rise of what a static reads, so
             // each remaining amount's measured rise is its prediction.
@@ -4555,7 +4707,15 @@ impl Measured {
             .zip(&after)
             .map(|(&(slot, a), &(_, b))| Planned { slot, by: b - a })
             .collect();
-        predict_amounts(&mut plan, &slice, frames, normalize, holder, predictions);
+        predict_amounts(
+            &mut plan,
+            &slice,
+            &ids,
+            frames,
+            normalize,
+            holder,
+            predictions,
+        );
         advance_values(&mut advanced, &ids, &plan, 0).ok()?;
         Some(Self {
             advanced,
@@ -5062,7 +5222,7 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
         Operand::Object(id) => {
             named.insert(*id);
         }
-        Operand::Amount(_, Some((Balance::Counters(id, _), _)), _) => {
+        Operand::Amount(AmountSubject::Balance(Balance::Counters(id, _), _), _) => {
             named.insert(id);
         }
         _ => {}
@@ -5510,9 +5670,7 @@ mod tests {
                 Operand::Object(id) => format!("Object({})", id.0),
                 Operand::Incarnation(id, v) => format!("Incarnation({}, {v})", id.0),
                 Operand::Reading(balance, v) => format!("Reading({balance:?}, {})", number(&v)),
-                Operand::Amount(key, moves, v) => {
-                    format!("Amount({key:?}, {moves:?}, {})", number(&v))
-                }
+                Operand::Amount(subject, v) => format!("Amount({subject:?}, {})", number(&v)),
                 Operand::CardSnapshot(id) => format!("CardSnapshot({})", id.0),
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
@@ -5553,7 +5711,7 @@ mod tests {
                 "Incarnation(5, 2)",
                 "Object(5)",
                 "Reading(Some(Counters(ObjectId(5), Plus1Plus1)), 3)",
-                "Amount(Counters, Some((Counters(ObjectId(5), Plus1Plus1), 1)), 1)",
+                "Amount(Balance(Counters(ObjectId(5), Plus1Plus1), 1), 1)",
                 "Id(CommandOrdinal, 10)",
             ]
         );
@@ -5561,7 +5719,7 @@ mod tests {
         removal.edit = ResolvedObjectCounterEdit::Remove { count: 1 };
         assert_eq!(
             rendered(&mut removal)[3],
-            "Amount(Counters, Some((Counters(ObjectId(5), Plus1Plus1), -1)), 1)"
+            "Amount(Balance(Counters(ObjectId(5), Plus1Plus1), -1), 1)"
         );
         let mut unit = crate::types::mana::ManaUnit::new(
             crate::types::mana::ManaType::Colorless,
@@ -5578,6 +5736,167 @@ mod tests {
         assert_eq!(
             rendered(&mut insert),
             ["Object(40)", "Id(Pip, 7)", "Id(NodeOrdinal, 4)"]
+        );
+    }
+
+    fn amount_subjects(value: &mut impl AdvanceOperands) -> Vec<AmountSubject> {
+        let mut out = Vec::new();
+        value.operands(&mut |operand| {
+            if let Operand::Amount(subject, _) = operand {
+                out.push(subject);
+            }
+        });
+        out
+    }
+
+    /// CR 119.3 + CR 122.1 + CR 120.1: each recorded amount names the balance it moves, with its
+    /// sign, or the recipient of the damage it deals.
+    #[test]
+    fn every_amount_names_its_subject() {
+        use crate::types::player::PlayerCounterKind;
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut edits = [
+            ResolvedPlayerEdit::Life { delta: 2 },
+            ResolvedPlayerEdit::Energy { delta: 1 },
+            ResolvedPlayerEdit::Counter {
+                kind: PlayerCounterKind::Poison,
+                delta: 1,
+            },
+        ]
+        .map(|edit| ResolvedPlayerEditCommand {
+            player: p1,
+            edit,
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(1)),
+        });
+        let players: Vec<AmountSubject> = edits.iter_mut().flat_map(amount_subjects).collect();
+        assert_eq!(
+            players,
+            [
+                AmountSubject::Balance(Balance::Life(p1), 1),
+                AmountSubject::Balance(Balance::Energy(p1), 1),
+                AmountSubject::Balance(Balance::PlayerCounters(p1, PlayerCounterKind::Poison), 1),
+            ]
+        );
+        let mut removal = counter(5, 10);
+        removal.edit = ResolvedObjectCounterEdit::Remove { count: 1 };
+        let p1p1 = |sign| {
+            AmountSubject::Balance(
+                Balance::Counters(ObjectId(5), crate::types::counter::CounterType::Plus1Plus1),
+                sign,
+            )
+        };
+        assert_eq!(amount_subjects(&mut counter(5, 10)), [p1p1(1)]);
+        assert_eq!(amount_subjects(&mut removal), [p1p1(-1)]);
+        for target in [TargetRef::Player(p1), TargetRef::Object(ObjectId(5))] {
+            let mut record = DamageRecord {
+                source_id: ObjectId(3),
+                target: target.clone(),
+                amount: 2,
+                ..Default::default()
+            };
+            assert_eq!(
+                amount_subjects(&mut record),
+                [AmountSubject::Damage(target)]
+            );
+        }
+        let mut combat = AssignedCombatDamage {
+            source: ObjectIncarnationRef::of(ObjectId(3), 0),
+            target: AssignedDamageRecipient::Player(p0),
+            amount: 2,
+        };
+        assert_eq!(
+            amount_subjects(&mut combat),
+            [AmountSubject::Damage(TargetRef::Player(p0))]
+        );
+        combat.target = AssignedDamageRecipient::Object(ObjectIncarnationRef::of(ObjectId(5), 1));
+        assert_eq!(
+            amount_subjects(&mut combat),
+            [AmountSubject::Damage(TargetRef::Object(ObjectId(5)))]
+        );
+    }
+
+    fn life(player: u8) -> AmountSubject {
+        AmountSubject::Balance(Balance::Life(PlayerId(player)), 1)
+    }
+
+    /// Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell you've
+    /// cast this turn.") predicts its controller's gain, which never covers another seat's.
+    #[test]
+    fn a_prediction_covers_only_its_own_subjects_amount() {
+        assert_eq!(
+            covered(&[(life(1), 1)], vec![(life(0), 1)]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(covered(&[(life(0), 1)], vec![(life(0), 1)]), [0]);
+        assert_eq!(
+            covered(&[(life(0), 2)], vec![(life(0), 1)]),
+            Vec::<usize>::new()
+        );
+        let placed = AmountSubject::Balance(
+            Balance::Counters(ObjectId(5), crate::types::counter::CounterType::Plus1Plus1),
+            1,
+        );
+        let removed = AmountSubject::Balance(
+            Balance::Counters(ObjectId(5), crate::types::counter::CounterType::Plus1Plus1),
+            -1,
+        );
+        assert_eq!(
+            covered(&[(removed, 1)], vec![(placed, 1)]),
+            Vec::<usize>::new()
+        );
+    }
+
+    /// Batroc the Leaper ("When Batroc enters, he deals damage equal to his power to each of up to
+    /// X targets, where X is the number of times he was kicked."): one prediction per recipient,
+    /// and a prediction covers one amount.
+    #[test]
+    fn each_prediction_covers_one_amount_of_each_subject_it_names() {
+        assert_eq!(
+            covered(&[(life(0), 1), (life(0), 1)], vec![(life(0), 1)]),
+            [0]
+        );
+        let damage = Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Any,
+            damage_source: None,
+            excess: None,
+        };
+        let recipients = [
+            TargetRef::Player(PlayerId(1)),
+            TargetRef::Player(PlayerId(2)),
+        ];
+        let (_, sign, subjects) = trigger_quantity(&damage, &recipients).expect("a damage amount");
+        assert_eq!(
+            subjects,
+            recipients
+                .iter()
+                .cloned()
+                .map(AmountSubject::Damage)
+                .collect::<Vec<_>>()
+        );
+        let predicted: Vec<(AmountSubject, i128)> = subjects
+            .iter()
+            .cloned()
+            .map(|subject| (subject, sign))
+            .collect();
+        assert_eq!(covered(&predicted, predicted.clone()), [0, 1]);
+    }
+
+    /// A gain whose reach answers nothing names no subject, so it predicts no amount.
+    #[test]
+    fn a_trigger_acting_on_nothing_names_no_subject() {
+        let gain = Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        };
+        assert_eq!(
+            trigger_quantity(&gain, &[]).map(|(_, sign, subjects)| (sign, subjects)),
+            Some((1, Vec::new()))
+        );
+        assert_eq!(
+            trigger_quantity(&gain, &[TargetRef::Player(PlayerId(0))])
+                .map(|(_, _, subjects)| subjects),
+            Some(vec![life(0)])
         );
     }
 

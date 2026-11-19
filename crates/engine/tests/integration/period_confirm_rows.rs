@@ -10610,23 +10610,11 @@ fn aetherflux_gain_matches_its_linear_leaf() {
     );
 }
 
-/// CR 732.2a: two Aetherflux Reservoirs ("Whenever you cast a spell, you gain 1 life for each
-/// spell you've cast this turn.") each gain one more life each Altar + Gravecrawler + Genesis
-/// Chamber repetition, so two amounts and two predictions share one resource and one rise. A
-/// prediction names no balance, so neither amount is predicted and condition 1 fails.
-#[test]
-fn equal_predicted_rises_are_left_unpredicted() {
-    use engine::analysis::repetition_delta::{
-        linear_prediction_for_tests, probe_certification_for_tests, slice_between, GrowthLeaf,
-    };
+/// The nonzero rises of the second measured repetition's life deltas over `s`'s frames, and the
+/// linear prediction of each life gain trigger that repetition pushes.
+fn gain_rises_and_predictions(s: &[GameState]) -> (Vec<i32>, Vec<Option<i128>>) {
+    use engine::analysis::repetition_delta::{linear_prediction_for_tests, slice_between};
     use engine::types::resolved_commands::ResolvedRulesCommand;
-    let mut runner = altar_payoffs_offered(&[
-        "Genesis Chamber",
-        "Aetherflux Reservoir",
-        "Aetherflux Reservoir",
-    ])
-    .expect("the checked-in fixture holds every card");
-    let s = captured_frames(&mut runner, 2);
     let frames = [&s[0], &s[1], &s[2]];
     let second = slice_between(&s[1], &s[2]).expect("one turn");
     let (before, after) = (
@@ -10634,13 +10622,13 @@ fn equal_predicted_rises_are_left_unpredicted() {
         life_deltas(&second),
     );
     assert_eq!(before.len(), after.len());
-    let rises: Vec<i32> = before
+    let rises = before
         .iter()
         .zip(&after)
         .map(|(a, b)| b - a)
         .filter(|&rise| rise != 0)
         .collect();
-    let predictions: Vec<Option<i128>> = second
+    let predictions = second
         .entries
         .iter()
         .filter_map(|entry| match &entry.command {
@@ -10659,16 +10647,150 @@ fn equal_predicted_rises_are_left_unpredicted() {
             _ => None,
         })
         .collect();
+    (rises, predictions)
+}
+
+/// CR 732.2a + CR 119.3: two Aetherflux Reservoirs ("Whenever you cast a spell, you gain 1 life
+/// for each spell you've cast this turn.") each gain one more life each Altar + Gravecrawler +
+/// Genesis Chamber repetition, so P0's life moves by two amounts of one rise, and each Reservoir
+/// trigger predicts one such amount on P0's life: each amount takes one prediction.
+#[test]
+fn equal_predicted_rises_on_one_balance_are_predicted() {
+    use engine::analysis::repetition_delta::{probe_certification_for_tests, GrowthLeaf};
+    let mut runner = altar_payoffs_offered(&[
+        "Genesis Chamber",
+        "Aetherflux Reservoir",
+        "Aetherflux Reservoir",
+    ])
+    .expect("the checked-in fixture holds every card");
+    let s = captured_frames(&mut runner, 2);
     assert_eq!(
-        (rises, predictions),
+        gain_rises_and_predictions(&s),
         (vec![1, 1], vec![Some(1), Some(1)]),
         "reach: two gains rise by one, and each is predicted to"
     );
+    let probe = probe_certification_for_tests([&s[0], &s[1], &s[2]], GameState::clone, P0, |_| {})
+        .expect("one shape");
+    assert!(probe.condition_one);
+    assert_eq!(probe.leaf, GrowthLeaf::Linear);
+}
 
-    let probe =
-        probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+/// CR 614.1a: Angel of Vitality ("If you would gain life, you gain that much life plus 1
+/// instead.") may replace Aetherflux Reservoir's gain, so the Reservoir trigger's reach answers
+/// nothing, its prediction names no subject, and the gain's amount stays unpredicted although its
+/// rise equals the prediction.
+#[test]
+fn a_gain_a_replacement_may_modify_is_left_unpredicted() {
+    use engine::analysis::repetition_delta::probe_certification_for_tests;
+    let mut runner = altar_payoffs_offered(&[
+        "Genesis Chamber",
+        "Aetherflux Reservoir",
+        "Angel of Vitality",
+    ])
+    .expect("the checked-in fixture holds every card");
+    let s = captured_frames(&mut runner, 2);
+    assert_eq!(
+        gain_rises_and_predictions(&s),
+        (vec![1], vec![Some(1)]),
+        "reach: the gain rises by one, as predicted"
+    );
+    let probe = probe_certification_for_tests([&s[0], &s[1], &s[2]], GameState::clone, P0, |_| {})
+        .expect("one shape");
     assert!(!probe.condition_one);
-    assert_eq!(probe.leaf, GrowthLeaf::Constant);
+}
+
+/// The root node's reach of the triggered ability on `state`'s stack whose effect `is` matches.
+fn trigger_root_reach(state: &GameState, is: impl Fn(&Effect) -> bool) -> Vec<TargetRef> {
+    let entry = state
+        .stack
+        .iter()
+        .find(|entry| {
+            matches!(&entry.kind, StackEntryKind::TriggeredAbility { ability, .. }
+                if is(&ability.effect))
+        })
+        .expect("the trigger is on the stack");
+    engine::game::effects::stack_reach::stack_entry_node_reach(state, entry)
+        .into_iter()
+        .next()
+        .expect("the root node")
+        .acted_on
+}
+
+/// Aetherflux Reservoir's trigger on the stack after P0 casts Gravecrawler, with `others`
+/// placed.
+fn reservoir_gain_reach(others: &[(PlayerId, &str)]) -> Vec<TargetRef> {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, _, gravecrawler) = altar_board(Some("Aetherflux Reservoir"), db);
+    for (seat, name) in others {
+        place(runner.state_mut(), *seat, name, db);
+    }
+    cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+    trigger_root_reach(runner.state(), |effect| {
+        matches!(effect, Effect::GainLife { .. })
+    })
+}
+
+/// CR 119.3 + CR 614.1a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for
+/// each spell you've cast this turn.") acts on its controller, unless Boon Reflection ("If you
+/// would gain life, you gain twice that much life instead.") or an opponent's Tainted Remedy ("If
+/// an opponent would gain life, that player loses that much life instead.") may replace the gain.
+/// P0's own Tainted Remedy names only P0's opponents.
+#[test]
+fn a_life_gain_acts_on_its_player_unless_a_replacement_may_modify_it() {
+    let p0 = vec![TargetRef::Player(P0)];
+    assert_eq!(reservoir_gain_reach(&[]), p0);
+    assert_eq!(reservoir_gain_reach(&[(P0, "Tainted Remedy")]), p0);
+    assert_eq!(reservoir_gain_reach(&[(P0, "Boon Reflection")]), Vec::new());
+    assert_eq!(reservoir_gain_reach(&[(P1, "Tainted Remedy")]), Vec::new());
+}
+
+/// Aether Hub's enters trigger on the stack after P0 plays it, with `others` on the battlefield.
+fn hub_energy_reach(others: &[(PlayerId, &str)]) -> Vec<TargetRef> {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hub = scenario.add_real_card(P0, "Aether Hub", Zone::Hand, db);
+    for (seat, name) in others {
+        scenario.add_real_card(*seat, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&hub].card_id;
+    act(
+        &mut runner,
+        GameAction::PlayLand {
+            object_id: hub,
+            card_id,
+        },
+    );
+    trigger_root_reach(runner.state(), |effect| {
+        matches!(effect, Effect::GainEnergy { .. })
+    })
+}
+
+/// CR 107.14 + CR 122.1 + CR 614.1a: Aether Hub ("When this land enters, you get {E} (an energy
+/// counter).") puts the counter on its controller, unless Lae'zel, Vlaakith's Champion ("If you
+/// would put one or more counters on a creature or planeswalker you control or on yourself, put
+/// that many plus one of each of those kinds of counters on that permanent or player instead.")
+/// or an opponent's Vorinclex, Monstrous Raider ("If an opponent would put one or more counters on
+/// a permanent or player, they put half that many of each of those kinds of counters on that
+/// permanent or player instead, rounded down.") may replace the placement. An opponent's Lae'zel
+/// names only its own controller.
+#[test]
+fn an_energy_gain_acts_on_its_controller_unless_a_replacement_may_modify_it() {
+    let p0 = vec![TargetRef::Player(P0)];
+    assert_eq!(hub_energy_reach(&[]), p0);
+    assert_eq!(
+        hub_energy_reach(&[(P1, "Lae'zel, Vlaakith's Champion")]),
+        p0
+    );
+    assert_eq!(
+        hub_energy_reach(&[(P0, "Lae'zel, Vlaakith's Champion")]),
+        Vec::new()
+    );
+    assert_eq!(
+        hub_energy_reach(&[(P1, "Vorinclex, Monstrous Raider")]),
+        Vec::new()
+    );
 }
 
 /// The damage amounts a repetition's journal slice records.
