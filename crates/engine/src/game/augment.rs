@@ -295,7 +295,7 @@ fn combine_card_with_host(
             .map(|obj| zones::capture_attachment_snapshot(state, obj))
             .unwrap_or_default();
         zones::apply_zone_exit_cleanup(state, augment_id, zone, Zone::Battlefield, attachments);
-        zones::reset_departing_object(state, augment_id, zone, Zone::Battlefield);
+        zones::finish_object_departure(state, augment_id, zone, Zone::Battlefield);
         zones::absorb_component(state, augment_id, Some(zone));
     }
 

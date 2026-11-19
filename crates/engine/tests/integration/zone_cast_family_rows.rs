@@ -1431,3 +1431,99 @@ fn a_cancelled_waterbend_activation_loses_its_marker() {
     assert_eq!(replay.players[0].mana_pool, end.players[0].mana_pool);
     assert!(!replay.objects[&bears].tapped);
 }
+
+/// CR 730.3 + CR 400.7: Gemrazer cast for its mutate cost under Grizzly Bears; when the pile
+/// dies, the Gemrazer card reaches the graveyard as a new object with no record of its cast.
+#[test]
+fn a_mutated_pile_component_forgets_its_cast_as_it_dies() {
+    let db = shared_card_db().expect("the fixture holds Gemrazer");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let host = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let offered = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == gemrazer)
+        })
+        .expect("the mutate cast is offered");
+    runner.act(offered).expect("the mutate cast is accepted");
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.id == gemrazer));
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: engine::game::merge::MergeSide::Bottom,
+        })
+        .expect("the merge placement is accepted");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().objects[&host]
+        .merged_components
+        .contains(&gemrazer));
+    assert_eq!(
+        runner.state().objects[&gemrazer].cast_from_zone,
+        Some(Zone::Hand)
+    );
+
+    let mut events = Vec::new();
+    zones::move_to_zone(runner.state_mut(), host, Zone::Graveyard, &mut events);
+    let card = &runner.state().objects[&gemrazer];
+    assert_eq!(card.zone, Zone::Graveyard);
+    assert_eq!(card.cast_from_zone, None);
+    assert_eq!(card.cast_controller, None);
+    assert!(card.cast_spell_keywords.is_empty());
+    assert_eq!(card.colors_spent_to_cast.green, 0);
+    assert_eq!(card.mana_spent_to_cast_amount, 0);
+    assert_eq!(
+        (card.layer_base_power, card.layer_base_toughness),
+        (Some(4), Some(4))
+    );
+}
+
+/// CR 400.7: Adorable Kitten enters under Dr. Julius Jumblemorph, which combines Monkey- from
+/// P0's graveyard with it; the card leaves the graveyard as a new object, so this turn's
+/// discard mark stays with the card that was discarded.
+#[test]
+fn an_augmenting_card_forgets_its_discard_as_it_combines() {
+    let db = shared_card_db().expect("the fixture holds Dr. Julius Jumblemorph");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Dr. Julius Jumblemorph", Zone::Battlefield, db);
+    let monkey = scenario.add_real_card(P0, "Monkey-", Zone::Graveyard, db);
+    let kitten = scenario.add_real_card(P0, "Adorable Kitten", Zone::Hand, db);
+    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let turn = runner.state().turn_number;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&monkey)
+        .expect("Monkey- is in the graveyard")
+        .discarded_turn = Some(turn);
+
+    crate::play_trace::cast(&mut runner, kitten, vec![], CastPaymentMode::Auto);
+    let ids = [monkey];
+    let combine = |action: &GameAction| {
+        crate::play_trace::names(&ids)(action)
+            + i32::from(matches!(
+                action,
+                GameAction::DecideOptionalEffect { accept: true }
+            ))
+    };
+    crate::play_trace::settle(&mut runner, &combine);
+    let state = runner.state();
+    assert!(state.objects[&kitten].merged_components.contains(&monkey));
+    assert_eq!(state.objects[&monkey].discarded_turn, None);
+}

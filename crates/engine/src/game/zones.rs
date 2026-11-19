@@ -197,8 +197,8 @@ fn clear_exert_history_on_zone_change(
 /// leaves its current zone. Shared by `move_to_zone` and `move_to_library_at_index`.
 ///
 /// Handles: LKI snapshot (CR 400.7), layer pruning, and mana-tap cleanup. The
-/// departing object's own reset and its printed-values revert belong to
-/// [`apply_resolved_zone_change`], which runs them once, in that order.
+/// departing object's own reset and its printed-values revert are
+/// [`finish_object_departure`], which every move runs once after this.
 /// `attachments` MUST be captured by the caller BEFORE
 /// `sever_battlefield_attachment_graph_on_exit` runs. This function cannot capture it
 /// itself: in `move_to_zone` the sever happens first, so by the time we get here the
@@ -442,15 +442,36 @@ pub(crate) fn apply_zone_exit_cleanup(
     }
 }
 
-/// CR 400.7: the departing object's own state, and the per-object tables keyed
-/// by its storage id, that end with its zone change. Runs once per move, before
-/// any printed-values revert, so it reads the characteristics the object left with.
-pub(crate) fn reset_departing_object(
+/// CR 400.7: the departing object's own reset, then, on a battlefield exit, the
+/// end of its controller-bound riders and its printed-values revert. Runs once
+/// per move that makes a new object, after [`apply_zone_exit_cleanup`].
+pub(crate) fn finish_object_departure(
     state: &mut GameState,
     object_id: ObjectId,
     from: Zone,
     to: Zone,
 ) {
+    reset_departing_object(state, object_id, from, to);
+    if from == Zone::Battlefield && to != Zone::Battlefield {
+        // CR 611.2b + CR 400.7: the source leaving, or the host leaving and
+        // re-entering under the same storage id, ends a "for as long as you
+        // control [source]" rider; drop it from base and live before the object
+        // is restored from base so it cannot return with a later occurrence.
+        super::layers::prune_controller_controls_source_on_leave(state, object_id);
+        // CR 400.7 + CR 613.1: restore the printed baseline after the departing
+        // reset, so a graveyard or exile object keeps no copied identity (Vesuva
+        // legend-rule sacrifice) and no resolution-installed rider.
+        if let Some(object) = state.objects.get_mut(&object_id) {
+            object.revert_layered_characteristics_to_base();
+        }
+        state.layers_dirty.mark_full();
+    }
+}
+
+/// CR 400.7: the departing object's own state, and the per-object tables keyed
+/// by its storage id, that end with its zone change. Runs before any
+/// printed-values revert, so it reads the characteristics the object left with.
+fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone, to: Zone) {
     // CR 903.9a: A fresh zone change resets the "declined zone return" flag
     // so the owner gets a new choice opportunity if the commander moves again.
     state.commander_declined_zone_return.remove(&object_id);
@@ -1516,7 +1537,7 @@ pub fn apply_resolved_zone_change(
     if command.from != command.to {
         state.drop_stack_bound_reveals_for_occurrence(command.object);
     }
-    reset_departing_object(state, command.object.object_id, command.from, command.to);
+    finish_object_departure(state, command.object.object_id, command.from, command.to);
     remove_from_zone(state, command.object.object_id, command.from, command.owner);
     let object = state
         .objects
@@ -1547,20 +1568,6 @@ pub fn apply_resolved_zone_change(
     // CR 400.7: the same object-bound grant lifetime as the live cleanup
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
-    if command.from == Zone::Battlefield && command.to != Zone::Battlefield {
-        // CR 611.2b + CR 400.7: the source leaving, or the host leaving and
-        // re-entering under the same storage id, ends a "for as long as you
-        // control [source]" rider; drop it from base and live before the object
-        // is restored from base so it cannot return with a later occurrence.
-        super::layers::prune_controller_controls_source_on_leave(state, command.object.object_id);
-        // CR 400.7 + CR 613.1: restore the printed baseline after the departing
-        // reset, so a graveyard or exile object keeps no copied identity (Vesuva
-        // legend-rule sacrifice) and no resolution-installed rider.
-        if let Some(object) = state.objects.get_mut(&command.object.object_id) {
-            object.revert_layered_characteristics_to_base();
-        }
-        state.layers_dirty.mark_full();
-    }
     let object = state
         .objects
         .get_mut(&command.object.object_id)
@@ -3553,6 +3560,7 @@ pub(crate) fn route_component(state: &mut GameState, component_id: ObjectId, to:
         .map(|obj| capture_attachment_snapshot(state, obj))
         .unwrap_or_default();
     apply_zone_exit_cleanup(state, component_id, Zone::Battlefield, to, attachments);
+    finish_object_departure(state, component_id, Zone::Battlefield, to);
     // CR 730.2: the component is absorbed into the survivor and is not an
     // independent member of the battlefield list; defensively ensure it is not
     // left there (a no-op under the runtime invariant) before adding it to its
