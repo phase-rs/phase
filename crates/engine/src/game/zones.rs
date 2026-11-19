@@ -1548,7 +1548,7 @@ pub fn apply_resolved_zone_change(
     object.in_attraction_deck = false;
     object.in_contraption_deck = false;
     if command.to == Zone::Library {
-        // CR 401.1: the front of the library is its top.
+        // The library's front is its top.
         state
             .library_of_mut(command.owner)
             .insert(command.destination_position, command.object.object_id);
