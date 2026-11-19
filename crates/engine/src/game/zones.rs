@@ -13,7 +13,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
-    CastStamp, CommandContainer, ObjectProvenanceEdit, ResolvedControllerOverrideCommand,
+    CastStamp, ObjectProvenanceEdit, ResolvedControllerOverrideCommand,
     ResolvedControllerOverrideReplayInvariantError, ResolvedCopyCreationCommand,
     ResolvedCopyCreationReplayInvariantError, ResolvedLibraryArrangementCommand,
     ResolvedLibraryArrangementReplayInvariantError, ResolvedObjectCeaseCommand,
@@ -196,10 +196,9 @@ fn clear_exert_history_on_zone_change(
 /// CR 400.7: Snapshot LKI and apply all cleanup side effects when an object
 /// leaves its current zone. Shared by `move_to_zone` and `move_to_library_at_index`.
 ///
-/// Handles: LKI snapshot (CR 400.7), activation-use clearing, transform
-/// revert (CR 712.14), exile permission clearing (CR 113.6e), monstrous reset
-/// (CR 701.37b), counter clearing (CR 122.2), layer pruning, and mana-tap
-/// cleanup.
+/// Handles: LKI snapshot (CR 400.7), layer pruning, and mana-tap cleanup. The
+/// departing object's own reset and its printed-values revert belong to
+/// [`apply_resolved_zone_change`], which runs them once, in that order.
 /// `attachments` MUST be captured by the caller BEFORE
 /// `sever_battlefield_attachment_graph_on_exit` runs. This function cannot capture it
 /// itself: in `move_to_zone` the sever happens first, so by the time we get here the
@@ -340,7 +339,6 @@ pub(crate) fn apply_zone_exit_cleanup(
         crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
     }
 
-    reset_departing_object(state, object_id, from, to);
     if from == Zone::Exile {
         state.exile_links.retain(|link| link.exiled_id != object_id);
     }
@@ -372,19 +370,6 @@ pub(crate) fn apply_zone_exit_cleanup(
         // that card for as long as [this permanent] remains on the battlefield"
         // stays playable after its host is gone.
         super::layers::prune_host_left_casting_permissions(state, object_id);
-        // CR 611.2b + CR 400.7: the captured source leaving play, OR the host
-        // leaving and re-entering as a new object (same storage ObjectId), ends
-        // the "can't become untapped for as long as you control [source]"
-        // continuous effect permanently — drop the gated def from base+live so
-        // it cannot revive on a same-ObjectId re-entry.
-        super::layers::prune_controller_controls_source_on_leave(state, object_id);
-        // CR 613.1 + CR 400.7: Copy effects are pruned above, but layer-derived
-        // characteristics (name, types, abilities) persist on the object until
-        // explicitly reset. Revert to printed baseline so graveyard/exile objects
-        // do not retain copied identity (Vesuva legend-rule sacrifice).
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.revert_layered_characteristics_to_base();
-        }
         for tapped in state.lands_tapped_for_mana.values_mut() {
             tapped.retain(|&id| id != object_id);
         }
@@ -458,8 +443,8 @@ pub(crate) fn apply_zone_exit_cleanup(
 }
 
 /// CR 400.7: the departing object's own state, and the per-object tables keyed
-/// by its storage id, that end with its zone change. One primitive shared by the
-/// live exit cleanup and the zone-change applier; a second run is a no-op.
+/// by its storage id, that end with its zone change. Runs once per move, before
+/// any printed-values revert, so it reads the characteristics the object left with.
 pub(crate) fn reset_departing_object(
     state: &mut GameState,
     object_id: ObjectId,
@@ -976,43 +961,24 @@ pub(crate) fn record_resolution_source_relatch(
     }
 }
 
-fn zone_container_len(
-    state: &GameState,
-    zone: Zone,
-    owner: PlayerId,
-    container: Option<CommandContainer>,
-) -> usize {
-    let player = |seat: PlayerId| {
-        state
-            .players
-            .iter()
-            .find(|player| player.id == seat)
-            .expect("zone command owner exists")
-    };
+fn zone_container_len(state: &GameState, zone: Zone, owner: PlayerId) -> usize {
     match zone {
         // CR 400.1 + CR 400.3: a shared pile is measured in its holder's container.
         Zone::Library => state.library_of(owner).len(),
-        Zone::Hand => player(owner).hand.len(),
+        Zone::Hand => state
+            .players
+            .iter()
+            .find(|player| player.id == owner)
+            .expect("zone command owner exists")
+            .hand
+            .len(),
         Zone::Graveyard => state.graveyard_of(owner).len(),
         Zone::Battlefield => state.battlefield.len(),
         Zone::Stack => state.stack.len(),
         Zone::Exile => state.exile.len(),
-        Zone::Command => match container.expect("a command-zone move names its container") {
-            CommandContainer::CommandZone => state.command_zone.len(),
-            CommandContainer::AttractionDeck(seat) => player(seat).attraction_deck.len(),
-            CommandContainer::ContraptionDeck(seat) => player(seat).contraption_deck.len(),
-        },
-    }
-}
-
-/// CR 408.1: the command-zone container `object` occupies by its deck flags.
-fn command_container_of(object: &GameObject, owner: PlayerId) -> CommandContainer {
-    if object.in_attraction_deck {
-        CommandContainer::AttractionDeck(owner)
-    } else if object.in_contraption_deck {
-        CommandContainer::ContraptionDeck(owner)
-    } else {
-        CommandContainer::CommandZone
+        // CR 717.6a: an Attraction put into the command zone joins its owner's junkyard, apart
+        // from its deck; no move enters a supplementary deck.
+        Zone::Command => state.command_zone.len(),
     }
 }
 
@@ -1022,15 +988,14 @@ fn destination_position_after_removal(
     from: Zone,
     to: Zone,
     owner: PlayerId,
-    container: Option<CommandContainer>,
 ) -> usize {
-    let destination_len = zone_container_len(state, to, owner, container);
+    let destination_len = zone_container_len(state, to, owner);
     let leaves_destination = from == to
         && match to {
             Zone::Command => state
                 .objects
                 .get(&object_id)
-                .is_some_and(|object| Some(command_container_of(object, owner)) == container),
+                .is_some_and(|object| !object.in_attraction_deck && !object.in_contraption_deck),
             // The stack container is its entries, which a stack object may lack.
             Zone::Stack => state.stack.iter().any(|entry| entry.id == object_id),
             Zone::Library | Zone::Hand | Zone::Battlefield | Zone::Graveyard | Zone::Exile => true,
@@ -1263,17 +1228,8 @@ pub fn resolve_and_apply_positioned_zone_change(
     };
     let installed_owner = receiver.unwrap_or(owner);
     let rebound_from = (installed_owner != owner).then_some(owner);
-    // CR 717.6a: no move enters an Attraction or Contraption deck; the applier
-    // clears the deck flags of a card leaving one.
-    let command_container = (to == Zone::Command).then_some(CommandContainer::CommandZone);
-    let end_position = destination_position_after_removal(
-        state,
-        object_id,
-        from,
-        to,
-        installed_owner,
-        command_container,
-    );
+    let end_position =
+        destination_position_after_removal(state, object_id, from, to, installed_owner);
     // CR 401.7: a slot past a short library's end is its bottom.
     let destination_position = match (to, library_index) {
         (_, None) => end_position,
@@ -1302,7 +1258,6 @@ pub fn resolve_and_apply_positioned_zone_change(
         destination_position,
         owner: installed_owner,
         rebound_from,
-        command_container,
         entry_timestamp: timestamps.entry,
         retained_sticker_timestamps: timestamps.retained,
         turn_zone_change_index,
@@ -1509,7 +1464,6 @@ pub fn apply_resolved_zone_change(
         command.from,
         command.to,
         command.owner,
-        command.command_container,
     );
     let linked_idle_copy = (command.from == Zone::Battlefield)
         .then(|| {
@@ -1573,17 +1527,6 @@ pub fn apply_resolved_zone_change(
     // the junkyard pile, apart from its deck.
     object.in_attraction_deck = false;
     object.in_contraption_deck = false;
-    if let Some(container) = command.command_container {
-        let found = command_container_of(object, command.owner);
-        if found != container {
-            return Err(
-                ResolvedZoneChangeReplayInvariantError::CommandContainerMismatch {
-                    expected: container,
-                    found,
-                },
-            );
-        }
-    }
     if command.to == Zone::Library {
         // CR 401.1: the front of the library is its top.
         state
@@ -1605,14 +1548,14 @@ pub fn apply_resolved_zone_change(
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
     if command.from == Zone::Battlefield && command.to != Zone::Battlefield {
-        // CR 400.7 + CR 611.2a: replay bypasses the live battlefield host-left
-        // replacement prune. Run the same authority before the object is
-        // restored from base, or legacy base-resident turn-bound riders can
-        // return with the new battlefield occurrence.
+        // CR 611.2b + CR 400.7: the source leaving, or the host leaving and
+        // re-entering under the same storage id, ends a "for as long as you
+        // control [source]" rider; drop it from base and live before the object
+        // is restored from base so it cannot return with a later occurrence.
         super::layers::prune_controller_controls_source_on_leave(state, command.object.object_id);
-        // CR 400.7 + CR 613.1: the live move restores the printed baseline after
-        // pruning battlefield-bound effects. This also ends resolution-installed
-        // riders from the departing object before a later re-entry.
+        // CR 400.7 + CR 613.1: restore the printed baseline after the departing
+        // reset, so a graveyard or exile object keeps no copied identity (Vesuva
+        // legend-rule sacrifice) and no resolution-installed rider.
         if let Some(object) = state.objects.get_mut(&command.object.object_id) {
             object.revert_layered_characteristics_to_base();
         }
@@ -4128,9 +4071,6 @@ pub fn apply_resolved_zone_record_edit(
     Ok(())
 }
 
-/// CR 614.1d: Check if any active CantEnterBattlefieldFrom static prevents this
-/// object from entering the battlefield from its current zone.
-/// e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
 /// CR 707.10 + CR 707.12 + CR 722.3c: records-then-applies the birth of `body`,
 /// a copy its writer built on the stack or in exile with a freshly drawn id.
 pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, body: GameObject) {
@@ -4278,6 +4218,9 @@ pub fn apply_resolved_library_arrangement(
     Ok(())
 }
 
+/// CR 614.1d: Check if any active CantEnterBattlefieldFrom static prevents this
+/// object from entering the battlefield from its current zone.
+/// e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
 fn is_blocked_from_entering_battlefield(state: &GameState, obj: &GameObject) -> bool {
     let object_id = obj.id;
     // CR 702.26b + CR 604.1: `battlefield_active_statics` owns the phased-out /

@@ -1438,16 +1438,6 @@ pub struct RetainedStickerTimestamp {
     pub timestamp: u64,
 }
 
-/// CR 408.1: the command-zone container a move into the command zone enters.
-/// The ordinary command zone also holds CR 717.6a's junkyard pile; an
-/// Attraction deck is CR 717.2's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CommandContainer {
-    CommandZone,
-    AttractionDeck(PlayerId),
-    ContraptionDeck(PlayerId),
-}
-
 /// One exact transition of an object occurrence between zone containers.
 ///
 /// CR 400.7: the command binds the source occurrence and its resulting
@@ -1468,9 +1458,6 @@ pub struct ResolvedZoneChangeCommand {
     /// `EntryOwnership::ActorOwns`); `None` when ownership is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebound_from: Option<PlayerId>,
-    /// The container entered; `Some` exactly when `to` is the command zone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_container: Option<CommandContainer>,
     pub entry_timestamp: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_sticker_timestamps: Option<Vec<RetainedStickerTimestamp>>,
@@ -1570,11 +1557,6 @@ pub enum ResolvedZoneChangeReplayInvariantError {
     ResultingIncarnationMismatch { expected: u64, found: u64 },
     #[error("zone-change names a library position for a move into {0:?}")]
     PositionedNonLibraryDestination(Zone),
-    #[error("zone-change command container mismatch: expected {expected:?}, found {found:?}")]
-    CommandContainerMismatch {
-        expected: CommandContainer,
-        found: CommandContainer,
-    },
 }
 
 /// One row rewrite: the row at `index` changes from `expected_old` to `resulting`.
@@ -4553,12 +4535,6 @@ fn zone_change_command_is_invalid(command: &ResolvedZoneChangeCommand) -> bool {
         || (command.to == Zone::Battlefield
             && record.entered_incarnation != Some(command.resulting_incarnation))
         || (command.to != Zone::Battlefield && record.entered_incarnation.is_some())
-        || command.command_container.is_some() != (command.to == Zone::Command)
-        || matches!(
-            command.command_container,
-            Some(CommandContainer::AttractionDeck(player) | CommandContainer::ContraptionDeck(player))
-                if player != command.owner
-        )
         || command
             .rebound_from
             .is_some_and(|previous| previous == command.owner || !rebinds(command.from, command.to))
@@ -5571,7 +5547,6 @@ mod tests {
             destination_position: 0,
             owner,
             rebound_from: None,
-            command_container: None,
             entry_timestamp: None,
             retained_sticker_timestamps: None,
             turn_zone_change_index,

@@ -35,6 +35,7 @@ use super::ability_utils::{
     flatten_targets_in_chain, illegal_declared_target_slots, validate_targets_in_chain,
 };
 use super::effects;
+use super::engine_replacement::stamp_cast_variant_paid;
 use super::targeting;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
@@ -1202,19 +1203,6 @@ pub(crate) fn effective_stack_ability<'a>(
         ability: None,
         is_pending: false,
     }
-}
-
-/// Stamps the alternative cost paid to cast the spell that became `object_id`,
-/// on this turn.
-fn stamp_cast_variant_paid(
-    state: &mut GameState,
-    object_id: ObjectId,
-    paid: crate::types::ability::CastVariantPaid,
-) {
-    let turn = state.turn_number;
-    super::zones::stamp_cast(state, object_id, |stamp| {
-        stamp.cast_variant_paid = Some((paid, turn));
-    });
 }
 
 pub(crate) fn restore_alternative_spell_normal_face(

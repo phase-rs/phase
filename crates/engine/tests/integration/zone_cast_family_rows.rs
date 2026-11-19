@@ -7,6 +7,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -16,6 +17,7 @@ use engine::types::resolved_commands::{
     ResolvedManaPoolEditCommand, ResolvedRulesCommand, ResolvedZoneRecordCommand,
     ResolvedZoneRecordEdit, ResolvedZoneRecordReplayInvariantError,
 };
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -952,6 +954,82 @@ fn a_departed_activation_replays_through_the_zone_change() {
     assert_eq!(
         replay.departed_activated_abilities_this_game,
         end.departed_activated_abilities_this_game
+    );
+}
+
+const SKULLBRIAR: &str = "Haste\nWhenever Skullbriar deals combat damage to a player, put a +1/+1 counter on it.\nCounters remain on Skullbriar as it moves to any zone other than a player's hand or library.";
+const SPARK_DOUBLE: &str = "You may have this creature enter as a copy of a creature or planeswalker you control, except it enters with an additional +1/+1 counter on it if it's a creature, it enters with an additional loyalty counter on it if it's a planeswalker, and it isn't legendary.";
+
+/// CR 122.2 + CR 707.2: Spark Double copying Skullbriar, the Walking Grave, sacrificed to
+/// Phyrexian Altar, has the copied counter-keeping ability as it moves: its counter stays, live
+/// and re-applied from before the sacrifice.
+#[test]
+fn a_copied_counter_keeper_keeps_its_counters_as_it_dies() {
+    let db = shared_card_db().expect("the fixture holds Phyrexian Altar");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let skullbriar = scenario
+        .add_creature_from_oracle(P0, "Skullbriar, the Walking Grave", 1, 1, SKULLBRIAR)
+        .id();
+    let spark = scenario
+        .add_creature_to_hand_from_oracle(P0, "Spark Double", 0, 0, SPARK_DOUBLE)
+        .id();
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    crate::play_trace::cast(&mut runner, spark, vec![], CastPaymentMode::Auto);
+    let copies = [skullbriar];
+    let accept_copy = |action: &GameAction| match action {
+        GameAction::ChooseReplacement { index: 0 } => 1,
+        _ => crate::play_trace::names(&copies)(action),
+    };
+    crate::play_trace::settle(&mut runner, &accept_copy);
+
+    let start = runner.state().clone();
+    let copy = &start.objects[&spark];
+    let keeps_counters =
+        |mode: &StaticMode| matches!(mode, StaticMode::CountersPersistAcrossZones { .. });
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert!(copy
+        .static_definitions
+        .iter_all()
+        .any(|definition| keeps_counters(&definition.mode)));
+    assert!(!copy
+        .base_static_definitions
+        .iter()
+        .any(|definition| keeps_counters(&definition.mode)));
+    assert_eq!(
+        copy.counters.get(&CounterType::Plus1Plus1).copied(),
+        Some(1)
+    );
+
+    crate::play_trace::activate(
+        &mut runner,
+        altar,
+        crate::play_trace::ability(&start, altar, true),
+    );
+    let sacrificed = [spark];
+    settle_until(
+        &mut runner,
+        &|action: &GameAction| {
+            crate::play_trace::names(&sacrificed)(action)
+                + crate::play_trace::chooses_color(ManaType::Black)(action)
+        },
+        |state| {
+            state.objects[&spark].zone == Zone::Graveyard
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        },
+    );
+    let end = runner.state().clone();
+    assert_eq!(
+        end.objects[&spark]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
+    assert_eq!(
+        reapplied(&start, &end).objects[&spark].counters,
+        end.objects[&spark].counters
     );
 }
 

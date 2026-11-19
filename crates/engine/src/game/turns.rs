@@ -863,14 +863,6 @@ fn enter_phase(
     }
 }
 
-/// CR 732.2a: the APNAP-first player (turn order) who still holds a non-empty deferred
-/// persistent-axis materialization stash (one or more `PersistentAxisMaterialization`
-/// items — tokens, counters or life), or `None`. Filters
-/// `players::apnap_order` — the same helper `enter_phase` uses to seed the mana-empty
-/// drain — so the collapse resolves in the same turn-based order and supports 2+ players
-/// (one prompt per drain iteration, each to its own controller). Guards on a NON-EMPTY
-/// list so a stale empty-`Vec` entry (never produced by the register/take/clear API) could
-/// not re-prompt forever.
 /// CR 500.5 + CR 703.4q: records-then-applies the edits `plan` makes of
 /// `player`'s pool; a seat no longer in the game has none.
 fn edit_pool(
@@ -891,6 +883,14 @@ fn edit_pool(
         .expect("each edited unit was read from the live pool");
 }
 
+/// CR 732.2a: the APNAP-first player (turn order) who still holds a non-empty deferred
+/// persistent-axis materialization stash (one or more `PersistentAxisMaterialization`
+/// items — tokens, counters or life), or `None`. Filters
+/// `players::apnap_order` — the same helper `enter_phase` uses to seed the mana-empty
+/// drain — so the collapse resolves in the same turn-based order and supports 2+ players
+/// (one prompt per drain iteration, each to its own controller). Guards on a NON-EMPTY
+/// list so a stale empty-`Vec` entry (never produced by the register/take/clear API) could
+/// not re-prompt forever.
 fn next_apnap_player_with_pending_materialization(state: &GameState) -> Option<PlayerId> {
     super::players::apnap_order(state).into_iter().find(|p| {
         state

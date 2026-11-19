@@ -15937,10 +15937,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
         ),
     ] {
         if casting_variant == variant {
-            let turn = state.turn_number;
-            crate::game::zones::stamp_cast(state, object_id, |stamp| {
-                stamp.cast_variant_paid = Some((paid, turn));
-            });
+            crate::game::engine_replacement::stamp_cast_variant_paid(state, object_id, paid);
         }
     }
     // CR 702.102b + CR 709.4d: A fused split spell on the stack has the combined

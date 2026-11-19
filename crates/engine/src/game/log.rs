@@ -3799,7 +3799,6 @@ mod tests {
                 destination_position: 0,
                 owner: record.owner,
                 rebound_from: None,
-                command_container: None,
                 entry_timestamp: None,
                 retained_sticker_timestamps: None,
                 turn_zone_change_index: record.turn_zone_change_index,

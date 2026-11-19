@@ -193,7 +193,6 @@ fn legacy_zone_change_trigger_records_restore_before_client_serialization() {
             destination_position: 0,
             owner: record.owner,
             rebound_from: None,
-            command_container: None,
             entry_timestamp: None,
             retained_sticker_timestamps: None,
             turn_zone_change_index: record.turn_zone_change_index,

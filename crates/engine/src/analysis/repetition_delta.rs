@@ -3015,7 +3015,6 @@ impl AdvanceOperands for ResolvedZoneChangeCommand {
             destination_position,
             owner: _,
             rebound_from: _,
-            command_container: _,
             entry_timestamp,
             retained_sticker_timestamps,
             turn_zone_change_index,
