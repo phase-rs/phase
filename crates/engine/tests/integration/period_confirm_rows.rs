@@ -11065,19 +11065,23 @@ fn a_floor_that_changes_the_commands_is_a_breakpoint() {
         settle(&mut runner, &|_| 0);
         let mana = ability(runner.state(), basalt, true);
         let untap = ability(runner.state(), basalt, false);
-        frames_after_warm_up(&mut runner, |runner| {
+        let repetition = |runner: &mut GameRunner| {
             for index in [mana, untap] {
                 activate(runner, basalt, index);
                 settle(runner, &|_| 0);
             }
-        })
+        };
+        // The first repetition journals Angel's Grace's one-time cast-stamp clear, so the
+        // measured repetitions start one repetition later.
+        repetition(&mut runner);
+        frames_after_warm_up(&mut runner, repetition)
     };
     let near = frames_from(5);
-    assert_eq!(p0_lives(&near), [4, 3, 2]);
-    assert_eq!(breakpoint_from(&near, 100), Some(2));
+    assert_eq!(p0_lives(&near), [3, 2, 1]);
+    assert_eq!(breakpoint_from(&near, 100), Some(1));
     let far = frames_from(20);
-    assert_eq!(p0_lives(&far), [19, 18, 17]);
-    assert_eq!(breakpoint_from(&far, 100), Some(17));
+    assert_eq!(p0_lives(&far), [18, 17, 16]);
+    assert_eq!(breakpoint_from(&far, 100), Some(16));
 }
 
 /// CR 704.5a: beside Burning-Tree Shaman and P1's Harsh Mentor ("Whenever an opponent activates

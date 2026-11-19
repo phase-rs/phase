@@ -147,6 +147,10 @@ fn token_birth_then_same_turn_zone_change_replays_in_index_lockstep() {
                 engine::game::ledger::apply_resolved_ledger_edit(&mut replay, command)
                     .expect("the recorded ledger edit replays");
             }
+            ResolvedRulesCommand::ZoneRecord(command) => {
+                engine::game::zones::apply_resolved_zone_record_edit(&mut replay, command)
+                    .expect("the recorded zone-record edit replays");
+            }
             other => panic!(
                 "fixture drift: this resolution journaled an unexpected family {other:?}; the \
                  replay above must cover every command in the window, not a filtered subset"
