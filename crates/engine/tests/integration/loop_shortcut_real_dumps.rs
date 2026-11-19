@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
+use engine::analysis::repetition_delta::repetition_state_diff;
 use engine::game::engine::apply;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -243,11 +245,282 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
     assert!(!schema.is_bounded());
     assert_eq!(*predicted_winner, None);
 
+    let offer = state.clone();
     let before = treasures(&state, P0);
-    take(&mut state, P0, 25);
-    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
-    assert_eq!(state.phase, Phase::PostCombatMain);
-    assert_eq!(treasures(&state, P0), before + 100);
+    let (taken, _, record) = recorded_take(&offer, MAX_SHORTCUT_CYCLES_MIRROR);
+    assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(taken.phase, Phase::PostCombatMain);
+    assert_eq!(
+        treasures(&taken, P0),
+        before + 4 * MAX_SHORTCUT_CYCLES_MIRROR as usize
+    );
+    assert!(
+        record.cycles.len() < MAX_SHORTCUT_CYCLES_MIRROR as usize && record.applied > 0,
+        "the take applies its certified stretch: {} performed, {} applied",
+        record.cycles.len(),
+        record.applied
+    );
+
+    let (batched, batched_events, _) = recorded_take(&offer, 6);
+    let (performed, performed_events, _) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        recorded_take(&offer, 6)
+    };
+    assert_eq!(treasures(&performed, P0), before + 24);
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+    assert_eq!(batched_events, performed_events);
+}
+
+/// CR 732.2a + CR 732.2b: from `offer`, the proposer declares `count` and every other player
+/// accepts; the board, every event the declaration and the answers emitted, and the take's record.
+fn recorded_take(
+    offer: &GameState,
+    count: u32,
+) -> (
+    GameState,
+    Vec<GameEvent>,
+    engine::game::perf_counters::TakeCostRecord,
+) {
+    let mut state = offer.clone();
+    let mut events = apply(
+        &mut state,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            template: None,
+        },
+    )
+    .expect("the declaration is accepted")
+    .events;
+    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+        events.extend(
+            apply(
+                &mut state,
+                player,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            )
+            .expect("the response is accepted")
+            .events,
+        );
+    }
+    let record = engine::game::perf_counters::take_cost_records()
+        .pop()
+        .expect("the take is recorded");
+    assert_eq!(record.count, count, "the record is this take's");
+    (state, events, record)
+}
+
+/// CR 732.1b + CR 732.2c: Niv's take of the offered 40 applies its certified stretches and reaches
+/// the board, the record and the winner its repetitions performed one by one reach; each
+/// opponent's departure is in a performed repetition, which records it.
+#[test]
+fn niv_take_batched_reaches_the_performed_take() {
+    let mut offer = niv();
+    assert!(niv_offer(&mut offer), "no offer at {:?}", offer.waiting_for);
+    let (batched, batched_events, batched_take) = recorded_take(&offer, 40);
+    let (performed, performed_events, performed_take) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        recorded_take(&offer, 40)
+    };
+    for state in [&batched, &performed] {
+        assert!(
+            matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) }),
+            "{:?}",
+            state.waiting_for
+        );
+    }
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+    assert_eq!(batched_events, performed_events);
+    assert!(batched_take.applied > 0, "{batched_take:?}");
+    assert_eq!(
+        (performed_take.applied, performed_take.cycles.len()),
+        (0, 40)
+    );
+    let mut lost: Vec<PlayerId> = batched_events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
+            _ => None,
+        })
+        .collect();
+    lost.sort_unstable();
+    assert_eq!(lost, [P1, PlayerId(2), PlayerId(3)]);
+}
+
+/// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at
+/// `count` from `offer`; whether the offer accepted it, the performances' batch counts, and the
+/// board.
+fn declared(
+    offer: &GameState,
+    template: &engine::analysis::decision_template::DecisionTemplate,
+    schedule: Option<&engine::analysis::decision_template::TargetSchedule>,
+    count: u32,
+) -> (
+    bool,
+    engine::game::perf_counters::PeriodBatchCounters,
+    GameState,
+) {
+    use engine::analysis::decision_template::{PinnedDecision, ReplayMode, TargetPin};
+    let mut template = template.clone();
+    if let Some(schedule) = schedule {
+        for decision in &mut template.decisions {
+            if let PinnedDecision::Targets { targets, .. } = decision {
+                *targets = vec![TargetPin::Scheduled(schedule.clone())];
+            }
+        }
+    }
+    template.replay = ReplayMode::Scheduled {
+        count: IterationCount::Fixed(count),
+    };
+    let mut state = offer.clone();
+    let before = engine::game::perf_counters::period_batch_counters();
+    apply(
+        &mut state,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            template: Some(template),
+        },
+    )
+    .expect("the declaration is dispatched");
+    let batch = engine::game::perf_counters::period_batch_counters().since(before);
+    (
+        matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
+        batch,
+        state,
+    )
+}
+
+/// What a declaration reaches from the offer: the largest count the offer accepts, whether the
+/// next is refused, the seats that leave when that count is taken, in order, and the closed-form
+/// repetitions its accepted declaration applied.
+#[derive(Debug, PartialEq, Eq)]
+struct DeclaredReach {
+    largest: u32,
+    next_refused: bool,
+    departures: Vec<PlayerId>,
+    applied: u64,
+}
+
+fn declared_reach(
+    offer: &GameState,
+    template: &engine::analysis::decision_template::DecisionTemplate,
+    schedule: Option<&engine::analysis::decision_template::TargetSchedule>,
+) -> DeclaredReach {
+    let accepted = |count| declared(offer, template, schedule, count).0;
+    let (mut low, mut high) = (0u32, 40u32);
+    assert!(accepted(1), "reach: one repetition is declarable");
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if accepted(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let (_, batch, mut state) = declared(offer, template, schedule, low);
+    let mut departures = Vec::new();
+    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+        let result = apply(
+            &mut state,
+            player,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("the response is accepted");
+        departures.extend(result.events.iter().filter_map(|event| match event {
+            GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
+            _ => None,
+        }));
+    }
+    DeclaredReach {
+        largest: low,
+        next_refused: !accepted(low + 1),
+        departures,
+        applied: batch.applied,
+    }
+}
+
+/// CR 732.2a + CR 800.4a: a declared performance from Niv's offer reaches, on the published pins,
+/// on every ping pinned at P2, and on pings pinned at P2 for six repetitions and at P3 after, what
+/// its repetitions performed one by one reach, and applies its certified stretches (the published
+/// declaration's while the offer is made); each pin
+/// change is a boundary no stretch crosses. A round-robin pin changes at every repetition, so
+/// every repetition is performed.
+#[test]
+fn a_declared_performance_reaches_what_its_repetitions_reach() {
+    use engine::analysis::decision_template::{AnnouncementSubject, Ranking, TargetSchedule};
+    // The published declaration is performed while the offer is made.
+    let offered = |state: &mut GameState| {
+        let before = engine::game::perf_counters::period_batch_counters();
+        assert!(niv_offer(state), "no offer at {:?}", state.waiting_for);
+        engine::game::perf_counters::period_batch_counters().since(before)
+    };
+    let mut offer = niv();
+    let offer_batch = offered(&mut offer);
+    let mut performed_offer = niv();
+    let performed_offer_batch = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        offered(&mut performed_offer)
+    };
+    assert!(offer_batch.applied > 0, "{offer_batch:?}");
+    assert_eq!(performed_offer_batch.applied, 0);
+    assert_eq!(offer.waiting_for, performed_offer.waiting_for);
+    let WaitingFor::LoopShortcut {
+        schema,
+        declaration,
+        ..
+    } = &offer.waiting_for
+    else {
+        unreachable!()
+    };
+    let published = schema
+        .suggestion(declaration.as_ref())
+        .cloned()
+        .expect("a published declaration");
+    let seat = |seat: PlayerId| Ranking::one(AnnouncementSubject::Seat(seat));
+    let p2 = TargetSchedule::Constant(seat(PlayerId(2)));
+    let piecewise = TargetSchedule::Piecewise(vec![(0, seat(PlayerId(2))), (6, seat(PlayerId(3)))]);
+    for (label, schedule) in [
+        ("published", None),
+        ("P2", Some(&p2)),
+        ("piecewise", Some(&piecewise)),
+    ] {
+        let batched = declared_reach(&offer, &published, schedule);
+        let performed = {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            declared_reach(&offer, &published, schedule)
+        };
+        if schedule.is_some() {
+            assert!(batched.applied > 0, "[{label}] {batched:?}");
+        }
+        assert_eq!(performed.applied, 0, "[{label}]");
+        assert!(batched.next_refused, "[{label}] {batched:?}");
+        assert_eq!(
+            DeclaredReach {
+                applied: 0,
+                ..batched
+            },
+            performed,
+            "[{label}]"
+        );
+        let first = match label {
+            "P2" => Some(PlayerId(2)),
+            "piecewise" => Some(PlayerId(3)),
+            _ => None,
+        };
+        if let Some(first) = first {
+            assert_eq!(performed.departures.first(), Some(&first), "[{label}]");
+        }
+    }
+
+    let round_robin = TargetSchedule::RoundRobin(vec![seat(PlayerId(2)), seat(PlayerId(3))]);
+    let (_, batch, _) = declared(&offer, &published, Some(&round_robin), 10);
+    assert!(batch.performed > 3, "reach: {batch:?}");
+    assert_eq!(batch.applied, 0, "{batch:?}");
 }
 
 /// The `AdditionalPhase` Seize the Day parses to.
@@ -308,6 +581,7 @@ fn captured_take(
 ) -> Vec<engine::game::perf_counters::RepetitionCapture> {
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
     take(state, P0, count);
     engine::game::perf_counters::take_repetition_captures()
 }

@@ -8716,6 +8716,7 @@ fn a_prompt_crossing_slice_is_refused_at_the_frame_precondition() {
     let template = f4_pin_template(schema, proposer, 1);
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
     apply(
         &mut state,
         proposer,

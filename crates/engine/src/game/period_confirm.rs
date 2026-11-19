@@ -429,6 +429,9 @@ pub(crate) struct Confirmation {
     pub(crate) period: ConfirmedPeriod,
     pub(crate) frames: Box<[GameState; 2]>,
     pub(crate) delta: ResourceVector,
+    /// What each repetition adds to the one before: on the unbounded road, the second replayed
+    /// repetition's `delta` less the first's; zero on every other road.
+    pub(crate) growth: ResourceVector,
     pub(crate) departure: Option<CertifiedInstructedDeparture>,
     /// The printed identity of each triggered ability the first replayed cycle resolved, in order.
     #[cfg(any(test, feature = "test-support"))]
@@ -3053,19 +3056,27 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             count.note(seats(&s_n), &s_n1, &CycleEnd::CameRound);
             let mut last = second;
             let mut last_events = events.split_off(second_from);
-            let mut repeats = count.note(seats(&s_n1), &replay, &last);
-            while repeats && count.repetitions < COUNT_CAP {
-                let before = seats(&replay);
-                last_events.clear();
-                last = end.repeat(
+            if count.note(seats(&s_n1), &replay, &last) {
+                let run = TakeRun(end);
+                let repetition = Repetition {
+                    run: &run,
+                    items: &items,
+                    outcomes: Outcomes::Refused,
+                    declared: None,
+                    frame: Frame::HolderView,
+                };
+                let counted = crate::game::period_batch::perform(
                     &mut replay,
-                    &items,
-                    &mut Vec::new(),
-                    None,
-                    &mut last_events,
+                    &repetition,
+                    count.repetitions,
+                    crate::game::period_batch::Until::Count(
+                        COUNT_CAP.saturating_sub(count.repetitions),
+                    ),
                     None,
                 );
-                repeats = count.note(before, &replay, &last);
+                count.repetitions += counted.repetitions;
+                count.departures.extend(counted.departures);
+                (last, last_events) = (counted.last, counted.last_events);
             }
             let parts = counted_offer(
                 &frames,
@@ -3087,6 +3098,11 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             ));
         }
     };
+    let added_per_repetition = if bounded.is_none() {
+        ResourceVector::delta(&ResourceVector::period(&s_n, &s_n1), &delta)
+    } else {
+        ResourceVector::default()
+    };
     Ok(Confirmation {
         period: ConfirmedPeriod {
             items,
@@ -3102,6 +3118,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         },
         frames: Box::new([s_n1, replay]),
         delta,
+        growth: added_per_repetition,
         departure,
         #[cfg(any(test, feature = "test-support"))]
         performed,
@@ -3136,6 +3153,7 @@ fn counted_confirmation(
             receipts: AnswerReceipts::default(),
         },
         delta: ResourceVector::period(&pair[0], &pair[1]),
+        growth: ResourceVector::default(),
         frames: pair,
         departure: None,
         #[cfg(any(test, feature = "test-support"))]
@@ -3771,7 +3789,7 @@ pub(crate) fn decision_points(
 pub(crate) const COUNT_CAP: u32 = 25;
 
 /// The players still in the game (CR 800.4a).
-fn seats(state: &GameState) -> BTreeSet<PlayerId> {
+pub(crate) fn seats(state: &GameState) -> BTreeSet<PlayerId> {
     state
         .players
         .iter()
@@ -3782,15 +3800,20 @@ fn seats(state: &GameState) -> BTreeSet<PlayerId> {
 
 /// CR 732.2a: the repetitions the reducer performed, with the seats that left the game in each.
 #[derive(Default)]
-struct Count {
-    repetitions: u32,
-    departures: Vec<PredictedDeparture>,
+pub(crate) struct Count {
+    pub(crate) repetitions: u32,
+    pub(crate) departures: Vec<PredictedDeparture>,
 }
 
 impl Count {
     /// Notes one replayed repetition from a frame holding `before` to `after` that ended as
     /// `ended`: counted when it was performed; whether another may follow.
-    fn note(&mut self, before: BTreeSet<PlayerId>, after: &GameState, ended: &CycleEnd) -> bool {
+    pub(crate) fn note(
+        &mut self,
+        before: BTreeSet<PlayerId>,
+        after: &GameState,
+        ended: &CycleEnd,
+    ) -> bool {
         if !ended.performed() {
             return false;
         }
@@ -3852,15 +3875,84 @@ pub(crate) fn perform_cycle(
     declared: Declared<'_>,
     events: &mut Vec<GameEvent>,
 ) -> CycleEnd {
-    let _admitted = (period.outcomes == Outcomes::Admitted).then(OutcomesAdmitted::enter);
-    run.0.repeat(
-        state,
-        &period.items,
-        &mut Vec::new(),
-        None,
-        events,
-        declared,
-    )
+    let (template, index) = declared.map_or((None, 0), |(template, index)| (Some(template), index));
+    Repetition::of_period(period, run, template, Frame::Live).perform_one(state, index, events)
+}
+
+/// The frame a consumer performs repetitions on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Frame {
+    /// The live state a take drives, re-seeded with its holder's priority before each repetition.
+    Live,
+    /// The holder's view a counting replay or a published or declared performance replays from.
+    HolderView,
+}
+
+/// CR 732.2c: one repetition of a period as a consumer performs it, in its run and on its frame.
+pub(crate) struct Repetition<'a> {
+    pub(crate) run: &'a TakeRun,
+    pub(crate) items: &'a [PeriodItem],
+    pub(crate) outcomes: Outcomes,
+    pub(crate) declared: Option<&'a DecisionTemplate>,
+    pub(crate) frame: Frame,
+}
+
+impl<'a> Repetition<'a> {
+    pub(crate) fn of_period(
+        period: &'a ConfirmedPeriod,
+        run: &'a TakeRun,
+        declared: Option<&'a DecisionTemplate>,
+        frame: Frame,
+    ) -> Self {
+        Self {
+            run,
+            items: &period.items,
+            outcomes: period.outcomes,
+            declared,
+            frame,
+        }
+    }
+
+    /// CR 732.2a: performs the repetition at 0-based `index` from `state`, its events appended to
+    /// `events`; the declaration answers the prompts it pins at that index.
+    pub(crate) fn perform_one(
+        &self,
+        state: &mut GameState,
+        index: u32,
+        events: &mut Vec<GameEvent>,
+    ) -> CycleEnd {
+        match self.frame {
+            Frame::Live => crate::game::engine::reseed_take(state, self.run.0.holder),
+            Frame::HolderView => {}
+        }
+        let _admitted = (self.outcomes == Outcomes::Admitted).then(OutcomesAdmitted::enter);
+        self.run.0.repeat(
+            state,
+            self.items,
+            &mut Vec::new(),
+            None,
+            events,
+            self.declared.map(|template| (template, index)),
+        )
+    }
+
+    /// The period's frame normalization, which the confirmer certifies its frames under.
+    pub(crate) fn normalize(&self, state: &GameState) -> GameState {
+        normalize_period_frame(state, self.items, &Written::NONE)
+    }
+
+    pub(crate) fn holder(&self) -> PlayerId {
+        self.run.0.holder
+    }
+
+    pub(crate) fn reach(&self) -> PeriodReach {
+        self.run.0.reach
+    }
+
+    /// CR 603.3b: how many trigger orders the run has applied so far.
+    pub(crate) fn orders_applied(&self) -> usize {
+        self.run.0.related.borrow().len()
+    }
 }
 
 /// CR 732.2c: the run a take performs a period in, from the frame where its holder has priority.
@@ -3901,37 +3993,32 @@ pub(crate) fn perform_declared(
 ) -> PerformedReach {
     let _probe = SimulationProbeGuard::enter();
     let mut replay = start.clone();
-    let end = FrameEnd::of(&replay, holder, reach);
-    let mut count = Count::default();
-    let mut ending = None;
-    let mut events = Vec::new();
-    // CR 800.4a: `n` counts the period as its frame charges it; once a seat has left, the count
-    // goes on while the period the remaining seats ask comes round.
-    for k in 0..crate::game::engine::MAX_SHORTCUT_CYCLES {
-        if k >= n && count.departures.is_empty() {
-            break;
-        }
-        let before = seats(&replay);
-        events.clear();
-        let ended = end.repeat(
-            &mut replay,
-            items,
-            &mut Vec::new(),
-            None,
-            &mut events,
-            declared.map(|template| (template, k)),
-        );
-        ending = matches!(ended, CycleEnd::HolderWon(_))
-            .then(|| (recorded_win_kind(holder, start, &events), holder));
-        if !count.note(before, &replay, &ended) {
-            break;
-        }
-    }
+    let run = TakeRun(FrameEnd::of(&replay, holder, reach));
+    let repetition = Repetition {
+        run: &run,
+        items,
+        outcomes: Outcomes::Refused,
+        declared,
+        frame: Frame::HolderView,
+    };
+    let performed = crate::game::period_batch::perform(
+        &mut replay,
+        &repetition,
+        0,
+        crate::game::period_batch::Until::PastDepartures(n),
+        None,
+    );
+    let ending = matches!(performed.last, CycleEnd::HolderWon(_)).then(|| {
+        (
+            recorded_win_kind(holder, start, &performed.last_events),
+            holder,
+        )
+    });
     PerformedReach {
         decisions: declared.map_or_else(Vec::new, |template| template.decisions.clone()),
-        reach: count.survived(holder),
+        reach: survived_repetitions(performed.repetitions, &performed.departures, holder),
         ending,
-        departures: count.departures,
+        departures: performed.departures,
     }
 }
 

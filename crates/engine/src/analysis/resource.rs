@@ -1441,23 +1441,12 @@ impl PeriodicDelta {
         // With no charged slot no template is read, so the stream never changes.
         let mut changes: BTreeSet<IterationIndex> = BTreeSet::new();
         if !self.victim_slot.is_empty() {
-            for template in [declaration, observed].into_iter().flatten() {
-                let Some(switches) = template.resolution_change_points() else {
-                    return Self::first_life_crossing(
-                        (0..).map(charge_at),
-                        remaining_life,
-                        horizon,
-                    );
-                };
-                for switch in switches {
-                    // A leading slot reads the declaration one index behind, so its change
-                    // lands one index later. A point too many only splits a stretch in two.
-                    changes.insert(switch);
-                    changes.insert(switch.saturating_add(AnnouncedLead::LEADING));
-                }
-            }
-            // The latched aims answer only the leading repetition.
-            changes.insert(AnnouncedLead::LEADING);
+            let Some(points) =
+                AnnouncedLead::change_points([declaration, observed].into_iter().flatten())
+            else {
+                return Self::first_life_crossing((0..).map(charge_at), remaining_life, horizon);
+            };
+            changes = points;
         }
         Self::first_life_crossing_by_stretch(charge_at, &changes, remaining_life, horizon)
     }
@@ -2340,6 +2329,26 @@ impl<'a> AnnouncedLead<'a> {
     /// The repetitions a listed slot leads by, which is also how far behind its own index a
     /// leading slot resolves the declaration under test.
     const LEADING: IterationIndex = 1;
+
+    /// CR 732.2a: the indices at which `templates` may resolve a repetition's charged slot
+    /// differently than at the index before, a leading slot's included, or `None` where a
+    /// template has no finite list.
+    pub(crate) fn change_points<'t>(
+        templates: impl IntoIterator<Item = &'t DecisionTemplate>,
+    ) -> Option<BTreeSet<IterationIndex>> {
+        let mut changes = BTreeSet::new();
+        for template in templates {
+            for switch in template.resolution_change_points()? {
+                // A leading slot reads the declaration one index behind, so its change
+                // lands one index later. A point too many only splits a stretch in two.
+                changes.insert(switch);
+                changes.insert(switch.saturating_add(Self::LEADING));
+            }
+        }
+        // The latched aims answer only the leading repetition.
+        changes.insert(Self::LEADING);
+        Some(changes)
+    }
 
     pub(crate) fn repetitions(self, slot: &DecisionSlot) -> IterationIndex {
         match self {

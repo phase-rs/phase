@@ -3,9 +3,20 @@
 //! settled where the performed path settled them. Analysis measures the repetition; this module
 //! is the one writer that performs it on a state.
 
+use std::collections::BTreeSet;
+
+use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    recompute_derived, CertifiedDelta, JournalLengths, Marks, RepetitionSlice,
+    certify, first_breakpoint, recompute_derived, two_frame, CertifiedDelta, JournalLengths, Marks,
+    MeasuredRepetition, RepetitionSlice,
 };
+use crate::analysis::resource::{AnnouncedLead, PredictedDeparture, ResourceVector};
+use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
+#[cfg(feature = "test-support")]
+use crate::game::period_confirm::Frame;
+use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
+use crate::game::play_trace::PeriodReach;
+use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;
 use crate::types::resolved_commands::{
@@ -363,6 +374,258 @@ pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<()
     }
     recompute_derived(state);
     Ok(())
+}
+
+/// How far a performance runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Until {
+    /// `n` counted repetitions.
+    Count(u32),
+    /// CR 800.4a: `n` repetitions, and once a seat has left, on while the period the remaining
+    /// seats ask comes round, up to `MAX_SHORTCUT_CYCLES` in all.
+    PastDepartures(u32),
+}
+
+/// What a performance reached, counted as [`Count::note`] counts.
+pub(crate) struct Performance {
+    pub(crate) repetitions: u32,
+    /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
+    pub(crate) departures: Vec<PredictedDeparture>,
+    /// How the last repetition attempted ended; `CameRound` when the count was reached.
+    pub(crate) last: CycleEnd,
+    /// The last repetition attempted's events.
+    pub(crate) last_events: Vec<GameEvent>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static PERFORM_EVERY_REPETITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held, every performance on this thread performs each repetition.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PerformEveryRepetition(bool);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PerformEveryRepetition {
+    pub fn enter() -> Self {
+        Self(PERFORM_EVERY_REPETITION.with(|every| every.replace(true)))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for PerformEveryRepetition {
+    fn drop(&mut self) {
+        PERFORM_EVERY_REPETITION.with(|every| every.set(self.0));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn performs_every_repetition() -> bool {
+    PERFORM_EVERY_REPETITION.with(std::cell::Cell::get)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn performs_every_repetition() -> bool {
+    false
+}
+
+/// A performance in progress: its count, its last repetition, and the record it writes.
+struct Performing<'p, 'a> {
+    repetition: &'p Repetition<'a>,
+    count: Count,
+    last: CycleEnd,
+    last_events: Vec<GameEvent>,
+    record: Option<&'p mut Vec<GameEvent>>,
+}
+
+impl Performing<'_, '_> {
+    /// Performs the next repetition; whether another may follow.
+    fn one(&mut self, state: &mut GameState) -> bool {
+        let index = self.count.repetitions;
+        if let Some(record) = self.record.as_deref_mut() {
+            record.append(&mut self.last_events);
+        }
+        self.last_events.clear();
+        #[cfg(feature = "test-support")]
+        let live = self.repetition.frame == Frame::Live;
+        #[cfg(feature = "test-support")]
+        if live {
+            crate::game::perf_counters::take_cycle_begin(state);
+        }
+        let before = seats(state);
+        self.last = self
+            .repetition
+            .perform_one(state, index, &mut self.last_events);
+        if self.last.performed() {
+            if let Some(record) = self.record.as_deref_mut() {
+                record.push(GameEvent::ShortcutRepetition {
+                    controller: self.repetition.holder(),
+                    repetition: index + 1,
+                });
+            }
+            #[cfg(feature = "test-support")]
+            {
+                crate::game::perf_counters::record_period_batch(|c| c.performed += 1);
+                if live {
+                    crate::game::perf_counters::take_cycle_end(state);
+                }
+            }
+        }
+        self.count.note(before, state, &self.last)
+    }
+
+    fn applied(&mut self, k: u32) {
+        self.count.repetitions += k;
+        #[cfg(feature = "test-support")]
+        {
+            crate::game::perf_counters::record_period_batch(|c| c.applied += u64::from(k));
+            if self.repetition.frame == Frame::Live {
+                crate::game::perf_counters::take_applied(k);
+            }
+        }
+    }
+}
+
+/// CR 732.1b + CR 732.2c: performs `until` repetitions of `repetition` from `state`, the frame
+/// after `start` of them, reaching what performing each would reach. Each segment's first two
+/// repetitions are performed and measured; a certified segment is applied in closed form up to its
+/// first breakpoint, the next pin boundary or the last repetition, each of which is performed; any
+/// other segment is performed repetition by repetition. With `record`, each performed repetition
+/// appends its marker and its events.
+pub(crate) fn perform(
+    state: &mut GameState,
+    repetition: &Repetition<'_>,
+    start: u32,
+    until: Until,
+    record: Option<&mut Vec<GameEvent>>,
+) -> Performance {
+    // CR 732.2a: a target pin is the only declared choice that reads the repetition index.
+    let boundaries = match repetition.declared {
+        Some(template)
+            if template
+                .decisions
+                .iter()
+                .any(|decision| matches!(decision, PinnedDecision::Targets { .. })) =>
+        {
+            AnnouncedLead::change_points([template])
+        }
+        Some(_) | None => Some(BTreeSet::new()),
+    };
+    let near_boundary = |next: u32| {
+        boundaries
+            .as_ref()
+            .is_none_or(|set| set.contains(&(next + 1)) || set.contains(&(next + 2)))
+    };
+    let left = |count: &Count| {
+        let target = match until {
+            Until::Count(n) => n,
+            Until::PastDepartures(n) if count.departures.is_empty() => n.min(MAX_SHORTCUT_CYCLES),
+            Until::PastDepartures(_) => MAX_SHORTCUT_CYCLES,
+        };
+        target.saturating_sub(count.repetitions - start)
+    };
+    let mut run = Performing {
+        repetition,
+        count: Count {
+            repetitions: start,
+            departures: Vec::new(),
+        },
+        last: CycleEnd::CameRound,
+        last_events: Vec::new(),
+        record,
+    };
+    // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
+    let mut batching = match repetition.reach() {
+        PeriodReach::InStep => true,
+        PeriodReach::Combat | PeriodReach::ExtraTurn => false,
+    };
+    loop {
+        let to_go = left(&run.count);
+        if to_go == 0 {
+            break;
+        }
+        if !batching
+            || to_go <= 2
+            || near_boundary(run.count.repetitions)
+            || performs_every_repetition()
+        {
+            if !run.one(state) {
+                break;
+            }
+            continue;
+        }
+        let s0 = state.clone();
+        if !run.one(state) {
+            break;
+        }
+        let s1 = state.clone();
+        let orders = repetition.orders_applied();
+        if !run.one(state) {
+            break;
+        }
+        // CR 603.3b: the run's order memory is no part of the state a delta certifies.
+        if repetition.orders_applied() != orders {
+            batching = false;
+            continue;
+        }
+        let Some(delta) = certify(
+            [&s0, &s1, state],
+            |frame| repetition.normalize(frame),
+            repetition.holder(),
+        ) else {
+            match two_frame([&s0, &s1, state]) {
+                Some(MeasuredRepetition::First | MeasuredRepetition::Second) => {}
+                None => batching = false,
+            }
+            continue;
+        };
+        let second = ResourceVector::period(&s1, state);
+        let growth = ResourceVector::delta(&ResourceVector::period(&s0, &s1), &second);
+        let next = run.count.repetitions;
+        let horizon = left(&run.count)
+            .saturating_sub(1)
+            .min(boundaries.as_ref().map_or(0, |set| {
+                set.range(next..)
+                    .next()
+                    .map_or(u32::MAX, |boundary| boundary - next)
+            }))
+            .min(repetition_budget(
+                state,
+                &second.advanced_by(&growth, 1),
+                &growth,
+            ));
+        let k = first_breakpoint(&delta, state, horizon)
+            .map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
+        if k >= 1 {
+            let restore = state.clone();
+            if apply(state, &delta, k).is_err() {
+                *state = restore;
+                batching = false;
+                continue;
+            }
+            run.applied(k);
+        }
+        if !run.one(state) {
+            break;
+        }
+    }
+    let Performing {
+        count,
+        last,
+        last_events,
+        record,
+        ..
+    } = run;
+    if let (Some(record), true) = (record, last.performed()) {
+        record.extend(last_events.iter().cloned());
+    }
+    Performance {
+        repetitions: count.repetitions - start,
+        departures: count.departures,
+        last,
+        last_events,
+    }
 }
 
 #[cfg(test)]

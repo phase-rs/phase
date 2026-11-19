@@ -6802,7 +6802,11 @@ pub(crate) fn assert_take_history_work_is_flat(
 
     for (record, n) in [(&small, SMALL), (&large_take, large)] {
         assert_eq!(
-            (record.count, record.delivered, record.cycles.len()),
+            (
+                record.count,
+                record.delivered,
+                record.cycles.len() + record.applied as usize
+            ),
             (n, n, n as usize),
             "reach: the take at {n} delivers every cycle"
         );
@@ -6868,7 +6872,11 @@ pub(crate) fn assert_take_pool_walk_is_flat(large: u32, mut take: impl FnMut(u32
 
     for (record, n) in [(&small, SMALL), (&large_take, large)] {
         assert_eq!(
-            (record.count, record.delivered, record.cycles.len()),
+            (
+                record.count,
+                record.delivered,
+                record.cycles.len() + record.applied as usize
+            ),
             (n, n, n as usize),
             "reach: the take at {n} delivers every cycle"
         );
@@ -9195,6 +9203,7 @@ fn bounded_fixed_drive_commits_the_terminal_cycle_that_eliminates_one_seat() {
         let n = u32::try_from(first_crossing).expect("fits");
 
         let result = take_recorded(&mut doctored, n);
+        assert_last_take_applied("terminal");
 
         // CR 732.1b + CR 704.5a: each repetition is Dina, Soul Steeper's "Whenever you gain life,
         // each opponent loses 1 life." answered by Bloodthirsty Conqueror's "Whenever an opponent
@@ -10477,8 +10486,24 @@ fn an_absent_prediction_admits_no_departure() {
 fn a_departure_on_an_iteration_the_prediction_did_not_name_is_refused() {
     let at_offer = dina_bounded_offer().0;
     let (recorded, taken) = take_with_edited_departures(&at_offer, shift_departures_one_early);
+    assert_last_take_applied("one early");
     assert_refused_at("one early", &at_offer, &taken, &recorded, 0);
     assert_unedited_take_wins("one early", &at_offer);
+}
+
+/// The last take recorded on this thread applies a certified stretch.
+fn assert_last_take_applied(label: &str) {
+    let records = take_cost_records();
+    let take = records.last().expect("a take record");
+    assert!(
+        take.count > 3,
+        "[{label}] reach: a take of {} leaves a stretch to apply",
+        take.count
+    );
+    assert!(
+        take.applied > 0,
+        "[{label}] the take applies a certified stretch: {take:?}"
+    );
 }
 
 /// **V5b — CR 732.2a: an unsigned proposal keeps COMMIT-AND-STOP at a mid-drive departure.**

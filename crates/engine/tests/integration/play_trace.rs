@@ -123,6 +123,9 @@ pub(crate) fn place(
     remove_from_zone(state, id, Zone::Library, player);
     add_to_zone(state, id, Zone::Battlefield, player);
     state.objects.get_mut(&id).expect("placed").zone = Zone::Battlefield;
+    // CR 613.1: a permanent arriving outside an action is evaluated with the effects already
+    // applying, as one moved by an action is.
+    engine::game::layers::mark_layers_full(state);
     id
 }
 

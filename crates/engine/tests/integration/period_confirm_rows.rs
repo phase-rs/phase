@@ -4554,7 +4554,9 @@ fn a_hellkite_charger_period_is_offered_at_its_next_combat_and_taken() {
     let n = fixed(&count);
     assert_eq!(n, ((life + power - 1) / power) as u32, "{mode:?}");
 
+    let before = engine::game::perf_counters::period_batch_counters();
     let events = take(&mut runner, n);
+    let batch = engine::game::perf_counters::period_batch_counters().since(before);
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(P0) },
@@ -4563,6 +4565,11 @@ fn a_hellkite_charger_period_is_offered_at_its_next_combat_and_taken() {
     assert!(
         events.contains(&GameEvent::GameOver { winner: Some(P0) }),
         "{mode:?}"
+    );
+    assert!(batch.performed >= u64::from(n), "reach: {batch:?} at {n}");
+    assert_eq!(
+        batch.applied, 0,
+        "CR 500.8: a period crossing into a later combat is performed every repetition"
     );
 }
 
@@ -9093,6 +9100,147 @@ fn a_life_gaining_period_is_offered_within_the_representable_life_total() {
     assert!(uncapped > capacity, "{uncapped}");
 }
 
+/// CR 119.3 + CR 732.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each
+/// spell you've cast this turn.") beside Phyrexian Altar, Gravecrawler and Genesis Chamber gains P0
+/// one more life each repetition than the last, so an offer near the largest life total the engine
+/// represents is held to the repetitions whose running gain stays representable, and its take
+/// completes.
+#[test]
+fn a_life_series_period_is_offered_within_the_representable_life_total() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(None, db);
+    for payoff in ["Genesis Chamber", "Aetherflux Reservoir"] {
+        place(runner.state_mut(), P0, payoff, db);
+    }
+    runner.state_mut().players[0].life = i32::MAX - 400;
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    for _ in 0..4 {
+        cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), altar, true);
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    let life = runner.state().players[0].life;
+    assert_eq!(i32::MAX - life, 399, "reach: the offer frame's headroom");
+    let (_, capacity, _) = offered_parts(&runner);
+    assert_eq!(capacity, 26);
+
+    let mut over = GameRunner::from_state(runner.state().clone());
+    act(
+        &mut over,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(27),
+            template: None,
+        },
+    );
+    assert!(
+        !matches!(
+            over.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "a count past the representable life total is refused at the declaration"
+    );
+    take_recorded(runner.state_mut(), capacity);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().players[0].life, life + 377);
+}
+
+/// The capacity the board `make` builds is offered at, and the performances' batch counts on the
+/// way to the offer.
+fn counted_capacity(
+    make: &dyn Fn(LoopDetectionMode) -> HandBoard,
+) -> (u32, engine::game::perf_counters::PeriodBatchCounters) {
+    let mut board = make(LoopDetectionMode::Interactive);
+    let before = engine::game::perf_counters::period_batch_counters();
+    for _ in 0..2000 {
+        if is_offer(board.runner.state()) {
+            break;
+        }
+        (board.step)(&mut board.runner).expect("the board's next action");
+    }
+    let WaitingFor::LoopShortcut { schema, .. } = &board.runner.state().waiting_for else {
+        panic!("not offered: {:?}", board.runner.state().waiting_for);
+    };
+    (
+        schema.deliverable_capacity,
+        engine::game::perf_counters::period_batch_counters().since(before),
+    )
+}
+
+/// The capacity of the first offer Angel's Grace, Basalt Monolith and Power Artifact make with P0
+/// at 5 life beside P1's Burning-Tree Shaman.
+fn angels_grace_first_capacity() -> u32 {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 5);
+    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
+    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Wastes", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let power = place(runner.state_mut(), P0, "Power Artifact", db);
+    attach_to(runner.state_mut(), power, basalt);
+    cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|_| 0);
+    let mana = ability(runner.state(), basalt, true);
+    let untap = ability(runner.state(), basalt, false);
+    for _ in 0..4 {
+        for index in [mana, untap] {
+            activate(&mut runner, basalt, index);
+            settle(&mut runner, &|_| 0);
+            if let WaitingFor::LoopShortcut { schema, .. } = &runner.state().waiting_for {
+                assert_eq!(runner.state().players[0].life, 4, "reach: the first offer");
+                return schema.deliverable_capacity;
+            }
+        }
+    }
+    panic!("reach: the period is offered");
+}
+
+/// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
+/// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
+/// any target.") with eight counters is offered the seven pings its counters still pay for, its
+/// certified stretch applied up to the repetition that cannot pay; the Angel's Grace period stands
+/// at the cap either way.
+#[test]
+fn a_counted_period_counts_what_its_repetitions_reach() {
+    let ballista = in_step_hand("Walking Ballista", 8, &[], (20, 20), ping_ability);
+    let (batched, batch) = counted_capacity(&ballista);
+    let (performed, every) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        counted_capacity(&ballista)
+    };
+    assert_eq!((batched, performed), (7, 7));
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(every.applied, 0, "{every:?}");
+
+    let grace = angels_grace_first_capacity();
+    let grace_performed = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        angels_grace_first_capacity()
+    };
+    assert_eq!((grace, grace_performed), (25, 25));
+}
+
 /// CR 613.1: Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") beside
 /// Archangel of Thune ("Whenever you gain life, put a +1/+1 counter on each creature you
 /// control."). Each taken repetition's journal slice, re-applied from its start with layers
@@ -9134,6 +9282,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
     assert!(is_offer(runner.state()), "reach: the period is offered");
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
     take_recorded(runner.state_mut(), 4);
     let captures = engine::game::perf_counters::take_repetition_captures();
     assert_eq!(captures.len(), 4);
@@ -10120,6 +10269,7 @@ fn a_threshold_offer_counts_and_names_the_hosts_poison_threshold() {
 fn captured_frames(runner: &mut GameRunner, count: u32) -> Vec<GameState> {
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
     take(runner, count);
     let captures = engine::game::perf_counters::take_repetition_captures();
     assert_eq!(captures.len(), count as usize);
@@ -10797,6 +10947,7 @@ fn survival_precedes_the_spend_pool() {
     );
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
     take_recorded(board.runner.state_mut(), 3);
     let captures = engine::game::perf_counters::take_repetition_captures();
     assert_eq!(captures.len(), 3);

@@ -3671,7 +3671,7 @@ fn bounded_offer_tail(
     // keeps "the ceiling is what SOME legal declaration may specify" true and keeps
     // `deliverable_capacity >= iteration_count` true by construction rather than by luck.
     let measured_bound = own.capacity_count().max(witness_bound);
-    let budget = repetition_budget(state, &periodic.delta);
+    let budget = repetition_budget(state, &periodic.delta, &periodic.growth);
 
     // (8) The certificate. `build_cert`'s only use of the pair is `board_delta`, a comparand read.
     let milled: Option<BTreeMap<PlayerId, i64>> = periodic.instructed_mills.as_ref().map(|mills| {
@@ -5072,23 +5072,33 @@ fn build_shortcut_schema(
     build_shortcut_schema_within(points, iteration_count, threshold, MAX_SHORTCUT_CYCLES)
 }
 
-/// The most repetitions of `delta` every seat's life total stays representable across. An engine
-/// limit: CR 119.3 sets no maximum life total.
-fn repetition_budget(state: &GameState, delta: &crate::analysis::resource::ResourceVector) -> u32 {
+/// The most repetitions, at most `MAX_SHORTCUT_CYCLES`, across which every seat's life total stays
+/// representable, when the next repetition gains `first` and each later one gains `growth` more
+/// than the one before. An engine limit: CR 119.3 sets no maximum life total.
+pub(crate) fn repetition_budget(
+    state: &GameState,
+    first: &crate::analysis::resource::ResourceVector,
+    growth: &crate::analysis::resource::ResourceVector,
+) -> u32 {
+    let rate = |vector: &crate::analysis::resource::ResourceVector, seat| {
+        vector.life.get(&seat).copied().unwrap_or(0)
+    };
     state
         .players
         .iter()
-        .filter_map(|player| {
-            let gain = delta
-                .life
-                .get(&player.id)
-                .copied()
-                .filter(|gain| *gain > 0)?;
+        .map(|player| {
             let headroom = i64::from(i32::MAX) - i64::from(player.life);
-            Some(u32::try_from(headroom.max(0) / gain).unwrap_or(u32::MAX))
+            let (mut total, mut gain) = (0i64, rate(first, player.id));
+            (0..MAX_SHORTCUT_CYCLES)
+                .find(|_| {
+                    total = total.saturating_add(gain);
+                    gain = gain.saturating_add(rate(growth, player.id));
+                    total > headroom
+                })
+                .unwrap_or(MAX_SHORTCUT_CYCLES)
         })
         .min()
-        .unwrap_or(u32::MAX)
+        .unwrap_or(MAX_SHORTCUT_CYCLES)
 }
 
 /// [`build_shortcut_schema`] with the capacity also held to `budget` repetitions.
@@ -5819,6 +5829,22 @@ fn departure_verdict(
         .map(|p| p.id)
         .filter(|seat| !crate::game::players::is_alive(after, *seat))
         .collect();
+    seats_departure_verdict(
+        entries,
+        |seat| crate::game::players::is_alive(before, seat),
+        &departed,
+        repetition,
+    )
+}
+
+/// [`departure_verdict`] for the seats `departed` in repetition `repetition`, with `alive_before`
+/// answering which seats were in the game when it began.
+fn seats_departure_verdict(
+    entries: &[crate::analysis::resource::PredictedDeparture],
+    alive_before: impl Fn(PlayerId) -> bool,
+    departed: &BTreeSet<PlayerId>,
+    repetition: u32,
+) -> DepartureVerdict {
     if departed.is_empty() {
         return DepartureVerdict::NoDeparture;
     }
@@ -5829,7 +5855,7 @@ fn departure_verdict(
                 .seats
                 .iter()
                 .copied()
-                .filter(|seat| crate::game::players::is_alive(before, *seat))
+                .filter(|seat| alive_before(*seat))
                 .eq(departed.iter().copied()) =>
         {
             DepartureVerdict::Predicted
@@ -6898,7 +6924,11 @@ fn try_offer_object_growth_shortcut(
         pinned_decisions_to_points(confirmation.period.choices(), state, caster)?,
         iteration_count,
         None,
-        repetition_budget(state, &confirmation.delta),
+        repetition_budget(
+            state,
+            &confirmation.delta.advanced_by(&confirmation.growth, -1),
+            &confirmation.growth,
+        ),
     );
     super::play_trace::note_offered(state, span);
     Some((
@@ -7213,20 +7243,6 @@ fn materialize_object_growth_shortcut(
     result.waiting_for = state.waiting_for.clone();
 }
 
-/// Appends one committed repetition of a taken shortcut, opened by its marker.
-fn commit_repetition(
-    events: &mut Vec<GameEvent>,
-    controller: PlayerId,
-    repetition: u32,
-    cycle: &mut Vec<GameEvent>,
-) {
-    events.push(GameEvent::ShortcutRepetition {
-        controller,
-        repetition,
-    });
-    events.append(cycle);
-}
-
 /// CR 732.1b: the shortcut's result is the board; the record keeps the first and last repetition,
 /// and every seat that lost and left the game in between (CR 704.5a + CR 800.4a).
 fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
@@ -7251,9 +7267,8 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
     });
 }
 
-/// CR 732.2a: perform a confirmed period `n` times through real `apply()` at the take, committing
-/// each period atomically — observers (Heliod / Corpsejack) fire each cycle, so an OBSERVED loop's
-/// N-cycle result is exact where a single batched N×δ would be wrong. The simulation guard is HELD
+/// CR 732.2a: perform a confirmed period `n` times at the take through `period_batch::perform`,
+/// committing whole repetitions. The simulation guard is HELD
 /// across the whole drive so `period_confirm::perform_cycle`'s internal `apply_action` never
 /// recurses into the shortcut offer/detection hooks (`in_simulation_probe` gates those only).
 ///
@@ -7288,94 +7303,106 @@ pub(crate) fn drive_persistent_axis_collapse(
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, EngineError> {
     #[cfg(feature = "test-support")]
-    let mut take_cost = crate::game::perf_counters::TakeCostRecorder::begin(n);
+    let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
     let _guard = SimulationProbeGuard::enter(); // held across the whole drive
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
-    // One rollback snapshot per take: every cycle drives `state` in place, and a failed cycle
+    // One rollback snapshot per take: the drive writes `state` in place, and a refused take
     // restores the snapshot and re-drives the delivered prefix, which is deterministic from it.
     let snapshot = state.clone();
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_drive_snapshot();
-    let reseed = |state: &mut GameState| reseed_take(state, controller);
     let committed_events = events.len();
-    let mut delivered = 0;
-    reseed(state);
+    reseed_take(state, controller);
+    let mut alive = super::period_confirm::seats(state);
     let run = super::period_confirm::TakeRun::of(state, period, controller);
-    for i in 0..n {
-        #[cfg(feature = "test-support")]
-        take_cost.begin_cycle(state);
-        reseed(state);
-        let before = predicted.map(|_| state.clone());
-        let mut cycle_events = Vec::new();
-        let ended = super::period_confirm::perform_cycle(
-            state,
-            period,
-            &run,
-            declared.map(|template| (template, i)),
-            &mut cycle_events,
-        );
-        if let CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) = ended {
-            *state = snapshot;
-            events.truncate(committed_events);
-            return Err(EngineError::LifeChangeUnrepresentable { player });
+    let repetition = super::period_confirm::Repetition::of_period(
+        period,
+        &run,
+        declared,
+        super::period_confirm::Frame::Live,
+    );
+    let performed = super::period_batch::perform(
+        state,
+        &repetition,
+        0,
+        super::period_batch::Until::Count(n),
+        Some(&mut *events),
+    );
+    // CR 704.3 + CR 800.4a: each departure read against the prediction, in repetition order.
+    let mut verdicts = Vec::new();
+    if let Some(entries) = predicted {
+        for departure in &performed.departures {
+            let verdict = seats_departure_verdict(
+                entries,
+                |seat| alive.contains(&seat),
+                &departure.seats,
+                departure.repetition,
+            );
+            alive.retain(|seat| !departure.seats.contains(seat));
+            verdicts.push((departure.repetition, verdict));
         }
-        let departure = before
-            .as_ref()
-            .zip(predicted)
-            .map(|(before, entries)| departure_verdict(entries, before, state, i + 1));
-        // CR 800.4a: the controller's departure ends its cycle's frame whether or not the game
-        // ends, so a predicted departure commits the cycle it cut short; without a prediction
-        // nothing names it.
-        let verdict = repetition_verdict(&ended, departure);
-        if predicted.is_some() && verdict == RepetitionVerdict::Ended {
-            delivered += 1;
-            commit_repetition(events, controller, delivered, &mut cycle_events);
-            #[cfg(feature = "test-support")]
-            take_cost.end_cycle(state);
-            break;
+    }
+    let unpredicted = verdicts
+        .iter()
+        .find(|(_, verdict)| *verdict == DepartureVerdict::Unpredicted)
+        .map(|(repetition, _)| *repetition);
+    let refused = |state: &mut GameState, events: &mut Vec<GameEvent>, player| {
+        *state = snapshot.clone();
+        events.truncate(committed_events);
+        Err(EngineError::LifeChangeUnrepresentable { player })
+    };
+    let stopped_at = match unpredicted {
+        Some(repetition) => Some(repetition),
+        None => {
+            if let CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) =
+                performed.last
+            {
+                return refused(state, events, player);
+            }
+            let last = performed.repetitions + u32::from(!performed.last.performed());
+            let departure = predicted.map(|_| {
+                verdicts
+                    .iter()
+                    .find(|(repetition, _)| *repetition == last)
+                    .map_or(DepartureVerdict::NoDeparture, |(_, verdict)| *verdict)
+            });
+            // CR 800.4a: the controller's departure ends its cycle's frame whether or not the game
+            // ends, so a predicted departure commits the cycle it cut short; without a prediction
+            // nothing names it.
+            match repetition_verdict(&performed.last, departure) {
+                RepetitionVerdict::Continue => None,
+                RepetitionVerdict::Ended if predicted.is_some() => None,
+                RepetitionVerdict::Ended | RepetitionVerdict::Stopped => Some(last),
+            }
         }
-        if verdict != RepetitionVerdict::Continue {
+    };
+    let delivered = match stopped_at {
+        None => performed.repetitions,
+        Some(stopped_at) => {
             // Commit the successful prefix; the caller hands priority back.
             *state = snapshot.clone();
             events.truncate(committed_events);
             // CR 732.2a: a counted period is taken at the count declared or not at all.
             let prefix = match period.replayed_departures() {
                 Some(_) => 0,
-                None => delivered,
+                None => stopped_at - 1,
             };
-            delivered = 0;
-            for k in 0..prefix {
-                reseed(state);
-                let mut cycle_events = Vec::new();
-                match super::period_confirm::perform_cycle(
-                    state,
-                    period,
-                    &run,
-                    declared.map(|template| (template, k)),
-                    &mut cycle_events,
-                ) {
-                    CycleEnd::CameRound => {
-                        delivered += 1;
-                        commit_repetition(events, controller, delivered, &mut cycle_events);
-                    }
-                    CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) => {
-                        *state = snapshot;
-                        events.truncate(committed_events);
-                        return Err(EngineError::LifeChangeUnrepresentable { player });
-                    }
-                    _ => {
-                        events.append(&mut cycle_events);
-                        break;
-                    }
-                }
+            let redriven = super::period_batch::perform(
+                state,
+                &repetition,
+                0,
+                super::period_batch::Until::Count(prefix),
+                Some(&mut *events),
+            );
+            if let CycleEnd::Refused(OfferRefusal::LifeChangeUnrepresentable { player }) =
+                redriven.last
+            {
+                return refused(state, events, player);
             }
-            break;
+            redriven.repetitions
+                - u32::from(redriven.last.performed() && redriven.last != CycleEnd::CameRound)
         }
-        delivered += 1;
-        commit_repetition(events, controller, delivered, &mut cycle_events);
-        #[cfg(feature = "test-support")]
-        take_cost.end_cycle(state);
-    }
+    };
     #[cfg(feature = "test-support")]
     {
         take_cost.finish(delivered);
@@ -7388,7 +7415,7 @@ pub(crate) fn drive_persistent_axis_collapse(
 /// The accept beat handed priority to the living seat; a take re-seeds a Priority window for the
 /// loop CONTROLLER (not `active_player`: the loop may be an instant-speed period on an opponent's
 /// turn) before each repetition.
-fn reseed_take(state: &mut GameState, controller: PlayerId) {
+pub(crate) fn reseed_take(state: &mut GameState, controller: PlayerId) {
     priority::reset_priority(state);
     state.priority_player = controller;
     state.waiting_for = WaitingFor::Priority { player: controller };
@@ -21020,6 +21047,33 @@ pub(super) fn check_exile_returns(state: &mut GameState, events: &mut Vec<GameEv
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod repetition_budget_tests {
+    use super::*;
+    use crate::analysis::resource::ResourceVector;
+
+    fn gains(life: i64) -> ResourceVector {
+        ResourceVector {
+            life: [(PlayerId(0), life)].into_iter().collect(),
+            ..ResourceVector::default()
+        }
+    }
+
+    #[test]
+    fn repetition_budget_reads_the_life_series() {
+        let mut state = GameState::new_two_player(7);
+        state.players[0].life = i32::MAX - 399;
+        assert_eq!(repetition_budget(&state, &gains(2), &gains(1)), 26);
+        assert_eq!(repetition_budget(&state, &gains(3), &gains(1)), 25);
+        assert_eq!(repetition_budget(&state, &gains(2), &gains(0)), 399 / 2);
+        assert_eq!(repetition_budget(&state, &gains(400), &gains(-400)), 0);
+        assert_eq!(
+            repetition_budget(&state, &gains(0), &gains(0)),
+            MAX_SHORTCUT_CYCLES
+        );
+    }
+}
 
 #[cfg(test)]
 mod resolve_all_consent_session_tests {

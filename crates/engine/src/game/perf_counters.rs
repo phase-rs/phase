@@ -549,14 +549,17 @@ impl LegacySidecarCounters {
 }
 
 /// One replay take: the count it was driven at, the cycles it delivered, the whole take's counts,
-/// and each delivered cycle's counts in order.
+/// and its performed and applied repetitions.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TakeCostRecord {
     pub count: u32,
     pub delivered: u32,
     pub whole_take: TakeCostCounters,
+    /// Each performed repetition's counts in order.
     pub cycles: Vec<TakeCostCounters>,
+    /// The repetitions applied in closed form, which no entry of `cycles` counts.
+    pub applied: u32,
 }
 
 /// Entries of a map-backed history field that a state copy does not share with its original.
@@ -751,6 +754,15 @@ thread_local! {
     };
     #[cfg(feature = "test-support")]
     static TAKE_COST_RECORDS: RefCell<Vec<TakeCostRecord>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "test-support")]
+    static ACTIVE_TAKES: RefCell<Vec<TakeCostRecorder>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "test-support")]
+    static PERIOD_BATCH_COUNTERS: Cell<PeriodBatchCounters> = const {
+        Cell::new(PeriodBatchCounters {
+            performed: 0,
+            applied: 0,
+        })
+    };
     #[cfg(feature = "test-support")]
     static REPETITION_CAPTURE_ARMED: Cell<bool> = const { Cell::new(false) };
     #[cfg(feature = "test-support")]
@@ -1601,19 +1613,20 @@ pub fn take_repetition_captures() -> Vec<RepetitionCapture> {
 
 /// Builds one take's [`TakeCostRecord`] as the replay drive performs it.
 #[cfg(feature = "test-support")]
-pub(crate) struct TakeCostRecorder {
+struct TakeCostRecorder {
     count: u32,
     // A take begun inside a simulation probe is a scratch take, not a real one.
     in_probe: bool,
     take_start: TakeCostCounters,
     cycle_start: TakeCostCounters,
     cycles: Vec<TakeCostCounters>,
+    applied: u32,
     repetition_start: Option<crate::types::game_state::GameState>,
 }
 
 #[cfg(feature = "test-support")]
 impl TakeCostRecorder {
-    pub(crate) fn begin(count: u32) -> Self {
+    fn begin(count: u32) -> Self {
         let now = take_cost_snapshot();
         Self {
             count,
@@ -1621,17 +1634,18 @@ impl TakeCostRecorder {
             take_start: now,
             cycle_start: now,
             cycles: Vec::new(),
+            applied: 0,
             repetition_start: None,
         }
     }
 
-    pub(crate) fn begin_cycle(&mut self, state: &crate::types::game_state::GameState) {
+    fn begin_cycle(&mut self, state: &crate::types::game_state::GameState) {
         self.cycle_start = take_cost_snapshot();
         self.repetition_start =
             (!self.in_probe && REPETITION_CAPTURE_ARMED.with(Cell::get)).then(|| state.clone());
     }
 
-    pub(crate) fn end_cycle(&mut self, state: &crate::types::game_state::GameState) {
+    fn end_cycle(&mut self, state: &crate::types::game_state::GameState) {
         self.cycles
             .push(take_cost_snapshot().since(self.cycle_start));
         if let Some(start) = self.repetition_start.take() {
@@ -1641,7 +1655,7 @@ impl TakeCostRecorder {
         }
     }
 
-    pub(crate) fn finish(self, delivered: u32) {
+    fn finish(self, delivered: u32) {
         if self.in_probe {
             return;
         }
@@ -1650,9 +1664,99 @@ impl TakeCostRecorder {
             delivered,
             whole_take: take_cost_snapshot().since(self.take_start),
             cycles: self.cycles,
+            applied: self.applied,
         };
         TAKE_COST_RECORDS.with(|records| records.borrow_mut().push(record));
     }
+}
+
+/// The replay take whose [`TakeCostRecord`] the take hooks build, from `begin` until it is
+/// finished or dropped; a dropped take records nothing.
+#[cfg(feature = "test-support")]
+pub(crate) struct ActiveTake {
+    delivered: Option<u32>,
+}
+
+#[cfg(feature = "test-support")]
+impl ActiveTake {
+    pub(crate) fn begin(count: u32) -> Self {
+        ACTIVE_TAKES.with(|takes| takes.borrow_mut().push(TakeCostRecorder::begin(count)));
+        Self { delivered: None }
+    }
+
+    pub(crate) fn finish(mut self, delivered: u32) {
+        self.delivered = Some(delivered);
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for ActiveTake {
+    fn drop(&mut self) {
+        let recorder = ACTIVE_TAKES.with(|takes| takes.borrow_mut().pop());
+        if let (Some(recorder), Some(delivered)) = (recorder, self.delivered) {
+            recorder.finish(delivered);
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn with_active_take(f: impl FnOnce(&mut TakeCostRecorder)) {
+    ACTIVE_TAKES.with(|takes| {
+        if let Some(take) = takes.borrow_mut().last_mut() {
+            f(take);
+        }
+    });
+}
+
+/// Opens the active take's record of the repetition performed from `state`.
+#[cfg(feature = "test-support")]
+pub(crate) fn take_cycle_begin(state: &crate::types::game_state::GameState) {
+    with_active_take(|take| take.begin_cycle(state));
+}
+
+/// Closes the active take's record of the repetition that came round at `state`.
+#[cfg(feature = "test-support")]
+pub(crate) fn take_cycle_end(state: &crate::types::game_state::GameState) {
+    with_active_take(|take| take.end_cycle(state));
+}
+
+/// Counts `k` repetitions the active take applied in closed form.
+#[cfg(feature = "test-support")]
+pub(crate) fn take_applied(k: u32) {
+    with_active_take(|take| take.applied += k);
+}
+
+/// Test-only counts of the repetitions every performance performed and applied in closed form.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeriodBatchCounters {
+    pub performed: u64,
+    pub applied: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl PeriodBatchCounters {
+    /// The counts accrued since `earlier`, a snapshot taken on the same thread.
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            performed: self.performed - earlier.performed,
+            applied: self.applied - earlier.applied,
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn period_batch_counters() -> PeriodBatchCounters {
+    PERIOD_BATCH_COUNTERS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_period_batch(f: impl FnOnce(&mut PeriodBatchCounters)) {
+    PERIOD_BATCH_COUNTERS.with(|cell| {
+        let mut counters = cell.get();
+        f(&mut counters);
+        cell.set(counters);
+    });
 }
 
 pub fn reset() {

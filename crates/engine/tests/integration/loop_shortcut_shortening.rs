@@ -1136,6 +1136,23 @@ fn shortening_to_a_place_reaches_the_board_declaring_it_outright_reaches() {
 
         let mut declared = weird_window(IterationCount::Fixed(k));
         let declared_events = accept_out(&mut declared);
+        if k > 1 {
+            let take = engine::game::perf_counters::take_cost_records()
+                .pop()
+                .expect("the declared take is recorded");
+            assert!(take.applied > 0, "reach at k={k}: {take:?}");
+            let mut performed = weird_window(IterationCount::Fixed(k));
+            let performed_events = {
+                let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+                accept_out(&mut performed)
+            };
+            assert_eq!(
+                engine::analysis::repetition_delta::repetition_state_diff(&declared, &performed),
+                vec![],
+                "CR 732.1b at k={k}: the applied take reaches the performed one"
+            );
+            assert_eq!(declared_events, performed_events, "k={k}");
+        }
 
         let mut shortened = weird_window(IterationCount::Fixed(bound));
         let mut shortened_events = vec![respond_with_events(
@@ -1442,7 +1459,17 @@ fn an_in_cap_place_drives_its_cycles() {
         "reach-guard: one cycle of this loop must move a life total, got {per_cycle:?}"
     );
 
+    engine::game::perf_counters::reset();
     shorten(&mut short, below).expect("an in-cap place is in range");
+    let records = engine::game::perf_counters::take_cost_records();
+    let [take] = &records[..] else {
+        panic!("one take since the last reset: {records:?}")
+    };
+    assert_eq!(
+        (take.count, take.delivered, take.cycles.len(), take.applied),
+        (below, below, below as usize, 0),
+        "a take whose first measured pair refuses performs every repetition"
+    );
     assert_eq!(
         short
             .players
@@ -1617,5 +1644,14 @@ fn mana_engine_take_history_work_is_flat_per_cycle() {
             shorten(&mut state, n).expect("the named place is in range");
             state
         },
+    );
+    let records = engine::game::perf_counters::take_cost_records();
+    let [large] = &records[..] else {
+        panic!("one take since the last reset: {records:?}")
+    };
+    assert_eq!(large.count, 32);
+    assert!(
+        large.applied > 0,
+        "the large take applies a certified stretch: {large:?}"
     );
 }
