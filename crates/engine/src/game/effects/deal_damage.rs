@@ -31,6 +31,7 @@ use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
+use crate::types::resolved_commands::ResolvedObjectStatus;
 
 /// Source attributes needed for damage application (CR 120.3).
 /// Read from the source object before the mutable damage phase to avoid borrow conflicts.
@@ -919,12 +920,23 @@ pub(crate) fn apply_damage_after_replacement(
                     }
                 }
             } else if is_creature {
-                if let Some(target_obj) = state.objects.get_mut(obj_id) {
+                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
                     // CR 120.3e: Damage to a creature marks damage.
-                    target_obj.damage_marked += actual_amount;
+                    crate::game::object_state::resolve_and_apply_marked_damage(
+                        state,
+                        *obj_id,
+                        marked + actual_amount,
+                    )
+                    .expect("a present creature accepts its marked damage");
                     // CR 702.2b: Track deathtouch for SBA lethal-damage check.
                     if ctx.has_deathtouch {
-                        target_obj.dealt_deathtouch_damage = true;
+                        crate::game::object_state::resolve_and_apply_object_edit(
+                            state,
+                            *obj_id,
+                            ResolvedObjectStatus::DealtDeathtouchDamage,
+                            true,
+                        )
+                        .expect("a present creature accepts the deathtouch flag");
                     }
                 }
             }
@@ -1070,8 +1082,13 @@ pub(crate) fn apply_damage_after_replacement(
             // Only the marked-damage path over-marks above; wither/infect deal
             // -1/-1 counters instead (no excess-redirect card uses them).
             if !ctx.has_wither && !ctx.has_infect {
-                if let Some(o) = state.objects.get_mut(obj_id) {
-                    o.damage_marked = o.damage_marked.saturating_sub(redirect_excess);
+                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
+                    crate::game::object_state::resolve_and_apply_marked_damage(
+                        state,
+                        *obj_id,
+                        marked.saturating_sub(redirect_excess),
+                    )
+                    .expect("a present creature accepts its marked damage");
                 }
             }
         }
@@ -1432,13 +1449,16 @@ pub(crate) fn wither_infect_post_counter_core(
     };
 
     if let TargetRef::Object(obj_id) = target {
-        if is_creature {
-            if let Some(target_obj) = state.objects.get_mut(obj_id) {
-                // CR 702.2b: Track deathtouch for SBA lethal-damage check.
-                if ctx.has_deathtouch {
-                    target_obj.dealt_deathtouch_damage = true;
-                }
-            }
+        // CR 120.3d + CR 702.2b: -1/-1 counters from a deathtouch source still
+        // set the flag the SBA lethal-damage check reads.
+        if is_creature && ctx.has_deathtouch {
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *obj_id,
+                ResolvedObjectStatus::DealtDeathtouchDamage,
+                true,
+            )
+            .expect("a present creature accepts the deathtouch flag");
         }
     }
 
@@ -1485,17 +1505,6 @@ pub(crate) fn wither_infect_post_counter_core(
     // fire on the creature. Without a rider `redirect_excess == 0`, so this is the
     // normal computed `excess` (e.g. plain overkill still reports its excess).
     let primary_excess = excess.saturating_sub(redirect_excess);
-    if redirect_excess > 0 {
-        if let TargetRef::Object(obj_id) = target {
-            // Only the marked-damage path over-marks above; wither/infect deal
-            // -1/-1 counters instead (no excess-redirect card uses them).
-            if !ctx.has_wither && !ctx.has_infect {
-                if let Some(o) = state.objects.get_mut(obj_id) {
-                    o.damage_marked = o.damage_marked.saturating_sub(redirect_excess);
-                }
-            }
-        }
-    }
 
     emit_damage_dealt_and_record(
         state,

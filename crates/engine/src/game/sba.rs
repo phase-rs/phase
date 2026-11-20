@@ -1184,11 +1184,12 @@ fn perform_creature_deaths(
                     {
                         return;
                     }
-                    if let Some(obj) = state.objects.get_mut(&object_id) {
-                        if obj.zone == Zone::Battlefield {
-                            obj.damage_marked = 0;
-                            obj.dealt_deathtouch_damage = false;
-                        }
+                    if state
+                        .objects
+                        .get(&object_id)
+                        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                    {
+                        super::effects::remove_all_damage::heal_marked_damage(state, object_id);
                     }
                 }
                 if destroyed {
@@ -1211,7 +1212,7 @@ fn perform_creature_deaths(
         events.truncate(events_start);
     }
 
-    // CR 701.19b: Route a single death (or a rolled-back, choice-bearing batch)
+    // CR 701.19a: Route a single death (or a rolled-back, choice-bearing batch)
     // through the replacement pipeline so regeneration shields can intercept
     // destruction. The synchronous multi-object path above keeps co-dying
     // replacement sources alive through all consultations.
@@ -1308,11 +1309,14 @@ fn perform_creature_deaths(
                                 // suppress the CR 614.1c tail re-application) or a
                                 // true leave-and-re-enter (run the full battlefield-
                                 // entry reset instead of this scrub).
-                                if let Some(obj) = state.objects.get_mut(&object_id) {
-                                    if obj.zone == Zone::Battlefield {
-                                        obj.damage_marked = 0;
-                                        obj.dealt_deathtouch_damage = false;
-                                    }
+                                if state
+                                    .objects
+                                    .get(&object_id)
+                                    .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                                {
+                                    super::effects::remove_all_damage::heal_marked_damage(
+                                        state, object_id,
+                                    );
                                 }
                             }
                         }
@@ -1333,7 +1337,7 @@ fn perform_creature_deaths(
                 *any_performed = true;
             }
             ReplacementResult::Prevented => {
-                // CR 701.19b: Regeneration prevented destruction — still counts as SBA performed.
+                // CR 701.19a: Regeneration prevented destruction — still counts as SBA performed.
                 *any_performed = true;
             }
             ReplacementResult::NeedsChoice(player) => {

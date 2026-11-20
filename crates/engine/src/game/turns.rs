@@ -3271,9 +3271,8 @@ fn clear_cleanup_damage(state: &mut GameState, events: &mut Vec<GameEvent>) {
         .collect();
 
     for id in to_clear {
-        if let Some(obj) = state.objects.get_mut(&id) {
-            obj.damage_marked = 0;
-            obj.dealt_deathtouch_damage = false;
+        if state.objects.contains_key(&id) {
+            super::effects::remove_all_damage::heal_marked_damage(state, id);
             events.push(GameEvent::DamageCleared { object_id: id });
         }
     }
@@ -9753,6 +9752,8 @@ card into your hand at the beginning of your next end step.";
         }
     }
 
+    /// its creature is a vanilla body, Grizzly Bears' shape (no rules text); cleanup acts on
+    /// every creature alike (CR 514.2).
     #[test]
     fn execute_cleanup_clears_damage() {
         let mut state = setup();
@@ -9764,11 +9765,33 @@ card into your hand at the beginning of your next end step.";
             Zone::Battlefield,
         );
         state.objects.get_mut(&id).unwrap().damage_marked = 3;
+        let journaled = state.resolved_rules_journal.entries().len();
 
         let mut events = Vec::new();
         execute_cleanup(&mut state, &mut events);
 
         assert_eq!(state.objects[&id].damage_marked, 0);
+        let heals: Vec<_> = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .skip(journaled)
+            .filter_map(|entry| match &entry.command {
+                Some(crate::types::resolved_commands::ResolvedRulesCommand::ObjectEdit(
+                    command,
+                )) if command.object.object_id == id => Some(command.edit.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            heals,
+            [
+                crate::types::resolved_commands::ResolvedObjectEdit::MarkedDamage {
+                    expected_old: 3,
+                    new: 0,
+                }
+            ]
+        );
     }
 
     /// CR 508.6 defines when a player has attacked another player. Cleanup

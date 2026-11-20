@@ -3955,8 +3955,14 @@ fn finish_copy_target_choice_entry_counters(
         super::replacement::current_self_enter_replacement_modifiers(&board, source_id)
     };
     if let Some(tapped) = enter_modifiers.enter_tapped {
-        if let Some(obj) = state.objects.get_mut(&source_id) {
-            obj.tapped = tapped;
+        if state.objects.contains_key(&source_id) {
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                source_id,
+                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                tapped,
+            )
+            .expect("a present entering copy accepts its entry tap state");
         }
     }
     let (counters, completion_witness) = match entry_counters {

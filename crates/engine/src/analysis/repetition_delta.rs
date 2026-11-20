@@ -64,15 +64,16 @@ use crate::types::resolved_commands::{
     ResolvedLibraryArrangementCommand, ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand,
     ResolvedManaPoolEditCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
     ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
-    ResolvedObjectProvenanceCommand, ResolvedObjectStatusCommand, ResolvedObjectTransformCommand,
-    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand,
-    ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
-    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
-    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
-    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
-    ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
-    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit,
+    ResolvedObjectEdit, ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand,
+    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
+    ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand,
+    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
+    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
+    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
+    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
+    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
+    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
+    SpentManaUnit,
 };
 use crate::types::zones::Zone;
 
@@ -1420,16 +1421,27 @@ impl AdvanceOperands for ResolvedPlayerEditCommand {
     }
 }
 
-impl AdvanceOperands for ResolvedObjectStatusCommand {
+impl AdvanceOperands for ResolvedObjectEditCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
             object,
-            status: _,
-            expected_old: _,
-            new: _,
+            edit,
             cause,
         } = self;
         object.operands(f);
+        match edit {
+            ResolvedObjectEdit::Status {
+                status: _,
+                expected_old: _,
+                new: _,
+            } => {}
+            // Each amount advances by its measured stride; an old amount the state does not hold
+            // refuses at the applier.
+            ResolvedObjectEdit::MarkedDamage { expected_old, new } => {
+                reading(f, ReadingRef::U32(expected_old));
+                reading(f, ReadingRef::U32(new));
+            }
+        }
         cause.operands(f);
     }
 }
@@ -3230,7 +3242,7 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::ManaInsert(command) => command.operands(f),
             Self::ManaSpend(command) => command.operands(f),
             Self::PlayerEdit(command) => command.operands(f),
-            Self::ObjectStatus(command) => command.operands(f),
+            Self::ObjectEdit(command) => command.operands(f),
             Self::ObjectCounter(command) => command.operands(f),
             Self::ObjectTransform(command) => command.operands(f),
             Self::Attachment(command) => command.operands(f),
@@ -5158,10 +5170,11 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         C::ZoneChange(_) => CommandKind::Other,
         // Only pips the repetition minted certify, so spending them never runs short.
         C::ManaInsert(_) | C::ManaSpend(_) => CommandKind::Other,
-        // Statuses, attachments, control, provenance, ceasing, tokens, information and pool
-        // losses change no count a watch reads; a toughness they move through layers is read
+        // Object edits, attachments, control, provenance, ceasing, tokens, information and pool
+        // losses change no count a watch reads, except marked damage, which a survival margin
+        // reads through the named-object watch; a toughness they move through layers is read
         // at s₂.
-        C::ObjectStatus(_)
+        C::ObjectEdit(_)
         | C::ObjectTransform(_)
         | C::Attachment(_)
         | C::ControllerOverride(_)
@@ -5695,12 +5708,14 @@ mod tests {
         }
     }
 
-    fn tap(object: u64, cause: u64) -> ResolvedObjectStatusCommand {
-        ResolvedObjectStatusCommand {
+    fn tap(object: u64, cause: u64) -> ResolvedObjectEditCommand {
+        ResolvedObjectEditCommand {
             object: ObjectIncarnationRef::of(ObjectId(object), 0),
-            status: crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-            expected_old: false,
-            new: true,
+            edit: ResolvedObjectEdit::Status {
+                status: crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                expected_old: false,
+                new: true,
+            },
             cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(cause)),
         }
     }
@@ -5967,25 +5982,24 @@ mod tests {
         let (s1, s2) = stride_frames();
         let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
         let start = Marks::of(&s1);
-        let advanced =
-            |mut commands: (ResolvedObjectStatusCommand, ResolvedObjectCounterCommand)| {
-                let mut advance = |operand: Operand<'_>| match operand {
-                    Operand::Id(allocator, value) => {
-                        start.advance_minted(&strides, allocator, value).unwrap()
-                    }
-                    Operand::Object(id) => start
-                        .advance_minted(&strides, Allocator::Object, &mut id.0)
-                        .unwrap(),
-                    Operand::Incarnation(..)
-                    | Operand::Reading(..)
-                    | Operand::Amount(..)
-                    | Operand::CardSnapshot(_)
-                    | Operand::CardSnapshotEnd(_) => {}
-                };
-                commands.0.operands(&mut advance);
-                commands.1.operands(&mut advance);
-                commands
+        let advanced = |mut commands: (ResolvedObjectEditCommand, ResolvedObjectCounterCommand)| {
+            let mut advance = |operand: Operand<'_>| match operand {
+                Operand::Id(allocator, value) => {
+                    start.advance_minted(&strides, allocator, value).unwrap()
+                }
+                Operand::Object(id) => start
+                    .advance_minted(&strides, Allocator::Object, &mut id.0)
+                    .unwrap(),
+                Operand::Incarnation(..)
+                | Operand::Reading(..)
+                | Operand::Amount(..)
+                | Operand::CardSnapshot(_)
+                | Operand::CardSnapshotEnd(_) => {}
             };
+            commands.0.operands(&mut advance);
+            commands.1.operands(&mut advance);
+            commands
+        };
         // The minted Treasure (41) and the repetition's own proposal (10) advance; the older
         // creature (5) and the earlier proposal (2) stay.
         assert_eq!(

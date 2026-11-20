@@ -16,7 +16,7 @@ use engine::types::resolved_commands::ResolvedContinuousEffectEdit;
 use engine::types::resolved_commands::{
     ResolvedLedgerEdit, ResolvedLedgerEditReplayInvariantError, ResolvedManaReplayInvariantError,
     ResolvedObjectCounterEdit, ResolvedObjectCounterReplayInvariantError,
-    ResolvedObjectStatusReplayInvariantError, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
+    ResolvedObjectEditReplayInvariantError, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
     ResolvedPlayerEditReplayInvariantError, ResolvedRulesCommand, RulesExecutionNodeRef,
 };
 
@@ -354,7 +354,7 @@ fn exact_mana_spend_rejects_a_second_removal() {
                 break;
             }
             ResolvedRulesCommand::PlayerEdit(_)
-            | ResolvedRulesCommand::ObjectStatus(_)
+            | ResolvedRulesCommand::ObjectEdit(_)
             | ResolvedRulesCommand::ObjectCounter(_)
             | ResolvedRulesCommand::ObjectTransform(_)
             | ResolvedRulesCommand::Attachment(_)
@@ -454,7 +454,7 @@ fn recorded_tap_rejects_double_apply_and_stale_incarnation() {
     let command = semantic_commands(&ordinary_state)
         .into_iter()
         .find_map(|command| match command {
-            ResolvedRulesCommand::ObjectStatus(command) if command.object.object_id == signet => {
+            ResolvedRulesCommand::ObjectEdit(command) if command.object.object_id == signet => {
                 Some(command)
             }
             _ => None,
@@ -465,7 +465,7 @@ fn recorded_tap_rejects_double_apply_and_stale_incarnation() {
     engine::game::object_state::apply_resolved_object_edit(&mut replay, &command).unwrap();
     assert!(matches!(
         engine::game::object_state::apply_resolved_object_edit(&mut replay, &command),
-        Err(ResolvedObjectStatusReplayInvariantError::StatusPreconditionMismatch { .. })
+        Err(ResolvedObjectEditReplayInvariantError::StatusPreconditionMismatch { .. })
     ));
 
     let mut stale = pre_state;
@@ -476,7 +476,7 @@ fn recorded_tap_rejects_double_apply_and_stale_incarnation() {
         .bump_incarnation();
     assert!(matches!(
         engine::game::object_state::apply_resolved_object_edit(&mut stale, &command),
-        Err(ResolvedObjectStatusReplayInvariantError::StaleObject { .. })
+        Err(ResolvedObjectEditReplayInvariantError::StaleObject { .. })
     ));
 }
 

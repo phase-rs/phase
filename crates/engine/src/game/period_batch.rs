@@ -29,8 +29,8 @@ use crate::types::resolved_commands::{
     ResolvedInformationReplayInvariantError, ResolvedLedgerEditReplayInvariantError,
     ResolvedLibraryArrangementReplayInvariantError, ResolvedLibraryShuffleReplayInvariantError,
     ResolvedManaReplayInvariantError, ResolvedObjectCeaseReplayInvariantError,
-    ResolvedObjectCounterReplayInvariantError, ResolvedObjectProvenanceReplayInvariantError,
-    ResolvedObjectStatusReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
+    ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
+    ResolvedObjectProvenanceReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
     ResolvedPlayerEditReplayInvariantError, ResolvedPlayerLeaveReplayInvariantError,
     ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
     ResolvedStackEntryEditReplayInvariantError, ResolvedStackEntryFinalizeReplayInvariantError,
@@ -48,7 +48,7 @@ pub enum CommandRefusal {
     ManaInsert(ResolvedManaReplayInvariantError),
     ManaSpend(ResolvedManaReplayInvariantError),
     PlayerEdit(ResolvedPlayerEditReplayInvariantError),
-    ObjectStatus(ResolvedObjectStatusReplayInvariantError),
+    ObjectEdit(ResolvedObjectEditReplayInvariantError),
     ObjectCounter(ResolvedObjectCounterReplayInvariantError),
     ObjectTransform(ResolvedObjectTransformReplayInvariantError),
     Attachment(ResolvedAttachmentReplayInvariantError),
@@ -117,8 +117,8 @@ pub fn apply_command(
         C::PlayerEdit(command) => state
             .apply_resolved_player_edit(command)
             .map_err(R::PlayerEdit),
-        C::ObjectStatus(command) => {
-            object_state::apply_resolved_object_edit(state, command).map_err(R::ObjectStatus)
+        C::ObjectEdit(command) => {
+            object_state::apply_resolved_object_edit(state, command).map_err(R::ObjectEdit)
         }
         C::ObjectCounter(command) => {
             effects::counters::apply_resolved_counter_edit(state, command).map_err(R::ObjectCounter)
@@ -227,7 +227,7 @@ fn rerecord(
                 .map(drop)
         }
         C::PlayerEdit(command) => journal.record_player_edit(command.clone()).map(drop),
-        C::ObjectStatus(command) => journal.record_object_status(command.clone()).map(drop),
+        C::ObjectEdit(command) => journal.record_object_edit(command.clone()).map(drop),
         C::ObjectCounter(command) => journal.record_object_counter(command.clone()).map(drop),
         C::ObjectTransform(command) => journal.record_object_transform(command.clone()).map(drop),
         C::Attachment(command) => journal.record_attachment(command.clone()).map(drop),

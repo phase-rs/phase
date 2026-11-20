@@ -556,7 +556,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 crate::types::resolved_commands::ResolvedRulesCommand::ManaInsert(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ManaSpend(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::PlayerEdit(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectStatus(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectEdit(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCounter(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectTransform(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::Attachment(_)
@@ -1609,7 +1609,7 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                         if object.object_id == root.object_id),
                 Some(
                     C::PlayerEdit(_)
-                    | C::ObjectStatus(_)
+                    | C::ObjectEdit(_)
                     | C::ObjectCounter(_)
                     | C::ZoneChange(_)
                     | C::Attachment(_)

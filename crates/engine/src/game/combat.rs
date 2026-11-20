@@ -7117,17 +7117,27 @@ pub(super) fn commit_attack_declaration(
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
-        if let Some(obj) = state.objects.get_mut(&id) {
-            // CR 702.20a: Vigilance prevents tapping on attack.
-            if !obj.has_keyword(&Keyword::Vigilance) {
-                obj.tapped = true;
-                events.push(GameEvent::PermanentTapped {
-                    object_id: id,
-                    caused_by: None,
-                    incarnation: Some(obj.incarnation),
-                });
-            }
-        }
+        // CR 702.20a: Vigilance prevents tapping on attack.
+        let Some(incarnation) = state
+            .objects
+            .get(&id)
+            .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
+            .map(|obj| obj.incarnation)
+        else {
+            continue;
+        };
+        crate::game::object_state::resolve_and_apply_object_edit(
+            state,
+            id,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            true,
+        )
+        .expect("a present attacker accepts its attack tap");
+        events.push(GameEvent::PermanentTapped {
+            object_id: id,
+            caused_by: None,
+            incarnation: Some(incarnation),
+        });
     }
 
     // Populate CombatState with per-creature defending players and attack targets

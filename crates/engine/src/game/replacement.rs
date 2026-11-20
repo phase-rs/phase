@@ -4239,14 +4239,19 @@ fn destroy_applier(
     let oid = *object_id;
 
     // CR 701.19a: Remove all damage marked on it.
-    if let Some(obj) = state.objects.get_mut(&oid) {
-        obj.damage_marked = 0;
-        obj.dealt_deathtouch_damage = false;
-        // CR 701.19b: Tap it.
-        obj.tapped = true;
+    if state.objects.contains_key(&oid) {
+        super::effects::remove_all_damage::heal_marked_damage(state, oid);
+        // CR 701.19a: Tap it.
+        super::object_state::resolve_and_apply_object_edit(
+            state,
+            oid,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            true,
+        )
+        .expect("a present permanent accepts its regeneration tap");
     }
 
-    // CR 701.19c: Remove it from combat if it's attacking or blocking.
+    // CR 701.19a: Remove it from combat if it's attacking or blocking.
     super::effects::remove_from_combat::remove_object_from_combat(state, oid);
 
     // Mark the shield as consumed (one-shot).
@@ -4457,10 +4462,9 @@ fn apply_umbra_armor_replacement(
     }
 
     // CR 702.89a: remove all damage marked on the enchanted permanent. (No tap and
-    // no combat removal — that is regeneration, CR 701.19b/c, not umbra armor.)
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.damage_marked = 0;
-        obj.dealt_deathtouch_damage = false;
+    // no combat removal — that is regeneration, CR 701.19a, not umbra armor.)
+    if state.objects.contains_key(&object_id) {
+        crate::game::effects::remove_all_damage::heal_marked_damage(state, object_id);
     }
 
     // CR 702.89a: destroy this Aura. Routed through the post-replacement destroy so
@@ -6686,10 +6690,8 @@ fn dealt_damage_applier(
                 && matches!(*execute.effect, Effect::RemoveAllDamage { .. })
         });
 
-    if heals {
-        if let Some(obj) = state.objects.get_mut(&rid.source) {
-            crate::game::effects::remove_all_damage::heal_marked_damage(obj);
-        }
+    if heals && state.objects.contains_key(&rid.source) {
+        crate::game::effects::remove_all_damage::heal_marked_damage(state, rid.source);
     }
 
     ApplyResult::Modified(event)

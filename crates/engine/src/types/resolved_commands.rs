@@ -154,16 +154,92 @@ pub enum ResolvedObjectStatus {
     Tapped,
     /// CR 701.43d: The exact object was exerted during this turn.
     Exerted,
+    /// CR 702.2b + CR 704.5h: The creature was dealt damage by a source with
+    /// deathtouch since state-based actions were last checked.
+    DealtDeathtouchDamage,
 }
 
-/// One exact object-status transition with an optimistic old-status precondition.
+/// One in-place edit of an extant object, each with an optimistic old-value precondition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedObjectStatusCommand {
+pub enum ResolvedObjectEdit {
+    Status {
+        status: ResolvedObjectStatus,
+        expected_old: bool,
+        new: bool,
+    },
+    /// CR 120.3e + CR 120.6: The damage marked on the creature.
+    MarkedDamage { expected_old: u32, new: u32 },
+}
+
+impl ResolvedObjectEdit {
+    pub(crate) fn is_no_op(&self) -> bool {
+        match self {
+            Self::Status {
+                status: _,
+                expected_old,
+                new,
+            } => expected_old == new,
+            Self::MarkedDamage { expected_old, new } => expected_old == new,
+        }
+    }
+}
+
+/// One exact in-place edit of an exact object incarnation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ResolvedObjectEditWire")]
+pub struct ResolvedObjectEditCommand {
     pub object: ObjectIncarnationRef,
-    pub status: ResolvedObjectStatus,
-    pub expected_old: bool,
-    pub new: bool,
+    pub edit: ResolvedObjectEdit,
     pub cause: RulesExecutionNodeRef,
+}
+
+/// The current shape, or the status-only shape saves wrote before marked damage joined it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ResolvedObjectEditWire {
+    Current {
+        object: ObjectIncarnationRef,
+        edit: ResolvedObjectEdit,
+        cause: RulesExecutionNodeRef,
+    },
+    Legacy {
+        object: ObjectIncarnationRef,
+        status: ResolvedObjectStatus,
+        expected_old: bool,
+        new: bool,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl From<ResolvedObjectEditWire> for ResolvedObjectEditCommand {
+    fn from(wire: ResolvedObjectEditWire) -> Self {
+        match wire {
+            ResolvedObjectEditWire::Current {
+                object,
+                edit,
+                cause,
+            } => Self {
+                object,
+                edit,
+                cause,
+            },
+            ResolvedObjectEditWire::Legacy {
+                object,
+                status,
+                expected_old,
+                new,
+                cause,
+            } => Self {
+                object,
+                edit: ResolvedObjectEdit::Status {
+                    status,
+                    expected_old,
+                    new,
+                },
+                cause,
+            },
+        }
+    }
 }
 
 /// The final mutation to one exact object's counter map.
@@ -2053,7 +2129,8 @@ pub enum ResolvedRulesCommand {
     ManaInsert(ResolvedManaInsertCommand),
     ManaSpend(ResolvedManaSpendCommand),
     PlayerEdit(ResolvedPlayerEditCommand),
-    ObjectStatus(ResolvedObjectStatusCommand),
+    #[serde(alias = "ObjectStatus")]
+    ObjectEdit(ResolvedObjectEditCommand),
     ObjectCounter(ResolvedObjectCounterCommand),
     ObjectTransform(ResolvedObjectTransformCommand),
     Attachment(ResolvedAttachmentCommand),
@@ -2118,7 +2195,7 @@ impl ResolvedRulesCommand {
             // Read only inside the recording action. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
             Self::PlayerEdit(_)
-            | Self::ObjectStatus(_)
+            | Self::ObjectEdit(_)
             | Self::ObjectCounter(_)
             | Self::ObjectTransform(_)
             | Self::Attachment(_)
@@ -2335,9 +2412,9 @@ impl std::fmt::Display for ResolvedPlayerEditReplayInvariantError {
 
 impl std::error::Error for ResolvedPlayerEditReplayInvariantError {}
 
-/// Typed failure while applying an already-resolved object-status command.
+/// Typed failure while applying an already-resolved object-edit command.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolvedObjectStatusReplayInvariantError {
+pub enum ResolvedObjectEditReplayInvariantError {
     UnknownObject(super::identifiers::ObjectId),
     MissingObject(ObjectIncarnationRef),
     StaleObject {
@@ -2349,24 +2426,28 @@ pub enum ResolvedObjectStatusReplayInvariantError {
         expected: bool,
         found: bool,
     },
+    MarkedDamagePreconditionMismatch {
+        expected: u32,
+        found: u32,
+    },
 }
 
-impl std::fmt::Display for ResolvedObjectStatusReplayInvariantError {
+impl std::fmt::Display for ResolvedObjectEditReplayInvariantError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownObject(object) => {
                 write!(
                     f,
-                    "resolved object-status command cannot find object {}",
+                    "resolved object-edit command cannot find object {}",
                     object.0
                 )
             }
             Self::MissingObject(object) => {
-                write!(f, "resolved object-status command cannot find {object:?}")
+                write!(f, "resolved object-edit command cannot find {object:?}")
             }
             Self::StaleObject { expected, found } => write!(
                 f,
-                "resolved object-status command expected {expected:?}, found {found:?}"
+                "resolved object-edit command expected {expected:?}, found {found:?}"
             ),
             Self::StatusPreconditionMismatch {
                 status,
@@ -2376,11 +2457,15 @@ impl std::fmt::Display for ResolvedObjectStatusReplayInvariantError {
                 f,
                 "resolved {status:?} command expected status {expected}, found {found}"
             ),
+            Self::MarkedDamagePreconditionMismatch { expected, found } => write!(
+                f,
+                "resolved marked-damage command expected {expected} damage, found {found}"
+            ),
         }
     }
 }
 
-impl std::error::Error for ResolvedObjectStatusReplayInvariantError {}
+impl std::error::Error for ResolvedObjectEditReplayInvariantError {}
 
 /// Typed failure while applying an already-resolved object-counter command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3359,12 +3444,12 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::PlayerEdit(command))
     }
 
-    /// Records one exact object-status transition under its causal node.
-    pub fn record_object_status(
+    /// Records one exact in-place object edit under its causal node.
+    pub fn record_object_edit(
         &mut self,
-        command: ResolvedObjectStatusCommand,
+        command: ResolvedObjectEditCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.append_command(command.cause, ResolvedRulesCommand::ObjectStatus(command))
+        self.append_command(command.cause, ResolvedRulesCommand::ObjectEdit(command))
     }
 
     /// Records one final object-counter delivery under its causal node.
@@ -3943,7 +4028,7 @@ impl ResolvedRulesJournal {
                     }
                 }
                 ResolvedRulesCommand::PlayerEdit(_)
-                | ResolvedRulesCommand::ObjectStatus(_)
+                | ResolvedRulesCommand::ObjectEdit(_)
                 | ResolvedRulesCommand::ObjectCounter(_)
                 | ResolvedRulesCommand::ObjectTransform(_)
                 | ResolvedRulesCommand::Attachment(_)
@@ -4146,11 +4231,10 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::ObjectStatus(command) => {
-                if entry.node != command.cause || command.expected_old == command.new {
+            ResolvedRulesCommand::ObjectEdit(command) => {
+                if entry.node != command.cause || command.edit.is_no_op() {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "object-status command has a no-op transition or unrelated cause"
-                            .to_string(),
+                        "object-edit command has a no-op transition or unrelated cause".to_string(),
                     ));
                 }
             }
@@ -5151,11 +5235,23 @@ mod tests {
             })
             .unwrap();
         journal
-            .record_object_status(ResolvedObjectStatusCommand {
+            .record_object_edit(ResolvedObjectEditCommand {
                 object: ObjectIncarnationRef::of(ObjectId(9), 0),
-                status: ResolvedObjectStatus::Tapped,
-                expected_old: false,
-                new: true,
+                edit: ResolvedObjectEdit::Status {
+                    status: ResolvedObjectStatus::Tapped,
+                    expected_old: false,
+                    new: true,
+                },
+                cause,
+            })
+            .unwrap();
+        journal
+            .record_object_edit(ResolvedObjectEditCommand {
+                object: ObjectIncarnationRef::of(ObjectId(9), 0),
+                edit: ResolvedObjectEdit::MarkedDamage {
+                    expected_old: 1,
+                    new: 3,
+                },
                 cause,
             })
             .unwrap();
@@ -5177,17 +5273,32 @@ mod tests {
         )
         .is_err());
 
-        let mut no_op_status = journal.clone();
-        let Some(ResolvedRulesCommand::ObjectStatus(command)) =
-            no_op_status.entries[2].command.as_mut()
-        else {
-            panic!("entry 2 must be the object-status edit");
-        };
-        command.new = false;
-        assert!(serde_json::from_value::<ResolvedRulesJournal>(
-            serde_json::to_value(no_op_status).unwrap()
-        )
-        .is_err());
+        for (index, no_op) in [
+            ResolvedObjectEdit::Status {
+                status: ResolvedObjectStatus::Tapped,
+                expected_old: false,
+                new: false,
+            },
+            ResolvedObjectEdit::MarkedDamage {
+                expected_old: 1,
+                new: 1,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut no_op_edit = journal.clone();
+            let Some(ResolvedRulesCommand::ObjectEdit(command)) =
+                no_op_edit.entries[2 + index].command.as_mut()
+            else {
+                panic!("entries 2 and 3 must be the object edits");
+            };
+            command.edit = no_op;
+            assert!(serde_json::from_value::<ResolvedRulesJournal>(
+                serde_json::to_value(no_op_edit).unwrap()
+            )
+            .is_err());
+        }
 
         let mut unrelated_cause = journal.clone();
         let Some(ResolvedRulesCommand::PlayerEdit(command)) =
@@ -5200,6 +5311,38 @@ mod tests {
             serde_json::to_value(unrelated_cause).unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_saved_object_status_entry_loads_as_a_status_edit() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let object = ObjectIncarnationRef::of(ObjectId(9), 0);
+        journal
+            .record_object_edit(ResolvedObjectEditCommand {
+                object,
+                edit: ResolvedObjectEdit::Status {
+                    status: ResolvedObjectStatus::Exerted,
+                    expected_old: false,
+                    new: true,
+                },
+                cause,
+            })
+            .unwrap();
+        let mut saved = serde_json::to_value(&journal).unwrap();
+        saved["entries"][1]["command"] = serde_json::json!({
+            "ObjectStatus": {
+                "object": object,
+                "status": "Exerted",
+                "expected_old": false,
+                "new": true,
+                "cause": cause,
+            }
+        });
+        let loaded = serde_json::from_value::<ResolvedRulesJournal>(saved).unwrap();
+        assert_eq!(loaded, journal);
+        let current = serde_json::to_value(&loaded).unwrap();
+        assert!(current["entries"][1]["command"]["ObjectEdit"]["edit"]["Status"].is_object());
     }
 
     #[test]
