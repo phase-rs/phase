@@ -454,31 +454,32 @@ fn record_departed_linked_exile(
     let Some(snapshot) = exiled_card_snapshot(state, exiled_id) else {
         return false;
     };
-    let entries = state.linked_exile_lki.entry(source_id).or_default();
-    match entries.iter_mut().find(|lki| lki.admits(creator)) {
-        // CR 400.7: a card exiled again is a new object, so it is recorded even
-        // when an earlier incarnation of it is already in the pile (readers drop
-        // that stale entry).
-        Some(lki)
-            if lki.snapshot.iter().any(|snap| {
-                snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
-            }) =>
-        {
-            false
+    crate::game::triggers::rewrite_linked_exile_lki(state, source_id, |entries| {
+        match entries.iter_mut().find(|lki| lki.admits(creator)) {
+            // CR 400.7: a card exiled again is a new object, so it is recorded even
+            // when an earlier incarnation of it is already in the pile (readers drop
+            // that stale entry).
+            Some(lki)
+                if lki.snapshot.iter().any(|snap| {
+                    snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
+                }) =>
+            {
+                false
+            }
+            Some(lki) => {
+                lki.snapshot.push(snapshot);
+                true
+            }
+            None => {
+                entries.push(LinkedExileLki {
+                    departed: creator,
+                    successor: creator,
+                    snapshot: vec![snapshot],
+                });
+                true
+            }
         }
-        Some(lki) => {
-            lki.snapshot.push(snapshot);
-            true
-        }
-        None => {
-            entries.push(LinkedExileLki {
-                departed: creator,
-                successor: creator,
-                snapshot: vec![snapshot],
-            });
-            true
-        }
-    }
+    })
 }
 
 /// The dedupe/upgrade body of [`push_with_kind`]. Returns `true` only when a

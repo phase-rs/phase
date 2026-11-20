@@ -17,6 +17,7 @@ use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
 use crate::game::play_trace::PeriodReach;
+use crate::game::quantity::record_extremum_reads;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;
@@ -354,7 +355,7 @@ fn settle_through(
     }
 }
 
-/// Performs `slice` on `state`: each entry re-recorded and applied in order, layers settled at
+/// Performs `slice` on `state`: each entry applied and re-recorded in order, layers settled at
 /// its settle points. The appends must equal the slice.
 pub fn apply_slice(state: &mut GameState, slice: &RepetitionSlice) -> Result<(), BatchRefusal> {
     apply_slice_observing(state, slice, |_| {})
@@ -396,13 +397,15 @@ pub(crate) fn apply_slice_settling(
     for entry in &slice.entries {
         settle_through(state, &mut settles, Some(entry.ordinal), mode);
         match &entry.command {
+            // Applied before it is re-recorded, the order its performed writer followed, so an
+            // applier that reads the journal does not see the entry it is applying.
             Some(command) => {
-                rerecord(&mut state.resolved_rules_journal, command)
-                    .map_err(BatchRefusal::Journal)?;
                 apply_command(state, command).map_err(|refusal| BatchRefusal::Command {
                     ordinal: entry.ordinal,
                     refusal,
                 })?;
+                rerecord(&mut state.resolved_rules_journal, command)
+                    .map_err(BatchRefusal::Journal)?;
             }
             None => reopen(&mut state.resolved_rules_journal, slice, entry)?,
         }
@@ -617,14 +620,19 @@ pub(crate) fn perform(
             continue;
         }
         let mut s0 = state.clone();
-        if !run.one(state) {
+        let (more, first_read) = record_extremum_reads(|| run.one(state));
+        if !more {
             break;
         }
         let mut s1 = state.clone();
         let mut orders = repetition.orders_applied();
-        if !run.one(state) {
+        let (more, second_read) = record_extremum_reads(|| run.one(state));
+        if !more {
             break;
         }
+        // CR 608.2h: an extremum a measured repetition evaluated was answered once there, and
+        // advancing would hold that answer while its candidates move, so the window is refused.
+        let mut reads = [first_read, second_read];
         let mut slid = false;
         let delta = loop {
             // CR 603.3b: the run's order memory is no part of the state a delta certifies.
@@ -632,12 +640,14 @@ pub(crate) fn perform(
                 batching = false;
                 continue 'segments;
             }
-            if let Some(delta) = certify(
-                [&s0, &s1, state],
-                |frame| repetition.normalize(frame),
-                repetition.holder(),
-            ) {
-                break delta;
+            if reads == [false, false] {
+                if let Some(delta) = certify(
+                    [&s0, &s1, state],
+                    |frame| repetition.normalize(frame),
+                    repetition.holder(),
+                ) {
+                    break delta;
+                }
             }
             if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
                 two_frame([&s0, &s1, state])
@@ -654,9 +664,11 @@ pub(crate) fn perform(
             slid = true;
             s0 = std::mem::replace(&mut s1, state.clone());
             orders = repetition.orders_applied();
-            if !run.one(state) {
+            let (more, read) = record_extremum_reads(|| run.one(state));
+            if !more {
                 break 'segments;
             }
+            reads = [reads[1], read];
         };
         let second = ResourceVector::period(&s1, state);
         let growth = ResourceVector::delta(&ResourceVector::period(&s0, &s1), &second);

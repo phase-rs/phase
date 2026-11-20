@@ -1695,7 +1695,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for trigger in &mut filtered.delayed_triggers {
         trigger.provenance = crate::types::identifiers::DelayedInstallIdentity::LegacyDelayed;
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context.firing = crate::types::identifiers::TriggerFiring::UnknownLegacy;
         context.dispatch_origin = crate::game::triggers::PendingTriggerDispatchOrigin::Normal;
     }
@@ -1974,13 +1974,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
     }
-    for context in filtered.deferred_triggers.iter_mut().chain(
-        filtered
-            .pending_trigger_order
-            .iter_mut()
-            .flat_map(|order| order.groups.iter_mut())
-            .flat_map(|group| group.triggers.iter_mut()),
-    ) {
+    for context in filtered
+        .deferred_triggers
+        .projection_mut()
+        .iter_mut()
+        .chain(
+            filtered
+                .pending_trigger_order
+                .iter_mut()
+                .flat_map(|order| order.groups.iter_mut())
+                .flat_map(|group| group.triggers.iter_mut()),
+        )
+    {
         for event in context
             .pending
             .trigger_event
@@ -2113,7 +2118,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
         redact_ability_payment(&mut pending.ability, &hidden_zone_change_ids);
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context
             .pending
             .ability
@@ -3606,7 +3611,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // queue of same-pass triggers waiting on the active `pending_trigger` to
     // resolve. Each entry is a `PendingTriggerContext` with the same private
     // payload shape — redact per controller.
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         if !can_view_private_for_player(ctx.pending.controller) {
             redact_pending_trigger_context_for_observer(ctx);
         }
@@ -5773,7 +5778,7 @@ fn redact_hidden_library_identity_carriers(
             redact_hidden_library_trigger_context(ctx, hidden_library);
         }
     }
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         redact_hidden_library_trigger_context(ctx, hidden_library);
     }
     match &mut filtered.waiting_for {
@@ -6494,7 +6499,7 @@ mod tests {
             true,
         ));
         state.pending_trigger = Some(Box::new(pending()));
-        state.deferred_triggers.push(context());
+        state.deferred_triggers.projection_mut().push(context());
         state.pending_trigger_order = Some(PendingTriggerOrder {
             groups: vec![TriggerOrderGroup {
                 controller: opponent_id,

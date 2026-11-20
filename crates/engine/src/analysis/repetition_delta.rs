@@ -39,7 +39,7 @@ use crate::types::game_state::GameState;
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
     AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
-    CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileSnapshot,
+    CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki, LinkedExileSnapshot,
     ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement, SpellCastRecord, StackEntry,
     StackEntryKind, TransientContinuousEffect, TriggerSourceContext, ZoneChangeCombatStatus,
     ZoneChangeRecord,
@@ -54,26 +54,27 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll, ResolutionFrame};
 use crate::types::resolved_commands::{
-    CastStamp, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit, ProducedManaUnit,
-    ResolvedAttachmentCommand, ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit,
-    ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectCommand,
-    ResolvedContinuousEffectEdit, ResolvedContinuousEffectRetirementCommand,
-    ResolvedControllerOverrideCommand, ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand,
-    ResolvedFrameTransition, ResolvedFrameTransitionCommand, ResolvedInformationCommand,
-    ResolvedInformationLifetime, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
-    ResolvedLibraryArrangementCommand, ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand,
-    ResolvedManaPoolEditCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
-    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
-    ResolvedObjectEdit, ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand,
-    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand,
-    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
-    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
-    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
-    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
-    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
-    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
-    SpentManaUnit,
+    CastStamp, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit, PositionalWithdrawal,
+    ProducedManaUnit, ResolvedAttachmentCommand, ResolvedCombatMembershipCommand,
+    ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry, ResolvedCommandOrdinal,
+    ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
+    ResolvedContinuousEffectRetirementCommand, ResolvedControllerOverrideCommand,
+    ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand, ResolvedFrameTransition,
+    ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
+    ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryArrangementCommand,
+    ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand, ResolvedManaPoolEditCommand,
+    ResolvedManaSpendCommand, ResolvedManaSpentUnit, ResolvedObjectCeaseCommand,
+    ResolvedObjectCounterCommand, ResolvedObjectCounterEdit, ResolvedObjectEdit,
+    ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand, ResolvedObjectTransformCommand,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand,
+    ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
+    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
+    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
+    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
+    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
+    ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
+    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit,
+    TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
 
@@ -3143,8 +3144,55 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
             ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => {
                 occurrences.operands(f)
             }
+            ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)) => {
+                withdrawal.operands(f)
+            }
+            ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(withdrawal)) => {
+                withdrawal.operands(f)
+            }
+            ResolvedTriggerCollection::Rewrite(rewrites) => rewrites.operands(f),
+            ResolvedTriggerCollection::CaptureLki {
+                object,
+                lki,
+                copiable: _,
+            } => {
+                let id = object.object_id;
+                object.operands(f);
+                lki_operands(lki, id, f);
+            }
+            ResolvedTriggerCollection::LinkedExile {
+                source,
+                expected_old,
+                resulting,
+            } => {
+                let id = *source;
+                source.operands(f);
+                for LinkedExileLki {
+                    departed,
+                    successor,
+                    snapshot,
+                } in expected_old.iter_mut().chain(resulting.iter_mut())
+                {
+                    f(Operand::Incarnation(id, departed));
+                    f(Operand::Incarnation(id, successor));
+                    snapshot.operands(f);
+                }
+            }
+            ResolvedTriggerCollection::BoundaryMark { position } => {
+                reading(f, ReadingRef::Usize(position))
+            }
         }
         cause.operands(f);
+    }
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for PositionalWithdrawal<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { positions, removed } = self;
+        for position in positions {
+            reading(f, ReadingRef::Usize(position));
+        }
+        removed.operands(f);
     }
 }
 
@@ -4187,6 +4235,88 @@ fn successors(
         .collect()
 }
 
+/// A card the repetition before a template moved out of a library (CR 121.1, CR 701.17a) that
+/// the template still names, as a pushed draw trigger names the card it drew: the next
+/// repetition names the card the template moved from the paired position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Carried {
+    /// The carried card, with its incarnation at the template's start.
+    card: Positional,
+    /// The template's positional card it is paired with.
+    partner: Positional,
+}
+
+/// The library departures of the repetition before the one `s0` starts, read from `s0`'s zone
+/// ledger one stride before its end, each paired in ledger order with the card of `template`
+/// (the positional cards of the repetition from `s0` to `s1`) of the same owner and landing.
+/// Pairs nothing on a count, owner or landing mismatch.
+fn carried_cards(s0: &GameState, s1: &GameState, template: &[Positional]) -> Vec<Carried> {
+    let len0 = s0.zone_changes_this_turn.len();
+    let Some(from) = s1
+        .zone_changes_this_turn
+        .len()
+        .checked_sub(len0)
+        .and_then(|stride| len0.checked_sub(stride))
+    else {
+        return Vec::new();
+    };
+    let departures: Vec<&ZoneChangeRecord> = s0
+        .zone_changes_this_turn
+        .iter()
+        .skip(from)
+        .filter(|record| record.from_zone == Some(Zone::Library))
+        .collect();
+    if departures.len() != template.len() {
+        return Vec::new();
+    }
+    departures
+        .into_iter()
+        .zip(template)
+        .map(|(record, partner)| {
+            let object = s0.objects.get(&record.object_id)?;
+            (record.owner == partner.owner && record.to_zone == partner.landing).then(|| Carried {
+                card: Positional {
+                    id: record.object_id,
+                    incarnation: object.incarnation,
+                    ..*partner
+                },
+                partner: *partner,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// Each carried card paired with its partner as `frame` holds it, which the template's operands
+/// advance to; and the carried cards of the repetition starting at `frame`: each partner, carried
+/// into its own successor in `moved`.
+fn carried_into(
+    carried: &[Carried],
+    moved: &[(Positional, Positional)],
+    frame: &GameState,
+) -> Option<(Vec<(Positional, Positional)>, Vec<Carried>)> {
+    carried
+        .iter()
+        .map(|carried| {
+            let partner = Positional {
+                incarnation: frame.objects.get(&carried.partner.id)?.incarnation,
+                ..carried.partner
+            };
+            let (_, successor) = moved
+                .iter()
+                .find(|(card, _)| card.id == carried.partner.id)?;
+            Some((
+                (carried.card, partner),
+                Carried {
+                    card: partner,
+                    partner: *successor,
+                },
+            ))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|pairs| pairs.into_iter().unzip())
+}
+
 /// Replaces the card characteristics of `record` with `card`'s, keeping what the zone-change
 /// authority filled in.
 fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
@@ -4244,15 +4374,17 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
 }
 
 /// `template`, recorded from `marks`, with its identities moved to the repetition starting at
-/// `frame`: minted operands by their strides, each positional card to its successor.
+/// `frame`: minted operands by their strides, each positional card to its successor, each carried
+/// card to its partner.
 fn advance_identities(
     template: &RepetitionSlice,
     marks: &Marks,
     strides: &Strides,
     moved: &[(Positional, Positional)],
+    carried: &[(Positional, Positional)],
     frame: &GameState,
 ) -> Result<RepetitionSlice, BatchRefusal> {
-    let successor = |id: ObjectId| moved.iter().find(|(card, _)| card.id == id);
+    let successor = |id: ObjectId| moved.iter().chain(carried).find(|(card, _)| card.id == id);
     let mut slice = template.clone();
     let mut represented = true;
     slice.operands(&mut |operand| match operand {
@@ -4573,7 +4705,14 @@ fn prediction_subjects(
     let _ = apply_slice_observing(&mut state, slice, |board| {
         if let Some(id) = before_removal.get(&index) {
             if let Some(entry) = board.stack.iter().find(|entry| entry.id == *id) {
-                let reach = crate::game::effects::stack_reach::stack_entry_node_reach(board, entry);
+                // CR 614.1a + CR 616.1: condition 1 matches each prediction to its subject's
+                // measured amount, so a replacement that changes the amount or the event stays
+                // unmatched there.
+                let reach = crate::game::effects::stack_reach::stack_entry_node_reach_gated(
+                    board,
+                    entry,
+                    crate::game::effects::stack_reach::ReplacementGate::ReadThrough,
+                );
                 if let Some(root) = reach.into_iter().next() {
                     acted_on.insert(*id, root.acted_on);
                 }
@@ -4688,6 +4827,7 @@ struct Measured {
     advanced: RepetitionSlice,
     slice: RepetitionSlice,
     positional: Vec<Positional>,
+    carried: Vec<Carried>,
     marks: Marks,
     strides: Strides,
     plan: Vec<Planned>,
@@ -4708,8 +4848,12 @@ impl Measured {
         let mut slice = slice_between(s1, s2)?;
         edit(&mut slice);
         let strides = Strides::steady(frames)?;
-        let moved = successors(&positional_cards(&first, s0), s1).ok()?;
-        let mut advanced = advance_identities(&first, &Marks::of(s0), &strides, &moved, s1).ok()?;
+        let cards = positional_cards(&first, s0);
+        let moved = successors(&cards, s1).ok()?;
+        let (substituted, carried) =
+            carried_into(&carried_cards(s0, s1, &cards), &moved, s1).unwrap_or_default();
+        let mut advanced =
+            advance_identities(&first, &Marks::of(s0), &strides, &moved, &substituted, s1).ok()?;
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
         let ids: Vec<ObjectId> = positional.iter().map(|card| card.id).collect();
         let (before, after) = (slot_values(&advanced, &ids), slot_values(&slice, &ids));
@@ -4735,6 +4879,7 @@ impl Measured {
             advanced,
             slice,
             positional,
+            carried,
             marks: Marks::of(s1),
             strides,
             plan,
@@ -4871,6 +5016,7 @@ impl Measured {
             template: self.slice,
             template_marks: self.marks,
             positional: self.positional,
+            carried: self.carried,
             strides: self.strides,
             plan: self.plan,
             start: Marks::of(s2),
@@ -4889,6 +5035,7 @@ pub struct CertifiedDelta {
     template: RepetitionSlice,
     template_marks: Marks,
     positional: Vec<Positional>,
+    carried: Vec<Carried>,
     strides: Strides,
     plan: Vec<Planned>,
     start: Marks,
@@ -5470,9 +5617,10 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
     let Some(watches) = &segment.watches else {
         return (horizon >= 1).then_some(1);
     };
+    // A crossing past `horizon` is discarded below, so the walk stops there.
     let loss = segment
         .loss
-        .elimination_cascade(
+        .elimination_cascade_within(
             frame,
             segment.holder,
             None,
@@ -5480,6 +5628,7 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
             &[],
             ChargeBound::Ceiling,
             AnnouncedLead::None,
+            horizon.min(crate::analysis::resource::cascade_horizon(frame)),
         )
         .and_then(|cascade| cascade.entries.first().map(|entry| entry.repetition));
     let watched = watches
@@ -5517,6 +5666,7 @@ impl CertifiedDelta {
             template: self.template.clone(),
             marks: self.template_marks.clone(),
             positional: self.positional.clone(),
+            carried: self.carried.clone(),
             repetition: 0,
         }
     }
@@ -5528,6 +5678,7 @@ pub(crate) struct Advancing<'a> {
     template: RepetitionSlice,
     marks: Marks,
     positional: Vec<Positional>,
+    carried: Vec<Carried>,
     repetition: i128,
 }
 
@@ -5535,11 +5686,14 @@ impl Advancing<'_> {
     /// The slice of the repetition starting at `frame`.
     pub(crate) fn advance(&mut self, frame: &GameState) -> Result<RepetitionSlice, BatchRefusal> {
         let moved = successors(&self.positional, frame)?;
+        let (substituted, carried) =
+            carried_into(&self.carried, &moved, frame).ok_or(BatchRefusal::LibraryPosition)?;
         let mut slice = advance_identities(
             &self.template,
             &self.marks,
             &self.delta.strides,
             &moved,
+            &substituted,
             frame,
         )?;
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
@@ -5549,6 +5703,7 @@ impl Advancing<'_> {
         self.template = slice.clone();
         self.marks = Marks::of(frame);
         self.positional = positional;
+        self.carried = carried;
         Ok(slice)
     }
 

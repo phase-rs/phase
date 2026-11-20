@@ -3000,6 +3000,99 @@ impl LinkedExileLki {
     }
 }
 
+/// CR 603.3b: the queue of triggered abilities waiting to be put on the stack, in placement
+/// order. A live state changes only through a journaled trigger-collection command, so a
+/// repetition's replay reproduces every queue write; a filtered or normalized copy writes through
+/// [`DeferredTriggerQueue::projection_mut`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DeferredTriggerQueue(Vec<crate::game::triggers::DeferredTrigger>);
+
+impl DeferredTriggerQueue {
+    fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_contexts_for_tests(contexts: Vec<crate::game::triggers::DeferredTrigger>) -> Self {
+        Self(contexts)
+    }
+
+    /// A unit fixture's unjournaled append; no non-test build has it.
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, context: crate::game::triggers::DeferredTrigger) {
+        self.0.push(context);
+    }
+
+    /// The queue of a copy that is not the live state (a viewer filter, a loop normalization,
+    /// a resource projection).
+    pub(crate) fn projection_mut(&mut self) -> &mut Vec<crate::game::triggers::DeferredTrigger> {
+        &mut self.0
+    }
+
+    pub(crate) fn apply_defer(&mut self, contexts: &[crate::game::triggers::DeferredTrigger]) {
+        self.0.extend_from_slice(contexts);
+    }
+
+    pub(crate) fn apply_withdrawal(
+        &mut self,
+        withdrawal: &super::resolved_commands::PositionalWithdrawal<
+            crate::game::triggers::DeferredTrigger,
+        >,
+    ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
+        withdrawal.apply_to(&mut self.0)
+    }
+
+    pub(crate) fn apply_rewrite(
+        &mut self,
+        rewrites: &[super::resolved_commands::ResolvedRowRewrite<
+            crate::game::triggers::DeferredTrigger,
+        >],
+    ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
+        super::resolved_commands::apply_row_rewrites(&mut self.0, rewrites)
+    }
+}
+
+impl std::ops::Deref for DeferredTriggerQueue {
+    type Target = [crate::game::triggers::DeferredTrigger];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq<Vec<crate::game::triggers::DeferredTrigger>> for DeferredTriggerQueue {
+    fn eq(&self, other: &Vec<crate::game::triggers::DeferredTrigger>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl<'a> IntoIterator for &'a DeferredTriggerQueue {
+    type Item = &'a crate::game::triggers::DeferredTrigger;
+    type IntoIter = std::slice::Iter<'a, crate::game::triggers::DeferredTrigger>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// CR 603.2: a queued context's trigger event, its events and its cause record, a second copy
+/// of the firing's events.
+fn pending_trigger_context_events_mut(
+    context: &mut crate::game::triggers::PendingTriggerContext,
+    f: &mut impl FnMut(&mut GameEvent),
+) {
+    if let Some(event) = context.pending.trigger_event.as_mut() {
+        f(event);
+    }
+    context.trigger_events.iter_mut().for_each(&mut *f);
+    context.causes.iter_mut().for_each(&mut *f);
+}
+
 #[cfg(test)]
 impl ZoneChangeRecord {
     /// Minimal skeleton for tests. Non-transition fields default to empty/zero;
@@ -27369,8 +27462,11 @@ declare_game_state! {
     /// reach the stack. Drained in FIFO order by
     /// `triggers::drain_deferred_trigger_queue` after the active
     /// `pending_trigger` is pushed to the stack.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deferred_triggers: Vec<crate::game::triggers::DeferredTrigger>,
+    #[serde(
+        default = "DeferredTriggerQueue::empty",
+        skip_serializing_if = "DeferredTriggerQueue::is_empty"
+    )]
+    pub deferred_triggers: DeferredTriggerQueue,
 
     /// CR 603.3b: In-flight per-controller ordering pass. `Some` only while a
     /// `WaitingFor::OrderTriggers` choice (or its APNAP successor) is
@@ -36499,15 +36595,31 @@ impl GameState {
             return;
         }
         let mut referenced = BTreeSet::new();
-        self.for_each_trigger_event_carrier_mut(&mut |event| {
-            if let GameEvent::ControllerChanged {
-                evidence: crate::types::events::ControlChangeEvidence::Observed(id),
-                ..
-            } = event
-            {
-                referenced.insert(*id);
-            }
-        });
+        // The live queue is read through a copy of each event, never written.
+        self.for_each_trigger_event_carrier_mut_with(
+            &mut |event| {
+                if let GameEvent::ControllerChanged {
+                    evidence: crate::types::events::ControlChangeEvidence::Observed(id),
+                    ..
+                } = event
+                {
+                    referenced.insert(*id);
+                }
+            },
+            |queue, f| {
+                for context in queue.iter() {
+                    for event in context
+                        .pending
+                        .trigger_event
+                        .iter()
+                        .chain(&context.trigger_events)
+                        .chain(&context.causes)
+                    {
+                        f(&mut event.clone());
+                    }
+                }
+            },
+        );
         self.control_change_observations
             .retain(|id, _| referenced.contains(id));
     }
@@ -38357,7 +38469,7 @@ impl GameState {
             pending_trigger_firing: None,
             pending_trigger_event_batch: Vec::new(),
             pending_trigger_entry: None,
-            deferred_triggers: Vec::new(),
+            deferred_triggers: DeferredTriggerQueue::empty(),
             pending_trigger_order: None,
             consumed_before_priority_trigger_events: Vec::new(),
             exile_links: Vec::new(),
@@ -40112,7 +40224,7 @@ impl GameState {
         if let Some(pt) = clone.pending_trigger.as_mut() {
             normalize_pending_trigger(pt);
         }
-        for ctx in clone.deferred_triggers.iter_mut() {
+        for ctx in clone.deferred_triggers.projection_mut().iter_mut() {
             normalize_pending_trigger(&mut ctx.pending);
         }
         if let Some(order) = clone.pending_trigger_order.as_mut() {
@@ -41474,6 +41586,7 @@ impl GameState {
                 .chain(
                     state
                         .deferred_triggers
+                        .projection_mut()
                         .iter_mut()
                         .map(|deferred| &mut deferred.pending),
                 )
@@ -42754,6 +42867,7 @@ impl GameState {
             .into_iter()
             .chain(
                 self.deferred_triggers
+                    .projection_mut()
                     .iter_mut()
                     .map(|deferred| &mut deferred.pending),
             )
@@ -42844,6 +42958,20 @@ impl GameState {
         &mut self,
         f: &mut impl FnMut(&mut GameEvent),
     ) {
+        self.for_each_trigger_event_carrier_mut_with(f, |queue, f| {
+            for context in queue.projection_mut() {
+                pending_trigger_context_events_mut(context, f);
+            }
+        });
+    }
+
+    /// [`Self::for_each_trigger_event_carrier_mut`], visiting the deferred queue through `queue`
+    /// at its place in the traversal, so a live-state reader never writes the queue.
+    fn for_each_trigger_event_carrier_mut_with<F: FnMut(&mut GameEvent)>(
+        &mut self,
+        f: &mut F,
+        queue: impl FnOnce(&mut DeferredTriggerQueue, &mut F),
+    ) {
         for entry in self
             .stack
             .iter_mut()
@@ -42867,18 +42995,14 @@ impl GameState {
         self.pending_trigger_event_batch
             .iter_mut()
             .for_each(&mut *f);
-        let order_contexts = self
+        queue(&mut self.deferred_triggers, f);
+        for context in self
             .pending_trigger_order
             .iter_mut()
             .flat_map(|order| order.groups.iter_mut())
-            .flat_map(|group| group.triggers.iter_mut());
-        for context in self.deferred_triggers.iter_mut().chain(order_contexts) {
-            if let Some(event) = context.pending.trigger_event.as_mut() {
-                f(event);
-            }
-            context.trigger_events.iter_mut().for_each(&mut *f);
-            // CR 603.2: the cause record is a second copy of the firing's events.
-            context.causes.iter_mut().for_each(&mut *f);
+            .flat_map(|group| group.triggers.iter_mut())
+        {
+            pending_trigger_context_events_mut(context, f);
         }
         if let Some(event) = self.current_trigger_event.as_mut() {
             f(event);
@@ -42921,23 +43045,13 @@ impl GameState {
         // CR 605.4a: a triggered mana ability paused mid-occurrence retains its
         // current work item, its accepted tail and its collected batches.
         if let Some(resume) = self.pending_triggered_mana_resume.as_deref_mut() {
-            fn context_events(
-                context: &mut crate::game::triggers::PendingTriggerContext,
-                f: &mut impl FnMut(&mut GameEvent),
-            ) {
-                if let Some(event) = context.pending.trigger_event.as_mut() {
-                    f(event);
-                }
-                context.trigger_events.iter_mut().for_each(&mut *f);
-                context.causes.iter_mut().for_each(&mut *f);
-            }
-            context_events(&mut resume.current, f);
+            pending_trigger_context_events_mut(&mut resume.current, f);
             for context in resume.accepted_tail.iter_mut() {
-                context_events(context, f);
+                pending_trigger_context_events_mut(context, f);
             }
             for batch in resume.collected_batches.iter_mut() {
                 for context in batch.contexts.iter_mut() {
-                    context_events(context, f);
+                    pending_trigger_context_events_mut(context, f);
                 }
                 batch.delayed_events.iter_mut().for_each(&mut *f);
                 for consumed in batch.delayed_consumed.iter_mut() {
@@ -49318,7 +49432,7 @@ mod tests {
             )),
             state.turn_number,
         );
-        state.deferred_triggers.push(
+        state.deferred_triggers.projection_mut().push(
             crate::game::triggers::PendingTriggerContext::delayed_for_test(pending, provenance),
         );
 
@@ -49665,6 +49779,7 @@ mod tests {
         state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
         state
             .deferred_triggers
+            .projection_mut()
             .push(PendingTriggerContext::single(pending.clone()));
         state.pending_trigger_order = Some(PendingTriggerOrder {
             groups: vec![TriggerOrderGroup {
@@ -49721,8 +49836,10 @@ mod tests {
                 )
             }),
         };
-        state.deferred_triggers[0].pending.trigger_event = Some(event.clone());
-        state.deferred_triggers[0].trigger_events = vec![event];
+        state.deferred_triggers.projection_mut()[0]
+            .pending
+            .trigger_event = Some(event.clone());
+        state.deferred_triggers.projection_mut()[0].trigger_events = vec![event];
 
         let wire = serde_json::to_value(&state).expect("deferred-event fixture serializes");
         let restored: GameState = serde_json::from_value(wire.clone())
@@ -49850,7 +49967,7 @@ mod tests {
         let second = persisted_zone_change_record(ObjectId(9_102), 19, 1);
         state.zone_changes_this_turn.push_back(first.clone());
         state.zone_changes_this_turn.push_back(second.clone());
-        state.deferred_triggers[0].trigger_events = vec![
+        state.deferred_triggers.projection_mut()[0].trigger_events = vec![
             persisted_zone_change_event(first),
             persisted_zone_change_event(second),
         ];
@@ -50660,7 +50777,7 @@ mod tests {
         second.name = "Distinct second occurrence".to_string();
         state.zone_changes_this_turn.push_back(first.clone());
         state.zone_changes_this_turn.push_back(second.clone());
-        state.deferred_triggers[0].trigger_events = vec![
+        state.deferred_triggers.projection_mut()[0].trigger_events = vec![
             persisted_zone_change_event(first),
             persisted_zone_change_event(second),
         ];
@@ -50692,7 +50809,8 @@ mod tests {
         let current = persisted_zone_change_record(ObjectId(9_121), 19, 0);
         let prior = persisted_zone_change_record(ObjectId(9_121), 18, 0);
         state.zone_changes_this_turn.push_back(current);
-        state.deferred_triggers[0].trigger_events = vec![persisted_zone_change_event(prior)];
+        state.deferred_triggers.projection_mut()[0].trigger_events =
+            vec![persisted_zone_change_event(prior)];
 
         let persisted = serde_json::to_value(PersistedGameState::Raw(Box::new(state)))
             .expect("fixture serializes");
@@ -50711,7 +50829,8 @@ mod tests {
         let current = persisted_zone_change_record(ObjectId(9_127), 19, 1);
         state.zone_changes_this_turn.push_back(stale);
         state.zone_changes_this_turn.push_back(current.clone());
-        state.deferred_triggers[0].trigger_events = vec![persisted_zone_change_event(current)];
+        state.deferred_triggers.projection_mut()[0].trigger_events =
+            vec![persisted_zone_change_event(current)];
         state.batched_zone_change_trigger_fired.insert((
             printed_trigger_ref(1),
             state.turn_number,
@@ -50784,7 +50903,8 @@ mod tests {
         let current = persisted_zone_change_record(ObjectId(9_127), 19, 1);
         state.zone_changes_this_turn.push_back(stale);
         state.zone_changes_this_turn.push_back(current.clone());
-        state.deferred_triggers[0].trigger_events = vec![persisted_zone_change_event(current)];
+        state.deferred_triggers.projection_mut()[0].trigger_events =
+            vec![persisted_zone_change_event(current)];
         state.instruction_boundary_marks = vec![1, 2];
 
         let mut persisted = serde_json::to_value(PersistedGameState::Raw(Box::new(state)))
@@ -50911,7 +51031,8 @@ mod tests {
         let record = persisted_zone_change_record(ObjectId(9_131), 19, 0);
         state.zone_changes_this_turn.push_back(record.clone());
         state.zone_changes_this_turn.push_back(record.clone());
-        state.deferred_triggers[0].trigger_events = vec![persisted_zone_change_event(record)];
+        state.deferred_triggers.projection_mut()[0].trigger_events =
+            vec![persisted_zone_change_event(record)];
 
         let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
             .expect("raw fixture serializes");
@@ -50931,7 +51052,8 @@ mod tests {
         state.turn_number = 19;
         let record = persisted_zone_change_record(ObjectId(9_141), 19, 0);
         state.zone_changes_this_turn.push_back(record.clone());
-        state.deferred_triggers[0].trigger_events = vec![persisted_zone_change_event(record)];
+        state.deferred_triggers.projection_mut()[0].trigger_events =
+            vec![persisted_zone_change_event(record)];
 
         let mut future = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
             .expect("fixture serializes");
@@ -51015,8 +51137,10 @@ mod tests {
             .as_mut()
             .expect("fixture has pending trigger")
             .trigger_event = Some(event.clone());
-        state.deferred_triggers[0].pending.trigger_event = Some(event.clone());
-        state.deferred_triggers[0].trigger_events = vec![event.clone()];
+        state.deferred_triggers.projection_mut()[0]
+            .pending
+            .trigger_event = Some(event.clone());
+        state.deferred_triggers.projection_mut()[0].trigger_events = vec![event.clone()];
         state
             .stack_trigger_event_batches
             .insert(ObjectId(9_003), vec![event.clone()]);
@@ -58404,6 +58528,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             AbilityCarrier::Pending => state.pending_trigger = Some(Box::new(pending(ability))),
             AbilityCarrier::Deferred => state
                 .deferred_triggers
+                .projection_mut()
                 .push(PendingTriggerContext::single(pending(ability))),
             AbilityCarrier::Ordering => {
                 state.pending_trigger_order = Some(PendingTriggerOrder {
@@ -60345,120 +60470,116 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             SubAbility,
             ElseAbility,
         }
-        let answered = |carrier: Carrier,
-                        expanded: bool,
-                        live: u64,
-                        trigger: (u64, u64),
-                        stored: (u64, u64),
-                        current: u64| {
-            let (mut state, x) = records_naming(live, &[]);
-            let grants = &mut state.objects.get_mut(&x).unwrap().trigger_occurrence_state;
-            for _ in 1..current {
-                grants.allocate_trigger_grant_instance().unwrap();
-            }
-            let current_grant = grants
-                .grant_instance_for(TriggerGrantProducerKey::Granted {
-                    origin: TriggerProducerOrigin::Static {
-                        source: ObjectIncarnationRef::of(x, live),
-                        definition_index: 0,
-                        modification_index: 0,
-                    },
-                    output_index: 0,
-                })
-                .unwrap();
-            assert_eq!(current_grant, TriggerGrantInstanceRef(current));
-            let origin = |(incarnation, grant): (u64, u64)| {
-                let printed = TriggerDefinitionOccurrenceRef::Printed {
-                    base_set: TriggerBaseSetInstanceRef::INITIAL,
-                    printed_index: 0,
-                };
-                let occurrence = if expanded {
-                    TriggerDefinitionOccurrenceRef::ExpandedGrant {
-                        grant_instance: TriggerGrantInstanceRef(grant),
-                        provider: Box::new(TriggerDefinitionRef {
+        let answered =
+            |carrier: Carrier,
+             expanded: bool,
+             live: u64,
+             trigger: (u64, u64),
+             stored: (u64, u64),
+             current: u64| {
+                let (mut state, x) = records_naming(live, &[]);
+                let grants = &mut state.objects.get_mut(&x).unwrap().trigger_occurrence_state;
+                for _ in 1..current {
+                    grants.allocate_trigger_grant_instance().unwrap();
+                }
+                let current_grant = grants
+                    .grant_instance_for(TriggerGrantProducerKey::Granted {
+                        origin: TriggerProducerOrigin::Static {
+                            source: ObjectIncarnationRef::of(x, live),
+                            definition_index: 0,
+                            modification_index: 0,
+                        },
+                        output_index: 0,
+                    })
+                    .unwrap();
+                assert_eq!(current_grant, TriggerGrantInstanceRef(current));
+                let origin = |(incarnation, grant): (u64, u64)| {
+                    let printed = TriggerDefinitionOccurrenceRef::Printed {
+                        base_set: TriggerBaseSetInstanceRef::INITIAL,
+                        printed_index: 0,
+                    };
+                    let occurrence = if expanded {
+                        TriggerDefinitionOccurrenceRef::ExpandedGrant {
+                            grant_instance: TriggerGrantInstanceRef(grant),
+                            provider: Box::new(TriggerDefinitionRef {
+                                source: ObjectIncarnationRef::of(x, incarnation),
+                                occurrence: printed,
+                            }),
+                            provider_output_index: 0,
+                        }
+                    } else {
+                        printed
+                    };
+                    MayTriggerOrigin::Definition {
+                        definition_ref: TriggerDefinitionRef {
                             source: ObjectIncarnationRef::of(x, incarnation),
-                            occurrence: printed,
-                        }),
-                        provider_output_index: 0,
+                            occurrence,
+                        },
                     }
-                } else {
-                    printed
                 };
-                MayTriggerOrigin::Definition {
-                    definition_ref: TriggerDefinitionRef {
-                        source: ObjectIncarnationRef::of(x, incarnation),
-                        occurrence,
-                    },
+                let with_origin = || {
+                    let mut ability = draw_one(x);
+                    ability.may_trigger_origin = Some(origin(trigger));
+                    ability
+                };
+                let pending = |ability: ResolvedAbility, origin: Option<MayTriggerOrigin>| {
+                    let mut pending =
+                        PendingTrigger::ordinary(x, PlayerId(0), None, Box::new(ability), 0);
+                    pending.may_trigger_origin = origin;
+                    pending
+                };
+                match carrier {
+                    Carrier::Stack => push_trigger(&mut state, x, with_origin(), None),
+                    Carrier::Resolving => {
+                        push_trigger(&mut state, x, with_origin(), None);
+                        state.resolving_stack_entry = state.stack.pop_back();
+                    }
+                    Carrier::Pending => {
+                        state.pending_trigger =
+                            Some(Box::new(pending(draw_one(x), Some(origin(trigger)))));
+                    }
+                    Carrier::PendingAbility => {
+                        state.pending_trigger = Some(Box::new(pending(with_origin(), None)));
+                    }
+                    Carrier::Deferred => state.deferred_triggers.projection_mut().push(
+                        PendingTriggerContext::single(pending(draw_one(x), Some(origin(trigger)))),
+                    ),
+                    Carrier::Ordering => {
+                        state.pending_trigger_order = Some(PendingTriggerOrder {
+                            groups: vec![TriggerOrderGroup {
+                                controller: PlayerId(0),
+                                triggers: vec![PendingTriggerContext::single(pending(
+                                    draw_one(x),
+                                    Some(origin(trigger)),
+                                ))],
+                                ordered: false,
+                            }],
+                            resume_after_ordering: None,
+                        });
+                    }
+                    Carrier::SubAbility => {
+                        let mut ability = draw_one(x);
+                        ability.sub_ability = Some(Box::new(with_origin()));
+                        push_trigger(&mut state, x, ability, None);
+                    }
+                    Carrier::ElseAbility => {
+                        let mut ability = draw_one(x);
+                        ability.else_ability = Some(Box::new(with_origin()));
+                        push_trigger(&mut state, x, ability, None);
+                    }
                 }
-            };
-            let with_origin = || {
-                let mut ability = draw_one(x);
-                ability.may_trigger_origin = Some(origin(trigger));
-                ability
-            };
-            let pending = |ability: ResolvedAbility, origin: Option<MayTriggerOrigin>| {
-                let mut pending =
-                    PendingTrigger::ordinary(x, PlayerId(0), None, Box::new(ability), 0);
-                pending.may_trigger_origin = origin;
-                pending
-            };
-            match carrier {
-                Carrier::Stack => push_trigger(&mut state, x, with_origin(), None),
-                Carrier::Resolving => {
-                    push_trigger(&mut state, x, with_origin(), None);
-                    state.resolving_stack_entry = state.stack.pop_back();
-                }
-                Carrier::Pending => {
-                    state.pending_trigger =
-                        Some(Box::new(pending(draw_one(x), Some(origin(trigger)))));
-                }
-                Carrier::PendingAbility => {
-                    state.pending_trigger = Some(Box::new(pending(with_origin(), None)));
-                }
-                Carrier::Deferred => {
-                    state
-                        .deferred_triggers
-                        .push(PendingTriggerContext::single(pending(
-                            draw_one(x),
-                            Some(origin(trigger)),
-                        )))
-                }
-                Carrier::Ordering => {
-                    state.pending_trigger_order = Some(PendingTriggerOrder {
-                        groups: vec![TriggerOrderGroup {
-                            controller: PlayerId(0),
-                            triggers: vec![PendingTriggerContext::single(pending(
-                                draw_one(x),
-                                Some(origin(trigger)),
-                            ))],
-                            ordered: false,
-                        }],
-                        resume_after_ordering: None,
+                state
+                    .may_trigger_auto_choices
+                    .push(MayTriggerAutoChoiceRecord {
+                        selector: MayTriggerAutoChoiceSelector::ExactInstance {
+                            player: PlayerId(0),
+                            source_id: x,
+                            origin: origin(stored),
+                        },
+                        choice: AutoMayChoice::Accept,
                     });
-                }
-                Carrier::SubAbility => {
-                    let mut ability = draw_one(x);
-                    ability.sub_ability = Some(Box::new(with_origin()));
-                    push_trigger(&mut state, x, ability, None);
-                }
-                Carrier::ElseAbility => {
-                    let mut ability = draw_one(x);
-                    ability.else_ability = Some(Box::new(with_origin()));
-                    push_trigger(&mut state, x, ability, None);
-                }
-            }
-            state
-                .may_trigger_auto_choices
-                .push(MayTriggerAutoChoiceRecord {
-                    selector: MayTriggerAutoChoiceSelector::ExactInstance {
-                        player: PlayerId(0),
-                        source_id: x,
-                        origin: origin(stored),
-                    },
-                    choice: AutoMayChoice::Accept,
-                });
-            state
-        };
+                state
+            };
         for carrier in [
             Carrier::Stack,
             Carrier::Resolving,
@@ -62606,11 +62727,14 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let source = ObjectId(90_001);
         first
             .deferred_triggers
+            .projection_mut()
             .push(PendingTriggerContext::single(ordinary_pending_trigger(
                 source, 11,
             )));
         let mut later = first.clone();
-        later.deferred_triggers[0].pending.timestamp = 97;
+        later.deferred_triggers.projection_mut()[0]
+            .pending
+            .timestamp = 97;
 
         assert_ne!(
             first, later,
@@ -69634,7 +69758,7 @@ mod restored_exact_attack_authority_tests {
                     state.pending_trigger = Some(Box::new(pending.clone()));
                     state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
                 }
-                1 => state.deferred_triggers.push(
+                1 => state.deferred_triggers.projection_mut().push(
                     crate::game::triggers::PendingTriggerContext::single(pending.clone()),
                 ),
                 2 => {

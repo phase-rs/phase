@@ -6045,7 +6045,7 @@ fn take_settled_entry_continuation_events(state: &mut GameState) -> Vec<GameEven
         }
     }
     let live = super::triggers::retire_departed_controller_contexts(state, held);
-    state.deferred_triggers.extend(live);
+    super::triggers::defer_pending(state, live);
     super::triggers::filter_already_collected_trigger_events_from(
         state,
         &completed,

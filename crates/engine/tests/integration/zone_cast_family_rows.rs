@@ -1134,21 +1134,6 @@ fn every_class_repetition_reapplies() {
     }
 }
 
-/// The last-known-information and trigger carriers no command of this family routes.
-const UNROUTED_FIELDS: &[&str] = &[
-    "deferred_triggers",
-    "delayed_triggers",
-    "instruction_boundary_marks",
-    "linked_exile_lki",
-    "lki_by_incarnation",
-    "lki_cache",
-    "lki_copiable_values",
-    "lki_copiable_values_by_incarnation",
-    "pending_trigger",
-    "pending_trigger_entry",
-    "stack_paid_facts",
-];
-
 /// What condition 2 of certification leaves differing over the first three repetitions.
 fn condition_two_residual(
     captures: &[engine::game::perf_counters::RepetitionCapture],
@@ -1165,20 +1150,13 @@ fn condition_two_residual(
     .collect()
 }
 
-/// The class boards' residual holds only the unrouted fields: the sacrifice rows, the mana spent
-/// and the cast fields are routed.
+/// The class boards leave no condition-2 residual: the sacrifice rows, the mana spent, the cast
+/// fields, last known information and trigger occurrences are routed.
 #[test]
-fn the_class_residual_is_the_unrouted_fields() {
-    for (label, offer) in class_boards()
-        .into_iter()
-        .filter(|(label, _)| *label != "two Reservoirs")
-    {
+fn the_class_residual_is_empty() {
+    for (label, offer) in class_boards() {
         let residual = condition_two_residual(&performed_repetitions(&offer, 3));
-        let stray: Vec<_> = residual
-            .iter()
-            .filter(|field| !UNROUTED_FIELDS.contains(&field.as_str()))
-            .collect();
-        assert!(stray.is_empty(), "{label}: {stray:?} of {residual:?}");
+        assert!(residual.is_empty(), "{label}: {residual:?}");
     }
 }
 
@@ -1292,11 +1270,11 @@ fn take_both_ways(
     (batched, performed, record)
 }
 
-/// CR 608.2h: Phyrexian Altar's sacrifice captures last known information each repetition, which no
-/// command routes, so no class board applies a repetition in closed form, and the take still
+/// CR 608.2h: Phyrexian Altar's sacrifice captures last known information each repetition through
+/// a routed command, so each class take applies every repetition past the three it measures and
 /// reaches what performing it reaches.
 #[test]
-fn class_takes_perform_every_repetition_at_this_tip() {
+fn class_takes_apply_their_middle_repetitions() {
     for (label, lives) in [("Aetherflux", [30, 65]), ("two Reservoirs", [40, 110])] {
         let (_, offer) = class_boards()
             .into_iter()
@@ -1304,7 +1282,7 @@ fn class_takes_perform_every_repetition_at_this_tip() {
             .expect("the board");
         for (count, life) in [3, 8].into_iter().zip(lives) {
             let (batched, performed, record) = take_both_ways(&offer, count);
-            assert_eq!(record.applied, 0, "{label} n={count}");
+            assert_eq!(record.applied, count - 3, "{label} n={count}");
             assert_eq!(
                 engine::analysis::repetition_delta::repetition_state_diff(&batched, &performed),
                 vec![],
@@ -1316,16 +1294,14 @@ fn class_takes_perform_every_repetition_at_this_tip() {
 }
 
 /// Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this creature.") beside
-/// Zulaport Cutthroat grows each repetition; certification refuses it at this tip.
+/// Zulaport Cutthroat grows each repetition, and certification carries the growth.
 #[test]
-fn a_growing_pridemate_period_is_not_certified() {
+fn a_growing_pridemate_period_is_certified() {
     let offer = altar_offer(&["Ajani's Pridemate", "Zulaport Cutthroat"]);
     let captures = performed_repetitions(&offer, 3);
     let frames = [&captures[0].start, &captures[1].start, &captures[2].start];
-    assert!(engine::analysis::repetition_delta::certify(frames, GameState::clone, P0).is_none());
-    assert!(condition_two_residual(&captures)
-        .iter()
-        .any(|field| field.starts_with("lki_")));
+    assert!(engine::analysis::repetition_delta::certify(frames, GameState::clone, P0).is_some());
+    assert_eq!(condition_two_residual(&captures), Vec::<String>::new());
 }
 
 fn state_round_trip(state: &GameState) -> GameState {

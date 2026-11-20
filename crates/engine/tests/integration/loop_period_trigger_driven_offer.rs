@@ -618,6 +618,64 @@ fn each_apply_evaluates_the_loop_shortcut_at_most_once() {
     }
 }
 
+/// CR 603.7 + CR 607.2a + CR 400.7: Abdel Adrian enters and leaves each repetition of Board A, so
+/// a repetition installs and fires a delayed trigger, links and releases exiled cards and captures
+/// last known information; its slice re-applied onto its own start frame refuses nothing and
+/// rebuilds those carriers as the repetition left them.
+#[test]
+fn a_board_a_repetition_slice_rebuilds_its_trigger_and_lki_carriers() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
+    use engine::game::period_batch::{apply_slice, PerformEveryRepetition};
+    use engine::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
+    };
+    let Some((mut drive, _)) = offered(Board::A) else {
+        return;
+    };
+    take_repetition_captures();
+    arm_repetition_capture();
+    {
+        let _every = PerformEveryRepetition::enter();
+        drive.take(IterationCount::Fixed(2));
+    }
+    let captures = take_repetition_captures();
+    let capture = captures.first().expect("a captured repetition");
+    let slice = slice_between(&capture.start, &capture.end).expect("one turn");
+    let mut replayed = capture.start.clone();
+    assert_eq!(apply_slice(&mut replayed, &slice), Ok(()));
+    let live = &capture.end;
+    let commands: Vec<_> = slice
+        .entries
+        .iter()
+        .filter_map(|e| e.command.as_ref())
+        .collect();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, ResolvedRulesCommand::DelayedTriggerInstall(_))),
+        "reach: the repetition installs a delayed trigger"
+    );
+    assert!(
+        commands.iter().any(|c| matches!(
+            c,
+            ResolvedRulesCommand::TriggerCollection(command)
+                if matches!(command.collection, ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(_)))
+        )),
+        "reach: the repetition's delayed trigger fires"
+    );
+    assert_eq!(replayed.delayed_triggers, live.delayed_triggers);
+    assert_eq!(replayed.linked_exile_lki, live.linked_exile_lki);
+    assert_eq!(replayed.deferred_triggers, live.deferred_triggers);
+    assert_eq!(replayed.lki_cache, live.lki_cache);
+    assert_eq!(replayed.lki_by_incarnation, live.lki_by_incarnation);
+    assert_eq!(replayed.lki_copiable_values, live.lki_copiable_values);
+    assert_eq!(
+        replayed.lki_copiable_values_by_incarnation,
+        live.lki_copiable_values_by_incarnation
+    );
+}
+
 /// Offers `board` and takes it at `n`, metering only the take.
 fn metered_take(board: Board, n: u32) -> GameState {
     let (mut drive, _) = offered(board).expect("the board builds from the card fixture");

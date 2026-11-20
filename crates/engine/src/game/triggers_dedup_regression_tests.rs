@@ -3801,6 +3801,7 @@ fn deferred_zone_change_witness_does_not_alias_the_next_turns_ledger_index() {
     let old_event = recorded_zone_change_event(&mut state, ObjectId(7));
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(old_event.clone()));
 
     assert!(
@@ -3908,7 +3909,10 @@ fn owner_collected_filter_consumes_one_witness_per_queued_context() {
     let mut state = setup();
     let event = zone_change_event(ObjectId(7));
     let events = vec![event.clone(), event.clone()];
-    state.deferred_triggers.push(queued_context_for(event));
+    state
+        .deferred_triggers
+        .projection_mut()
+        .push(queued_context_for(event));
 
     assert_eq!(
         zone_change_count(&events),
@@ -3972,6 +3976,7 @@ fn owner_collected_filter_never_drops_non_zone_change_events() {
     let events = vec![zone_change.clone(), life.clone()];
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(zone_change));
 
     let survivors = filter_already_collected_trigger_events_from(&state, &events, 0, &[]);
@@ -4023,8 +4028,12 @@ fn owner_collected_filter_counts_contexts_not_occurrences() {
     let events = vec![event.clone(), event.clone()];
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(event.clone()));
-    state.deferred_triggers.push(queued_context_for(event));
+    state
+        .deferred_triggers
+        .projection_mut()
+        .push(queued_context_for(event));
 
     assert_eq!(
         zone_change_count(&events),
@@ -4129,6 +4138,7 @@ fn occurrence_exact_witness_consumes_the_occurrence_its_witness_names() {
     // The witness names the SECOND occurrence.
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(second_event.clone()));
 
     let survivors = filter_already_collected_trigger_events_from(&state, &events, 0, &[]);

@@ -10839,25 +10839,17 @@ pub(crate) fn withdraw_resolution_cast_delayed_triggers(
             )
         })
         .collect();
-    let mut survivors = Vec::new();
-    let mut withdrawn = Vec::new();
-    for trigger in std::mem::take(&mut state.delayed_triggers) {
-        let is_installed_here = trigger.provenance.origin().is_some_and(|origin| {
+    let withdrawn = super::triggers::withdraw_delayed(state, |_, trigger| {
+        trigger.provenance.origin().is_some_and(|origin| {
             receipts.contains(&(
                 origin.offer_id.unwrap_or_default(),
                 origin.token,
                 origin.instance,
                 origin.source_id,
             )) && trigger.source_id == origin.source_id
-        });
-        if is_installed_here {
-            withdrawn.push(trigger);
-        } else {
-            survivors.push(trigger);
-        }
-    }
-    state.delayed_triggers = survivors;
-    for trigger in withdrawn {
+        })
+    });
+    for (_, trigger) in withdrawn {
         super::lifecycle::record_delayed_terminal(
             trigger.provenance.firing(),
             super::lifecycle::DelayedTerminalDisposition::Removed,

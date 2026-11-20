@@ -1357,7 +1357,7 @@ fn prune_pending_trigger_order(state: &mut GameState) {
     if order.groups.iter().all(|g| g.ordered) {
         let order = state.pending_trigger_order.take().expect("present above");
         let triggers: Vec<_> = order.groups.into_iter().flat_map(|g| g.triggers).collect();
-        state.deferred_triggers.extend(triggers);
+        super::triggers::defer_pending(state, triggers);
         // The waiting_for caller below (`acting_player()` is_alive check) will
         // re-point to a living player's Priority since OrderTriggers no longer
         // matches.
@@ -1380,8 +1380,17 @@ fn prune_pending_trigger_order(state: &mut GameState) {
 
 /// CR 800.4a: Remove deferred triggers controlled by eliminated players.
 fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
-    let deferred = std::mem::take(&mut state.deferred_triggers);
-    state.deferred_triggers = super::triggers::retire_departed_controller_contexts(state, deferred);
+    let departed: Vec<bool> = state
+        .deferred_triggers
+        .iter()
+        .map(|context| !super::players::is_alive(state, context.pending.controller))
+        .collect();
+    for context in super::triggers::withdraw_deferred(state, |index, _| departed[index]) {
+        crate::game::lifecycle::record_delayed_terminal(
+            context.firing(),
+            crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
+        );
+    }
 }
 
 /// CR 603.3b: If prune collapsed an ordering pass into `deferred_triggers`
@@ -2876,7 +2885,7 @@ fn retire_finished_game_triggers(state: &mut GameState) {
         .map(|context| context.firing())
         .collect::<Vec<_>>();
     terminal_firings.extend(
-        std::mem::take(&mut state.deferred_triggers)
+        crate::game::triggers::withdraw_deferred(state, |_, _| true)
             .into_iter()
             .map(|context| context.firing()),
     );

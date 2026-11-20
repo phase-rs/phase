@@ -3611,7 +3611,10 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         // amounts" precedent for taking a maximum over multiple computed
         // values; "whichever is greater" itself has no dedicated CR number.
         // CR 107.2: an empty operand list (undeterminable) resolves to 0.
-        QuantityExpr::Max { exprs } => exprs.iter().map(&recurse).max().unwrap_or(0),
+        QuantityExpr::Max { exprs } => {
+            note_extremum(AggregateFunction::Max);
+            exprs.iter().map(&recurse).max().unwrap_or(0)
+        }
         QuantityExpr::Fixed { .. } | QuantityExpr::Ref { .. } => {
             unreachable!("fold_compose called on leaf variant — caller must dispatch leaves first")
         }
@@ -4536,7 +4539,40 @@ fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProper
     })
 }
 
+thread_local! {
+    /// CR 608.2h: set by every reduction that answers "greatest" or "least", so a measured
+    /// repetition knows an amount it recorded was a comparison among candidates.
+    static EXTREMUM_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes a reduction over `function`: `Max` and `Min` answer an extremum.
+pub(crate) fn note_extremum(function: AggregateFunction) {
+    match function {
+        AggregateFunction::Max | AggregateFunction::Min => EXTREMUM_READ.set(true),
+        AggregateFunction::Sum => {}
+    }
+}
+
+/// Runs `f` and returns whether it evaluated an extremum; an enclosing record keeps its own
+/// reads.
+pub fn record_extremum_reads<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let outer = EXTREMUM_READ.replace(false);
+    let produced = f();
+    let read = EXTREMUM_READ.get();
+    EXTREMUM_READ.set(outer || read);
+    (produced, read)
+}
+
+/// Runs `f` and drops the extremum reads it makes.
+pub(crate) fn without_extremum_reads<R>(f: impl FnOnce() -> R) -> R {
+    let outer = EXTREMUM_READ.get();
+    let produced = f();
+    EXTREMUM_READ.set(outer);
+    produced
+}
+
 fn reduce_property_values(values: impl Iterator<Item = i32>, function: AggregateFunction) -> i32 {
+    note_extremum(function);
     match function {
         AggregateFunction::Max => values.max().unwrap_or(0),
         AggregateFunction::Min => values.min().unwrap_or(0),
@@ -5409,6 +5445,7 @@ fn resolve_ref(
                 }
             }
 
+            note_extremum(*aggregate);
             match aggregate {
                 AggregateFunction::Max => buckets
                     .values()
@@ -6100,6 +6137,7 @@ fn resolve_ref(
                 DamageChannel::Total => {
                     let total = state.last_effect_amount.unwrap_or(0);
                     let per_player = state.last_effect_counts_by_player.values().copied();
+                    note_extremum(*aggregate);
                     match aggregate {
                         AggregateFunction::Sum => total,
                         // An absent table means the producer published NO per-player
@@ -6808,6 +6846,7 @@ fn resolve_ref(
                     // symbols; symbol-count aggregation is not defined over them.
                     ObjectProperty::ManaSymbolCount(_) => None,
                 });
+            note_extremum(*function);
             match function {
                 AggregateFunction::Max => vals.max().unwrap_or(0),
                 AggregateFunction::Min => vals.min().unwrap_or(0),
@@ -7621,6 +7660,7 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
             .and_modify(|total| *total = total.saturating_add(record.amount))
             .or_insert(record.amount);
     }
+    note_extremum(aggregate);
     let aggregated: Option<u32> = match aggregate {
         AggregateFunction::Max => totals.values().copied().max(),
         AggregateFunction::Min => totals.values().copied().min(),
@@ -10034,6 +10074,7 @@ where
     F: FnMut(&crate::types::player::Player) -> Option<i32>,
 {
     let values = players.into_iter().filter_map(&mut extract);
+    note_extremum(aggregate);
     match aggregate {
         AggregateFunction::Max => values.max().unwrap_or(0),
         AggregateFunction::Min => values.min().unwrap_or(0),
@@ -10133,6 +10174,7 @@ where
     F: FnMut(&crate::types::player::Player) -> i32,
 {
     let values = players.into_iter().map(&mut extract);
+    note_extremum(aggregate);
     match aggregate {
         AggregateFunction::Max => values.max().unwrap_or(0),
         AggregateFunction::Min => values.min().unwrap_or(0),

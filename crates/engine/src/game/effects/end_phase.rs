@@ -31,7 +31,7 @@ pub(super) fn clear_preexisting_unstacked_triggers(state: &mut GameState) {
         );
     }
     terminal_firings.extend(
-        std::mem::take(&mut state.deferred_triggers)
+        crate::game::triggers::withdraw_deferred(state, |_, _| true)
             .into_iter()
             .map(|context| context.firing()),
     );

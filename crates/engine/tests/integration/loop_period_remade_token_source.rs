@@ -1463,6 +1463,30 @@ fn a_treasure_remade_after_paying_for_a_cast_is_offered_and_taken(payment: CastP
         ),
         "{mode:?}"
     );
+    let mut captured = live.clone();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut captured, 3);
+    }
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    let residual: Vec<String> =
+        engine::analysis::repetition_delta::condition_two_residual_for_tests(
+            [&captures[0].start, &captures[1].start, &captures[2].start],
+            GameState::clone,
+            P0,
+        )
+        .expect("the repetitions measure and re-apply")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        !residual
+            .iter()
+            .any(|field| field.starts_with("instruction_boundary_marks")),
+        "{mode:?}: {residual:?}"
+    );
     take(&mut live, 3);
     assert_eq!(
         reading(&live, trader),

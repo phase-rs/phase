@@ -15,16 +15,18 @@ use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContex
 
 use super::ability::{
     AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    ContinuousModification, CostPaidObjectSnapshot, KickerVariant, TriggerDefinitionRef,
+    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, KickerVariant,
+    TriggerDefinitionRef,
 };
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::PlayerActionKind;
 use super::game_state::{
-    BattlefieldEntryRecord, CastOccurrence, DamageRecord, DelayedTrigger, ManaSpentSourceSnapshot,
-    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
-    TransientContinuousEffect, TriggerSourceContext, ZoneChangeRecord,
+    BattlefieldEntryRecord, CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot,
+    LinkedExileLki, ManaSpentSourceSnapshot, SpellAnnouncement, SpellCastRecord, StackEntry,
+    StackEntryKind, StackPaidSnapshot, TransientContinuousEffect, TriggerSourceContext,
+    ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
@@ -1766,6 +1768,90 @@ pub enum ResolvedTriggerCollection {
     ConsumeBeforePriority {
         occurrences: Vec<ConsumedTriggerEventOccurrence>,
     },
+    /// CR 603.3: queued or delayed triggers leave their queue at exact positions.
+    Withdraw(TriggerQueueWithdrawal),
+    /// CR 603.3b: in-place stamps on queued contexts, each at its queue index.
+    Rewrite(Vec<ResolvedRowRewrite<PendingTriggerContext>>),
+    /// CR 400.7 + CR 608.2h: the last known information of one departing incarnation.
+    CaptureLki {
+        object: ObjectIncarnationRef,
+        lki: Box<LKISnapshot>,
+        copiable: Option<Box<CopiableValues>>,
+    },
+    /// CR 607.2a + CR 400.7: one source's linked-exile last known information changes.
+    LinkedExile {
+        source: ObjectId,
+        expected_old: Vec<LinkedExileLki>,
+        resulting: Vec<LinkedExileLki>,
+    },
+    /// CR 608.2c + CR 603.6a: an instruction completed at zone-ledger length `position`.
+    BoundaryMark { position: usize },
+}
+
+/// Elements removed from one ordered queue: strictly increasing `positions`, each holding the
+/// matching element of `removed` before the removal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PositionalWithdrawal<T> {
+    pub positions: Vec<usize>,
+    pub removed: Vec<T>,
+}
+
+impl<T: PartialEq> PositionalWithdrawal<T> {
+    /// Removes the recorded elements from `queue` after checking every position holds its
+    /// element, so a refused withdrawal leaves the queue unchanged.
+    pub(crate) fn apply_to(
+        &self,
+        queue: &mut Vec<T>,
+    ) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
+        if self.positions.len() != self.removed.len()
+            || self.positions.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(ResolvedTriggerCollectionReplayInvariantError::MalformedWithdrawal);
+        }
+        if let Some((&position, _)) = self
+            .positions
+            .iter()
+            .zip(&self.removed)
+            .find(|(&position, element)| queue.get(position) != Some(*element))
+        {
+            return Err(
+                ResolvedTriggerCollectionReplayInvariantError::WithdrawMismatch { position },
+            );
+        }
+        for &position in self.positions.iter().rev() {
+            queue.remove(position);
+        }
+        Ok(())
+    }
+}
+
+/// Applies `rewrites` to `rows` after checking every row holds its `expected_old`, so a refused
+/// rewrite leaves the rows unchanged.
+pub(crate) fn apply_row_rewrites<T: PartialEq + Clone>(
+    rows: &mut [T],
+    rewrites: &[ResolvedRowRewrite<T>],
+) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
+    if let Some(rewrite) = rewrites
+        .iter()
+        .find(|rewrite| rows.get(rewrite.index) != Some(&rewrite.expected_old))
+    {
+        return Err(
+            ResolvedTriggerCollectionReplayInvariantError::RewriteMismatch {
+                index: rewrite.index,
+            },
+        );
+    }
+    for rewrite in rewrites {
+        rows[rewrite.index] = rewrite.resulting.clone();
+    }
+    Ok(())
+}
+
+/// Which trigger queue a withdrawal leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TriggerQueueWithdrawal {
+    Deferred(PositionalWithdrawal<PendingTriggerContext>),
+    Delayed(PositionalWithdrawal<DelayedTrigger>),
 }
 
 /// One exact trigger/LKI collection append under its causal rules-execution node.
@@ -2221,12 +2307,22 @@ impl ResolvedRulesCommand {
     }
 }
 
-/// An append-only trigger collection command has no replay-time precondition.
-///
-/// The uninhabited type keeps the uniform resolved-command applier signature
-/// without inventing a failure mode for a pure `Vec::extend` operation.
+/// Typed failure while applying an already-resolved trigger/LKI collection command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolvedTriggerCollectionReplayInvariantError {}
+pub enum ResolvedTriggerCollectionReplayInvariantError {
+    #[error("trigger withdrawal positions are not strictly increasing or not one per element")]
+    MalformedWithdrawal,
+    #[error("trigger withdrawal precondition mismatch at queue position {position}")]
+    WithdrawMismatch { position: usize },
+    #[error("queued trigger rewrite precondition mismatch at queue index {index}")]
+    RewriteMismatch { index: usize },
+    #[error("linked-exile last known information precondition mismatch for {object:?}")]
+    LinkedExileMismatch { object: ObjectId },
+    #[error("instruction boundary mark {position} is past the zone ledger's length {ledger_len}")]
+    MarkBeyondLedger { position: usize, ledger_len: usize },
+    #[error("instruction boundary mark {position} is not past the last mark {last}")]
+    MarkNotAfterLast { position: usize, last: usize },
+}
 
 /// Typed failure while applying an already-resolved frame transition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

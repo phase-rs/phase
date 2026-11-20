@@ -1654,7 +1654,31 @@ impl PeriodicDelta {
         bound: ChargeBound,
         lead: AnnouncedLead<'_>,
     ) -> Option<EliminationCascade> {
-        let horizon = cascade_horizon(state);
+        self.elimination_cascade_within(
+            state,
+            proposer,
+            declaration,
+            observed,
+            points,
+            bound,
+            lead,
+            cascade_horizon(state),
+        )
+    }
+
+    /// [`Self::elimination_cascade`] walking no crossing past `horizon` repetitions.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn elimination_cascade_within(
+        &self,
+        state: &GameState,
+        proposer: PlayerId,
+        declaration: Option<&DecisionTemplate>,
+        observed: Option<&DecisionTemplate>,
+        points: &[DecisionPoint],
+        bound: ChargeBound,
+        lead: AnnouncedLead<'_>,
+        horizon: u32,
+    ) -> Option<EliminationCascade> {
         let mut crossings: Vec<(PlayerId, u32)> = state
             .players
             .iter()
@@ -26814,9 +26838,10 @@ mod tests {
             caused_by: None,
             incarnation: Some(incarnation),
         });
-        state.deferred_triggers.clear();
+        state.deferred_triggers.projection_mut().clear();
         state
             .deferred_triggers
+            .projection_mut()
             .push(PendingTriggerContext::single(pending));
     }
 
@@ -28722,8 +28747,8 @@ mod tests {
                 .push(delayed_on(TargetFilter::Typed(TypedFilter::creature())))
         });
         let deferred = belt_with(|s| {
-            s.deferred_triggers
-                .push(crate::game::triggers::PendingTriggerContext::single(
+            s.deferred_triggers.projection_mut().push(
+                crate::game::triggers::PendingTriggerContext::single(
                     crate::game::triggers::PendingTrigger {
                         source_id: ObjectId(701),
                         controller: PlayerId(0),
@@ -28749,7 +28774,8 @@ mod tests {
                         die_result: None,
                         provenance: None,
                     },
-                ))
+                ),
+            )
         });
         assert_eq!(
             (belt_with(|_| {}), particular, census, deferred),

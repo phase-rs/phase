@@ -758,7 +758,7 @@ fn run_post_action_pipeline_core(
             triggers::can_drain_deferred_triggers(state, drain_policy)
         };
         if queue_drains {
-            batch.append(&mut state.deferred_triggers);
+            batch.extend(triggers::withdraw_deferred(state, |_, _| true));
         }
         // CR 603.12: the `Any` scope over an empty slice would expire every
         // live reflexive delayed trigger, so only real answer events select it.
@@ -1015,9 +1015,10 @@ pub(crate) fn queue_collected_triggers(
     let origin = parked_batch_origin(&state.waiting_for);
     let mut contexts = Vec::new();
     collection.commit_into(state, &mut contexts);
-    let first_new_context = state.deferred_triggers.len();
-    state.deferred_triggers.extend(contexts);
-    triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
+    for context in &mut contexts {
+        context.batch_origin = origin;
+    }
+    triggers::defer_pending(state, contexts);
     super::announcement_triggers::claim_ordinary_collected_span(state, events, 0, events.len());
 }
 

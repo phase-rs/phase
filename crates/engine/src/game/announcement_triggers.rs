@@ -398,9 +398,9 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
         "spell trigger carrier for {:?} outlived its CR 601.2i finalization",
         carrier.object_id
     );
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    carrier.collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    carrier.collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
 }
 
 /// CR 601.2i: the spell became cast. Collect the finishing fragment (payment
@@ -488,9 +488,9 @@ fn commit_announcement_span(
     .filter(|event| !retained.contains(event))
     .collect();
     collection.collect(state, &new_events);
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
     // CR 400.7 + CR 601.2h: the priority pipeline clears the transient cast
     // payment stamps after a non-empty trigger collection; a committed
     // announcement is that collection for its span, so it clears them too.
@@ -556,9 +556,9 @@ pub(crate) fn publish_abandoned_announcement(state: &mut GameState, owner: Pendi
     if !completed_prefix.is_empty() {
         collection.collect(state, &completed_prefix);
     }
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
 }
 
 /// Drains the completed-prefix ledger of the typed Cast cost root owned by

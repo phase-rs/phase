@@ -33,6 +33,7 @@ use engine::types::ability::{
     DelayedTriggerCondition, Effect, ResolvedAbility, TargetRef,
 };
 use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
@@ -8121,7 +8122,7 @@ fn a_period_fed_by_an_each_opponent_drain_is_offered_inside_its_step() {
             .copied()
             .find(|id| state.objects[id].name == "Treasonous Ogre")
             .expect("the Ogre");
-        let (mut offers, mut most_carried) = (Vec::new(), 0);
+        let (mut offers, mut most_carried, mut first_offer) = (Vec::new(), 0, None);
         for _ in 0..4000 {
             let state = runner.state();
             if state.active_player != P0 || game_over(state) {
@@ -8138,6 +8139,7 @@ fn a_period_fed_by_an_each_opponent_drain_is_offered_inside_its_step() {
                 );
                 let life = i64::from(state.players[0].life);
                 offers.push((life, schema.deliverable_capacity));
+                first_offer.get_or_insert_with(|| state.clone());
                 act(&mut runner, GameAction::DeclineShortcut);
                 continue;
             }
@@ -8166,6 +8168,27 @@ fn a_period_fed_by_an_each_opponent_drain_is_offered_inside_its_step() {
             // CR 119.4: three life is paid while three is left.
             assert_eq!(i64::from(count), (life / 3).min(25), "{case} at {life}");
         }
+        let offer: GameState = first_offer.expect("an offer");
+        let (_, counted) = take_both_ways(&offer, 6);
+        assert!(counted.applied > 0, "{case}");
+        engine::game::perf_counters::take_repetition_captures();
+        engine::game::perf_counters::arm_repetition_capture();
+        {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            take_recorded(&mut offer.clone(), 3);
+        }
+        let captures = engine::game::perf_counters::take_repetition_captures();
+        let slice =
+            engine::analysis::repetition_delta::slice_between(&captures[0].start, &captures[0].end)
+                .expect("one turn");
+        assert!(
+            slice.nodes.iter().any(|node| matches!(
+                node.kind,
+                engine::types::resolved_commands::RulesExecutionNodeKind::ActivatedMana { source }
+                    if source.object_id == ogre
+            )),
+            "{case}: the Ogre pays the repetition's mana"
+        );
     }
 }
 
@@ -10689,11 +10712,10 @@ fn equal_predicted_rises_on_one_balance_are_predicted() {
 }
 
 /// CR 614.1a: Angel of Vitality ("If you would gain life, you gain that much life plus 1
-/// instead.") may replace Aetherflux Reservoir's gain, so the Reservoir trigger's reach answers
-/// nothing, its prediction names no subject, and the gain's amount stays unpredicted although its
-/// rise equals the prediction.
+/// instead.") may replace Aetherflux Reservoir's gain; the prediction reads through the
+/// replacement, and condition 1 matches it to the gain's measured rise.
 #[test]
-fn a_gain_a_replacement_may_modify_is_left_unpredicted() {
+fn a_gain_an_additive_replacement_may_modify_is_predicted() {
     use engine::analysis::repetition_delta::probe_certification_for_tests;
     let mut runner = altar_payoffs_offered(&[
         "Genesis Chamber",
@@ -10709,7 +10731,7 @@ fn a_gain_a_replacement_may_modify_is_left_unpredicted() {
     );
     let probe = probe_certification_for_tests([&s[0], &s[1], &s[2]], GameState::clone, P0, |_| {})
         .expect("one shape");
-    assert!(!probe.condition_one);
+    assert!(probe.condition_one);
 }
 
 /// The root node's reach of the triggered ability on `state`'s stack whose effect `is` matches.
@@ -11343,4 +11365,654 @@ fn an_opponent_with_a_poison_counter_is_poisoned() {
         [true, true, false],
         "the poison counter on P2, on P3, on P0"
     );
+}
+
+/// The Altar + Gravecrawler board with `payoffs` at its offer, asserted to certify from its first
+/// two captured repetitions with nothing left differing when the slice is re-applied.
+fn certified_altar_offer(payoffs: &[&str]) -> GameState {
+    use engine::analysis::repetition_delta::{certify, condition_two_residual_for_tests};
+    let runner = altar_payoffs_offered(payoffs).expect("the checked-in fixture holds every card");
+    let offer = runner.state().clone();
+    let frames = captured_frames(&mut GameRunner::from_state(offer.clone()), 2);
+    let frames = [&frames[0], &frames[1], &frames[2]];
+    let residual: Vec<String> = condition_two_residual_for_tests(frames, GameState::clone, P0)
+        .expect("the repetitions measure and re-apply")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(residual, Vec::<String>::new(), "{payoffs:?}");
+    assert!(
+        certify(frames, GameState::clone, P0).is_some(),
+        "{payoffs:?}"
+    );
+    offer
+}
+
+/// CR 603.10a + CR 608.2h + CR 700.4: Zulaport Cutthroat ("Whenever this creature or another
+/// creature you control dies, each opponent loses 1 life and you gain 1 life.") looks back at each
+/// sacrificed Gravecrawler, so its Altar period certifies and a take of 6 applies the repetitions
+/// past the three it measures (CR 119.3).
+#[test]
+fn a_zulaport_altar_take_applies_its_middle_repetitions() {
+    let offer = certified_altar_offer(&["Zulaport Cutthroat"]);
+    assert_eq!(lives(&offer), [21, 19], "reach: the offer");
+    let (taken, counted) = take_both_ways(&offer, 6);
+    assert_eq!(counted.applied, 3);
+    assert_eq!(lives(&taken), [27, 13]);
+}
+
+/// CR 603.6a + CR 701.17a + CR 701.17b: Liliana the Repentant ("Whenever another creature or
+/// planeswalker you control enters, mill two cards.") mills two a repetition; the take applies
+/// only the repetitions the library left after the measured pair can supply, and mills no more
+/// than the library holds.
+#[test]
+fn a_liliana_altar_take_applies_the_repetitions_its_library_supplies() {
+    let offer = certified_altar_offer(&["Liliana the Repentant"]);
+    let player = &offer.players[0];
+    let (library, graveyard) = (player.library.len(), player.graveyard.len());
+    assert_eq!(library, 8, "reach: the offer's library");
+    let (taken, counted) = take_both_ways(&offer, 6);
+    assert_eq!(counted.applied, 2);
+    assert_eq!(taken.players[0].library.len(), 0);
+    assert_eq!(taken.players[0].graveyard.len(), graveyard + 8);
+    assert_eq!(lives(&taken), lives(&offer));
+}
+
+/// CR 119.3 + CR 608.2h: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for
+/// each spell you've cast this turn.") gains one more each Gravecrawler cast, and each cast's exit
+/// from the stack captures last known information; one and two Reservoirs certify, and a take of 6
+/// applies three repetitions.
+#[test]
+fn reservoir_altar_takes_apply_their_middle_repetitions() {
+    for (payoffs, offered, life) in [
+        (&["Genesis Chamber", "Aetherflux Reservoir"][..], 21, 48),
+        (
+            &[
+                "Genesis Chamber",
+                "Aetherflux Reservoir",
+                "Aetherflux Reservoir",
+            ][..],
+            22,
+            76,
+        ),
+    ] {
+        let offer = certified_altar_offer(payoffs);
+        assert_eq!(offer.players[0].life, offered, "reach: {payoffs:?}");
+        let (taken, counted) = take_both_ways(&offer, 6);
+        assert_eq!(counted.applied, 3, "{payoffs:?}");
+        assert_eq!(taken.players[0].life, life, "{payoffs:?}");
+    }
+}
+
+/// CR 614.1a + CR 616.1: Angel of Vitality and Heron of Hope ("If you would gain life, you gain
+/// that much life plus 1 instead.") add one to each Reservoir gain, which condition 1 predicts;
+/// Angel's "+2/+2 as long as you have 25 or more life" stops the stretch where the life crosses
+/// 25. Boon Reflection ("If you would gain life, you gain twice that much life instead.") doubles
+/// the rise, alone and beside Angel, and is never predicted.
+#[test]
+fn an_additive_life_gain_replacement_batches_and_a_doubling_one_does_not() {
+    use engine::analysis::repetition_delta::probe_certification_for_tests;
+    let reservoir = ["Genesis Chamber", "Aetherflux Reservoir"];
+    for (replacer, applied) in [("Angel of Vitality", 1), ("Heron of Hope", 3)] {
+        let offer = certified_altar_offer(&[&reservoir[..], &[replacer]].concat());
+        assert_eq!(offer.players[0].life, 22, "reach: {replacer}");
+        let (taken, counted) = take_both_ways(&offer, 6);
+        assert_eq!(counted.applied, applied, "{replacer}");
+        assert_eq!(taken.players[0].life, 55, "{replacer}");
+    }
+    for refusing in [
+        &["Boon Reflection"][..],
+        &["Angel of Vitality", "Boon Reflection"],
+    ] {
+        let payoffs = [&reservoir[..], refusing].concat();
+        let runner = altar_payoffs_offered(&payoffs).expect("the fixture holds every card");
+        let offer = runner.state().clone();
+        let s = captured_frames(&mut GameRunner::from_state(offer.clone()), 2);
+        let probe =
+            probe_certification_for_tests([&s[0], &s[1], &s[2]], GameState::clone, P0, |_| {})
+                .expect("one shape");
+        assert!(!probe.condition_one, "{refusing:?}");
+        let (_, counted) = take_both_ways(&offer, 6);
+        assert_eq!(counted.applied, 0, "{refusing:?}");
+    }
+}
+
+/// The object named `name` on the battlefield.
+fn on_battlefield(state: &GameState, name: &str) -> ObjectId {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == name)
+        .unwrap_or_else(|| panic!("{name} on the battlefield"))
+}
+
+/// Phyrexian Altar, Gravecrawler, Zulaport Cutthroat, Ajani's Pridemate ("Whenever you gain life,
+/// put a +1/+1 counter on this creature.") and Ludevic's Abomination ("Trample", 13/13) beside Arbor
+/// Adherent ("{T}: Add X mana of any one color, where X is the greatest toughness among other
+/// creatures you control.") under Freed from the Real ("{U}: Untap enchanted creature."), P1 at
+/// 200; each cycle taps Adherent for X, casts Gravecrawler, untaps Adherent and sacrifices
+/// Gravecrawler, driven to its offer.
+fn arbor_adherent_offer() -> GameState {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Graveyard, db);
+    let adherent = scenario.add_real_card(P0, "Arbor Adherent", Zone::Battlefield, db);
+    for name in [
+        "Walking Corpse",
+        "Swamp",
+        "Zulaport Cutthroat",
+        "Ajani's Pridemate",
+        "Ludevic's Abomination",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    scenario.with_life(P1, 200);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let freed = place(runner.state_mut(), P0, "Freed from the Real", db);
+    attach_to(runner.state_mut(), freed, adherent);
+    let abilities = &runner.state().objects[&freed].abilities;
+    let untap = abilities
+        .iter()
+        .rposition(|a| a.kind == AbilityKind::Activated)
+        .expect("Freed's untap");
+    let x_mana = adherent_x_ability(runner.state(), adherent);
+    let sacrifice = ability(runner.state(), altar, true);
+    let paying = |color: ManaType| {
+        move |action: &GameAction| 2 * names(&[gravecrawler])(action) + chooses_color(color)(action)
+    };
+    let (blue, black) = (paying(ManaType::Blue), paying(ManaType::Black));
+    for cycle in 0..10 {
+        let steps: [(&dyn Fn(&mut GameRunner), &dyn Fn(&GameAction) -> i32); 4] = [
+            (&|r| activate(r, adherent, x_mana), &blue),
+            (
+                &|r| cast(r, gravecrawler, vec![], CastPaymentMode::Auto),
+                &black,
+            ),
+            (&|r| activate(r, freed, untap), &blue),
+            (&|r| activate(r, altar, sacrifice), &black),
+        ];
+        for (step, score) in steps {
+            step(&mut runner);
+            settle(&mut runner, score);
+            if is_offer(runner.state()) {
+                if cycle >= 1 {
+                    return runner.state().clone();
+                }
+                act(&mut runner, GameAction::DeclineShortcut);
+                settle(&mut runner, score);
+            }
+        }
+    }
+    panic!("no offer in ten cycles");
+}
+
+/// Arbor Adherent's "{T}: Add X mana …", its second mana ability.
+fn adherent_x_ability(state: &GameState, adherent: ObjectId) -> usize {
+    state.objects[&adherent]
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.kind == AbilityKind::Activated && is_mana_ability(a))
+        .map(|(index, _)| index)
+        .nth(1)
+        .expect("Adherent's X ability")
+}
+
+/// CR 106.4 + CR 605.3b + CR 608.2h: Arbor Adherent's X is answered once, when its ability
+/// resolves, and the Abomination's 13 holds it until Pridemate's toughness, one counter higher each
+/// repetition, passes 13. A measured repetition that evaluates a greatest toughness is never
+/// applied in closed form, so the take adds each repetition's own X.
+#[test]
+fn an_extremum_read_inside_a_measured_repetition_performs_the_take() {
+    let offer = arbor_adherent_offer();
+    let pridemate = on_battlefield(&offer, "Ajani's Pridemate");
+    assert_eq!(
+        offer.players[0].mana_pool.total(),
+        25,
+        "reach: the offer's pool"
+    );
+    assert_eq!(lives(&offer), [22, 198], "reach: the offer's lives");
+    assert_eq!(
+        offer.objects[&pridemate].toughness,
+        Some(4),
+        "reach: Pridemate"
+    );
+    let (taken, _) = take_both_ways(&offer, 20);
+    assert_eq!(taken.players[0].mana_pool.total(), 320);
+    assert_eq!(lives(&taken), [42, 178]);
+}
+
+/// Every quantity expression of a fixture card whose serialized form names a `Max` or `Min`
+/// aggregate, and every one naming `Sum`, with its card's name.
+fn fixture_aggregate_quantities(
+    aggregate: &[&str],
+) -> Vec<(String, engine::types::ability::QuantityExpr)> {
+    use engine::types::ability::QuantityExpr;
+    use serde_json::Value;
+    fn collect(value: &Value, aggregate: &[&str], out: &mut Vec<QuantityExpr>) {
+        match value {
+            Value::Object(map) => {
+                let text = value.to_string();
+                let names = aggregate
+                    .iter()
+                    .any(|function| text.contains(&format!("\"{function}\"")));
+                if names && map.contains_key("type") {
+                    if let Ok(expr) = serde_json::from_value::<QuantityExpr>(value.clone()) {
+                        if !matches!(expr, QuantityExpr::Fixed { .. }) {
+                            out.push(expr);
+                            return;
+                        }
+                    }
+                }
+                map.values()
+                    .for_each(|inner| collect(inner, aggregate, out));
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, aggregate, out)),
+            _ => {}
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/integration_cards.json.gz");
+    let file = std::fs::File::open(path).expect("the fixture opens");
+    let export: serde_json::Map<String, Value> =
+        serde_json::from_reader(flate2::read::GzDecoder::new(file)).expect("the fixture parses");
+    let mut found = Vec::new();
+    for card in export.values() {
+        let name = card["name"].as_str().expect("a card name").to_string();
+        let mut exprs = Vec::new();
+        collect(card, aggregate, &mut exprs);
+        found.extend(exprs.into_iter().map(|expr| (name.clone(), expr)));
+    }
+    found
+}
+
+/// `name` on P0's battlefield beside Walking Corpse (2/2), with Ludevic's Abomination (13/13) on
+/// P1's; the board and the card.
+fn quantity_board(name: &str) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let card = scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Ludevic's Abomination", Zone::Battlefield, db);
+    (scenario.build(), card)
+}
+
+/// Every greatest or least a fixture card's quantity names is noted when it is resolved, whether
+/// it reduces over objects or over players; a total (Betor, Kin to All's "if creatures you control
+/// have total toughness 10 or greater") is not.
+#[test]
+fn every_fixture_extremum_quantity_notes_its_read() {
+    use engine::game::quantity::{record_extremum_reads, resolve_quantity};
+    let extremums = fixture_aggregate_quantities(&["Max", "Min"]);
+    let mut unread = Vec::new();
+    for (name, expr) in &extremums {
+        let (runner, card) = quantity_board(name);
+        let (_, read) = record_extremum_reads(|| resolve_quantity(runner.state(), expr, P0, card));
+        if !read {
+            unread.push(format!("{name}: {expr:?}"));
+        }
+    }
+    assert_eq!(unread, Vec::<String>::new());
+    let readers: BTreeSet<&str> = extremums.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "Arbor Adherent",
+        "Rishkar's Expertise",
+        "Thought Sponge",
+        "Flourishing Hunter",
+        "Malignus",
+    ] {
+        assert!(readers.contains(name), "reach: {name} in {readers:?}");
+    }
+
+    let totals: Vec<_> = fixture_aggregate_quantities(&["Sum"])
+        .into_iter()
+        .filter(|(name, _)| name == "Betor, Kin to All")
+        .collect();
+    assert!(!totals.is_empty(), "reach: Betor's total");
+    for (name, expr) in &totals {
+        let (runner, card) = quantity_board(name);
+        let (total, read) =
+            record_extremum_reads(|| resolve_quantity(runner.state(), expr, P0, card));
+        assert!(!read, "{expr:?}");
+        // Betor (5/7) and Walking Corpse (2/2).
+        assert_eq!(total, 9, "{expr:?}");
+    }
+}
+
+fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
+    (0..count)
+        .map(|_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+/// Whether `run` evaluated a greatest or least outside a layer pass.
+fn reads(run: impl FnOnce()) -> bool {
+    engine::game::quantity::record_extremum_reads(run).1
+}
+
+/// CR 608.2h + CR 613.1: the one source of an extremum read is the evaluation, whatever carries
+/// it: a spell (Rishkar's Expertise, "Draw cards equal to the greatest power among creatures you
+/// control."), an entering permanent's own replacement (Thought Sponge, "This creature enters with
+/// a number of +1/+1 counters on it equal to the greatest number of cards an opponent has drawn
+/// this turn.", CR 614.1c), a trigger (Flourishing Hunter, "When this creature enters, you gain life
+/// equal to the greatest toughness among other creatures you control.", CR 603.6a) and a mana
+/// ability (Arbor Adherent); Cactus Preserve's "{T}: Add one mana of any type that a land you
+/// control could produce." reads none, and the layers re-settling Malignus ("Malignus's power and
+/// toughness are each equal to half the highest life total among your opponents, rounded up.")
+/// are not one.
+#[test]
+fn an_extremum_read_is_noted_at_its_evaluation() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let board = |hand: &str, pool: Vec<ManaUnit>| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let card = scenario.add_real_card(P0, hand, Zone::Hand, db);
+        scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+        scenario.add_vanilla(P0, 3, 5);
+        for _ in 0..10 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        scenario.with_mana_pool(P0, pool);
+        (scenario.build(), card)
+    };
+    let pass = |_: &GameAction| 0;
+
+    let (mut runner, expertise) = board("Rishkar's Expertise", mana(ManaType::Green, 6));
+    let hand = runner.state().players[0].hand.len();
+    let spell = reads(|| {
+        cast(&mut runner, expertise, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &pass);
+    });
+    assert_eq!(runner.state().players[0].hand.len(), hand - 1 + 3);
+
+    let (mut runner, sponge) = board("Thought Sponge", mana(ManaType::Blue, 4));
+    runner.state_mut().players[1].cards_drawn_this_turn = 2;
+    let replacement = reads(|| {
+        cast(&mut runner, sponge, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &pass);
+    });
+    assert_eq!(
+        runner.state().objects[&sponge]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+
+    let (mut runner, hunter) = board("Flourishing Hunter", mana(ManaType::Green, 6));
+    let life = runner.state().players[0].life;
+    let trigger = reads(|| {
+        cast(&mut runner, hunter, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &pass);
+    });
+    assert_eq!(runner.state().players[0].life, life + 5);
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let cactus = scenario.add_real_card(P0, "Cactus Preserve", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let adherent = scenario.add_real_card(P0, "Arbor Adherent", Zone::Battlefield, db);
+    scenario.add_vanilla(P0, 3, 5);
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&cactus)
+        .expect("Cactus")
+        .tapped = false;
+    let green = chooses_color(ManaType::Green);
+    let pool = |runner: &GameRunner| runner.state().players[0].mana_pool.total();
+    let (start, index) = (pool(&runner), ability(runner.state(), cactus, true));
+    let one_mana = reads(|| {
+        activate(&mut runner, cactus, index);
+        settle(&mut runner, &green);
+    });
+    assert_eq!(pool(&runner), start + 1);
+    let index = adherent_x_ability(runner.state(), adherent);
+    let x_mana = reads(|| {
+        activate(&mut runner, adherent, index);
+        settle(&mut runner, &green);
+    });
+    assert_eq!(pool(&runner), start + 1 + 5);
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let malignus = scenario.add_real_card(P0, "Malignus", Zone::Battlefield, db);
+    let bolt = scenario.add_bolt_to_hand(P0);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 1));
+    let mut runner = scenario.build();
+    engine::game::layers::mark_layers_full(runner.state_mut());
+    let at_p1 = |action: &GameAction| {
+        i32::from(matches!(
+            action,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1))
+            }
+        ))
+    };
+    let layers = reads(|| {
+        cast(&mut runner, bolt, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &at_p1);
+    });
+    assert_eq!(
+        runner.state().players[1].life,
+        17,
+        "reach: Lightning Bolt hit P1"
+    );
+    assert_eq!(runner.state().objects[&malignus].power, Some(9));
+
+    assert_eq!(
+        [spell, replacement, trigger, one_mana, x_mana, layers],
+        [true, true, true, false, true, false],
+        "[spell, replacement, trigger, one mana, X mana, layers]"
+    );
+}
+
+/// The Altar + Gravecrawler board with `p0` placed under P0 and `p1` under P1, each seat's library
+/// `libraries` top first, at the board's warm-up frames.
+fn altar_frames(p0: &[&str], p1: &[&str], libraries: [&[&str]; 2]) -> [GameState; 3] {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Graveyard, db);
+    for name in ["Walking Corpse", "Swamp"].iter().chain(p0) {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in p1 {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    for (seat, library) in [P0, P1].into_iter().zip(libraries) {
+        for name in library {
+            scenario.add_real_card(seat, name, Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    frames_after_warm_up(&mut runner, |r| altar_cycle(r, altar, gravecrawler))
+}
+
+fn controlled(state: &GameState, player: PlayerId, core: CoreType) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &state.objects[*id];
+            object.controller == player && object.card_types.core_types.contains(&core)
+        })
+        .count()
+}
+
+const SWAMPS: [&str; 10] = ["Swamp"; 10];
+
+/// CR 111.10b + CR 611.3a: Samwise Gamgee ("Whenever another nontoken creature you control
+/// enters, create a Food token.") makes a Food each Gravecrawler entry, and Shimmer Dragon's "As
+/// long as you control four or more artifacts, this creature has hexproof." first answers true
+/// inside the second measured repetition; three Ornithoppers hold it true throughout.
+#[test]
+fn a_food_count_crossing_inside_the_measured_pair_is_the_first_breakpoint() {
+    for (ornithopters, artifacts, breakpoint) in [(0, [2, 3, 4], Some(1)), (3, [5, 6, 7], None)] {
+        let p0 = [
+            &["Samwise Gamgee", "Shimmer Dragon"][..],
+            &["Ornithopter"; 3][..ornithopters],
+        ]
+        .concat();
+        let frames = altar_frames(&p0, &[], [&SWAMPS, &SWAMPS]);
+        assert_eq!(
+            frames
+                .each_ref()
+                .map(|s| controlled(s, P0, CoreType::Artifact)),
+            artifacts,
+            "reach: {ornithopters} Ornithopters"
+        );
+        assert_eq!(breakpoint_from(&frames, 100), breakpoint, "{ornithopters}");
+    }
+}
+
+/// CR 120.3a + CR 614.1a + CR 704.5a: Spellshock ("Whenever a player casts a spell, this
+/// enchantment deals 2 damage to that player.") dips P0 by 2 inside each repetition before
+/// Zulaport Cutthroat returns 1. Phial of Galadriel's "If you would gain life while you have 5 or
+/// less life, you gain twice that much life instead." first answers true at the dip, and without
+/// Phial the dip to 0 ends the game before the gain.
+#[test]
+fn a_life_dip_inside_a_repetition_is_the_breakpoint() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    for (phial, life, lives, breakpoint) in [
+        (true, 12, [11, 10, 9], Some(3)),
+        (false, 11, [10, 9, 8], Some(7)),
+    ] {
+        let (mut runner, altar, gravecrawler) =
+            altar_board_at("Zulaport Cutthroat", &[life, 20], db);
+        if phial {
+            place(runner.state_mut(), P0, "Phial of Galadriel", db);
+        }
+        place(runner.state_mut(), P0, "Spellshock", db);
+        let frames = frames_after_warm_up(&mut runner, |r| altar_cycle(r, altar, gravecrawler));
+        assert_eq!(p0_lives(&frames), lives, "reach: Phial {phial}");
+        assert_eq!(breakpoint_from(&frames, 100), breakpoint, "Phial {phial}");
+    }
+}
+
+/// CR 113.6b + CR 701.17a + CR 701.17b: Altar of the Brood ("Whenever another permanent you
+/// control enters, each opponent mills a card.") mills P1's planted card in the third repetition;
+/// Narcomoeba's trigger, Anger's static and Darksteel Colossus's replacement function from the
+/// graveyard or on the move, Training Center's entry replacement does not, and a library of
+/// Swamps runs out on the eighth.
+#[test]
+fn a_milled_card_or_an_exhausted_library_is_the_breakpoint() {
+    for (planted, breakpoint) in [
+        ("Narcomoeba", Some(3)),
+        ("Anger", Some(3)),
+        ("Darksteel Colossus", Some(3)),
+        ("Training Center", Some(8)),
+        ("Swamp", Some(8)),
+    ] {
+        let mut library = SWAMPS;
+        library[5] = planted;
+        let frames = altar_frames(&["Altar of the Brood"], &[], [&SWAMPS, &library]);
+        assert_eq!(
+            frames.each_ref().map(|s| s.players[1].library.len()),
+            [9, 8, 7],
+            "reach: {planted}"
+        );
+        assert_eq!(breakpoint_from(&frames, 100), breakpoint, "{planted}");
+    }
+}
+
+/// CR 101.2 + CR 109.5: Ward of Bones ("Each opponent who controls more creatures than you can't
+/// cast creature spells.") under P1 forbids P0's Gravecrawler once Genesis Chamber's Myr put P0
+/// past P1's Grizzly Bears.
+#[test]
+fn a_per_player_prohibition_crossing_is_the_breakpoint() {
+    for (bears, breakpoint) in [(5, Some(1)), (7, Some(3))] {
+        let p1 = [&["Ward of Bones"][..], &vec!["Grizzly Bears"; bears][..]].concat();
+        let frames = altar_frames(&["Genesis Chamber"], &p1, [&SWAMPS, &SWAMPS]);
+        assert_eq!(
+            frames
+                .each_ref()
+                .map(|s| controlled(s, P0, CoreType::Creature)),
+            [2, 3, 4],
+            "reach: {bears} Bears"
+        );
+        assert_eq!(breakpoint_from(&frames, 100), breakpoint, "{bears} Bears");
+    }
+}
+
+/// The certified delta's growth leaf over `frames`.
+fn leaf(frames: &[GameState; 3]) -> engine::analysis::repetition_delta::GrowthLeaf {
+    let [s0, s1, s2] = frames;
+    engine::analysis::repetition_delta::probe_certification_for_tests(
+        [s0, s1, s2],
+        GameState::clone,
+        P0,
+        |_| {},
+    )
+    .expect("one shape")
+    .leaf
+}
+
+/// CR 119.3 + CR 704.5a: Rug of Smothering ("Whenever a player casts a spell, they lose 1 life for
+/// each spell they've cast this turn.") takes one more life each repetition, so P0 at 40 reaches 0
+/// on the sixth repetition from the third frame; beside Aetherflux Reservoir at 8, each loss
+/// resolves before its equal gain and the eighth spell's loss ends the game.
+#[test]
+fn a_linear_life_series_reaches_its_breakpoint() {
+    use engine::analysis::repetition_delta::GrowthLeaf;
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    for (payoffs, life, lives, horizon, breakpoint) in [
+        (
+            &["Genesis Chamber", "Rug of Smothering"][..],
+            40,
+            [39, 37, 34],
+            100,
+            Some(6),
+        ),
+        (
+            &[
+                "Genesis Chamber",
+                "Aetherflux Reservoir",
+                "Rug of Smothering",
+            ][..],
+            8,
+            [8, 8, 8],
+            20,
+            Some(5),
+        ),
+    ] {
+        let (mut runner, altar, gravecrawler) = altar_board(None, db);
+        for payoff in payoffs {
+            place(runner.state_mut(), P0, payoff, db);
+        }
+        runner.state_mut().players[0].life = life;
+        let frames = frames_after_warm_up(&mut runner, |r| altar_cycle(r, altar, gravecrawler));
+        assert_eq!(p0_lives(&frames), lives, "reach: {payoffs:?}");
+        assert_eq!(leaf(&frames), GrowthLeaf::Linear, "{payoffs:?}");
+        assert_eq!(breakpoint_from(&frames, horizon), breakpoint, "{payoffs:?}");
+    }
+}
+
+/// CR 611.3a: Serra Ascendant's "As long as you have 30 or more life, this creature gets +5/+5 and
+/// has flying." first answers true in the third repetition of Aetherflux Reservoir's rising gain.
+#[test]
+fn a_rising_gain_crossing_a_life_threshold_is_the_breakpoint() {
+    use engine::analysis::repetition_delta::GrowthLeaf;
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut runner = altar_payoffs_offered(&["Genesis Chamber", "Aetherflux Reservoir"])
+        .expect("the fixture holds every card");
+    place(runner.state_mut(), P0, "Serra Ascendant", db);
+    runner.state_mut().players[0].life = 11;
+    let captured = captured_frames(&mut runner, 2);
+    let frames: [GameState; 3] = captured.try_into().expect("three frames");
+    assert_eq!(p0_lives(&frames), [11, 13, 16], "reach");
+    assert_eq!(leaf(&frames), GrowthLeaf::Linear);
+    assert_eq!(breakpoint_from(&frames, 100), Some(3));
 }

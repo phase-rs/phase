@@ -8391,6 +8391,56 @@ fn bloodloop_state(players: u8) -> GameState {
     runner.state().clone()
 }
 
+/// CR 121.1 + CR 121.2 + CR 119.3: each bloodloop repetition resolves the Psychosis Crawler
+/// trigger of the card the previous repetition drew; certification pairs that carried card with the
+/// card the next repetition draws, so a take of 12 at 2, 3 and 4 seats applies nine repetitions and
+/// reaches what performing every one reaches.
+#[test]
+fn a_bloodloop_take_carries_its_drawn_card_forward() {
+    use engine::analysis::repetition_delta::{
+        probe_certification_for_tests, repetition_state_diff,
+    };
+    use engine::game::perf_counters::{
+        arm_repetition_capture, take_cost_records, take_repetition_captures,
+    };
+    for players in [2u8, 3, 4] {
+        let mut offer = bloodloop_state(players);
+        drive_to_bounded_offer(&mut offer, 400).expect("the bounded offer");
+        let library = offer.players[0].library.len();
+
+        take_repetition_captures();
+        arm_repetition_capture();
+        let mut performed = offer.clone();
+        {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            r6a_declare_and_accept_all(&mut performed, P0, 12);
+        }
+        let captures = take_repetition_captures();
+        let frames = [&captures[0].start, &captures[1].start, &captures[2].start];
+        let probe =
+            probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+        assert!(probe.condition_one, "{players}p");
+
+        let mut batched = offer.clone();
+        let from = take_cost_records().len();
+        r6a_declare_and_accept_all(&mut batched, P0, 12);
+        let record = take_cost_records()
+            .into_iter()
+            .nth(from)
+            .expect("the take recorded its cost");
+        assert_eq!(record.applied, 9, "{players}p");
+        assert_eq!(
+            repetition_state_diff(&batched, &performed),
+            vec![],
+            "{players}p"
+        );
+        assert_eq!(batched.players[0].library.len(), library - 12, "{players}p");
+        for seat in 1..usize::from(players) {
+            assert_eq!(batched.players[seat].life, 7, "{players}p seat {seat}");
+        }
+    }
+}
+
 /// PR-7 Phase 5c ACCEPTANCE — the bounded CR 732.2a offer fires on a MANDATORY-DRAW
 /// cascade at 2, 3 and 4 players.
 ///

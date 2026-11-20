@@ -6120,10 +6120,8 @@ fn settle_entries_at_boundary(
         && !bound_to_a_player_by_an_instruction(next)
     {
         let ledger_len = state.zone_changes_this_turn.len();
-        if ledger_len > completed_through {
-            state.instruction_boundary_marks.push(ledger_len);
-            instruction_completed = true;
-        }
+        instruction_completed = crate::game::triggers::record_boundary_mark(state, ledger_len)
+            .expect("a mark at the zone ledger's length past the last mark is always recordable");
     }
     if entry_observation_deferred(state, next, completed) {
         return;

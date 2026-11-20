@@ -28,21 +28,6 @@ use engine::types::zones::Zone;
 use crate::loop_period_remade_token_source::{make_treasures, settle, take_recorded, Answers};
 use crate::support::shared_card_db;
 
-/// The fields no command routes until last-known information and trigger occurrences are.
-const UNROUTED_FIELDS: &[&str] = &[
-    "deferred_triggers",
-    "delayed_triggers",
-    "instruction_boundary_marks",
-    "linked_exile_lki",
-    "lki_by_incarnation",
-    "lki_cache",
-    "lki_copiable_values",
-    "lki_copiable_values_by_incarnation",
-    "pending_trigger",
-    "pending_trigger_entry",
-    "stack_paid_facts",
-];
-
 fn reapplied(from: &GameState, to: &GameState) -> GameState {
     let slice = slice_between(from, to).expect("one turn's journal extends the other");
     let mut state = from.clone();
@@ -235,18 +220,14 @@ fn the_smaug_residual_holds_no_marked_damage() {
     .iter()
     .map(ToString::to_string)
     .collect();
-    let stray: Vec<_> = residual
-        .iter()
-        .filter(|field| !UNROUTED_FIELDS.contains(&field.as_str()))
-        .collect();
-    assert!(stray.is_empty(), "{stray:?} of {residual:?}");
+    assert!(residual.is_empty(), "{residual:?}");
 }
 
-/// CR 603.10a: Mayhem Devil's trigger looks back at each sacrifice, which no command routes
-/// yet, so the Smaug take performs every repetition and reaches the cards' reading: one red mana
-/// and one damage on Smaug a cycle (CR 120.3e), one Treasure remade, no life lost.
+/// CR 603.10a: Mayhem Devil's trigger looks back at each sacrifice through routed last known
+/// information, so the Smaug take applies its middle repetitions and reaches the cards' reading:
+/// one red mana and one damage on Smaug a cycle (CR 120.3e), one Treasure remade, no life lost.
 #[test]
-fn the_smaug_take_performs_every_repetition() {
+fn the_smaug_take_applies_its_middle_repetitions() {
     let (offer, smaug, _) = smaug_offer();
     let mut state = offer;
     let from = engine::game::perf_counters::take_cost_records().len();
@@ -255,7 +236,7 @@ fn the_smaug_take_performs_every_repetition() {
         .into_iter()
         .nth(from)
         .expect("the take recorded its cost");
-    assert_eq!(record.applied, 0);
+    assert_eq!(record.applied, 2);
     assert!(state.players.iter().all(|player| player.life == 40));
     assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 6);
     let treasures = state

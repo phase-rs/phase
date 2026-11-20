@@ -184,7 +184,7 @@ fn run_state_based_actions(
     let held_by_earlier_checks =
         crate::game::triggers::retire_departed_controller_contexts(state, held_by_earlier_checks);
     let queued_by_earlier_iterations = held_by_earlier_checks.len();
-    state.deferred_triggers.extend(held_by_earlier_checks);
+    crate::game::triggers::defer_pending(state, held_by_earlier_checks);
     // CR 704.3 + CR 603.10a: the state-based-action event is complete and stamped
     // as one simultaneous event, so the abilities a player's departure in it
     // triggered are collected now, once, against the observers latched before
@@ -270,7 +270,10 @@ fn run_state_based_action_iterations(
         for departure in std::mem::take(departed) {
             departure.collect(state, events, iteration_events_start);
         }
-        held_by_earlier_checks.extend(state.deferred_triggers.split_off(first_collected));
+        held_by_earlier_checks.extend(crate::game::triggers::withdraw_deferred(
+            state,
+            |index, _| index >= first_collected,
+        ));
         iteration_starts.push(iteration_events_start);
 
         // CR 704.3 + CR 104.4a + CR 704.5a-c + CR 704.6c: Every player-loss
@@ -2962,7 +2965,10 @@ mod tests {
             );
             make_zero_defense_battle(&mut state, id, PlayerId(1), true);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, controller);
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, controller),
+                    );
             }
 
             let mut events = Vec::new();
@@ -5700,7 +5706,10 @@ mod tests {
                 .counters
                 .insert(CounterType::Lore, 3);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, PlayerId(0));
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, PlayerId(0)),
+                    );
             }
 
             let mut events = Vec::new();

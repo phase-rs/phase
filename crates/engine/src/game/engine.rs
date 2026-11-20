@@ -10878,14 +10878,11 @@ pub(crate) fn abandon_copy_walk(
         .get(&walk.copy_id)
         .is_some_and(|copy| copy.cast_occurrence.is_some());
     if legacy_committed {
-        let (retracted, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.deferred_triggers)
-            .into_iter()
-            .partition(|context| {
-                context.trigger_events.iter().any(|event| {
-                    matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == walk.copy_id)
-                })
-            });
-        state.deferred_triggers = kept;
+        let retracted = super::triggers::withdraw_deferred(state, |_, context| {
+            context.trigger_events.iter().any(|event| {
+                matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == walk.copy_id)
+            })
+        });
         for context in retracted {
             crate::game::lifecycle::record_delayed_terminal(
                 context.firing(),
@@ -20925,11 +20922,14 @@ pub(super) fn check_exile_returns(state: &mut GameState, events: &mut Vec<GameEv
             ability.record_duration_event_recursive(duration_event);
         }
     }
-    for (index, duration_event) in deferred_latches {
-        if let Some(context) = state.deferred_triggers.get_mut(index) {
+    super::triggers::rewrite_deferred(state, 0.., |index, context| {
+        for &(_, duration_event) in deferred_latches
+            .iter()
+            .filter(|(latched, _)| *latched == index)
+        {
             context.record_duration_event(duration_event);
         }
-    }
+    });
     for (group_index, trigger_index, duration_event) in ordered_latches {
         if let Some(context) = state
             .pending_trigger_order

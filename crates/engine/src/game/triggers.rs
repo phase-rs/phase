@@ -38,9 +38,10 @@ use crate::types::phase::Phase;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::{
-    ResolvedDelayedTriggerCommand, ResolvedDelayedTriggerReplayInvariantError,
-    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
-    ResolvedTriggerCollectionReplayInvariantError, ResolvedTurnTally,
+    PositionalWithdrawal, ResolvedDelayedTriggerCommand,
+    ResolvedDelayedTriggerReplayInvariantError, ResolvedRowRewrite, ResolvedTriggerCollection,
+    ResolvedTriggerCollectionCommand, ResolvedTriggerCollectionReplayInvariantError,
+    ResolvedTurnTally, TriggerQueueWithdrawal,
 };
 use crate::types::statics::{
     StaticMode, SuppressedTriggerEvent, TriggerCause, ZoneChangeQualifier,
@@ -1364,15 +1365,225 @@ pub fn apply_resolved_trigger_collection(
 ) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
     match &command.collection {
         ResolvedTriggerCollection::DeferPending { contexts } => {
-            state.deferred_triggers.extend(contexts.clone());
+            state.deferred_triggers.apply_defer(contexts);
         }
         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => {
             state
                 .consumed_before_priority_trigger_events
                 .extend(occurrences.clone());
         }
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)) => {
+            state.deferred_triggers.apply_withdrawal(withdrawal)?;
+        }
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(withdrawal)) => {
+            withdrawal.apply_to(&mut state.delayed_triggers)?;
+        }
+        ResolvedTriggerCollection::Rewrite(rewrites) => {
+            state.deferred_triggers.apply_rewrite(rewrites)?;
+        }
+        ResolvedTriggerCollection::CaptureLki {
+            object,
+            lki,
+            copiable,
+        } => {
+            state
+                .lki_cache
+                .insert(object.object_id, lki.as_ref().clone());
+            state
+                .lki_by_incarnation
+                .entry(object.object_id)
+                .or_default()
+                .insert(object.incarnation, lki.as_ref().clone());
+            if let Some(values) = copiable {
+                state
+                    .lki_copiable_values_by_incarnation
+                    .entry(object.object_id)
+                    .or_default()
+                    .insert(object.incarnation, values.as_ref().clone());
+                state
+                    .lki_copiable_values
+                    .insert(object.object_id, values.as_ref().clone());
+            }
+        }
+        ResolvedTriggerCollection::LinkedExile {
+            source,
+            expected_old,
+            resulting,
+        } => {
+            let current = state
+                .linked_exile_lki
+                .get(source)
+                .map_or(&[][..], Vec::as_slice);
+            if current != expected_old.as_slice() {
+                return Err(
+                    ResolvedTriggerCollectionReplayInvariantError::LinkedExileMismatch {
+                        object: *source,
+                    },
+                );
+            }
+            if resulting.is_empty() {
+                state.linked_exile_lki.remove(source);
+            } else {
+                state.linked_exile_lki.insert(*source, resulting.clone());
+            }
+        }
+        ResolvedTriggerCollection::BoundaryMark { position } => {
+            let position = *position;
+            let ledger_len = state.zone_changes_this_turn.len();
+            if position > ledger_len {
+                return Err(
+                    ResolvedTriggerCollectionReplayInvariantError::MarkBeyondLedger {
+                        position,
+                        ledger_len,
+                    },
+                );
+            }
+            let last = state.completed_instruction_ledger_len();
+            if position <= last {
+                return Err(
+                    ResolvedTriggerCollectionReplayInvariantError::MarkNotAfterLast {
+                        position,
+                        last,
+                    },
+                );
+            }
+            state.instruction_boundary_marks.push(position);
+        }
     }
     Ok(())
+}
+
+/// CR 603.3b: queue `contexts` at the tail of the deferred queue, in the order given.
+pub(crate) fn defer_pending(state: &mut GameState, contexts: Vec<PendingTriggerContext>) {
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::DeferPending { contexts },
+    )
+    .expect("queueing deferred triggers has no replay precondition");
+}
+
+/// The elements of `queue` `predicate` selects, with their positions, in queue order.
+fn positional_withdrawal<T: Clone>(
+    queue: &[T],
+    mut predicate: impl FnMut(usize, &T) -> bool,
+) -> PositionalWithdrawal<T> {
+    let (positions, removed) = queue
+        .iter()
+        .enumerate()
+        .filter(|(index, element)| predicate(*index, element))
+        .map(|(index, element)| (index, element.clone()))
+        .unzip();
+    PositionalWithdrawal { positions, removed }
+}
+
+/// CR 603.3: takes the queued contexts `predicate` selects (by queue index and context) out of
+/// the deferred queue and returns them in queue order.
+pub(crate) fn withdraw_deferred(
+    state: &mut GameState,
+    predicate: impl FnMut(usize, &PendingTriggerContext) -> bool,
+) -> Vec<PendingTriggerContext> {
+    let withdrawal = positional_withdrawal(&state.deferred_triggers, predicate);
+    let removed = withdrawal.removed.clone();
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)),
+    )
+    .expect("a withdrawal built from the live queue matches it");
+    removed
+}
+
+/// CR 603.7: takes the delayed triggers `predicate` selects out of `delayed_triggers` and returns
+/// them with the positions they held, in queue order.
+pub(crate) fn withdraw_delayed(
+    state: &mut GameState,
+    predicate: impl FnMut(usize, &DelayedTrigger) -> bool,
+) -> Vec<(usize, DelayedTrigger)> {
+    let withdrawal = positional_withdrawal(&state.delayed_triggers, predicate);
+    let removed = withdrawal
+        .positions
+        .iter()
+        .copied()
+        .zip(withdrawal.removed.iter().cloned())
+        .collect();
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(withdrawal)),
+    )
+    .expect("a withdrawal built from the live queue matches it");
+    removed
+}
+
+/// CR 603.3b: applies `edit` in place to every queued context from `from` on, with its queue
+/// index; the contexts it changes are recorded as one rewrite.
+pub(crate) fn rewrite_deferred(
+    state: &mut GameState,
+    from: std::ops::RangeFrom<usize>,
+    mut edit: impl FnMut(usize, &mut PendingTriggerContext),
+) {
+    let start = from.start;
+    let rewrites: Vec<_> = state
+        .deferred_triggers
+        .get(from)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, expected_old)| {
+            let mut resulting = expected_old.clone();
+            edit(start + offset, &mut resulting);
+            (resulting != *expected_old).then(|| ResolvedRowRewrite {
+                index: start + offset,
+                expected_old: expected_old.clone(),
+                resulting,
+            })
+        })
+        .collect();
+    resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Rewrite(rewrites))
+        .expect("a rewrite built from the live queue matches it");
+}
+
+/// CR 607.2a + CR 400.7: applies `edit` to `source`'s linked-exile last known information and
+/// records the change, if any.
+pub(crate) fn rewrite_linked_exile_lki<R>(
+    state: &mut GameState,
+    source: ObjectId,
+    edit: impl FnOnce(&mut Vec<crate::types::game_state::LinkedExileLki>) -> R,
+) -> R {
+    let expected_old = state
+        .linked_exile_lki
+        .get(&source)
+        .cloned()
+        .unwrap_or_default();
+    let mut resulting = expected_old.clone();
+    let produced = edit(&mut resulting);
+    if resulting != expected_old {
+        resolve_and_apply_trigger_collection(
+            state,
+            ResolvedTriggerCollection::LinkedExile {
+                source,
+                expected_old,
+                resulting,
+            },
+        )
+        .expect("a linked-exile rewrite built from the live state matches it");
+    }
+    produced
+}
+
+/// CR 608.2c + CR 603.6a: records an instruction boundary at zone-ledger length `position`,
+/// only past the last mark. `Ok(true)` when it recorded one, `Ok(false)` when `position` is at or
+/// below the last mark and nothing changed.
+pub(crate) fn record_boundary_mark(
+    state: &mut GameState,
+    position: usize,
+) -> Result<bool, ResolvedTriggerCollectionReplayInvariantError> {
+    if position <= state.completed_instruction_ledger_len() {
+        return Ok(false);
+    }
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::BoundaryMark { position },
+    )?;
+    Ok(true)
 }
 
 /// CR 603.2c: a batch owner that collected its own ordinary triggers from
@@ -1430,6 +1641,16 @@ pub fn resolve_and_apply_trigger_collection(
     let is_empty = match &collection {
         ResolvedTriggerCollection::DeferPending { contexts } => contexts.is_empty(),
         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => occurrences.is_empty(),
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)) => {
+            withdrawal.positions.is_empty()
+        }
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Delayed(withdrawal)) => {
+            withdrawal.positions.is_empty()
+        }
+        ResolvedTriggerCollection::Rewrite(rewrites) => rewrites.is_empty(),
+        ResolvedTriggerCollection::CaptureLki { .. }
+        | ResolvedTriggerCollection::LinkedExile { .. }
+        | ResolvedTriggerCollection::BoundaryMark { .. } => false,
     };
     if is_empty {
         return Ok(());
@@ -6863,9 +7084,9 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
     // CR 603.2c: bring the departure stamps into already-queued observer witnesses
     // (such as Soulherder) captured by the owner's segment before later collectors
     // compare them by whole-event equality, keeping the single joint event.
-    for context in &mut state.deferred_triggers {
+    rewrite_deferred(state, 0.., |_, context| {
         sync_logical_zone_change_simultaneity_stamps(group, &mut context.trigger_events);
-    }
+    });
     let settlement = collect_logical_zone_trigger_settlement_for(state, group, collector)?;
     resolve_and_apply_trigger_collection(
         state,
@@ -6998,7 +7219,7 @@ fn mirror_logical_zone_change_entry_stamps(state: &mut GameState, group: &Logica
         };
         record.co_entered = retained_record.co_entered.clone();
     };
-    for context in &mut state.deferred_triggers {
+    rewrite_deferred(state, 0.., |_, context| {
         // CR 603.2: a context's cause record, and the causes an observer's
         // `AbilityTriggered` event nests, are further copies of the same entries.
         for event in context
@@ -7012,7 +7233,7 @@ fn mirror_logical_zone_change_entry_stamps(state: &mut GameState, group: &Logica
                 other => restamp(other),
             }
         }
-    }
+    });
 }
 
 /// CR 603.2c: Claim the exact ZoneChanged occurrences already collected by a
@@ -10261,7 +10482,7 @@ fn collect_dispatch_side_effects_into_deferred(state: &mut GameState, events: &[
         LogicalZoneTriggerCollection::Ordinary,
         &mut session,
     );
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
 }
 
 /// CR 113.2c + CR 603.2 + CR 603.3b: Drive each collected trigger through
@@ -10283,7 +10504,7 @@ fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTrigge
             // Active trigger paused on player input. Stash the remaining
             // contexts to be drained by `drain_deferred_trigger_queue` after
             // the active trigger is finalized.
-            state.deferred_triggers.extend(iter);
+            defer_pending(state, iter.collect());
             return;
         }
         collect_target_lock_side_effects(state, &events_out, events_before);
@@ -11658,7 +11879,7 @@ pub(crate) fn collect_triggers_into_deferred_observing(
     action_departures: Option<ActionDepartures>,
 ) {
     let pending = collect_pending_triggers_observing(state, events, action_departures);
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
 }
 
 /// CR 603.2 + CR 603.10 + CR 603.2c: the triggered abilities one as-enters roll
@@ -11890,7 +12111,7 @@ pub(crate) fn collect_entry_payment_triggers_into_deferred(
         LogicalZoneTriggerCollection::Ordinary,
         &mut session,
     );
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
 }
 
 /// CR 117.5 + CR 603.3b: the boundary's queued batch waits behind `origin`'s
@@ -11899,14 +12120,14 @@ pub(crate) fn stamp_priority_boundary_batch(
     state: &mut GameState,
     origin: DeferredTriggerBatchOrigin,
 ) {
-    for context in &mut state.deferred_triggers {
+    rewrite_deferred(state, 0.., |_, context| {
         if matches!(
             context.batch_origin,
             DeferredTriggerBatchOrigin::PriorityBoundary
         ) {
             context.batch_origin = origin;
         }
-    }
+    });
 }
 
 /// Stamp `origin` on every queued context from `first` on.
@@ -11915,24 +12136,19 @@ pub(crate) fn stamp_deferred_triggers_from(
     first: usize,
     origin: DeferredTriggerBatchOrigin,
 ) {
-    for context in &mut state.deferred_triggers[first..] {
-        context.batch_origin = origin;
-    }
+    rewrite_deferred(state, first.., |_, context| context.batch_origin = origin);
 }
 
 /// CR 117.5 + CR 603.3b: take the parked `PriorityBoundary` partition out of
 /// the queue in order. Ownership is consumed, so a context that pauses again
 /// during placement re-parks as an ordinary tail.
 pub(crate) fn take_priority_boundary_batch(state: &mut GameState) -> Vec<PendingTriggerContext> {
-    let (mut parked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.deferred_triggers)
-        .into_iter()
-        .partition(|context| {
-            matches!(
-                context.batch_origin,
-                DeferredTriggerBatchOrigin::PriorityBoundary
-            )
-        });
-    state.deferred_triggers = rest;
+    let mut parked = withdraw_deferred(state, |_, context| {
+        matches!(
+            context.batch_origin,
+            DeferredTriggerBatchOrigin::PriorityBoundary
+        )
+    });
     for context in &mut parked {
         context.batch_origin = DeferredTriggerBatchOrigin::Ordinary;
     }
@@ -11946,15 +12162,12 @@ pub(crate) fn take_priority_boundary_batch(state: &mut GameState) -> Vec<Pending
 pub(crate) fn take_turn_based_action_trigger_batch(
     state: &mut GameState,
 ) -> Vec<PendingTriggerContext> {
-    let (mut held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.deferred_triggers)
-        .into_iter()
-        .partition(|context| {
-            matches!(
-                context.batch_origin,
-                DeferredTriggerBatchOrigin::TurnBasedAction
-            )
-        });
-    state.deferred_triggers = rest;
+    let mut held = withdraw_deferred(state, |_, context| {
+        matches!(
+            context.batch_origin,
+            DeferredTriggerBatchOrigin::TurnBasedAction
+        )
+    });
     for context in &mut held {
         context.batch_origin = DeferredTriggerBatchOrigin::Ordinary;
     }
@@ -11970,7 +12183,7 @@ pub(crate) fn collect_unclaimed_delayed_trigger_contexts(
 ) -> Vec<PendingTriggerContext> {
     let first_new_context = state.deferred_triggers.len();
     collect_unclaimed_delayed_triggers_into_deferred(state, buffer, unclaimed);
-    state.deferred_triggers.split_off(first_new_context)
+    withdraw_deferred(state, |index, _| index >= first_new_context)
 }
 
 /// CR 800.4d: a triggered ability that would be controlled by a player who has
@@ -12047,7 +12260,7 @@ impl ImmediatelyBeforeObservers {
         );
         session.commit_operations(state);
         let live = retire_departed_controller_contexts(state, contexts);
-        state.deferred_triggers.extend(live);
+        defer_pending(state, live);
     }
 }
 
@@ -12143,7 +12356,7 @@ pub(crate) fn collect_unclaimed_triggers_into_deferred(
             LogicalZoneTriggerCollection::Observed(TriggerObservationTime::ImmediatelyAfter),
             &mut TriggerCollectionSession::new(TriggerCollectionOverlay::default()),
         );
-        state.deferred_triggers.extend(after);
+        defer_pending(state, after);
     }
     collect_triggers_into_deferred(state, &ordinary);
     let delayed = unclaimed_trigger_events_from(
@@ -12202,12 +12415,13 @@ pub(crate) fn collect_parked_triggers_into_deferred_observing(
 /// boundary's own batch, an SBA batch parked behind a choice, or `Ordinary`.
 pub(crate) fn queue_parked_trigger_contexts(
     state: &mut GameState,
-    contexts: Vec<PendingTriggerContext>,
+    mut contexts: Vec<PendingTriggerContext>,
     origin: DeferredTriggerBatchOrigin,
 ) {
-    let first_new_context = state.deferred_triggers.len();
-    state.deferred_triggers.extend(contexts);
-    stamp_deferred_triggers_from(state, first_new_context, origin);
+    for context in &mut contexts {
+        context.batch_origin = origin;
+    }
+    defer_pending(state, contexts);
 }
 
 /// True when this pipeline entry resumes a completed SBA batch that was parked
@@ -12266,27 +12480,18 @@ pub(crate) fn take_sba_choice_trigger_batch(
     );
     let preexisting_len = preexisting_len.min(state.deferred_triggers.len());
 
-    let mut sba_choice = Vec::new();
-    let mut preexisting_ordinary = Vec::new();
-    for (index, mut context) in std::mem::take(&mut state.deferred_triggers)
-        .into_iter()
-        .enumerate()
-    {
-        let joins_answer_batch = index >= preexisting_len
+    let mut sba_choice = withdraw_deferred(state, |index, context| {
+        index >= preexisting_len
             || matches!(
                 context.batch_origin,
                 DeferredTriggerBatchOrigin::StateBasedActionChoice
-            );
-        if joins_answer_batch {
-            // Consume the ownership marker: a trigger that pauses again re-parks
-            // as ordinary work rather than claiming a second answer-joined window.
-            context.batch_origin = DeferredTriggerBatchOrigin::Ordinary;
-            sba_choice.push(context);
-        } else {
-            preexisting_ordinary.push(context);
-        }
+            )
+    });
+    // Consume the ownership marker: a trigger that pauses again re-parks
+    // as ordinary work rather than claiming a second answer-joined window.
+    for context in &mut sba_choice {
+        context.batch_origin = DeferredTriggerBatchOrigin::Ordinary;
     }
-    state.deferred_triggers = preexisting_ordinary;
     sba_choice
 }
 
@@ -13182,9 +13387,7 @@ fn triggered_mana_sidecar_owns_local_collection(state: &GameState) -> bool {
 /// for the same post-announcement stack-placement path as event-collected
 /// triggers. This collector never drains or mutates trigger-construction state.
 pub(crate) fn defer_pending_trigger(state: &mut GameState, trigger: PendingTrigger) {
-    state
-        .deferred_triggers
-        .push(PendingTriggerContext::single(trigger));
+    defer_pending(state, vec![PendingTriggerContext::single(trigger)]);
 }
 
 /// CR 603.3: Put triggered ability on the stack. Returns the `ObjectId` of the
@@ -14302,7 +14505,7 @@ pub(crate) fn dispatch_synthetic_trigger(
     while let Some(trigger_context) = iter.next() {
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
         {
-            state.deferred_triggers.extend(iter);
+            defer_pending(state, iter.collect());
             return true;
         }
     }
@@ -16080,13 +16283,13 @@ fn drain_deferred_trigger_queue_unchecked(
     state: &mut GameState,
     events_out: &mut Vec<GameEvent>,
 ) -> Option<crate::types::game_state::WaitingFor> {
-    let mut pending = std::mem::take(&mut state.deferred_triggers);
+    let mut pending = withdraw_deferred(state, |_, _| true);
     // CR 603.3b: APNAP placement for fresh collections; an already chosen
     // order's parked remainder keeps the player's order.
     normalize_deferred_trigger_order(state, &mut pending);
     match begin_trigger_ordering(state, pending) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
-            // Mid-batch re-order (the `mem::take` above emptied `deferred_triggers`, so
+            // Mid-batch re-order (the withdrawal above emptied `deferred_triggers`, so
             // this arm must NOT clear — the covering ephemeral marker must survive the
             // re-prompt). A blanket clear after the match would wipe it here.
             let wf = *wf;
@@ -16119,7 +16322,7 @@ fn dispatch_deferred_triggers_in_order(
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
         {
             collect_target_lock_side_effects(state, events_out, events_before);
-            state.deferred_triggers.extend(iter);
+            defer_pending(state, iter.collect());
             if matches!(
                 state.waiting_for,
                 crate::types::game_state::WaitingFor::DistributeAmong { .. }
@@ -17220,7 +17423,7 @@ pub(crate) fn collect_delayed_triggers_into_deferred(state: &mut GameState, even
         consumed: consumed_events,
         ..
     } = collect_matching_delayed_triggers(state, events, DelayedTriggerEventScope::Any);
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
     state
         .consumed_before_priority_trigger_events
         .extend(consumed_events);
@@ -17235,7 +17438,7 @@ pub(crate) fn collect_delayed_trigger_contexts_into_deferred(
 ) {
     let pending =
         collect_matching_delayed_triggers(state, events, DelayedTriggerEventScope::Any).contexts;
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
 }
 
 /// Delayed counterpart to [`collect_parked_triggers_into_deferred_observing`].
@@ -17402,7 +17605,7 @@ pub(crate) fn collect_unclaimed_delayed_triggers_into_deferred(
         consumed: consumed_events,
         ..
     } = collect_matching_delayed_triggers(state, &unclaimed.events, DelayedTriggerEventScope::Any);
-    state.deferred_triggers.extend(pending);
+    defer_pending(state, pending);
     state.consumed_before_priority_trigger_events.extend(
         consumed_events
             .into_iter()
@@ -19690,14 +19893,15 @@ fn collect_matching_delayed_triggers_with(
         super::lifecycle::DelayedTerminalDisposition,
     > = to_discard.iter().copied().collect();
     let terminalized_unfired = to_discard.len();
-    let mut combined: Vec<usize> = to_remove
+    let combined: std::collections::HashSet<usize> = to_remove
         .iter()
         .map(|(idx, _, _, _)| *idx)
         .chain(to_discard.iter().map(|(idx, _)| *idx))
         .collect();
-    combined.sort_unstable();
-    for idx in combined.into_iter().rev() {
-        let trigger = state.delayed_triggers.remove(idx);
+    for (idx, trigger) in withdraw_delayed(state, |idx, _| combined.contains(&idx))
+        .into_iter()
+        .rev()
+    {
         if let Some((event_index, trigger_event, alternative)) = fired_events.remove(&idx) {
             to_fire.push((
                 trigger,
@@ -19859,8 +20063,10 @@ fn terminalize_unmatched_reflexives_for_closed_batch(
             to_discard.push(idx);
         }
     }
-    for idx in to_discard.into_iter().rev() {
-        let trigger = state.delayed_triggers.remove(idx);
+    for (_, trigger) in withdraw_delayed(state, |idx, _| to_discard.contains(&idx))
+        .into_iter()
+        .rev()
+    {
         super::lifecycle::record_delayed_terminal(
             trigger.provenance.firing(),
             super::lifecycle::DelayedTerminalDisposition::ReflexiveUnmatched,
@@ -19896,16 +20102,13 @@ pub(super) fn collect_combat_damage_batch_triggers(
     );
     // An exact ZoneChanged record identifies a single occurrence in this
     // turn. Keep unrelated queued work and every independent observer.
-    let mut pending: Vec<_> = state
-        .deferred_triggers
-        .extract_if(.., |context| {
-            context.batch_origin == DeferredTriggerBatchOrigin::Ordinary
-                && context
-                    .trigger_events
-                    .iter()
-                    .any(|event| has_queued_occurrence_witness(event) && events.contains(event))
-        })
-        .collect();
+    let mut pending = withdraw_deferred(state, |_, context| {
+        context.batch_origin == DeferredTriggerBatchOrigin::Ordinary
+            && context
+                .trigger_events
+                .iter()
+                .any(|event| has_queued_occurrence_witness(event) && events.contains(event))
+    });
     // CR 603.10 + CR 608.2c: a claimed battlefield departure is no longer a
     // trigger input, but it still determines which earlier events its object saw.
     let departures = ActionDepartures::from_positions(events, 0, unclaimed.positions(), 0);
@@ -24368,6 +24571,7 @@ pub mod tests {
         ] {
             state
                 .deferred_triggers
+                .projection_mut()
                 .push(PendingTriggerContext::single(PendingTrigger {
                     trigger_event: Some(trigger_event),
                     ..PendingTrigger::ordinary(
@@ -27495,9 +27699,11 @@ pub mod tests {
         assert!(collect_state_triggers(&state, &first).is_empty());
         assert_eq!(collect_state_triggers(&state, &[other.clone()]).len(), 1);
 
-        state.deferred_triggers = first.clone();
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(first.clone());
         assert!(collect_state_triggers(&state, &[]).is_empty());
-        state.deferred_triggers = vec![other];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![other]);
         assert_eq!(collect_state_triggers(&state, &[]).len(), 1);
     }
 
@@ -50188,10 +50394,11 @@ pub mod tests {
         use crate::types::game_state::PendingContinuation;
 
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         state.park_ability_continuation(PendingContinuation::new(
             Box::new(ResolvedAbility::new(
                 Effect::Draw {
@@ -50248,10 +50455,11 @@ pub mod tests {
     #[test]
     fn an_owed_final_part_holds_the_batch_without_entering_the_settlement_predicate() {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         let spell = install_resolving_sorcery_carrier(&mut state);
         state.resolving_spell_final_part =
             Some(crate::types::game_state::OwedSpellFinalPart { spell });
@@ -50839,10 +51047,11 @@ pub mod tests {
     #[test]
     fn pending_cost_move_and_deferred_life_owners_block_until_released() {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         state.pending_cost_move_resume = Some(PendingCostMoveResume::Foretell {
             player: PlayerId(0),
             object_id: ObjectId(100),
@@ -50940,10 +51149,11 @@ pub mod tests {
     #[test]
     fn settlement_predicate_takes_the_mana_sidecar_and_never_the_construction_recipient() {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         let baseline = resolution_completion_can_settle(&state);
         assert!(
             baseline,
@@ -50973,10 +51183,11 @@ pub mod tests {
 
         // Rebuild the batch the drain just consumed, then prove the other side.
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         let node = crate::types::resolved_commands::RulesExecutionNodeRef::TriggeredMana(
             crate::types::resolved_commands::SettlementNodeOrdinal(7),
         );
@@ -51333,10 +51544,11 @@ pub mod tests {
     /// optionally under a passive announced spell.
     fn drain_policy_fixture(spell_on_stack: bool) -> GameState {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         if spell_on_stack {
             let card_id = CardId(state.next_object_id);
             let spell = create_object(
@@ -51965,7 +52177,7 @@ pub mod tests {
             1,
             "reach guard: the copy event has a matching observer"
         );
-        state.deferred_triggers.clear();
+        state.deferred_triggers.projection_mut().clear();
 
         park_observer_triggers_if_paused(&mut state, &mut events, 0);
 
@@ -52060,10 +52272,11 @@ pub mod tests {
     #[test]
     fn the_external_pending_cast_carrier_blocks_the_post_announcement_drain() {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         let ability = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(101), PlayerId(0));
         let pending = PendingCast::new(ObjectId(101), CardId(101), ability, ManaCost::NoCost);
         state.pending_cast = Some(Box::new(pending.clone()));
@@ -52093,10 +52306,11 @@ pub mod tests {
 
         // Positive reach guard for the first leg: the same queue drains once the
         // external carrier is gone.
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher C", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher D", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher C", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher D", PlayerId(0)),
+            ]);
         state.waiting_for = WaitingFor::Priority {
             player: PlayerId(0),
         };
@@ -52111,10 +52325,11 @@ pub mod tests {
     #[test]
     fn issue_1793_deferred_drain_surfaces_order_triggers() {
         let mut state = setup();
-        state.deferred_triggers = vec![
-            make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
-            make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
-        ];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0)),
+                make_draw_pending_trigger(&mut state, "Watcher B", PlayerId(0)),
+            ]);
         let mut events = Vec::new();
 
         let wf = drain_deferred_trigger_queue(&mut state, &mut events)
@@ -59760,7 +59975,7 @@ pub mod tests {
                 1,
                 "{carrier:?} positive reach guard: completion retains one off-zone batched context before normal placement"
             );
-            let pending = std::mem::take(&mut state.deferred_triggers);
+            let pending = std::mem::take(state.deferred_triggers.projection_mut());
             let mut placement_events = Vec::new();
             assert!(
                 process_collected_triggers_with_delayed_phase_events(
@@ -60025,7 +60240,7 @@ pub mod tests {
                 "{carrier:?} uninterrupted path must collect exactly three LTB contexts"
             );
 
-            let pending = std::mem::take(&mut state.deferred_triggers);
+            let pending = std::mem::take(state.deferred_triggers.projection_mut());
             let mut placement_events = Vec::new();
             let placement = process_collected_triggers_with_delayed_phase_events(
                 &mut state,
@@ -61690,7 +61905,7 @@ pub mod tests {
                 "{carrier:?} positive reach guard completes both actual entries"
             );
             if !state.deferred_triggers.is_empty() {
-                let pending = std::mem::take(&mut state.deferred_triggers);
+                let pending = std::mem::take(state.deferred_triggers.projection_mut());
                 let mut placement_events = Vec::new();
                 assert!(
                     process_collected_triggers_with_delayed_phase_events(
@@ -63458,5 +63673,216 @@ mod milled_observer_life_gain_tests {
         for (field, verdict) in refused {
             assert_eq!(verdict, None, "{field}");
         }
+    }
+}
+
+#[cfg(test)]
+mod resolved_trigger_collection_appliers {
+    use super::*;
+    use crate::game::zones::{create_object, move_to_zone};
+    use crate::types::ability::{QuantityExpr, TargetFilter};
+    use crate::types::game_state::ZoneChangeRecord;
+    use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedTriggerCollectionReplayInvariantError as Refusal,
+    };
+    use crate::types::zones::Zone;
+
+    fn context(source: u64) -> PendingTriggerContext {
+        let source = ObjectId(source);
+        PendingTriggerContext::single(PendingTrigger::ordinary(
+            source,
+            PlayerId(0),
+            None,
+            Box::new(ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            )),
+            0,
+        ))
+    }
+
+    fn recorded_marks(state: &GameState) -> usize {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    &entry.command,
+                    Some(ResolvedRulesCommand::TriggerCollection(command))
+                        if matches!(command.collection, ResolvedTriggerCollection::BoundaryMark { .. })
+                )
+            })
+            .count()
+    }
+
+    /// A state whose zone ledger holds `rows` entries.
+    fn with_ledger(rows: usize) -> GameState {
+        let mut state = GameState::new_two_player(42);
+        for _ in 0..rows {
+            state
+                .zone_changes_this_turn
+                .push_back(ZoneChangeRecord::test_minimal(
+                    ObjectId(1),
+                    Some(Zone::Hand),
+                    Zone::Battlefield,
+                ));
+        }
+        state
+    }
+
+    /// CR 608.2c: a mark records only past the last one; the applier refuses a mark past the
+    /// ledger or at or below the last mark.
+    #[test]
+    fn a_boundary_mark_records_only_past_the_last_mark() {
+        let mut state = with_ledger(3);
+        assert_eq!(record_boundary_mark(&mut state, 2), Ok(true));
+        assert_eq!(state.instruction_boundary_marks, vec![2]);
+        assert_eq!(recorded_marks(&state), 1);
+        for position in [2, 1] {
+            assert_eq!(record_boundary_mark(&mut state, position), Ok(false));
+        }
+        assert_eq!(state.instruction_boundary_marks, vec![2]);
+        assert_eq!(recorded_marks(&state), 1);
+        assert_eq!(
+            resolve_and_apply_trigger_collection(
+                &mut state,
+                ResolvedTriggerCollection::BoundaryMark { position: 4 }
+            ),
+            Err(Refusal::MarkBeyondLedger {
+                position: 4,
+                ledger_len: 3
+            })
+        );
+        assert_eq!(
+            resolve_and_apply_trigger_collection(
+                &mut state,
+                ResolvedTriggerCollection::BoundaryMark { position: 2 }
+            ),
+            Err(Refusal::MarkNotAfterLast {
+                position: 2,
+                last: 2
+            })
+        );
+        assert_eq!(state.instruction_boundary_marks, vec![2]);
+        assert_eq!(recorded_marks(&state), 1);
+    }
+
+    /// CR 603.3: a withdrawal whose recorded element differs from the queue's at its position
+    /// refuses and leaves the queue; the matching one removes it.
+    #[test]
+    fn a_withdrawal_checks_each_position_holds_its_element() {
+        let mut state = GameState::new_two_player(42);
+        defer_pending(&mut state, vec![context(1), context(2)]);
+        let withdraw = |position: usize, element: u64| {
+            ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(
+                PositionalWithdrawal {
+                    positions: vec![position],
+                    removed: vec![context(element)],
+                },
+            ))
+        };
+        assert_eq!(
+            resolve_and_apply_trigger_collection(&mut state, withdraw(0, 2)),
+            Err(Refusal::WithdrawMismatch { position: 0 })
+        );
+        assert_eq!(state.deferred_triggers, vec![context(1), context(2)]);
+        assert_eq!(
+            resolve_and_apply_trigger_collection(&mut state, withdraw(1, 2)),
+            Ok(())
+        );
+        assert_eq!(state.deferred_triggers, vec![context(1)]);
+    }
+
+    /// CR 603.3b: a rewrite whose expected row is stale refuses and leaves the queue; the
+    /// matching one rewrites the row.
+    #[test]
+    fn a_rewrite_checks_its_expected_row() {
+        let mut state = GameState::new_two_player(42);
+        defer_pending(&mut state, vec![context(1), context(2)]);
+        let rewrite = |expected: u64| {
+            ResolvedTriggerCollection::Rewrite(vec![ResolvedRowRewrite {
+                index: 1,
+                expected_old: context(expected),
+                resulting: context(3),
+            }])
+        };
+        assert_eq!(
+            resolve_and_apply_trigger_collection(&mut state, rewrite(1)),
+            Err(Refusal::RewriteMismatch { index: 1 })
+        );
+        assert_eq!(state.deferred_triggers, vec![context(1), context(2)]);
+        assert_eq!(
+            resolve_and_apply_trigger_collection(&mut state, rewrite(2)),
+            Ok(())
+        );
+        assert_eq!(state.deferred_triggers, vec![context(1), context(3)]);
+    }
+
+    /// CR 400.7 + CR 608.2h: a battlefield departure's recorded capture, re-applied on the frame
+    /// before it, inserts the four last-known-information maps as the live departure did, both
+    /// incarnation histories under the departed incarnation.
+    #[test]
+    fn a_recorded_capture_rebuilds_the_departures_last_known_information() {
+        let mut state = GameState::new_two_player(42);
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let before = state.clone();
+        let incarnation = ObjectIncarnationRef::from_object(&state.objects[&bear]);
+        move_to_zone(&mut state, bear, Zone::Graveyard, &mut Vec::new());
+        let capture = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::TriggerCollection(command))
+                    if matches!(
+                        command.collection,
+                        ResolvedTriggerCollection::CaptureLki { .. }
+                    ) =>
+                {
+                    Some(command.clone())
+                }
+                _ => None,
+            })
+            .last()
+            .expect("the departure records its capture");
+        let ResolvedTriggerCollection::CaptureLki {
+            object, copiable, ..
+        } = &capture.collection
+        else {
+            unreachable!("filtered to a capture");
+        };
+        assert_eq!(
+            (object.object_id, object.incarnation),
+            (bear, incarnation.incarnation)
+        );
+        assert!(copiable.is_some(), "reach: copiable values captured");
+        let mut replayed = before;
+        assert_eq!(
+            apply_resolved_trigger_collection(&mut replayed, &capture),
+            Ok(())
+        );
+        assert_eq!(replayed.lki_cache, state.lki_cache);
+        assert_eq!(replayed.lki_copiable_values, state.lki_copiable_values);
+        assert_eq!(replayed.lki_by_incarnation, state.lki_by_incarnation);
+        assert_eq!(
+            replayed.lki_copiable_values_by_incarnation,
+            state.lki_copiable_values_by_incarnation
+        );
+        assert!(replayed.lki_by_incarnation[&bear].contains_key(&incarnation.incarnation));
+        assert!(replayed.lki_copiable_values_by_incarnation[&bear]
+            .contains_key(&incarnation.incarnation));
     }
 }
