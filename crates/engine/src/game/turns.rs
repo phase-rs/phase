@@ -9752,7 +9752,7 @@ card into your hand at the beginning of your next end step.";
         }
     }
 
-    /// its creature is a vanilla body, Grizzly Bears' shape (no rules text); cleanup acts on
+    /// Its creature is a vanilla body, Grizzly Bears' shape (no rules text); cleanup acts on
     /// every creature alike (CR 514.2).
     #[test]
     fn execute_cleanup_clears_damage() {

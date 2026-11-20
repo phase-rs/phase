@@ -12899,6 +12899,71 @@ fn object_growth_self_damage_recast_is_counted() {
         .iter()
         .any(|id| taker.state().objects[id].name == "Test Drain Engine"));
 
+    // CR 120.3e: each performed repetition's journal slice re-applies the engine's self-damage.
+    let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
+        4,
+        Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+    );
+    measured
+        .cast(measured_sprout)
+        .accept_optional()
+        .convoke_with(&[measured_fodder[0]])
+        .commit()
+        .resolve();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        measured
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(3),
+                template: None,
+            })
+            .expect("declare");
+        while matches!(
+            measured.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            measured
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accept");
+        }
+    }
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 3, "reach: every repetition captured");
+    for capture in &captures {
+        let drain_engine = capture
+            .start
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| capture.start.objects[id].name == "Test Drain Engine")
+            .expect("reach: the engine is on the battlefield");
+        assert_eq!(
+            capture.end.objects[&drain_engine].damage_marked,
+            capture.start.objects[&drain_engine].damage_marked + 1,
+            "reach: the engine marks its own damage each repetition"
+        );
+        let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
+            .expect("one turn's journal extends the other");
+        let mut applied = capture.start.clone();
+        assert_eq!(
+            engine::game::period_batch::apply_slice(&mut applied, &slice),
+            Ok(())
+        );
+        let diff: Vec<String> =
+            engine::analysis::repetition_delta::repetition_state_diff(&applied, &capture.end)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+        assert!(
+            !diff.iter().any(|field| field == "objects.*.damage_marked"),
+            "{diff:?}"
+        );
+    }
+
     let (mut free, free_sprout, free_fodder) = sprout_swarm_scenario(4);
     free.cast(free_sprout)
         .accept_optional()

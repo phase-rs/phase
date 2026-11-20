@@ -5,7 +5,9 @@
 use engine::analysis::repetition_delta::{condition_two_residual_for_tests, slice_between};
 use engine::game::combat::AttackTarget;
 use engine::game::mana_abilities::is_mana_ability;
-use engine::game::period_batch::{apply_slice, PerformEveryRepetition};
+use engine::game::period_batch::{
+    apply_slice, BatchRefusal, CommandRefusal, PerformEveryRepetition,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -18,7 +20,8 @@ use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{
-    ResolvedObjectEdit, ResolvedObjectStatus, ResolvedRulesCommand,
+    ResolvedObjectEdit, ResolvedObjectEditReplayInvariantError, ResolvedObjectStatus,
+    ResolvedRulesCommand,
 };
 use engine::types::zones::Zone;
 
@@ -202,7 +205,7 @@ fn treasure_cycle(state: &mut GameState, answers: &Answers) {
     settle(state, answers);
 }
 
-/// V1. CR 120.3e: Mayhem Devil's 1 damage marked on Smaug each repetition re-applies from the
+/// CR 120.3e: Mayhem Devil's 1 damage marked on Smaug each repetition re-applies from the
 /// journal, so condition 2's residual holds only the unrouted fields.
 #[test]
 fn the_smaug_residual_holds_no_marked_damage() {
@@ -239,7 +242,7 @@ fn the_smaug_residual_holds_no_marked_damage() {
     assert!(stray.is_empty(), "{stray:?} of {residual:?}");
 }
 
-/// V2. CR 603.10a: Mayhem Devil's trigger looks back at each sacrifice, which no command routes
+/// CR 603.10a: Mayhem Devil's trigger looks back at each sacrifice, which no command routes
 /// yet, so the Smaug take performs every repetition and reaches the cards' reading: one red mana
 /// and one damage on Smaug a cycle (CR 120.3e), one Treasure remade, no life lost.
 #[test]
@@ -278,7 +281,7 @@ fn blocked_by_smaug(attacker_name: &str) -> (GameState, GameState, ObjectId) {
     (before, runner.state().clone(), smaug)
 }
 
-/// V3. CR 120.3e + CR 702.2b: Acidic Slime ("Deathtouch …") deals 2 to the blocking Smaug,
+/// CR 120.3e + CR 702.2b: Acidic Slime ("Deathtouch …") deals 2 to the blocking Smaug,
 /// which stays (CR 702.12b); the mark and the flag re-apply from the frame before damage.
 #[test]
 fn deathtouch_combat_damage_marks_and_flags_through_the_journal() {
@@ -304,7 +307,7 @@ fn deathtouch_combat_damage_marks_and_flags_through_the_journal() {
     );
 }
 
-/// V3, negative. Grizzly Bears (no rules text) deals 2 to the blocking Smaug: marked, and no
+/// Grizzly Bears (no rules text) deals 2 to the blocking Smaug: marked, and no
 /// deathtouch flag is edited.
 #[test]
 fn combat_damage_without_deathtouch_edits_no_flag() {
@@ -314,11 +317,11 @@ fn combat_damage_without_deathtouch_edits_no_flag() {
     assert!(!edits.iter().any(is_deathtouch_edit), "{edits:?}");
 }
 
-/// V3b. CR 120.4a: Flame Spill ("Flame Spill deals 4 damage to target creature. Excess damage is
-/// dealt to that creature's controller instead.") at Darksteel Myr ("Indestructible …"): lethal
-/// damage for toughness 1 is 1, so Myr keeps 1 and its controller is dealt 3.
-#[test]
-fn an_excess_redirect_unmarks_through_the_journal() {
+/// P0 casts Flame Spill ("Flame Spill deals 4 damage to target creature. Excess damage is dealt
+/// to that creature's controller instead.") at P1's Darksteel Myr ("Indestructible …"); returns
+/// the frame before the cast, the frame with it on the stack, the frame after it resolves, and
+/// Myr.
+fn flame_spill_at_myr() -> (GameState, GameState, GameState, ObjectId) {
     let db = shared_card_db().expect("the card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -329,12 +332,17 @@ fn an_excess_redirect_unmarks_through_the_journal() {
     let myr = scenario.add_real_card(P1, "Darksteel Myr", Zone::Battlefield, db);
     let mut runner = scenario.build();
     let before = runner.state().clone();
-    let after = runner
-        .cast(spill)
-        .target_objects(&[myr])
-        .resolve()
-        .state()
-        .clone();
+    let cast = runner.cast(spill).target_objects(&[myr]).commit();
+    let on_stack = cast.state().clone();
+    let after = cast.resolve().state().clone();
+    (before, on_stack, after, myr)
+}
+
+/// CR 120.4a: lethal damage for Darksteel Myr's toughness 1 is 1, so Myr keeps 1 of Flame Spill's
+/// 4 and its controller is dealt 3.
+#[test]
+fn an_excess_redirect_unmarks_through_the_journal() {
+    let (before, _, after, myr) = flame_spill_at_myr();
     assert_eq!(after.objects[&myr].zone, Zone::Battlefield);
     assert_eq!(after.objects[&myr].damage_marked, 1, "reach");
     assert_eq!(after.players[1].life, before.players[1].life - 3, "reach");
@@ -345,7 +353,40 @@ fn an_excess_redirect_unmarks_through_the_journal() {
     assert_eq!(reapplied(&before, &after).objects[&myr].damage_marked, 1);
 }
 
-/// V3c. CR 120.3d + CR 702.2b: Acidic Slime equipped with Grafted Exoskeleton ("Equipped creature
+/// CR 120.3e + CR 120.6: Flame Spill's resolution slice re-applied onto its own frame with Myr
+/// already holding the 1 damage the resolution leaves finds 1 where its first mark expects 0, so
+/// the replay is refused instead of marking from a grown amount.
+#[test]
+fn a_replayed_mark_refuses_a_grown_amount() {
+    let (_, on_stack, after, myr) = flame_spill_at_myr();
+    assert_eq!(after.objects[&myr].damage_marked, 1, "reach");
+    let slice = slice_between(&on_stack, &after).expect("one turn's journal extends the other");
+    assert_eq!(
+        apply_slice(&mut on_stack.clone(), &slice),
+        Ok(()),
+        "reach: the slice applies from its own frame"
+    );
+    let mut grown = on_stack.clone();
+    grown.objects.get_mut(&myr).expect("Myr").damage_marked = after.objects[&myr].damage_marked;
+    let refused = apply_slice(&mut grown, &slice);
+    assert!(
+        matches!(
+            refused,
+            Err(BatchRefusal::Command {
+                refusal: CommandRefusal::ObjectEdit(
+                    ResolvedObjectEditReplayInvariantError::MarkedDamagePreconditionMismatch {
+                        expected: 0,
+                        found: 1,
+                    }
+                ),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// CR 120.3d + CR 702.2b: Acidic Slime equipped with Grafted Exoskeleton ("Equipped creature
 /// gets +2/+2 and has infect. …") deals its damage to the blocking Smaug as -1/-1 counters
 /// (CR 702.90c), which still sets the deathtouch flag.
 #[test]
@@ -409,7 +450,7 @@ fn infect_deathtouch_damage_flags_through_the_journal() {
     );
 }
 
-/// V4. CR 701.19a: Regenerate ("Regenerate target creature. …") on Grizzly Bears, then Shock
+/// CR 701.19a: Regenerate ("Regenerate target creature. …") on Grizzly Bears, then Shock
 /// ("Shock deals 2 damage to any target."): the shield taps it and heals all damage on it.
 #[test]
 fn regeneration_heals_and_taps_through_the_journal() {
@@ -443,7 +484,7 @@ fn regeneration_heals_and_taps_through_the_journal() {
     assert!(!replayed.dealt_deathtouch_damage);
 }
 
-/// V5. CR 702.89a: Grizzly Bears enchanted by Hyena Umbra ("Enchanted creature gets +1/+1 … Umbra
+/// CR 702.89a: Grizzly Bears enchanted by Hyena Umbra ("Enchanted creature gets +1/+1 … Umbra
 /// armor …") is dealt 3 by Lightning Bolt ("Lightning Bolt deals 3 damage to any target."); the
 /// Umbra is destroyed instead and all damage is removed from the Bears.
 #[test]
@@ -472,7 +513,7 @@ fn umbra_armor_heals_through_the_journal() {
     assert_eq!(reapplied(&before, &after).objects[&bears].damage_marked, 0);
 }
 
-/// V7. CR 508.1f + CR 702.20a: Grizzly Bears becomes tapped as it attacks; Serra Angel ("Flying /
+/// CR 508.1f + CR 702.20a: Grizzly Bears becomes tapped as it attacks; Serra Angel ("Flying /
 /// Vigilance …") attacks untapped and journals no tap.
 #[test]
 fn the_attack_tap_is_journaled_and_vigilance_skips_it() {
@@ -517,7 +558,7 @@ fn the_attack_tap_is_journaled_and_vigilance_skips_it() {
     assert!(reapplied(&before, &after).objects[&bears].tapped);
 }
 
-/// V9. CR 614.1c + CR 614.1d + CR 614.12: Clone ("You may have this creature enter as a copy of
+/// CR 614.1c + CR 614.1d + CR 614.12: Clone ("You may have this creature enter as a copy of
 /// any creature on the battlefield.") copying Diregraf Ghoul ("This creature enters tapped.")
 /// enters tapped.
 #[test]
