@@ -12900,6 +12900,9 @@ fn object_growth_self_damage_recast_is_counted() {
         .any(|id| taker.state().objects[id].name == "Test Drain Engine"));
 
     // CR 120.3e: each performed repetition's journal slice re-applies the engine's self-damage.
+    // No printed card forces a cast trigger's damage onto its own source; the nearest is Rockslide
+    // Sorcerer ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1
+    // damage to any target."), aimed at itself.
     let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
