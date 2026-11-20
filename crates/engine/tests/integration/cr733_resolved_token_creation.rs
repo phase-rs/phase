@@ -151,6 +151,10 @@ fn token_birth_then_same_turn_zone_change_replays_in_index_lockstep() {
                 engine::game::zones::apply_resolved_zone_record_edit(&mut replay, command)
                     .expect("the recorded zone-record edit replays");
             }
+            ResolvedRulesCommand::TriggerCollection(command) => {
+                engine::game::triggers::apply_resolved_trigger_collection(&mut replay, command)
+                    .expect("the recorded trigger collection replays");
+            }
             other => panic!(
                 "fixture drift: this resolution journaled an unexpected family {other:?}; the \
                  replay above must cover every command in the window, not a filtered subset"
@@ -189,6 +193,11 @@ fn token_birth_then_same_turn_zone_change_replays_in_index_lockstep() {
             .count(),
         1,
         "the replayed birth records exactly one CR 403.3 battlefield entry"
+    );
+    // CR 608.2c: the instruction boundary the resolution journaled lands on the replayed ledger.
+    assert_eq!(
+        replay.instruction_boundary_marks,
+        state.instruction_boundary_marks
     );
 }
 
