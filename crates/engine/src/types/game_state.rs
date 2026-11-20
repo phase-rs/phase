@@ -37855,8 +37855,8 @@ impl GameState {
         }
     }
 
-    /// CR 732.1b: retires the action-scoped journal entries a committed repetition of a taken
-    /// shortcut recorded from journal position `start` on.
+    /// CR 732.1b: retires the action-scoped journal entries a taken shortcut recorded from
+    /// journal position `start` on.
     ///
     /// CR 601.2 + CR 733.1: a live cast reversal reads the entries since its cast began, so
     /// nothing is retired under one. A confirmed take installs none, and is offered only where

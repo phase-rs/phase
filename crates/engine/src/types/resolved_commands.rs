@@ -2087,8 +2087,9 @@ pub enum ResolvedRulesCommand {
 /// How long a journal entry is read after the action that recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalRetention {
-    /// Read only inside the recording action, by the cast-scoped `entries_since`
-    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1).
+    /// Read only inside the recording action: by the cast-scoped `entries_since`
+    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1), and by a
+    /// take's repetition measurement and replay.
     Action,
     /// Read after the recording action: by a keyed journal index, by the load validator's
     /// cross-checks, by a reader at the action boundary, or by a restore migration.
@@ -2114,7 +2115,7 @@ impl ResolvedRulesCommand {
             Self::LedgerEdit(_) => JournalRetention::Turn,
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
             Self::CombatMembership(_) => JournalRetention::Turn,
-            // Read only by the cast-scoped classifications. A zone change a player's leave
+            // Read only inside the recording action. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
             Self::PlayerEdit(_)
             | Self::ObjectStatus(_)
@@ -2123,7 +2124,7 @@ impl ResolvedRulesCommand {
             | Self::Attachment(_)
             | Self::ContinuousEffect(_)
             | Self::ControllerOverride(_)
-            | Self::EntryProvenance(_)
+            | Self::ObjectProvenance(_)
             | Self::ObjectCease(_)
             | Self::TokenCreation(_)
             | Self::LibraryShuffle(_)
@@ -2133,7 +2134,12 @@ impl ResolvedRulesCommand {
             | Self::StackPush(_)
             | Self::StackEntryFinalize(_)
             | Self::UncommittedTriggerRemoval(_)
-            | Self::StackRemoval(_) => JournalRetention::Action,
+            | Self::StackRemoval(_)
+            | Self::StackEntryEdit(_)
+            | Self::ZoneRecord(_)
+            | Self::ManaPoolEdit(_)
+            | Self::CopyCreation(_)
+            | Self::LibraryArrangement(_) => JournalRetention::Action,
         }
     }
 }

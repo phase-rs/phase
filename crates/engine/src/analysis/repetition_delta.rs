@@ -2575,6 +2575,7 @@ impl AdvanceOperands for ForwardedResultContext {
         let Self {
             targets,
             object_incarnations,
+            phase_population: _,
         } = self;
         targets.operands(f);
         object_incarnations.operands(f);
@@ -2700,6 +2701,7 @@ impl AdvanceOperands for ResolvedAbility {
             illegal_target_slots: _,
             unjudged_target_slots: _,
             illegal_local_target_slots: _,
+            declared_player_target_slots: _,
             controller: _,
             original_controller: _,
             scoped_player: _,

@@ -53,6 +53,7 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::JournalRetention;
 use engine::types::zones::Zone;
 
 use crate::food_chain_board::{self, BoardCMember};
@@ -5166,6 +5167,18 @@ fn an_archaeomancer_time_warp_period_is_offered_its_hand_bound_and_taken() {
 
     take(&mut runner, n);
     let after = runner.state();
+    let journal = &after.resolved_rules_journal;
+    assert!(
+        journal.next_command_ordinal().0 as usize > journal.entries().len(),
+        "reach: the take retired entries of the turn it ended in"
+    );
+    assert!(
+        journal
+            .entries()
+            .iter()
+            .all(|entry| entry.retention() == JournalRetention::Turn),
+        "the take keeps no action-scoped entry of the turn it ended in"
+    );
     assert_eq!(
         (after.turn_number, after.active_player, after.phase),
         (state.turn_number + n, P0, Phase::PreCombatMain),

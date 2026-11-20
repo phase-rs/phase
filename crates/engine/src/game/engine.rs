@@ -7314,6 +7314,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_drive_snapshot();
     let committed_events = events.len();
+    let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
     let mut alive = super::period_confirm::seats(state);
     let run = super::period_confirm::TakeRun::of(state, period, controller);
@@ -7405,6 +7406,13 @@ pub(crate) fn drive_persistent_axis_collapse(
                 - u32::from(redriven.last.performed() && redriven.last != CycleEnd::CameRound)
         }
     };
+    // CR 732.1b + CR 732.2c: the take's action-scoped entries are retired once it has reached
+    // its ending point; a turn boundary resets the journal.
+    state.retire_repetition_journal(if state.turn_number == snapshot.turn_number {
+        journal_start
+    } else {
+        0
+    });
     #[cfg(feature = "test-support")]
     {
         take_cost.finish(delivered);

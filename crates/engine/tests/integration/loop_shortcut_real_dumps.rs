@@ -20,6 +20,7 @@ use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::JournalRetention;
 use engine::types::zones::Zone;
 
 use crate::committed_dump_walk::restore_committed;
@@ -342,6 +343,24 @@ fn niv_take_batched_reaches_the_performed_take() {
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
     assert_eq!(batched_events, performed_events);
     assert!(batched_take.applied > 0, "{batched_take:?}");
+    // CR 732.1b: an applied stretch's commands are retired as its performed repetitions' are.
+    let start = offer.resolved_rules_journal.entries().len();
+    for (label, state) in [("batched", &batched), ("performed", &performed)] {
+        let journal = &state.resolved_rules_journal;
+        assert!(
+            journal.next_command_ordinal().0 as usize - journal.entries().len()
+                > offer.resolved_rules_journal.next_command_ordinal().0 as usize - start,
+            "reach: the {label} take retired action-scoped entries"
+        );
+        assert!(
+            journal
+                .entries()
+                .skip(start)
+                .iter()
+                .all(|entry| entry.retention() == JournalRetention::Turn),
+            "the {label} take keeps no action-scoped entry"
+        );
+    }
     assert_eq!(
         (performed_take.applied, performed_take.cycles.len()),
         (0, 40)
