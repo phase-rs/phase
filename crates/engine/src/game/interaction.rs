@@ -2017,6 +2017,7 @@ fn mode_sequence_projection(
             modal.max_choices.min(indices.len())
         }
     } else if modal.allow_repeat_modes {
+        #[expect(clippy::disallowed_methods, reason = "printed pawprint weights")]
         let minimum_weight = indices
             .iter()
             .map(|index| modal.mode_pawprints[*index] as usize)

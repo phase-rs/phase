@@ -1,0 +1,8 @@
+disallowed-methods = [
+  { path = "core::iter::Iterator::max", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+  { path = "core::iter::Iterator::min", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+  { path = "core::iter::Iterator::max_by_key", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+  { path = "core::iter::Iterator::min_by_key", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+  { path = "core::iter::Iterator::max_by", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+  { path = "core::iter::Iterator::min_by", reason = "CR 608.2h: a greatest or least goes through game::extremum" },
+]

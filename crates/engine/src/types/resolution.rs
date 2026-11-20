@@ -1546,6 +1546,7 @@ impl ResolutionStack {
     /// Restores a v2 payload written before the outer allocator was serialized.
     /// The active frame's allocator is the lower bound, never a reset value.
     fn recover_draw_sequence_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let next_frame_id = self
             .frames
             .iter()
@@ -1562,6 +1563,7 @@ impl ResolutionStack {
     /// Restores the monotonic discard allocator from persisted in-flight
     /// operations when an older wire payload omits its outer allocator.
     fn recover_discard_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let next_frame_id = self
             .frames
             .iter()
@@ -1585,6 +1587,7 @@ impl ResolutionStack {
     /// any recovery — and it does not provide uniqueness against unstamped
     /// frames, which are `None` and unaddressable by type.
     fn recover_post_replacement_frame_id_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let last_frame_id = self
             .frames
             .iter()

@@ -59,7 +59,8 @@ pub fn resolve(
         return Ok(());
     }
 
-    let min_toughness = creatures.iter().map(|(_, t)| *t).min().unwrap();
+    let min_toughness =
+        crate::game::extremum::least(creatures.iter().map(|(_, t)| *t)).expect("checked non-empty");
     let tied: Vec<ObjectId> = creatures
         .iter()
         .filter(|(_, t)| *t == min_toughness)

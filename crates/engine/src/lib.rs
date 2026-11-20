@@ -1,4 +1,6 @@
 #![recursion_limit = "512"]
+// CR 608.2h: a greatest or least in game code goes through `game::extremum` (`clippy.toml`).
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 pub mod ai_deck_manifest;
 pub mod ai_support;

@@ -13,11 +13,11 @@ use crate::analysis::repetition_delta::{
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture, ResourceVector};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
+use crate::game::extremum::record_extremum_reads;
 #[cfg(feature = "test-support")]
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
 use crate::game::play_trace::PeriodReach;
-use crate::game::quantity::record_extremum_reads;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;

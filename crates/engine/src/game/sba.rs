@@ -1905,6 +1905,7 @@ fn world_acquisition_timestamp(
 
     // CR 613.7a: granted world — earliest active matching grant, `max`'d with
     // the recipient's own entry timestamp ("whichever is later").
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let earliest_grant = layers::collect_shared_active_continuous_effects(state)
         .into_iter()
         .filter(|effect| {
@@ -1995,6 +1996,7 @@ fn check_world_rule(
     // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
     // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
     // borrow ends before the `into_iter()` consume below.
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
     // CR 704.5k: on a tie for newest (shortest time held), all of them die.
     let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;

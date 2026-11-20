@@ -4235,6 +4235,8 @@ fn successors(
         .collect()
 }
 
+type CarriedInto = (Vec<(Positional, Positional)>, Vec<Carried>);
+
 /// A card the repetition before a template moved out of a library (CR 121.1, CR 701.17a) that
 /// the template still names, as a pushed draw trigger names the card it drew: the next
 /// repetition names the card the template moved from the paired position.
@@ -4274,14 +4276,16 @@ fn carried_cards(s0: &GameState, s1: &GameState, template: &[Positional]) -> Vec
         .zip(template)
         .map(|(record, partner)| {
             let object = s0.objects.get(&record.object_id)?;
-            (record.owner == partner.owner && record.to_zone == partner.landing).then(|| Carried {
-                card: Positional {
-                    id: record.object_id,
-                    incarnation: object.incarnation,
-                    ..*partner
+            (record.owner == partner.owner && record.to_zone == partner.landing).then_some(
+                Carried {
+                    card: Positional {
+                        id: record.object_id,
+                        incarnation: object.incarnation,
+                        ..*partner
+                    },
+                    partner: *partner,
                 },
-                partner: *partner,
-            })
+            )
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default()
@@ -4294,7 +4298,7 @@ fn carried_into(
     carried: &[Carried],
     moved: &[(Positional, Positional)],
     frame: &GameState,
-) -> Option<(Vec<(Positional, Positional)>, Vec<Carried>)> {
+) -> Option<CarriedInto> {
     carried
         .iter()
         .map(|carried| {

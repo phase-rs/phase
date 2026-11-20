@@ -188,6 +188,7 @@ struct CarryingIndex {
 }
 
 impl CarryingIndex {
+    #[expect(clippy::disallowed_methods, reason = "loop reach rank")]
     fn reach(&self, key: &NodeKey) -> Option<PeriodReach> {
         self.keys
             .iter()

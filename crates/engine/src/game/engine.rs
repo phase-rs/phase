@@ -3659,6 +3659,7 @@ fn bounded_offer_tail(
         Some((witness, cascade))
     })
     .collect();
+    #[expect(clippy::disallowed_methods, reason = "loop bound")]
     let witness_bound = witnesses
         .iter()
         .map(|(_, cascade)| cascade.capacity_count())
@@ -5075,6 +5076,7 @@ fn build_shortcut_schema(
 /// The most repetitions, at most `MAX_SHORTCUT_CYCLES`, across which every seat's life total stays
 /// representable, when the next repetition gains `first` and each later one gains `growth` more
 /// than the one before. An engine limit: CR 119.3 sets no maximum life total.
+#[expect(clippy::disallowed_methods, reason = "loop bound")]
 pub(crate) fn repetition_budget(
     state: &GameState,
     first: &crate::analysis::resource::ResourceVector,
@@ -5653,6 +5655,7 @@ fn apply_confirmed_shortcut(
 
 /// The largest `measure` of the template's rotating target schedules; a `Constant` schedule, any
 /// other pin, or no template counts 1.
+#[expect(clippy::disallowed_methods, reason = "loop schedule bound")]
 fn schedule_bound(
     template: Option<&crate::analysis::decision_template::DecisionTemplate>,
     measure: impl Fn(&crate::analysis::decision_template::TargetSchedule) -> u32,
@@ -5715,6 +5718,7 @@ pub(crate) fn shortcut_validated_range(
             use crate::analysis::decision_template::TargetSchedule;
             schedule_bound(template, |schedule| match schedule {
                 TargetSchedule::RoundRobin(steps) => steps.len() as u32,
+                #[expect(clippy::disallowed_methods, reason = "loop schedule bound")]
                 TargetSchedule::Piecewise(steps) => steps
                     .iter()
                     .map(|(start, _)| start.saturating_add(1))
@@ -20419,7 +20423,8 @@ fn build_contest_rounds(
     // deterministically by lowest seat index below — the engine can never hang.
     for _round in 0..FIRST_PLAYER_CONTEST_MAX_ROUNDS {
         let rolls: Vec<(PlayerId, u8)> = roll_round(&contenders);
-        let max_roll = rolls.iter().map(|&(_, r)| r).max().expect("non-empty");
+        let max_roll =
+            crate::game::extremum::greatest(rolls.iter().map(|&(_, r)| r)).expect("non-empty");
         let top: Vec<PlayerId> = rolls
             .iter()
             .filter(|&&(_, r)| r == max_roll)
@@ -20435,6 +20440,7 @@ fn build_contest_rounds(
     }
 
     // Deterministic fallback: still tied at the cap → lowest seat index wins.
+    #[expect(clippy::disallowed_methods, reason = "lowest seat index")]
     let starting_player = starting_player.unwrap_or_else(|| {
         contenders
             .iter()

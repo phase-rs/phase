@@ -1613,6 +1613,7 @@ pub fn modal_choice_with_target_assignment_limit(
         &target_constraints,
     );
     if modal.mode_pawprints.is_empty() {
+        #[expect(clippy::disallowed_methods, reason = "bounds a modal choice count")]
         let max_legal_choices = witnesses.map(|indices| indices.len()).max()?;
         let mut effective = modal.clone();
         effective.max_choices = effective.max_choices.min(max_legal_choices);

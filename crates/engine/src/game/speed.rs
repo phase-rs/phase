@@ -1,3 +1,4 @@
+use crate::game::extremum::greatest;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
@@ -14,6 +15,19 @@ pub fn effective_speed(state: &GameState, player: PlayerId) -> u8 {
         .find(|p| p.id == player)
         .and_then(|p| p.speed)
         .unwrap_or(0)
+}
+
+/// CR 102.1 + CR 800.4: the highest speed among the players still in the game; CR 702.179f: a
+/// player with no speed has speed 0.
+pub fn highest_speed(state: &GameState) -> u8 {
+    greatest(
+        state
+            .players
+            .iter()
+            .filter(|player| !player.is_eliminated)
+            .map(|player| effective_speed(state, player.id)),
+    )
+    .unwrap_or(0)
 }
 
 /// CR 702.179e: A player has max speed if their speed is 4.

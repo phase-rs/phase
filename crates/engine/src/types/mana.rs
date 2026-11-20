@@ -802,6 +802,7 @@ impl ManaPool {
     }
 
     /// The shape of the unit holding `pip`, at its minimum slot.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn shape_of_pip(&self, pip: ManaPipId) -> Option<&ManaShape> {
         self.walk()
             .filter_map(|entry| entry.first_slot_of(pip).map(|slot| (slot, &entry.shape)))
@@ -810,6 +811,7 @@ impl ManaPool {
     }
 
     /// The minimum slot whose unit's shape satisfies `pred`.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn first_where(&self, pred: impl Fn(&ManaShape) -> bool) -> Option<(PoolSlot, &ManaShape)> {
         self.walk()
             .filter(|entry| pred(&entry.shape))
@@ -818,6 +820,7 @@ impl ManaPool {
     }
 
     /// The minimum slot holding one of `pins` whose unit's shape satisfies `pred`.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn first_pinned_where(
         &self,
         pins: &[ManaPipId],
@@ -840,6 +843,7 @@ impl ManaPool {
     /// Removes the unit at `slot` as `Vec::swap_remove` would: the unit at the
     /// last slot takes its place.
     pub fn swap_remove(&mut self, slot: PoolSlot) -> ManaUnit {
+        #[expect(clippy::disallowed_methods, reason = "pool slot order")]
         let last = self
             .walk()
             .map(|entry| {

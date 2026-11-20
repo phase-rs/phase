@@ -2776,7 +2776,7 @@ fn controlled_land_same_name_count(
             *counts.entry(obj.name.clone()).or_insert(0) += 1;
         }
     }
-    counts.into_values().max().unwrap_or(0)
+    crate::game::extremum::greatest(counts.into_values()).unwrap_or(0)
 }
 
 fn total_power_of_controlled_creatures(

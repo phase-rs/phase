@@ -533,10 +533,9 @@ where
         let key = super::topology::shared_life_dedup_key(state, pid);
         seen.insert(key).then(|| team_life_total(state, pid))
     });
-    super::quantity::note_extremum(aggregate);
     match aggregate {
-        AggregateFunction::Max => team_totals.max().unwrap_or(0),
-        AggregateFunction::Min => team_totals.min().unwrap_or(0),
+        AggregateFunction::Max => super::extremum::greatest(team_totals).unwrap_or(0),
+        AggregateFunction::Min => super::extremum::least(team_totals).unwrap_or(0),
         AggregateFunction::Sum => team_totals.sum(),
     }
 }

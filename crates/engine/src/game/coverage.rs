@@ -7067,6 +7067,7 @@ fn swallowed_clause_excerpt<'a>(detector: &str, oracle_text: &'a str) -> Option<
     };
 
     let lower = oracle_text.to_ascii_lowercase();
+    #[expect(clippy::disallowed_methods, reason = "earliest text position")]
     let (marker_start, marker) = markers
         .iter()
         .filter_map(|marker| lower.find(marker).map(|index| (index, *marker)))

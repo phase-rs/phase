@@ -14855,6 +14855,7 @@ fn choosable_replacement_candidates(
         .into_iter()
         .map(|rid| (rid, replacement_precedence(state, rid, proposed)))
         .collect();
+    #[expect(clippy::disallowed_methods, reason = "replacement tier order")]
     let Some(first) = tiered.iter().map(|(_, tier)| *tier).min() else {
         return Vec::new();
     };
@@ -15842,6 +15843,7 @@ pub(crate) fn replace_combat_damage_batch(
         // seat's own legs in assignment order.
         let apnap = super::players::apnap_order(state);
         let rank = |player: PlayerId| apnap.iter().position(|seat| *seat == player);
+        #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
         let waiting_leg = pass
             .resolved
             .iter()

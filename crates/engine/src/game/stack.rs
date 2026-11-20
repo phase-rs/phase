@@ -1852,6 +1852,7 @@ fn resolving_saga_chapter(entry: &StackEntry) -> Option<ResolvingSagaChapter> {
     let chapter = ability.triggered_definition()?.saga_chapter?;
     // CR 714.2d: greatest chapter number among that same incarnation's chapter
     // abilities.
+    #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
     let final_chapter = saga
         .trigger_entries
         .iter()

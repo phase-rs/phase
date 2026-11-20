@@ -920,7 +920,13 @@ pub(crate) fn resolve_with_host_override(
             ..
         }
     ) {
-        if let Some((&id, _)) = state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0) {
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
+        let latest = state
+            .tracked_object_sets
+            .iter()
+            .max_by_key(|(id, _)| id.0)
+            .map(|(&id, _)| id);
+        if let Some(id) = latest {
             state.tracked_object_sets.remove(&id);
             // CR 608.2c: drop the consumed set's member-cause provenance too so
             // the side map never outlives its `tracked_object_sets` entry.

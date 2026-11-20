@@ -548,14 +548,8 @@ pub fn matches_player_scope(
                             })
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids

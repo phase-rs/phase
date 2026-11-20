@@ -167,6 +167,7 @@ pub fn player_is_legal_target(
 /// CR 608.2h + CR 702.16: The name protection checks compare a target source against.
 /// A captured trigger source contributes its live name only while `ExactLive`;
 /// otherwise its last-known name. Without one, the live source object's name.
+#[expect(clippy::disallowed_methods, reason = "latest incarnation")]
 fn source_projection_name<'a>(
     state: &'a GameState,
     target_ctx: &'a super::filter::FilterContext,
@@ -833,6 +834,7 @@ pub(crate) fn triggering_spell(state: &GameState) -> Option<TriggeringSpell<'_>>
     let records = state.departed_stack_spells.get(&object_id);
     let key = match pin {
         Some(pin) => Some(pin.incarnation),
+        #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
         None => records.and_then(|records| records.keys().max().copied()),
     };
     match key.and_then(|key| records.and_then(|records| records.get(&key))) {
@@ -4693,6 +4695,7 @@ pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
 ///
 /// Empty sets are skipped because a continuation can only meaningfully refer to
 /// a set that still has members. Returns `None` when no non-empty set exists.
+#[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
 pub(crate) fn latest_tracked_set_id(state: &GameState) -> Option<TrackedSetId> {
     state
         .tracked_object_sets

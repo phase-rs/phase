@@ -1202,6 +1202,7 @@ pub fn grant_horde_emblem(
 /// is the single Horde authority for library-card creation; it reuses
 /// `create_object_from_card_face` (the shared library-object building block)
 /// rather than duplicating the create + `apply_card_face_to_object` steps.
+#[expect(clippy::disallowed_methods, reason = "printing rarity order")]
 pub fn create_horde_library_card(
     state: &mut GameState,
     card_face: &CardFace,

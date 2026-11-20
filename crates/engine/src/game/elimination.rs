@@ -1385,12 +1385,12 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
         .iter()
         .map(|context| !super::players::is_alive(state, context.pending.controller))
         .collect();
-    for context in super::triggers::withdraw_deferred(state, |index, _| departed[index]) {
-        crate::game::lifecycle::record_delayed_terminal(
-            context.firing(),
-            crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
-        );
-    }
+    let withdrawn = super::triggers::withdraw_deferred(state, |index, _| departed[index]);
+    let live = super::triggers::retire_departed_controller_contexts(state, withdrawn);
+    assert!(
+        live.is_empty(),
+        "every withdrawn context's controller has left"
+    );
 }
 
 /// CR 603.3b: If prune collapsed an ordering pass into `deferred_triggers`

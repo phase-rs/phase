@@ -63856,7 +63856,7 @@ mod resolved_trigger_collection_appliers {
                 }
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("the departure records its capture");
         let ResolvedTriggerCollection::CaptureLki {
             object, copiable, ..

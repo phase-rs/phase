@@ -1061,6 +1061,7 @@ pub(crate) fn deal_sequence(state: &GameState, deals: &[(PlayerId, usize)]) -> V
             .flat_map(|&(player, count)| std::iter::repeat_n(player, count))
             .collect(),
         DealOrder::Interleaved => {
+            #[expect(clippy::disallowed_methods, reason = "deal round count")]
             let rounds = ordered.iter().map(|&(_, count)| count).max().unwrap_or(0);
             (0..rounds)
                 .flat_map(|round| {

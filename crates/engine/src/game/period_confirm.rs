@@ -1982,6 +1982,7 @@ fn declared_replacement(replay: &GameState, declared: Declared<'_>) -> Option<Ga
     if replay.waiting_for.option_point() != Some(ChoicePoint::ReplacementOrder) {
         return None;
     }
+    #[expect(clippy::disallowed_methods, reason = "earliest replacement slot")]
     let (index, _) = candidates
         .iter()
         .enumerate()

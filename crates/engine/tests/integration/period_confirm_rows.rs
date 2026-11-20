@@ -11531,7 +11531,7 @@ fn arbor_adherent_offer() -> GameState {
     };
     let (blue, black) = (paying(ManaType::Blue), paying(ManaType::Black));
     for cycle in 0..10 {
-        let steps: [(&dyn Fn(&mut GameRunner), &dyn Fn(&GameAction) -> i32); 4] = [
+        let steps: [Step; 4] = [
             (&|r| activate(r, adherent, x_mana), &blue),
             (
                 &|r| cast(r, gravecrawler, vec![], CastPaymentMode::Auto),
@@ -11554,6 +11554,8 @@ fn arbor_adherent_offer() -> GameState {
     }
     panic!("no offer in ten cycles");
 }
+
+type Step<'a> = (&'a dyn Fn(&mut GameRunner), &'a dyn Fn(&GameAction) -> i32);
 
 /// Arbor Adherent's "{T}: Add X mana …", its second mana ability.
 fn adherent_x_ability(state: &GameState, adherent: ObjectId) -> usize {
@@ -11652,7 +11654,7 @@ fn quantity_board(name: &str) -> (GameRunner, ObjectId) {
 /// have total toughness 10 or greater") is not.
 #[test]
 fn every_fixture_extremum_quantity_notes_its_read() {
-    use engine::game::quantity::{record_extremum_reads, resolve_quantity};
+    use engine::game::{extremum::record_extremum_reads, quantity::resolve_quantity};
     let extremums = fixture_aggregate_quantities(&["Max", "Min"]);
     let mut unread = Vec::new();
     for (name, expr) in &extremums {
@@ -11697,7 +11699,7 @@ fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
 
 /// Whether `run` evaluated a greatest or least outside a layer pass.
 fn reads(run: impl FnOnce()) -> bool {
-    engine::game::quantity::record_extremum_reads(run).1
+    engine::game::extremum::record_extremum_reads(run).1
 }
 
 /// CR 608.2h + CR 613.1: the one source of an extremum read is the evaluation, whatever carries
@@ -11815,6 +11817,75 @@ fn an_extremum_read_is_noted_at_its_evaluation() {
         [true, true, true, false, true, false],
         "[spell, replacement, trigger, one mana, X mana, layers]"
     );
+}
+
+/// CR 701.39a: an extremum-chosen object is a read. Aven Tactician ("Flying / When this creature
+/// enters, bolster 1. (Choose a creature with the least toughness among creatures you control and
+/// put a +1/+1 counter on it.)") enters beside Walking Corpse (2/2) and a 3/5.
+#[test]
+fn a_bolster_recipient_is_an_extremum_read() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let tactician = scenario.add_real_card(P0, "Aven Tactician", Zone::Hand, db);
+    let corpse = scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+    let vanilla = scenario.add_vanilla(P0, 3, 5);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 5));
+    let mut runner = scenario.build();
+    let read = reads(|| {
+        cast(&mut runner, tactician, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &|_: &GameAction| 0);
+    });
+    let counters = |id: ObjectId| {
+        runner.state().objects[&id]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+    };
+    assert_eq!(
+        [counters(corpse), counters(vanilla), counters(tactician)],
+        [Some(1), None, None],
+        "reach: Walking Corpse, the least toughness, was bolstered"
+    );
+    assert!(read);
+}
+
+/// CR 102.1 + CR 800.4: "the highest speed among players" ranges over the players still in the
+/// game, so a departed player's higher speed leaves the remaining highest matching.
+#[test]
+fn the_highest_speed_is_among_the_players_in_the_game() {
+    use engine::game::effects::matches_player_scope;
+    use engine::game::extremum::record_extremum_reads;
+    use engine::game::quantity::resolve_quantity;
+    use engine::types::ability::{PlayerFilter, QuantityExpr, QuantityRef};
+    let count = QuantityExpr::Ref {
+        qty: QuantityRef::PlayerCount {
+            filter: PlayerFilter::HighestSpeed,
+        },
+    };
+    let board = |p2_eliminated: bool| {
+        let mut runner = GameScenario::new_n_player(3, 0).build();
+        for player in runner.state_mut().players.iter_mut() {
+            player.speed = Some([2, 1, 4][usize::from(player.id.0)]);
+            player.is_eliminated = p2_eliminated && player.id == P2;
+        }
+        runner
+    };
+    let reading = |runner: &GameRunner| {
+        let state = runner.state();
+        let (count, read) =
+            record_extremum_reads(|| resolve_quantity(state, &count, P0, ObjectId(0)));
+        let matches = [P0, P1, P2].map(|player| {
+            matches_player_scope(state, player, &PlayerFilter::HighestSpeed, P0, ObjectId(0))
+        });
+        (count, read, matches)
+    };
+    assert_eq!(
+        reading(&board(false)),
+        (1, true, [false, false, true]),
+        "reach: P2's speed is read while P2 is in the game"
+    );
+    assert_eq!(reading(&board(true)), (1, true, [true, false, false]));
 }
 
 /// The Altar + Gravecrawler board with `p0` placed under P0 and `p1` under P1, each seat's library

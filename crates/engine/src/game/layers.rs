@@ -1565,7 +1565,7 @@ thread_local! {
 fn record_step_reads(pass: impl FnOnce()) -> bool {
     let outer = STEP_READ.replace(false);
     // CR 613.1: the layers recompute an extremum at every settle, so no recorded amount holds it.
-    super::quantity::without_extremum_reads(pass);
+    super::extremum::without_extremum_reads(pass);
     let read = STEP_READ.get();
     STEP_READ.set(outer || read);
     read

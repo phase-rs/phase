@@ -4647,6 +4647,7 @@ impl GameObject {
     /// uses `None` to mean "not a Saga to begin with" and CR 714.3c / CR 714.4
     /// both exempt a Saga with no chapter abilities from the lore turn-based
     /// action and the sacrifice.
+    #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
     pub fn final_chapter_number(&self) -> Option<u32> {
         self.saga_chapter_numbers().max()
     }

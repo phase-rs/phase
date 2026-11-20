@@ -1095,6 +1095,7 @@ fn sizing_resolutions(
 /// The sizing resolution that adds the most mana, with that amount. An
 /// any-one-color amount that reads the color chosen for it is sized by its
 /// best color (`planned_gross_mana`).
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn largest_sizing_resolution(
     state: &GameState,
     produced: &ManaProduction,
@@ -2530,6 +2531,7 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
         return 0;
     }
 
+    #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
     let explicit_max = obj
         .abilities
         .iter()
@@ -2753,6 +2755,7 @@ pub(crate) fn cast_mana_capacity(
     )
 }
 
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -3104,6 +3107,7 @@ fn net_with_repeated_type_bonus(gross: u32, bonus: u32, activation_cost: u32) ->
 }
 
 /// CR 605.3b: Net mana one usable activation contributes to planned capacity.
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn usable_mana_ability_net(
     state: &GameState,
     object_id: ObjectId,

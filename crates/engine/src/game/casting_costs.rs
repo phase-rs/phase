@@ -13539,6 +13539,7 @@ fn additional_cost_x_max(
             .try_into()
             .unwrap_or(u32::MAX),
         ),
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Discard {
             filter: Some(filter),
             ..
@@ -13619,6 +13620,7 @@ fn additional_cost_x_max(
                 .unwrap_or(u32::MAX),
             )
         }
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::RemoveCounter {
             target,
             count,
@@ -13654,6 +13656,7 @@ fn additional_cost_x_max(
                 },
             )
         }
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Composite { costs } => costs
             .iter()
             .filter_map(|cost| {
@@ -16994,6 +16997,7 @@ fn option_units_for_context(
 
 /// CR 107.4h: ordinary colored payment should use an interchangeable non-snow
 /// unit before consuming the only unit eligible for a pending snow symbol.
+#[expect(clippy::disallowed_methods, reason = "auto-tap source preference")]
 fn auto_tap_matching_unit(units: &[AutoTapUnit], need: &AutoTapNeed) -> Option<usize> {
     units
         .iter()
@@ -17050,6 +17054,7 @@ fn find_least_flexible_source(
     let (acceptable, _, requires_two_or_more_color_source, _, required_supertype) =
         &needs[need_idx];
     for exclude_reserved in [true, false] {
+        #[expect(clippy::disallowed_methods, reason = "auto-tap source preference")]
         let least_flexible = available
             .iter()
             .filter(|opt| {
@@ -18675,6 +18680,7 @@ fn plan_auto_tap_rows_in_order(
     // Phyrexian shards are deprioritized since they can be paid with life.
     // LCV: for each shard, prefer the least flexible source (fewest color options).
     for _ in 0..needs.len() {
+        #[expect(clippy::disallowed_methods, reason = "auto-tap search order")]
         let best_idx = (0..needs.len()).filter(|&i| !assigned[i]).min_by_key(|&i| {
             auto_tap_need_priority(
                 available,

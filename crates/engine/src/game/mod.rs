@@ -77,6 +77,7 @@ pub(crate) mod engine_stack;
 pub mod end_continuous_effect;
 pub(crate) mod exert;
 pub(crate) mod exile_links;
+pub mod extremum;
 pub mod filter;
 // CR 710: Kamigawa flip cards (flipping, alternative-face application).
 pub mod flip;

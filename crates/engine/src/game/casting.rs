@@ -28303,6 +28303,7 @@ pub(crate) fn removable_counter_count(
         // counter type from one object. Match the concrete-type choice used by
         // `resolve_counter_match_for_removal` by capping against the largest
         // removable stack, not the sum across unrelated counter types.
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         crate::types::counter::CounterMatch::Any => {
             obj.counters.values().copied().max().unwrap_or(0)
         }

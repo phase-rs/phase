@@ -476,9 +476,9 @@ fn resolve_top_votes_tally(
 ) -> Result<(), EffectError> {
     state.last_vote_ballots = ballots.clone();
 
-    // CR 701.38a: `max()` over the tally yields the top count. The
+    // CR 701.38a: the greatest tally is the top count. The
     // strict-majority/tie rule below is card-defined, not a CR subrule.
-    let top = tallies.iter().copied().max().unwrap_or(0);
+    let top = crate::game::extremum::greatest(tallies.iter().copied()).unwrap_or(0);
 
     match tie {
         // Card-defined "...or the vote is tied": exactly one winner. A unique

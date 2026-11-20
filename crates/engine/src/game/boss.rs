@@ -1233,11 +1233,11 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
         .iter()
         .flat_map(|hero| hero_creatures(state, *hero))
         .collect();
-    let max = pool
-        .iter()
-        .filter_map(|id| state.objects.get(id).and_then(|o| o.power))
-        .max()
-        .unwrap_or(0);
+    let max = crate::game::extremum::greatest(
+        pool.iter()
+            .filter_map(|id| state.objects.get(id).and_then(|o| o.power)),
+    )
+    .unwrap_or(0);
     pool.into_iter()
         .filter(|id| {
             state

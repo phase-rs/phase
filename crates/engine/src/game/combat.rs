@@ -2089,6 +2089,7 @@ pub fn passes_combat_attacker_restriction(state: &GameState, obj_id: ObjectId) -
 /// (`defender: None`). Defender-scoped caps ("...attack you each combat") are
 /// enforced separately by `validate_per_defender_attacker_caps_with` because they
 /// restrict only attacks against a specific player.
+#[expect(clippy::disallowed_methods, reason = "printed attack cap")]
 fn max_attackers_each_combat(state: &GameState) -> Option<u32> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_attack_cap_static_sweep();
@@ -6230,6 +6231,7 @@ impl AttackDeclarationConstraints {
             .candidates
             .iter()
             .map(|&cid| {
+                #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
                 let best = self
                     .legal_targets
                     .get(&cid)
@@ -6477,6 +6479,7 @@ fn score_single(
 /// CombatAlone. Taxes never raise this bound (CR 508.1d: a player is not required
 /// to pay a cost merely to satisfy a requirement). See Decision 1 for the
 /// scenario partition + completeness argument.
+#[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
 fn max_no_payment(constraints: &AttackDeclarationConstraints, state: &GameState) -> u32 {
     // Short-circuit: no requirements → nothing to maximize (vanilla-board case).
     if constraints.requirements.is_empty() {
@@ -7678,6 +7681,7 @@ pub fn declare_blockers_for_player(
     Ok(())
 }
 
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_each_combat(state: &GameState) -> Option<u32> {
     super::functioning_abilities::battlefield_active_statics(state)
         .filter_map(|(_, def)| match def.mode {
@@ -8578,6 +8582,7 @@ pub fn max_blockers_allowed(state: &GameState, attacker_id: ObjectId) -> Option<
 /// CR 509.1b: Maximum blockers allowed (`CantBeBlockedByMoreThan` restriction).
 /// Precomputed-slice variant of [`max_blockers_allowed`]. Hoist
 /// [`collect_block_restriction_statics`] once before any attacker loop.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn max_blockers_allowed_from_precomputed(
     state: &GameState,
     attacker_id: ObjectId,

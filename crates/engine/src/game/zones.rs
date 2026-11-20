@@ -1135,7 +1135,9 @@ fn install_zone_timestamps(
     if let Some(entry) = timestamps.entry {
         state.adopt_replayed_timestamp(entry);
     }
-    if let Some(last) = rows.iter().map(|row| row.timestamp).max() {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
+    let last = rows.iter().map(|row| row.timestamp).max();
+    if let Some(last) = last {
         state.adopt_replayed_timestamp(last);
         // CR 613.7k: renewed sticker timestamps reorder layer-7b setters.
         state.layers_dirty.mark_full();
@@ -4038,13 +4040,10 @@ pub fn apply_resolved_zone_record_edit(
             zone_change,
             battlefield_entry,
         } => {
-            fn holds<T: PartialEq>(
+            fn holds<T: PartialEq + Clone>(
                 rows: &im::Vector<T>,
                 rewrite: &ResolvedRowRewrite<T>,
-            ) -> Result<(), ResolvedZoneRecordReplayInvariantError>
-            where
-                T: Clone,
-            {
+            ) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
                 match rows.get(rewrite.index) {
                     Some(row) if *row == rewrite.expected_old => Ok(()),
                     _ => Err(ResolvedZoneRecordReplayInvariantError::RowMismatch(

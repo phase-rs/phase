@@ -1949,6 +1949,7 @@ fn run_damage_batch_phases(
                 None => None,
             },
         };
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let (portion, asking) = match next {
             Some(portion) => (portion, false),
             None => match deferred
@@ -2474,6 +2475,7 @@ pub(crate) fn defer_choice_behind_earlier_players(
     {
         return false;
     }
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
     let earliest_outstanding = remaining
         .iter()
         .map(|portion| affected_rank(state, &order, &portion.target))
@@ -4208,14 +4210,8 @@ fn collect_matching_players(
                         )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -4518,14 +4514,8 @@ fn resolve_each_player_portions(
                             )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids

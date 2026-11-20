@@ -105,6 +105,7 @@ pub fn resolve(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
         } => state
