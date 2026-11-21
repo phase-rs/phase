@@ -18,9 +18,7 @@ use crate::types::ability::{
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::{
-    parse_protection_target, protection_card_type_is_satisfiable, KeywordKind, ProtectionTarget,
-};
+use crate::types::keywords::{protection_card_type_is_satisfiable, KeywordKind, ProtectionTarget};
 use crate::types::mana::ManaColor;
 use crate::types::zones::Zone;
 
@@ -27556,7 +27554,7 @@ mod protection_quality_tests {
     /// The quality as the keyword-line hook reads it: the typed lookup keeps its
     /// result unless that is the catch-all `CardType(raw)`, which is then lowered.
     fn parse_protection_quality(quality: &str) -> ProtectionTarget {
-        let target = parse_protection_target(quality);
+        let target = crate::types::keywords::parse_protection_target(quality);
         if let ProtectionTarget::CardType(raw) = &target {
             if let Some(lowered) = lower_protection_card_type(raw) {
                 return lowered;
