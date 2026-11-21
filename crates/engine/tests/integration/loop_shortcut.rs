@@ -13037,7 +13037,10 @@ fn object_growth_self_damage_recast_is_counted() {
 
 /// CR 732.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
 /// of the declined path confirms its count by applying certified stretches, and a take of six from
-/// the first offer applies one and ends as performing every repetition does.
+/// the first offer applies one and ends as performing every repetition does. No printed card
+/// forces a cast trigger's damage onto its own source; the nearest is Rockslide Sorcerer
+/// ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1 damage to any
+/// target."), aimed at itself.
 #[test]
 fn the_self_damage_recast_confirms_batch() {
     use engine::game::perf_counters::period_batch_counters;
