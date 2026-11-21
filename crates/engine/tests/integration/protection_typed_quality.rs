@@ -98,6 +98,19 @@ fn who_may_block(
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .expect("P0 declares the attack");
+    // CR 508.2 + CR 117.3a: players pass priority in the declare-attackers step
+    // before the declare-blockers step begins.
+    for _ in 0..4 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("a player passes priority in the declare-attackers step");
+    }
     let options = block_options(&runner);
     let may_block = blocker_ids
         .iter()
@@ -300,10 +313,34 @@ fn cast_with_target(runner: &mut GameRunner, spell: ObjectId, target: ObjectId) 
         .act(GameAction::CastSpell {
             object_id: spell,
             card_id,
-            targets: vec![target],
+            targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("the spell may be cast at its target");
+        .expect("the spell may be cast");
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "casting a targeted spell must open target selection, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(player, P0, "the caster announces the target");
+    assert!(
+        target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Object(target)),
+        "the intended target is offered, got {:?}",
+        target_slots[0].legal_targets
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the offered target is accepted");
 }
 
 #[test]
