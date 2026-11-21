@@ -5927,12 +5927,10 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
     let (_, (left, right)) =
         nom_primitives::split_once_on(quality_text.trim(), " or from ").ok()?;
     // The halves are bare qualities (the "protection from " prefix is already
-    // stripped), so map each with parse_protection_quality (over parse_protection_target) — NOT
+    // stripped), so map each with parse_protection_target — NOT
     // parse_granted_keyword_fragment, which expects the full "protection from …" form.
-    let first = Keyword::Protection(crate::parser::oracle_target::parse_protection_quality(
-        left.trim(),
-    ));
-    let second = Keyword::Protection(crate::parser::oracle_target::parse_protection_quality(
+    let first = Keyword::Protection(crate::types::keywords::parse_protection_target(left.trim()));
+    let second = Keyword::Protection(crate::types::keywords::parse_protection_target(
         right.trim(),
     ));
     // Raw inline duration; precedence resolved by the caller (see above).

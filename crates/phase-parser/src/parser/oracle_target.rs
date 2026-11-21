@@ -2894,21 +2894,6 @@ pub fn parse_type_phrase_folding(text: &str) -> (TargetFilter, &str) {
     parse_type_phrase_folding_with_ctx(text, &mut ParseContext::default())
 }
 
-/// CR 702.16a: parse the quality of "protection from [quality]". The typed
-/// lookup in `parse_protection_target` keeps its result unless that result is
-/// the catch-all `CardType(raw)` for text the matcher cannot read, in which case
-/// the quality is lowered to a typed `ProtectionTarget::Filter` by
-/// [`lower_protection_card_type`].
-pub(crate) fn parse_protection_quality(quality: &str) -> ProtectionTarget {
-    let target = parse_protection_target(quality);
-    if let ProtectionTarget::CardType(raw) = &target {
-        if let Some(lowered) = lower_protection_card_type(raw) {
-            return lowered;
-        }
-    }
-    target
-}
-
 /// CR 702.16a + CR 205.4: lower the raw text of a `CardType` protection quality
 /// that the matcher cannot read ("non-Spirit creatures", "legendary creatures",
 /// "snow", "creatures your opponents control") to a typed filter, through the
@@ -27561,12 +27546,24 @@ mod zone_list_grammar {
     }
 }
 
-/// SHAPE tests for `parse_protection_quality` (CR 702.16a): the typed noun phrases a
+/// SHAPE tests for the keyword-line protection lowering (CR 702.16a): the typed noun phrases a
 /// protection quality may be lowered from, and the texts that must stay the raw
 /// `CardType` catch-all so the coverage fence keeps flagging them.
 #[cfg(test)]
 mod protection_quality_tests {
     use super::*;
+
+    /// The quality as the keyword-line hook reads it: the typed lookup keeps its
+    /// result unless that is the catch-all `CardType(raw)`, which is then lowered.
+    fn parse_protection_quality(quality: &str) -> ProtectionTarget {
+        let target = parse_protection_target(quality);
+        if let ProtectionTarget::CardType(raw) = &target {
+            if let Some(lowered) = lower_protection_card_type(raw) {
+                return lowered;
+            }
+        }
+        target
+    }
 
     fn lowered(text: &str) -> TypedFilter {
         match parse_protection_quality(text) {

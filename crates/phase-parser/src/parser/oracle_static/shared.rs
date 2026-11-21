@@ -4136,7 +4136,7 @@ fn conditional_protection_grant_list(
 }
 
 /// Parse one "`<protection quality>` if `<condition>`" clause, delegating the
-/// quality to [`parse_protection_quality`](crate::parser::oracle_target::parse_protection_quality)
+/// quality to [`parse_protection_target`](crate::types::keywords::parse_protection_target)
 /// and the condition run to [`parse_attached_condition_run`]. A bare trailing
 /// quality (its `if <condition>` already peeled upstream) yields a `None`
 /// condition for the caller to fill.
@@ -4145,12 +4145,12 @@ fn conditional_protection_clause(input: &str) -> OracleResult<'_, ConditionalPro
     match qualified {
         Some((quality, _)) => {
             let (input, condition) = parse_attached_condition_run(input)?;
-            let target = crate::parser::oracle_target::parse_protection_quality(quality.trim());
+            let target = crate::types::keywords::parse_protection_target(quality.trim());
             Ok((input, (target, Some(condition))))
         }
         None => {
             let (input, quality) = rest.parse(input)?;
-            let target = crate::parser::oracle_target::parse_protection_quality(quality.trim());
+            let target = crate::types::keywords::parse_protection_target(quality.trim());
             Ok((input, (target, None)))
         }
     }

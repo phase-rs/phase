@@ -241,6 +241,42 @@ fn ronom_hulk_refuses_snow_blockers() {
     );
 }
 
+/// `attacker` (P0) is blocked by `blocker` (P1) and combat damage is dealt; returns the
+/// damage marked on the blocker afterwards.
+fn damage_marked_on_blocker(attacker_name: &str, blocker_name: &str) -> u32 {
+    let (may_block, mut runner, attacker, blockers) =
+        who_may_block(attacker_name, &[blocker_name], &[], |_, _| {});
+    assert_eq!(
+        may_block,
+        vec![true],
+        "reach guard: {blocker_name} may block {attacker_name}"
+    );
+    runner
+        .declare_blockers(&[(blockers[0], attacker)])
+        .expect("the block is legal");
+    runner.combat_damage();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    runner.state().objects[&blockers[0]].damage_marked
+}
+
+#[test]
+fn ronom_hulk_takes_no_combat_damage_from_a_snow_creature() {
+    // CR 702.16e: damage that would be dealt to a permanent by a source with the
+    // quality is prevented. Icehide Troll is a Snow Creature; Grizzly Bears is the
+    // control that the same blocker does take damage from a creature without it.
+    assert_eq!(
+        damage_marked_on_blocker("Grizzly Bears", "Ronom Hulk"),
+        2,
+        "control: an ordinary 2/2 attacker deals its damage to the blocking Hulk"
+    );
+    assert_eq!(
+        damage_marked_on_blocker("Icehide Troll", "Ronom Hulk"),
+        0,
+        "protection from snow prevents the snow attacker's combat damage"
+    );
+}
+
 #[test]
 fn spare_from_evil_grants_protection_from_non_humans_to_each_creature() {
     // "Creatures you control gain protection from non-Human creatures until end

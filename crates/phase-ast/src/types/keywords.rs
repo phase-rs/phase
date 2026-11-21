@@ -3742,7 +3742,7 @@ fn parse_hexproof_filter(s: &str) -> HexproofFilter {
 /// `ProtectionTarget::CardType(quality)` string. The matcher
 /// (`game::keywords::matching_card_type_quality`) accepts a core-type word or a
 /// subtype that `parse_subtype` consumes fully, and nothing else; the parser's
-/// lowering (`parse_protection_quality`) and the coverage fence
+/// lowering (`lower_protection_card_type`) and the coverage fence
 /// (`keyword_is_inert_protection_grant`) read this one predicate so neither
 /// drifts from the matcher's two acceptance paths.
 pub fn protection_card_type_is_satisfiable(quality: &str) -> bool {

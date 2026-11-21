@@ -1693,13 +1693,21 @@ fn protection_type_filter_matches(
                 // CR 702.73a + CR 205.3m: a Changeling has every creature
                 // type. The layer pass writes them to a permanent's subtypes
                 // only on the battlefield, so a Changeling spell or a card in
-                // another zone has them only through its keyword; on the
-                // battlefield the keyword read agrees with the layer result.
+                // another zone has them only through its keyword. This read is
+                // the same keyword-plus-creature-subtype gate as
+                // `filter::subtype_matches_with_changeling`, but over the
+                // parser's static subtype vocabulary: that helper needs the
+                // game state's runtime `all_creature_types` catalog, which the
+                // stateless protection matcher (and a last-known source) does
+                // not carry, and the typed lowering already accepts only
+                // subtypes from this same vocabulary
+                // (`is_canonical_subtype`), as `matching_card_type_quality`
+                // reads subtypes through `parse_subtype`.
                 || (source
                     .keywords()
                     .iter()
                     .any(|keyword| matches!(keyword, Keyword::Changeling))
-                    && phase_ast::types::text_grammar::is_creature_subtype(name))
+                    && crate::types::text_grammar::is_creature_subtype(name))
         }
         TypeFilter::AnyOf(filters) => filters
             .iter()
@@ -4789,6 +4797,113 @@ mod typed_protection_quality_tests {
             assert!(
                 matches(protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
                 "a name-only source has no characteristics or controller to satisfy {protection:?}"
+            );
+        }
+    }
+
+    /// CR 105 + CR 205.4: the colour, colour-count, negated-supertype and
+    /// combinator properties of a typed quality read the source's own
+    /// characteristics. Each arm has a positive source and a paired negative.
+    #[test]
+    fn typed_quality_reads_color_supertype_and_combinator_properties() {
+        use crate::types::mana::ManaColor;
+
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let mut red = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        red.color = vec![ManaColor::Red];
+        let mut white = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        white.color = vec![ManaColor::White];
+        let mut red_white = object(4, OPPONENT, &[CoreType::Creature], &[]);
+        red_white.color = vec![ManaColor::Red, ManaColor::White];
+        let colorless = object(5, OPPONENT, &[CoreType::Creature], &[]);
+        let mut legendary = object(6, OPPONENT, &[CoreType::Creature], &[]);
+        legendary.card_types.supertypes.push(Supertype::Legendary);
+
+        let by_prop = |prop: FilterProp| {
+            quality(TypedFilter {
+                type_filters: vec![],
+                controller: None,
+                properties: vec![prop],
+            })
+        };
+        let read = |protection: &ProtectionTarget, source: &GameObject| {
+            matches(protection, &bearer, ProtectionSourceRef::Live(source)).is_some()
+        };
+        let has_red = by_prop(FilterProp::HasColor {
+            color: ManaColor::Red,
+        });
+        assert!(read(&has_red, &red) && read(&has_red, &red_white));
+        assert!(!read(&has_red, &white) && !read(&has_red, &colorless));
+        let not_red = by_prop(FilterProp::NotColor {
+            color: ManaColor::Red,
+        });
+        assert!(read(&not_red, &white) && read(&not_red, &colorless));
+        assert!(!read(&not_red, &red) && !read(&not_red, &red_white));
+        let multicolored = by_prop(FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        });
+        assert!(read(&multicolored, &red_white));
+        assert!(!read(&multicolored, &red) && !read(&multicolored, &colorless));
+        let nonlegendary = by_prop(FilterProp::NotSupertype {
+            value: Supertype::Legendary,
+        });
+        assert!(read(&nonlegendary, &red));
+        assert!(!read(&nonlegendary, &legendary));
+        let red_or_white = by_prop(FilterProp::AnyOf {
+            props: vec![
+                FilterProp::HasColor {
+                    color: ManaColor::Red,
+                },
+                FilterProp::HasColor {
+                    color: ManaColor::White,
+                },
+            ],
+        });
+        assert!(read(&red_or_white, &red) && read(&red_or_white, &white));
+        assert!(!read(&red_or_white, &colorless));
+        let not_has_red = by_prop(FilterProp::Not {
+            prop: Box::new(FilterProp::HasColor {
+                color: ManaColor::Red,
+            }),
+        });
+        assert!(read(&not_has_red, &white) && read(&not_has_red, &colorless));
+        assert!(!read(&not_has_red, &red));
+    }
+
+    /// CR 108.4a: "creatures you control" reads the source's controller against the
+    /// bearer's; the opponent's creature is the paired negative.
+    #[test]
+    fn typed_quality_controller_you_axis_matches_only_the_bearers_side() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::You),
+            properties: vec![],
+        });
+        let own = object(2, OWNER, &[CoreType::Creature], &[]);
+        let foreign = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_some());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&foreign)).is_none());
+    }
+
+    /// CR 110.1: "permanents" names only a source on the battlefield; the same card
+    /// on the stack or in a graveyard is not a permanent.
+    #[test]
+    fn typed_quality_permanent_head_needs_a_source_on_the_battlefield() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![],
+        });
+        let mut source = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+        for zone in [Zone::Stack, Zone::Graveyard] {
+            source.zone = zone;
+            assert!(
+                matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_none(),
+                "a source in {zone:?} is not a permanent"
             );
         }
     }
