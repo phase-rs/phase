@@ -6502,6 +6502,116 @@ mod tests {
         assert!(measured.condition_one());
     }
 
+    /// A repetition that mills the top card and tracks a kept card with the card milled the
+    /// repetition before, whose id sorts before the kept card's, plans each member's origin from
+    /// its own measured incarnation.
+    #[test]
+    fn a_measured_carried_member_keeps_its_own_origin_when_it_sorts_first() {
+        use crate::types::identifiers::TrackedSetId;
+        let card = |state: &mut GameState| {
+            crate::game::zones::create_object(
+                state,
+                CardId(1),
+                PlayerId(0),
+                "Forest".to_string(),
+                Zone::Library,
+            )
+        };
+        let mill = |state: &mut GameState, id, to| {
+            crate::game::zones::move_to_zone(state, id, to, &mut Vec::new());
+        };
+        let mut s0 = GameState::new_two_player(7);
+        let carried = card(&mut s0);
+        let kept = card(&mut s0);
+        let prior = card(&mut s0);
+        let successor = card(&mut s0);
+        *s0.library_of_mut(PlayerId(0)) = [kept, prior, carried, successor].into_iter().collect();
+        mill(&mut s0, kept, Zone::Exile);
+        mill(&mut s0, kept, Zone::Graveyard);
+        mill(&mut s0, prior, Zone::Graveyard);
+        s0.next_tracked_set_id = 1;
+        // The live incarnation: the publisher's `live - 1` sits below the carried card's
+        // incarnation, which `advance_identities` refuses.
+        let origin = |state: &GameState, id: ObjectId, departed_from| {
+            (
+                id,
+                TrackedMemberOrigin {
+                    departed_from,
+                    departure_incarnation: state.objects[&id].incarnation,
+                },
+            )
+        };
+        let repeat = |state: &GameState| {
+            let mut next = state.clone();
+            let earlier = next.zone_changes_this_turn.last().unwrap().object_id;
+            let top = next.library_of(PlayerId(0))[0];
+            mill(&mut next, top, Zone::Graveyard);
+            let set = TrackedSetId(next.next_tracked_set_id);
+            next.next_tracked_set_id += 1;
+            let mut causes = vec![
+                (kept, ThisWayCause::Milled),
+                (earlier, ThisWayCause::Milled),
+            ];
+            causes.sort_unstable_by_key(|(id, _)| *id);
+            let mut origins = vec![
+                origin(&next, kept, Zone::Exile),
+                origin(&next, earlier, Zone::Library),
+            ];
+            origins.sort_unstable_by_key(|(id, _)| *id);
+            crate::game::ledger::rewrite_tracked_set(&mut next, set, |row| {
+                row.members = Some(vec![kept, earlier]);
+                row.causes = Some(causes);
+                row.origins = Some(origins);
+            });
+            next
+        };
+        let s1 = repeat(&s0);
+        let s2 = repeat(&s1);
+        let (kept_origin, carried_origin) = (
+            origin(&s2, kept, Zone::Exile),
+            origin(&s2, carried, Zone::Library),
+        );
+        assert!(
+            carried < kept && kept < prior,
+            "reach: the carried successor sorts before the kept member, which sorts before the card it replaces"
+        );
+        assert_ne!(
+            kept_origin.1.departure_incarnation, carried_origin.1.departure_incarnation,
+            "reach: the members' origins differ"
+        );
+
+        let measured = Measured::of(
+            [&s0, &s1, &s2],
+            &GameState::clone,
+            PlayerId(0),
+            Predictions::Enabled,
+            |_| {},
+        )
+        .expect("one shape");
+        assert_eq!(
+            measured
+                .positional
+                .iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>(),
+            vec![successor],
+            "reach: the carried member is not positional"
+        );
+        let origins: Vec<_> = measured
+            .advanced
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                    edit: ResolvedLedgerEdit::TrackedSet { resulting, .. },
+                    ..
+                })) => resulting.origins.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins, vec![vec![carried_origin, kept_origin]]);
+    }
+
     /// A moved card whose successor sorts before a kept card leaves the advanced and restored
     /// row's causes and origins in the id order the live row keeps, while the members keep their
     /// order.
