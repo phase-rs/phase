@@ -26,7 +26,9 @@
 //! keywords, which is the text this module replaces.
 
 use engine::parser::oracle::keyword_display_name;
-use engine::types::ability::{AbilityCost, QuantityExpr, TargetFilter, TypeFilter, TypedFilter};
+use engine::types::ability::{
+    AbilityCost, ControllerRef, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+};
 use engine::types::keywords::{
     BestowCost, BlitzCost, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost, EchoCost,
     EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost,
@@ -231,9 +233,14 @@ pub fn keyword_text(keyword: &Keyword) -> String {
                 with_detail("from the chosen card name".to_string())
             }
             ProtectionTarget::ChosenPlayer => with_detail("from the chosen player".to_string()),
-            ProtectionTarget::Filter(_)
-            | ProtectionTarget::FromPlayer(_)
-            | ProtectionTarget::EachColor(_) => name,
+            // CR 702.16a: a typed quality prints as the noun phrase it was lowered
+            // from; a shape with no printed form (a mana-value filter) keeps
+            // the bare keyword name.
+            ProtectionTarget::Filter(filter) => match protection_filter_text(filter) {
+                Some(quality) => with_detail(format!("from {quality}")),
+                None => name,
+            },
+            ProtectionTarget::FromPlayer(_) | ProtectionTarget::EachColor(_) => name,
         },
         // The name already ends "hexproof from".
         Keyword::HexproofFrom(filter) => match filter {
@@ -435,6 +442,63 @@ fn enchant_text(filter: &TargetFilter) -> Option<String> {
             })
         }
         _ => None,
+    }
+}
+
+/// CR 702.16a: the quality of a typed protection filter as the keyword prints
+/// it: supertypes, then the type line (plural), then the controller phrase
+/// (`non-Spirit creatures`, `legendary creatures`, `snow`, `creatures your
+/// opponents control`). `None` for a filter with a property that has no printed
+/// word here (a mana-value comparison) or a controller other than you or an
+/// opponent.
+fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    let mut words = Vec::new();
+    for prop in &typed.properties {
+        let FilterProp::HasSupertype { value } = prop else {
+            return None;
+        };
+        words.push(value.to_string().to_lowercase());
+    }
+    let type_line = TypedFilter {
+        type_filters: typed.type_filters.clone(),
+        ..TypedFilter::default()
+    };
+    if let Some(types) = type_line_words(&type_line) {
+        words.push(plural_word(&types));
+    }
+    match &typed.controller {
+        None => {}
+        Some(ControllerRef::You) => words.push("you control".to_string()),
+        Some(ControllerRef::Opponent) => words.push("your opponents control".to_string()),
+        Some(
+            ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer
+            | ControllerRef::ChosenPlayer { .. }
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::TriggeringPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer
+            | ControllerRef::SpecificPlayer { .. },
+        ) => return None,
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// The plural of the last word of a type phrase (`God creature` -> `God
+/// creatures`, `sorcery` -> `sorceries`).
+fn plural_word(phrase: &str) -> String {
+    match phrase.strip_suffix('y') {
+        Some(stem) => format!("{stem}ies"),
+        None => format!("{phrase}s"),
     }
 }
 
@@ -709,5 +773,91 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(upkeep(exile), "Cumulative upkeep");
+    }
+}
+
+/// CR 702.16a: a protection keyword whose quality is a typed filter prints the
+/// quality as the card does, not the bare keyword name.
+#[cfg(test)]
+mod protection_quality_text_tests {
+    use super::*;
+    use engine::types::card_type::Supertype;
+
+    fn protection(filter: TypedFilter) -> Keyword {
+        Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
+    }
+
+    #[test]
+    fn a_typed_quality_prints_the_phrase_it_was_lowered_from() {
+        let creature = || TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![],
+        };
+        let cases = [
+            (
+                TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+                    ],
+                    ..creature()
+                },
+                "Protection from non-Spirit creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Subtype("God".to_string()),
+                    ],
+                    ..creature()
+                },
+                "Protection from God creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..creature()
+                },
+                "Protection from legendary creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Snow,
+                    }],
+                },
+                "Protection from snow",
+            ),
+            (
+                TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    ..creature()
+                },
+                "Protection from creatures your opponents control",
+            ),
+        ];
+        for (filter, printed) in cases {
+            assert_eq!(keyword_text(&protection(filter)), printed);
+        }
+    }
+
+    /// A shape with no printed word here keeps the bare keyword name.
+    #[test]
+    fn a_quality_without_a_printed_form_keeps_the_keyword_name() {
+        let mana_value = TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: engine::types::ability::Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }],
+        };
+        assert_eq!(keyword_text(&protection(mana_value)), "Protection");
     }
 }

@@ -661,7 +661,7 @@ pub(crate) fn parse_player_protection_static(text: &str, lower: &str) -> Option<
 
     // Recover the original-case quality slice (TextPair-equivalent offset idiom),
     // then strip the sentence terminator. The quality is classified by the typed
-    // `parse_protection_target` lookup — never an Oracle-text dispatch here.
+    // `parse_protection_quality` lowering — never an Oracle-text dispatch here.
     let quality = text[text.len() - rest_lower.len()..]
         .trim()
         .trim_end_matches('.')
@@ -670,7 +670,7 @@ pub(crate) fn parse_player_protection_static(text: &str, lower: &str) -> Option<
         return None;
     }
 
-    let target = crate::types::keywords::parse_protection_target(quality);
+    let target = crate::parser::oracle_target::parse_protection_quality(quality);
 
     Some(
         StaticDefinition::new(StaticMode::PlayerProtection(target))

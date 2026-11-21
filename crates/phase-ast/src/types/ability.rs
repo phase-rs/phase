@@ -29728,6 +29728,253 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
     }
 }
 
+/// CR 702.16a: whether a typed protection quality can be decided from the
+/// protection source alone (its characteristics and controller), the only
+/// reading `game::keywords::matching_protection_quality` performs for
+/// `ProtectionTarget::Filter`. Two-state on purpose: no consumer needs a third
+/// grade yet (contrast [`RecipientRead`], which has several readers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionSourceRead {
+    /// Every part of the quality reads the source's own characteristics or its
+    /// controller relative to the protected side.
+    SourceIntrinsic,
+    /// Some part reads state the protection check does not have (counters,
+    /// the granting object's choices, other objects, the zone, ...).
+    Unsupported,
+}
+
+impl ProtectionSourceRead {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SourceIntrinsic, Self::SourceIntrinsic) => Self::SourceIntrinsic,
+            (Self::SourceIntrinsic, Self::Unsupported)
+            | (Self::Unsupported, Self::SourceIntrinsic)
+            | (Self::Unsupported, Self::Unsupported) => Self::Unsupported,
+        }
+    }
+
+    fn all(reads: impl IntoIterator<Item = Self>) -> Self {
+        reads.into_iter().fold(Self::SourceIntrinsic, Self::and)
+    }
+}
+
+impl TypedFilter {
+    /// CR 702.16a: the single authority for which typed filters a
+    /// protection quality may carry. The parser's lowering declines a filter
+    /// this does not grade `SourceIntrinsic`, and the coverage fence flags a
+    /// `ProtectionTarget::Filter` it does not grade `SourceIntrinsic`, so the
+    /// two cannot drift from the matcher in `game::keywords`.
+    pub fn protection_source_read(&self) -> ProtectionSourceRead {
+        let controller = match &self.controller {
+            None | Some(ControllerRef::You) | Some(ControllerRef::Opponent) => {
+                ProtectionSourceRead::SourceIntrinsic
+            }
+            Some(
+                ControllerRef::ScopedPlayer
+                | ControllerRef::TargetPlayer
+                | ControllerRef::TargetOpponent
+                | ControllerRef::ParentTargetController
+                | ControllerRef::EventTargetController
+                | ControllerRef::ParentTargetOwner
+                | ControllerRef::DefendingPlayer
+                | ControllerRef::ChosenPlayer { .. }
+                | ControllerRef::DeclaredPlayer { .. }
+                | ControllerRef::SourceChosenPlayer
+                | ControllerRef::TriggeringPlayer
+                | ControllerRef::EnchantedPlayer
+                | ControllerRef::ActivePlayer
+                | ControllerRef::SpecificPlayer { .. },
+            ) => ProtectionSourceRead::Unsupported,
+        };
+        controller
+            .and(ProtectionSourceRead::all(
+                self.type_filters.iter().map(type_filter_protection_read),
+            ))
+            .and(ProtectionSourceRead::all(
+                self.properties.iter().map(filter_prop_protection_read),
+            ))
+    }
+}
+
+fn type_filter_protection_read(filter: &TypeFilter) -> ProtectionSourceRead {
+    match filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Permanent => ProtectionSourceRead::SourceIntrinsic,
+        // A `Card` head names a non-token card and `Any` names no type at all;
+        // neither is a characteristic a protection source can be tested for.
+        TypeFilter::Card | TypeFilter::Any => ProtectionSourceRead::Unsupported,
+        TypeFilter::Non(inner) => type_filter_protection_read(inner),
+        // The matcher reads a subtype by its canonical name; a spelling the
+        // vocabulary does not know (a plural kept by the grammar, a word that is
+        // no subtype) can never be matched.
+        TypeFilter::Subtype(name) => {
+            if super::text_grammar::is_canonical_subtype(name) {
+                ProtectionSourceRead::SourceIntrinsic
+            } else {
+                ProtectionSourceRead::Unsupported
+            }
+        }
+        TypeFilter::AnyOf(filters) => {
+            ProtectionSourceRead::all(filters.iter().map(type_filter_protection_read))
+        }
+    }
+}
+
+/// A prop under `AnyOf` / `Not`: the matcher evaluates a mana-value comparison
+/// only as a top-level part of the filter (it feeds the fingerprint), so one
+/// nested here is not decidable.
+fn nested_filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    if let FilterProp::Cmc { .. } = prop {
+        return ProtectionSourceRead::Unsupported;
+    }
+    filter_prop_protection_read(prop)
+}
+
+fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    match prop {
+        // CR 205.4a: supertypes and CR 105: colors are the source's own.
+        FilterProp::HasSupertype { value: _ }
+        | FilterProp::NotSupertype { value: _ }
+        | FilterProp::HasColor { color: _ }
+        | FilterProp::NotColor { color: _ }
+        | FilterProp::ColorCount {
+            comparator: _,
+            count: _,
+        } => ProtectionSourceRead::SourceIntrinsic,
+        // CR 202.3: only a fixed threshold; a dynamic quantity reads state.
+        FilterProp::Cmc {
+            comparator: _,
+            value: QuantityExpr::Fixed { value: _ },
+        } => ProtectionSourceRead::SourceIntrinsic,
+        FilterProp::Cmc {
+            comparator: _,
+            value:
+                QuantityExpr::Ref { .. }
+                | QuantityExpr::DivideRounded { .. }
+                | QuantityExpr::Offset { .. }
+                | QuantityExpr::ClampMin { .. }
+                | QuantityExpr::Multiply { .. }
+                | QuantityExpr::Sum { .. }
+                | QuantityExpr::UpTo { .. }
+                | QuantityExpr::Power { .. }
+                | QuantityExpr::Difference { .. }
+                | QuantityExpr::Max { .. },
+        } => ProtectionSourceRead::Unsupported,
+        FilterProp::AnyOf { props } => {
+            ProtectionSourceRead::all(props.iter().map(nested_filter_prop_protection_read))
+        }
+        FilterProp::Not { prop } => nested_filter_prop_protection_read(prop),
+        // Everything below reads state the protection check does not hold
+        // (counters and keywords need last-known information, CR 608.2h; the
+        // rest read the zone, combat, attachments, the granting object or
+        // other objects). Listed, never wildcarded, so a new `FilterProp` must
+        // be classified here.
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::IsChosenCreatureType
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::Other { .. } => ProtectionSourceRead::Unsupported,
+    }
+}
+
 /// The edge a nested [`AbilityDefinition`] hangs from in
 /// [`Effect::for_each_nested_definition`].
 ///

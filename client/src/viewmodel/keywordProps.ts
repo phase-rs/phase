@@ -521,8 +521,67 @@ function formatProtection(val: unknown): string {
     if ("Color" in obj) return `from ${obj.Color.toLowerCase()}`;
     if ("CardType" in obj) return `from ${obj.CardType.toLowerCase()}s`;
     if ("Quality" in obj) return `from ${obj.Quality}`;
+    if ("Filter" in obj) return formatProtectionFilter(obj.Filter);
   }
   return "";
+}
+
+/**
+ * CR 702.16a: a typed protection quality prints as the noun phrase the engine
+ * lowered it from: supertypes, then the type line (plural), then the controller
+ * ("from non-Spirit creatures", "from snow", "from creatures your opponents
+ * control"). Mirrors the engine's own keyword renderer; a shape with no printed
+ * form here (a mana-value filter) prints nothing.
+ */
+function formatProtectionFilter(filter: unknown): string {
+  if (!filter || typeof filter !== "object") return "";
+  const typed = filter as {
+    type?: string;
+    type_filters?: unknown[];
+    controller?: unknown;
+    properties?: unknown[];
+  };
+  if (typed.type !== "Typed") return "";
+  const words: string[] = [];
+  for (const prop of typed.properties ?? []) {
+    const { type, value } = prop as { type?: string; value?: unknown };
+    if (type !== "HasSupertype" || typeof value !== "string") return "";
+    words.push(value.toLowerCase());
+  }
+  const negations: string[] = [];
+  const subtypes: string[] = [];
+  const cardTypes: string[] = [];
+  for (const typeFilter of typed.type_filters ?? []) {
+    if (typeof typeFilter === "string") {
+      cardTypes.push(typeFilter.toLowerCase());
+      continue;
+    }
+    const { Non: negated, Subtype: subtype } = typeFilter as {
+      Non?: unknown;
+      Subtype?: unknown;
+    };
+    if (typeof subtype === "string") {
+      subtypes.push(subtype);
+    } else if (typeof negated === "string") {
+      negations.push(`non${negated.toLowerCase()}`);
+    } else if (negated && typeof (negated as { Subtype?: unknown }).Subtype === "string") {
+      negations.push(`non-${(negated as { Subtype: string }).Subtype}`);
+    } else {
+      return "";
+    }
+  }
+  const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
+  if (typeLine) {
+    words.push(typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`);
+  }
+  if (typed.controller === "You") {
+    words.push("you control");
+  } else if (typed.controller === "Opponent") {
+    words.push("your opponents control");
+  } else if (typed.controller != null) {
+    return "";
+  }
+  return words.length > 0 ? `from ${words.join(" ")}` : "";
 }
 
 function formatWard(val: unknown): string {

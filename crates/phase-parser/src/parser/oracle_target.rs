@@ -1,5 +1,5 @@
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_till1, take_while1};
+use nom::bytes::complete::{tag, take_till, take_till1, take_until, take_while1};
 use nom::character::complete::{multispace0, one_of, satisfy, space1};
 use nom::combinator::{cut, eof, map, map_opt, not, opt, peek, success, value, verify};
 use nom::multi::{many0, many_till};
@@ -11,14 +11,16 @@ use crate::types::ability::{
     ChoiceType, CombatHistoryScope, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CostCategory, CountScope, CrewRelation, DamageKindFilter, FilterProp,
     NameStickerSet, ObjectProperty, ObjectScope, Parity, ParitySource, PlayerFilter,
-    PlayerRelation, PropertyAggregate, PtStat, PtValueScope, QuantityExpr, QuantityRef,
-    SeatDirection, SharedQuality, SharedQualityRelation, TargetFilter, TargetSelectionMode,
-    ThisWayCause, TypeFilter, TypedFilter,
+    PlayerRelation, PropertyAggregate, ProtectionSourceRead, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation, TargetFilter,
+    TargetSelectionMode, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::KeywordKind;
+use crate::types::keywords::{
+    parse_protection_target, protection_card_type_is_satisfiable, KeywordKind, ProtectionTarget,
+};
 use crate::types::mana::ManaColor;
 use crate::types::zones::Zone;
 
@@ -46,8 +48,8 @@ use super::oracle_util::{
 };
 use crate::types::text_grammar::{
     parse_color_prefix, parse_color_quality_prefix, parse_core_type, parse_exile_visibility_prefix,
-    parse_leading_keyword_match, parse_leading_pt_designation, parse_token_suffix,
-    separator_stops_keyword_list, starts_with_type_phrase_lead, KeywordMatch,
+    parse_leading_keyword_match, parse_leading_pt_designation, parse_supertype_word,
+    parse_token_suffix, separator_stops_keyword_list, starts_with_type_phrase_lead, KeywordMatch,
 };
 pub(crate) use crate::types::text_grammar::{
     parse_combat_status_prefix, parse_without_keyword_suffix, starts_with_type_word,
@@ -2890,6 +2892,71 @@ fn parse_named_filter_terminator(input: &str) -> Result<(&str, ()), nom::Err<Ora
 /// remainder check); an `Any` guard will not catch it.
 pub fn parse_type_phrase_folding(text: &str) -> (TargetFilter, &str) {
     parse_type_phrase_folding_with_ctx(text, &mut ParseContext::default())
+}
+
+/// CR 702.16a: parse the quality of "protection from [quality]". The typed
+/// lookup in `parse_protection_target` keeps its result unless that result is
+/// the catch-all `CardType(raw)` for text the matcher cannot read, in which case
+/// the quality is lowered to a typed `ProtectionTarget::Filter` by
+/// [`lower_protection_card_type`].
+pub(crate) fn parse_protection_quality(quality: &str) -> ProtectionTarget {
+    let target = parse_protection_target(quality);
+    if let ProtectionTarget::CardType(raw) = &target {
+        if let Some(lowered) = lower_protection_card_type(raw) {
+            return lowered;
+        }
+    }
+    target
+}
+
+/// CR 702.16a + CR 205.4: lower the raw text of a `CardType` protection quality
+/// that the matcher cannot read ("non-Spirit creatures", "legendary creatures",
+/// "snow", "creatures your opponents control") to a typed filter, through the
+/// same text-grammar reader every other typed noun phrase uses. Declines
+/// (returns `None`, so the quality stays `CardType(raw)` and the coverage fence
+/// keeps flagging it) when:
+/// - the matcher already honours the text (a core-type word or a subtype);
+/// - the quality is spell-scoped ("instant spells"): folding drops the word, so
+///   it would otherwise match every permanent of that type (needs a spell
+///   scope, which a source's type line does not carry);
+/// - the reader leaves text over, or yields an empty or `Card`-headed filter;
+/// - `TypedFilter::protection_source_read` finds a part the protection check
+///   cannot read from the source (an unknown or plural subtype, counters, ...).
+pub(crate) fn lower_protection_card_type(raw: &str) -> Option<ProtectionTarget> {
+    if protection_card_type_is_satisfiable(raw) || names_spell_scope(raw) {
+        return None;
+    }
+    // CR 205.4a: a bare supertype ("snow") has no noun for the grammar to head.
+    if let Ok((rest, supertype)) = parse_supertype_word(raw) {
+        if rest.is_empty() {
+            let typed = TypedFilter::default()
+                .properties(vec![FilterProp::HasSupertype { value: supertype }]);
+            return Some(ProtectionTarget::Filter(TargetFilter::Typed(typed)));
+        }
+    }
+    let (filter, rest) = parse_type_phrase_folding(raw);
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    if typed.type_filters.is_empty() && typed.controller.is_none() && typed.properties.is_empty() {
+        return None;
+    }
+    (typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic)
+        .then(|| ProtectionTarget::Filter(TargetFilter::Typed(typed)))
+}
+
+/// A quality that names spells ("spells", "instant spells", "spells that are one
+/// or more colors"), as opposed to objects of a type.
+fn names_spell_scope(quality: &str) -> bool {
+    alt((
+        tag::<_, _, OracleError<'_>>("spell"),
+        preceded(take_until(" spell"), tag(" spell")),
+    ))
+    .parse(quality)
+    .is_ok()
 }
 
 /// CR 608.2c: separator byte length for a mass-target union continuation
@@ -27542,5 +27609,136 @@ mod zone_list_grammar {
                 },
             ]
         );
+    }
+}
+
+/// SHAPE tests for `parse_protection_quality` (CR 702.16a): the typed noun phrases a
+/// protection quality may be lowered from, and the texts that must stay the raw
+/// `CardType` catch-all so the coverage fence keeps flagging them.
+#[cfg(test)]
+mod protection_quality_tests {
+    use super::*;
+
+    fn lowered(text: &str) -> TypedFilter {
+        match parse_protection_quality(text) {
+            ProtectionTarget::Filter(TargetFilter::Typed(typed)) => typed,
+            other => panic!("{text:?} must lower to a typed filter, got {other:?}"),
+        }
+    }
+
+    fn subtype(name: &str) -> TypeFilter {
+        TypeFilter::Subtype(name.to_string())
+    }
+
+    #[test]
+    fn typed_object_qualities_lower_to_typed_filters() {
+        let non_spirit = lowered("non-spirit creatures");
+        assert!(non_spirit.type_filters.contains(&TypeFilter::Creature));
+        assert!(non_spirit
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(subtype("Spirit")))));
+        assert_eq!(non_spirit.controller, None);
+        assert!(non_spirit.properties.is_empty());
+
+        let non_human = lowered("non-human creatures");
+        assert!(non_human
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(subtype("Human")))));
+
+        let god = lowered("god creatures");
+        assert!(god.type_filters.contains(&TypeFilter::Creature));
+        assert!(god.type_filters.contains(&subtype("God")));
+
+        let legendary = lowered("legendary creatures");
+        assert!(legendary.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(
+            legendary.properties,
+            vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary
+            }]
+        );
+
+        // CR 205.4g: a bare supertype has no noun for the grammar to head.
+        let snow = lowered("snow");
+        assert!(snow.type_filters.is_empty());
+        assert_eq!(
+            snow.properties,
+            vec![FilterProp::HasSupertype {
+                value: Supertype::Snow
+            }]
+        );
+
+        let opposing = lowered("creatures your opponents control");
+        assert!(opposing.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(opposing.controller, Some(ControllerRef::Opponent));
+
+        let noncreature = lowered("noncreature permanents");
+        assert!(noncreature
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Creature))));
+    }
+
+    /// A quality the matcher cannot evaluate, or cannot evaluate yet, stays the raw
+    /// text so `keyword_is_inert_protection_grant` keeps the card unsupported.
+    #[test]
+    fn unsupported_qualities_stay_card_type() {
+        for text in [
+            // the grammar keeps the plural in a negated subtype
+            "non-squirrels",
+            // reads the granting source's choice
+            "creatures of the chosen type",
+            // read state a protection check does not hold
+            "modified creatures",
+            "permanents with corruption counters on them",
+            // spell scope: folding drops the word "spells"
+            "instant spells",
+            "sorcery spells",
+            "spells",
+            "noncreature spells",
+            "spells that are one or more colors",
+            // a landwalk swallowed into the quality
+            "snow-covered plainswalk",
+            // text left over / timing words
+            "creatures your",
+            "permanents that were cast this turn",
+        ] {
+            assert_eq!(
+                parse_protection_quality(text),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?} must stay the raw CardType quality"
+            );
+        }
+    }
+
+    /// Every quality the typed lookup or the matcher already handles keeps its exact
+    /// parse (and so its serialized form).
+    #[test]
+    fn qualities_the_matcher_already_reads_are_unchanged() {
+        for text in [
+            "artifacts",
+            "creatures",
+            "sorceries",
+            "elves",
+            "humans",
+            "wizards",
+        ] {
+            assert_eq!(
+                parse_protection_quality(text),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?} is satisfiable and must not be lowered"
+            );
+        }
+        assert_eq!(
+            parse_protection_quality("red"),
+            ProtectionTarget::Color(ManaColor::Red)
+        );
+        assert_eq!(
+            parse_protection_quality("everything"),
+            ProtectionTarget::Everything
+        );
+        assert!(matches!(
+            parse_protection_quality("mana value 3 or less"),
+            ProtectionTarget::Filter(TargetFilter::Typed(_))
+        ));
     }
 }

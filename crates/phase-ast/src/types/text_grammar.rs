@@ -279,6 +279,27 @@ pub fn oracle_subtypes() -> &'static [String] {
     &ORACLE_SUBTYPES
 }
 
+/// CR 205.3: whether `name` is exactly one subtype in its singular vocabulary
+/// spelling. `parse_subtype` also accepts plural spellings ("squirrels"), which
+/// a consumer that compares against a stored subtype name (the protection
+/// matcher) must not mistake for the subtype itself.
+pub fn is_canonical_subtype(name: &str) -> bool {
+    parse_subtype(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len() && canonical.eq_ignore_ascii_case(name)
+    })
+}
+
+/// CR 205.3m + CR 702.73a: whether `name` is a creature subtype, the set a
+/// Changeling has every member of. Land, artifact, enchantment, spell, battle
+/// and planeswalker subtypes are not.
+pub fn is_creature_subtype(name: &str) -> bool {
+    parse_subtype(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len()
+            && canonical.eq_ignore_ascii_case(name)
+            && super::card_type::noncreature_subtype_set(&canonical).is_none()
+    })
+}
+
 /// Check if `text` starts with `prefix` using ASCII case-insensitive comparison,
 /// followed by a word boundary (non-alphanumeric or end of string).
 fn starts_with_word_ci(text: &str, prefix: &str) -> bool {

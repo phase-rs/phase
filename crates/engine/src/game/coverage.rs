@@ -33,19 +33,20 @@ use crate::types::ability::{
     EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
     LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity, PtStat,
-    PtValue, PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, SeatDirection, SharedQuality, SharedQualityRelation, SpeedDelta,
-    SpellCastingOption, SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind,
-    StaticCondition, StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
+    TypedFilter, ZoneRef,
 };
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{Keyword, ProtectionTarget};
+use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -11231,44 +11232,36 @@ fn counter_exile_rider_drops_its_tail(def: &AbilityDefinition) -> bool {
 /// and grants nothing at runtime. ("that player" no longer lands here: it is
 /// typed as `FromPlayer(TargetPlayer)` and fixed to the declared target.)
 ///
-/// The predicate below mirrors `source_matches_card_type`'s two acceptance paths
-/// exactly, so the two cannot drift.
-fn protection_card_type_is_satisfiable(quality: &str) -> bool {
-    const CORE_TYPE_WORDS: [&str; 14] = [
-        "artifact",
-        "artifacts",
-        "creature",
-        "creatures",
-        "enchantment",
-        "enchantments",
-        "instant",
-        "instants",
-        "sorcery",
-        "sorceries",
-        "planeswalker",
-        "planeswalkers",
-        "land",
-        "lands",
-    ];
-    if CORE_TYPE_WORDS
-        .iter()
-        .any(|word| quality.eq_ignore_ascii_case(word))
-    {
-        return true;
-    }
-    // Same subtype gate `source_subtype_matches_protection_quality` applies:
-    // the quality must parse as a subtype and be fully consumed.
-    let lowered = quality.to_ascii_lowercase();
-    crate::parser::oracle_util::parse_subtype(&lowered)
-        .is_some_and(|(_, consumed)| consumed == lowered.len())
-}
-
+/// The predicate (`protection_card_type_is_satisfiable`, shared with the parser's
+/// lowering) mirrors `source_matches_card_type`'s two acceptance paths exactly,
+/// so the two cannot drift.
+///
+/// CR 702.16a: a typed `ProtectionTarget::Filter` quality is honoured only when
+/// every part of it is something `matching_protection_quality` reads from the
+/// protection source (`TypedFilter::protection_source_read`); any other filter
+/// shape matches nothing and is inert for the same reason.
 fn keyword_is_inert_protection_grant(keyword: &Keyword) -> bool {
-    matches!(
-        keyword,
-        Keyword::Protection(ProtectionTarget::CardType(quality))
-            if !protection_card_type_is_satisfiable(quality)
-    )
+    let Keyword::Protection(quality) = keyword else {
+        return false;
+    };
+    match quality {
+        ProtectionTarget::CardType(quality) => !protection_card_type_is_satisfiable(quality),
+        ProtectionTarget::Filter(filter) => !matches!(
+            filter,
+            TargetFilter::Typed(typed)
+                if typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic
+        ),
+        ProtectionTarget::Color(_)
+        | ProtectionTarget::Quality(_)
+        | ProtectionTarget::Multicolored
+        | ProtectionTarget::ChosenColor
+        | ProtectionTarget::ChosenCardType
+        | ProtectionTarget::ChosenCardName
+        | ProtectionTarget::ChosenPlayer
+        | ProtectionTarget::Everything
+        | ProtectionTarget::FromPlayer(_)
+        | ProtectionTarget::EachColor(_) => false,
+    }
 }
 
 /// The per-card feature map's only write path. A key minted by several sites
@@ -29288,5 +29281,212 @@ mod unpublished_event_source_tests {
             "{:?}",
             card_face_gaps(&kain)
         );
+    }
+}
+
+/// CR 702.16a: the coverage fence for typed protection qualities. A protection
+/// the parser lowered to a typed `Filter` is honoured exactly when every part of
+/// it is read from the protection source (`TypedFilter::protection_source_read`);
+/// every other shape, and every raw `CardType` text the matcher cannot read,
+/// stays flagged `structural:inert_protection_quality_grant`.
+#[cfg(test)]
+mod typed_protection_fence_tests {
+    use super::*;
+    use crate::types::counter::{CounterMatch, CounterType};
+
+    const TAG: &str = "structural:inert_protection_quality_grant";
+
+    fn features_of(
+        name: &str,
+        oracle: &str,
+        keywords: &[&str],
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> HashMap<String, FeatureSupport> {
+        let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = crate::parser::parse_oracle_text(oracle, name, &keywords, &types, &subtypes);
+        let face = CardFace {
+            name: name.to_string(),
+            oracle_text: Some(oracle.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            keywords: parsed.extracted_keywords,
+            ..Default::default()
+        };
+        let mut features = HashMap::new();
+        extract_card_features(&face, &mut features);
+        features
+    }
+
+    fn filter_keyword(filter: TypedFilter) -> Keyword {
+        Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
+    }
+
+    /// The six printed cards whose quality is a typed object description are no
+    /// longer flagged; a card whose quality the matcher still cannot read is.
+    #[test]
+    fn lowered_typed_qualities_are_not_flagged_inert() {
+        let cases: [(&str, &str, &[&str], &[&str], &[&str]); 6] = [
+            (
+                "Harbinger of Spring",
+                "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+                &["Protection", "Soulshift"],
+                &["Creature"],
+                &["Spirit"],
+            ),
+            (
+                "Spare from Evil",
+                "Creatures you control gain protection from non-Human creatures until end of turn.",
+                &[],
+                &["Instant"],
+                &[],
+            ),
+            (
+                "Sigrid, God-Favored",
+                "Flash\nFirst strike, protection from God creatures\nWhen Sigrid enters, exile up to one target attacking or blocking creature until Sigrid leaves the battlefield.",
+                &["First strike", "Flash", "Protection"],
+                &["Creature"],
+                &["Human", "Warrior"],
+            ),
+            (
+                "Tsabo Tavoc",
+                "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
+                &["First strike", "Protection"],
+                &["Creature"],
+                &["Phyrexian", "Horror"],
+            ),
+            (
+                "Ronom Hulk",
+                "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
+                &["Cumulative upkeep", "Protection"],
+                &["Creature"],
+                &["Beast"],
+            ),
+            (
+                "Crypsis",
+                "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
+                &[],
+                &["Instant"],
+                &[],
+            ),
+        ];
+        for (name, oracle, keywords, types, subtypes) in cases {
+            let features = features_of(name, oracle, keywords, types, subtypes);
+            assert!(
+                !features.contains_key(TAG),
+                "{name}: a lowered typed protection quality must not be flagged inert"
+            );
+        }
+        // Reach guard: a quality that stays raw text is still flagged.
+        let features = features_of(
+            "Devoted Caretaker",
+            "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
+            &[],
+            &["Creature"],
+            &["Human", "Cleric"],
+        );
+        assert!(
+            features.contains_key(TAG),
+            "a spell-scoped quality is not read by the matcher and must stay flagged"
+        );
+    }
+
+    #[test]
+    fn typed_filter_qualities_are_flagged_unless_every_part_is_source_intrinsic() {
+        let creature = || TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![],
+        };
+        // Readable: types, subtypes, supertypes, colors, controller you/opponent.
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..creature()
+            }
+        )));
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+                ],
+                ..creature()
+            }
+        )));
+        // A mana-value filter keeps working (Mistmeadow Skulk, Reaver Titan).
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![],
+                controller: None,
+                properties: vec![FilterProp::Cmc {
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }],
+            }
+        )));
+        // Unreadable parts.
+        for unreadable in [
+            TypedFilter {
+                properties: vec![FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Plus1Plus1),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::Modified],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::IsChosenCreatureType],
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Subtype("Squirrels".to_string())],
+                ..creature()
+            },
+            TypedFilter {
+                controller: Some(ControllerRef::TargetPlayer),
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                ..creature()
+            },
+        ] {
+            assert!(
+                keyword_is_inert_protection_grant(&filter_keyword(unreadable.clone())),
+                "{unreadable:?} is read from more than the source and must stay flagged"
+            );
+        }
+        assert!(keyword_is_inert_protection_grant(&Keyword::Protection(
+            ProtectionTarget::Filter(TargetFilter::Any)
+        )));
+    }
+
+    #[test]
+    fn card_type_qualities_keep_their_fence_verdict() {
+        for readable in ["artifacts", "creatures", "elves", "sorceries"] {
+            assert!(
+                !keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(readable.to_string())
+                )),
+                "{readable} is read by the matcher"
+            );
+        }
+        for unreadable in ["each color", "the chosen type", "wordy"] {
+            assert!(
+                keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(unreadable.to_string())
+                )),
+                "{unreadable} is not read by the matcher"
+            );
+        }
     }
 }

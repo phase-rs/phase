@@ -102,6 +102,31 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail({ Protection: "ChosenColor" })).toBe("from chosen color");
     expect(getKeywordDetail({ Protection: { CardType: "Instant" } })).toBe("from instants");
     expect(getKeywordDetail({ Protection: { Quality: "Dragons" } })).toBe("from Dragons");
+    // A typed quality prints as the noun phrase it was lowered from.
+    const typed = (properties: unknown[], type_filters: unknown[], controller: unknown = null) => ({
+      Protection: { Filter: { type: "Typed", type_filters, controller, properties } },
+    });
+    expect(getKeywordDetail(typed([], ["Creature", { Non: { Subtype: "Spirit" } }]))).toBe(
+      "from non-Spirit creatures",
+    );
+    expect(getKeywordDetail(typed([], ["Creature", { Subtype: "God" }]))).toBe(
+      "from God creatures",
+    );
+    expect(
+      getKeywordDetail(typed([{ type: "HasSupertype", value: "Legendary" }], ["Creature"])),
+    ).toBe("from legendary creatures");
+    expect(getKeywordDetail(typed([{ type: "HasSupertype", value: "Snow" }], []))).toBe(
+      "from snow",
+    );
+    expect(getKeywordDetail(typed([], ["Creature"], "Opponent"))).toBe(
+      "from creatures your opponents control",
+    );
+    // A mana-value filter has no printed form here.
+    expect(
+      getKeywordDetail(
+        typed([{ type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } }], []),
+      ),
+    ).toBe("");
   });
 
   it("formats Ward variants (adjacently-tagged serde)", () => {
