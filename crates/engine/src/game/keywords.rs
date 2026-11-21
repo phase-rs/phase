@@ -1693,7 +1693,8 @@ fn protection_type_filter_matches(
                 // CR 702.73a + CR 205.3m: a Changeling has every creature
                 // type. The layer pass writes them to a permanent's subtypes
                 // only on the battlefield, so a Changeling spell or a card in
-                // another zone is read from its keyword.
+                // another zone has them only through its keyword; on the
+                // battlefield the keyword read agrees with the layer result.
                 || (source
                     .keywords()
                     .iter()

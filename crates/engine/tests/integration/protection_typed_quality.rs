@@ -354,7 +354,12 @@ fn crypsis_protects_its_target_from_opposing_creatures_only() {
         own.contains(&TargetRef::Object(host)),
         "P0's own Sorcerer is not 'a creature your opponents control', offered {own:?}"
     );
-    finish_ping(&mut runner, TargetRef::Object(host));
+    finish_ping(&mut runner, TargetRef::Player(P1));
+    assert_eq!(
+        runner.state().objects[&host].zone,
+        Zone::Battlefield,
+        "the host survived (one ping of damage on a 2/2), so the next check is not vacuous"
+    );
 
     runner
         .act(GameAction::PassPriority)
