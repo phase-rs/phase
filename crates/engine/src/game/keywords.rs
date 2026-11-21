@@ -4711,4 +4711,85 @@ mod typed_protection_quality_tests {
             &source
         ));
     }
+
+    /// CR 608.2h: a departed source answers every axis of a typed quality from its
+    /// last-known information, not just its type line and controller: supertypes,
+    /// the Changeling keyword (CR 702.73a) and mana value (CR 202.3). The paired
+    /// plain source is the control that each axis can fail.
+    #[test]
+    fn typed_quality_reads_every_axis_of_a_departed_source_from_last_known_information() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &["Spirit"]);
+        let legendary_creatures = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        });
+        let mana_value_at_least_3 = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }],
+        });
+        let mana_value_at_most_2 = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 2 },
+            }],
+        });
+        let non_spirit = quality(non_spirit_creatures());
+
+        let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+        departed.supertypes = vec![Supertype::Legendary];
+        departed.keywords = vec![Keyword::Changeling];
+        departed.mana_value = 3;
+        let last_known = ProtectionSourceRef::Lki(&departed);
+        assert!(matches(&legendary_creatures, &bearer, last_known).is_some());
+        assert!(
+            matches(&non_spirit, &bearer, last_known).is_none(),
+            "a last-known Changeling is a Spirit"
+        );
+        assert!(matches(&mana_value_at_least_3, &bearer, last_known).is_some());
+        assert!(matches(&mana_value_at_most_2, &bearer, last_known).is_none());
+
+        // Control: the same source with none of those characteristics (mana value 2).
+        let plain = lki(OPPONENT, &[CoreType::Creature], &[]);
+        let plain = ProtectionSourceRef::Lki(&plain);
+        assert!(matches(&legendary_creatures, &bearer, plain).is_none());
+        assert!(matches(&non_spirit, &bearer, plain).is_some());
+        assert!(matches(&mana_value_at_least_3, &bearer, plain).is_none());
+        assert!(matches(&mana_value_at_most_2, &bearer, plain).is_some());
+    }
+
+    /// CR 608.2h: with only the event's name left there is no characteristic to read,
+    /// so a quality that a missing characteristic would satisfy by default (a negated
+    /// type, a bare controller axis) must not match. The live nonland source is the
+    /// control that the same qualities do match a known source.
+    #[test]
+    fn typed_quality_never_matches_a_name_only_source() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let nonland = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Non(Box::new(TypeFilter::Land))],
+            controller: None,
+            properties: vec![],
+        });
+        let opponents = quality(TypedFilter {
+            type_filters: vec![],
+            controller: Some(ControllerRef::Opponent),
+            properties: vec![],
+        });
+        let source = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        for protection in [&nonland, &opponents] {
+            assert!(matches(protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+            assert!(
+                matches(protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
+                "a name-only source has no characteristics or controller to satisfy {protection:?}"
+            );
+        }
+    }
 }
