@@ -29546,7 +29546,15 @@ mod typed_protection_fence_tests {
     /// longer flagged; a card whose quality the matcher still cannot read is.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
-        let cases: [(&str, &str, &[&str], &[&str], &[&str]); 6] = [
+        // (name, Oracle text, keyword names, card types, subtypes)
+        type PrintedCard<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+        );
+        let cases: [PrintedCard<'_>; 6] = [
             (
                 "Harbinger of Spring",
                 "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
