@@ -2945,7 +2945,7 @@ pub(crate) fn lower_protection_card_type(raw: &str) -> Option<ProtectionTarget> 
         return None;
     }
     (typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic)
-        .then(|| ProtectionTarget::Filter(TargetFilter::Typed(typed)))
+        .then_some(ProtectionTarget::Filter(TargetFilter::Typed(typed)))
 }
 
 /// A quality that names spells ("spells", "instant spells", "spells that are one

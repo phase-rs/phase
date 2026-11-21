@@ -1676,7 +1676,7 @@ fn protection_type_filter_matches(
         TypeFilter::Planeswalker => core_types.contains(&CoreType::Planeswalker),
         TypeFilter::Battle => core_types.contains(&CoreType::Battle),
         TypeFilter::Kindred => core_types.contains(&CoreType::Kindred),
-        // CR 110.4: a permanent is a card or token on the battlefield; its
+        // CR 110.1: a permanent is a card or token on the battlefield; its
         // types are the six permanent types (CR 301-310).
         TypeFilter::Permanent => {
             source
