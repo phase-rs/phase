@@ -6479,7 +6479,6 @@ fn score_single(
 /// CombatAlone. Taxes never raise this bound (CR 508.1d: a player is not required
 /// to pay a cost merely to satisfy a requirement). See Decision 1 for the
 /// scenario partition + completeness argument.
-#[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
 fn max_no_payment(constraints: &AttackDeclarationConstraints, state: &GameState) -> u32 {
     // Short-circuit: no requirements → nothing to maximize (vanilla-board case).
     if constraints.requirements.is_empty() {
@@ -6494,6 +6493,7 @@ fn max_no_payment(constraints: &AttackDeclarationConstraints, state: &GameState)
     // `AttackDeclarationConstraints::is_coupled` for why each disjunct is one,
     // including why `per_permanent_defender_caps` (The Eternal Wanderer) counts.
     if !constraints.is_coupled() {
+        #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
         return constraints
             .candidates
             .iter()

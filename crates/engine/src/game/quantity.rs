@@ -13923,11 +13923,6 @@ mod tests {
         }
     }
 
-    /// CR 700.8 + CR 700.8b: party size — building-block test exercising
-    /// `compute_party_size` directly across the full assignment surface.
-    /// Verifies that the bipartite-matching maximizes the count for creatures
-    /// with multi-class subtype lines, that the cap is 4, and that opponent's
-    /// creatures don't contribute.
     /// CR 700.8b: the party size is the highest count over the slot assignments, an extremum read.
     #[test]
     fn compute_party_size_is_an_extremum_read() {
@@ -13950,6 +13945,11 @@ mod tests {
         assert_eq!((size, read), (2, true));
     }
 
+    /// CR 700.8 + CR 700.8b: party size — building-block test exercising
+    /// `compute_party_size` directly across the full assignment surface.
+    /// Verifies that the bipartite-matching maximizes the count for creatures
+    /// with multi-class subtype lines, that the cap is 4, and that opponent's
+    /// creatures don't contribute.
     #[test]
     fn compute_party_size_covers_700_8b_assignment() {
         let mut state = GameState::new_two_player(42);

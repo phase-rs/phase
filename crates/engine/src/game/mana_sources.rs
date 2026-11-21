@@ -3107,7 +3107,6 @@ fn net_with_repeated_type_bonus(gross: u32, bonus: u32, activation_cost: u32) ->
 }
 
 /// CR 605.3b: Net mana one usable activation contributes to planned capacity.
-#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn usable_mana_ability_net(
     state: &GameState,
     object_id: ObjectId,
@@ -3132,6 +3131,7 @@ fn usable_mana_ability_net(
                 mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
             let repeated_type_bonus =
                 taps_for_mana_repeated_type_bonus(state, object_id, controller);
+            #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
             return mana_abilities::inline_preamble_outcomes(state, object_id, controller, ability)
                 .iter()
                 .filter_map(|after| {
