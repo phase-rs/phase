@@ -31,7 +31,8 @@ use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
     Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
     KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
-    ResolvedCoinBranches, SpellContext, TargetFilter, TargetRef, TriggerDefinitionRef,
+    ResolvedCoinBranches, SpellContext, TargetFilter, TargetRef, ThisWayCause,
+    TriggerDefinitionRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
@@ -1182,6 +1183,41 @@ pub(crate) enum Operand<'a> {
     CardSnapshot(ObjectId),
     /// The record whose card characteristics end here.
     CardSnapshotEnd(&'a mut ZoneChangeRecord),
+    /// A vector its producer keeps in id order, visited after its operands.
+    IdSorted(IdSorted<'a>),
+}
+
+/// A vector whose producer sorts it by id, which an advanced id can leave out of order.
+pub(crate) enum IdSorted<'a> {
+    /// `CombatParticipation::capture`'s attackers and blockers, and the halt's involved objects.
+    Objects(&'a mut Vec<ObjectId>),
+    /// `combat::live_block_pairs_of`'s pairs.
+    BlockPairs(&'a mut Vec<BlockHistoryPair>),
+    /// `ledger::tracked_set_row`'s causes, keyed by member.
+    Causes(&'a mut Vec<(ObjectId, ThisWayCause)>),
+    /// `ledger::tracked_set_row`'s origins, keyed by member.
+    Origins(&'a mut Vec<(ObjectId, TrackedMemberOrigin)>),
+}
+
+impl IdSorted<'_> {
+    fn restore(self) {
+        match self {
+            Self::Objects(ids) => ids.sort_unstable(),
+            Self::BlockPairs(pairs) => pairs.sort_unstable(),
+            Self::Causes(causes) => causes.sort_unstable_by_key(|(id, _)| *id),
+            Self::Origins(origins) => origins.sort_unstable_by_key(|(id, _)| *id),
+        }
+    }
+}
+
+/// Puts each id-sorted vector of `value` back in its producer's order. Runs only once an advance
+/// is complete, since `advance_values` pairs plan steps with value slots by walk position.
+fn restore_producer_order(value: &mut impl AdvanceOperands) {
+    value.operands(&mut |operand| {
+        if let Operand::IdSorted(sorted) = operand {
+            sorted.restore();
+        }
+    });
 }
 
 /// The operand-advance authority: every operand a slice record carries, in a fixed order.
@@ -1567,10 +1603,10 @@ impl AdvanceOperands for CombatParticipation {
         attacking.operands(f);
         blocking.operands(f);
         blocked_by.operands(f);
+        f(Operand::IdSorted(IdSorted::Objects(blocked_by)));
         damage_assignments.operands(f);
         attacked_by.operands(f);
-        // An advanced id must not break `CombatParticipation::capture`'s order.
-        attacked_by.sort_unstable();
+        f(Operand::IdSorted(IdSorted::Objects(attacked_by)));
         if let Some(identity) = outgoing_attack_target_identity {
             identity.operands(f);
         }
@@ -2215,12 +2251,11 @@ impl AdvanceOperands for TrackedSetRow {
             f(Operand::Incarnation(*id, departure_incarnation));
             id.operands(f);
         }
-        // An advanced key must not break `ledger::tracked_set_row`'s id order.
         if let Some(causes) = causes {
-            causes.sort_unstable_by_key(|(id, _)| *id);
+            f(Operand::IdSorted(IdSorted::Causes(causes)));
         }
         if let Some(origins) = origins {
-            origins.sort_unstable_by_key(|(id, _)| *id);
+            f(Operand::IdSorted(IdSorted::Origins(origins)));
         }
     }
 }
@@ -2614,8 +2649,7 @@ impl AdvanceOperands for ZoneChangeRecord {
         linked_exile_snapshot.operands(f);
         combat_status.operands(f);
         block_pairs.operands(f);
-        // An advanced id must not break `combat::live_block_pairs_of`'s order.
-        block_pairs.sort_unstable();
+        f(Operand::IdSorted(IdSorted::BlockPairs(block_pairs)));
         co_departed.operands(f);
         co_entered.operands(f);
         reading(f, ReadingRef::Usize(turn_zone_change_index));
@@ -3872,8 +3906,7 @@ impl AdvanceOperands for GameEvent {
             }
             Self::ResolutionHalted { involved } => {
                 involved.operands(f);
-                // An advanced id must not break the halt's id order.
-                involved.sort_unstable();
+                f(Operand::IdSorted(IdSorted::Objects(involved)));
             }
             Self::ShortcutRepetition {
                 controller: _,
@@ -4473,7 +4506,10 @@ fn advance_identities(
                 recapture(record, card);
             }
         }
-        Operand::CardSnapshot(_) | Operand::Reading(..) | Operand::Amount(..) => {}
+        Operand::CardSnapshot(_)
+        | Operand::Reading(..)
+        | Operand::Amount(..)
+        | Operand::IdSorted(_) => {}
     });
     represented
         .then_some(slice)
@@ -4520,7 +4556,7 @@ fn value_slots(
             };
             f(Slot::Amount(subject.key()), track, Some(&subject), value)
         }
-        Operand::Id(..) | Operand::Object(_) | Operand::Incarnation(..) => {}
+        Operand::Id(..) | Operand::Object(_) | Operand::Incarnation(..) | Operand::IdSorted(_) => {}
     });
 }
 
@@ -4908,6 +4944,9 @@ impl Measured {
             carried_into(&carried_cards(s0, s1, &cards), &moved, s1).unwrap_or_default();
         let mut advanced =
             advance_identities(&first, &Marks::of(s0), &strides, &moved, &substituted, s1).ok()?;
+        // The plan is measured against `slice`, which is in producer order, so it is fixed in
+        // that order; `advance_values` keeps every order.
+        restore_producer_order(&mut advanced);
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
         let ids: Vec<ObjectId> = positional.iter().map(|card| card.id).collect();
         let (before, after) = (slot_values(&advanced, &ids), slot_values(&slice, &ids));
@@ -5775,7 +5814,9 @@ impl Advancing<'_> {
         let ids: Vec<ObjectId> = positional.iter().map(|card| card.id).collect();
         self.repetition += 1;
         advance_values(&mut slice, &ids, &self.delta.plan, self.repetition)?;
+        // The next advance walks the template in the plan's order, so only the result is sorted.
         self.template = slice.clone();
+        restore_producer_order(&mut slice);
         self.marks = Marks::of(frame);
         self.positional = positional;
         self.carried = carried;
@@ -5919,6 +5960,7 @@ mod tests {
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
                 }
+                Operand::IdSorted(_) => return,
             })
         });
         out
@@ -6223,7 +6265,8 @@ mod tests {
                 | Operand::Reading(..)
                 | Operand::Amount(..)
                 | Operand::CardSnapshot(_)
-                | Operand::CardSnapshotEnd(_) => {}
+                | Operand::CardSnapshotEnd(_)
+                | Operand::IdSorted(_) => {}
             };
             commands.0.operands(&mut advance);
             commands.1.operands(&mut advance);
@@ -6412,8 +6455,56 @@ mod tests {
         assert_eq!(rewrites, vec![(0, row.clone()), (2, row)]);
     }
 
-    /// A moved card whose successor sorts before a kept card leaves the advanced row's causes
-    /// and origins in the id order the live row keeps, while the members keep their order.
+    /// A repetition that mills the top card and tracks it with a kept card, whose next top card's
+    /// id sorts before the kept card's, advances to the next repetition's slice.
+    #[test]
+    fn a_measured_advance_restores_the_tracked_set_row_id_order() {
+        use crate::types::identifiers::TrackedSetId;
+        let card = |state: &mut GameState, zone| {
+            crate::game::zones::create_object(
+                state,
+                CardId(1),
+                PlayerId(0),
+                "Forest".to_string(),
+                zone,
+            )
+        };
+        let mut s0 = GameState::new_two_player(7);
+        let successor = card(&mut s0, Zone::Library);
+        let kept = card(&mut s0, Zone::Graveyard);
+        let milled = card(&mut s0, Zone::Library);
+        *s0.library_of_mut(PlayerId(0)) = [milled, successor].into_iter().collect();
+        s0.next_tracked_set_id = 1;
+        let repeat = |state: &GameState| {
+            let mut next = state.clone();
+            let top = next.library_of(PlayerId(0))[0];
+            crate::game::zones::move_to_zone(&mut next, top, Zone::Graveyard, &mut Vec::new());
+            let set = TrackedSetId(next.next_tracked_set_id);
+            next.next_tracked_set_id += 1;
+            crate::game::ledger::rewrite_tracked_set(&mut next, set, |row| {
+                let mut causes = vec![(kept, ThisWayCause::Milled), (top, ThisWayCause::Milled)];
+                causes.sort_unstable_by_key(|(id, _)| *id);
+                row.members = Some(vec![kept, top]);
+                row.causes = Some(causes);
+            });
+            next
+        };
+        let s1 = repeat(&s0);
+        let s2 = repeat(&s1);
+        let measured = Measured::of(
+            [&s0, &s1, &s2],
+            &GameState::clone,
+            PlayerId(0),
+            Predictions::Enabled,
+            |_| {},
+        )
+        .expect("one shape");
+        assert!(measured.condition_one());
+    }
+
+    /// A moved card whose successor sorts before a kept card leaves the advanced and restored
+    /// row's causes and origins in the id order the live row keeps, while the members keep their
+    /// order.
     #[test]
     fn an_advanced_tracked_set_row_keeps_its_keys_in_id_order() {
         use crate::types::ability::ThisWayCause;
@@ -6446,7 +6537,7 @@ mod tests {
             incarnation,
             landing: Zone::Graveyard,
         };
-        let advanced = advance_identities(
+        let mut advanced = advance_identities(
             &template,
             &Marks::of(&s1),
             &strides,
@@ -6455,6 +6546,7 @@ mod tests {
             &s2,
         )
         .expect("representable");
+        restore_producer_order(&mut advanced);
         let rewrites: Vec<_> = advanced
             .entries
             .iter()
@@ -6489,7 +6581,8 @@ mod tests {
         });
     }
 
-    /// Each id-sorted vector an advance rewrites stays id-sorted, as its live capture is.
+    /// Each id-sorted vector an advance rewrites is id-sorted again once restored, as its live
+    /// capture is.
     #[test]
     fn an_advanced_id_keeps_each_id_sorted_vector_in_order() {
         let (low, high, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
@@ -6499,11 +6592,14 @@ mod tests {
         };
 
         let mut participation = CombatParticipation {
+            blocked_by: vec![low, high],
             attacked_by: vec![low, high],
             ..CombatParticipation::default()
         };
         advance_object(&mut participation, high, successor);
+        restore_producer_order(&mut participation);
         assert_eq!(participation.attacked_by, vec![successor, low]);
+        assert_eq!(participation.blocked_by, vec![successor, low]);
 
         let pair = |blocker| BlockHistoryPair {
             blocker: pin(blocker),
@@ -6514,17 +6610,134 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(40), Some(Zone::Battlefield), Zone::Graveyard)
         };
         advance_object(&mut record, high, successor);
+        restore_producer_order(&mut record);
         assert_eq!(record.block_pairs, vec![pair(successor), pair(low)]);
 
         let mut halt = GameEvent::ResolutionHalted {
             involved: vec![low, high],
         };
         advance_object(&mut halt, high, successor);
+        restore_producer_order(&mut halt);
         assert_eq!(
             halt,
             GameEvent::ResolutionHalted {
                 involved: vec![successor, low],
             }
+        );
+    }
+
+    /// Over two later repetitions that each carry a member to a card whose id sorts before the
+    /// kept member's, each member keeps its own planned step and each result is in id order.
+    #[test]
+    fn each_member_keeps_its_own_step_when_a_carried_successor_sorts_first() {
+        use crate::types::identifiers::TrackedSetId;
+        let card = |state: &mut GameState, zone| {
+            crate::game::zones::create_object(
+                state,
+                CardId(1),
+                PlayerId(0),
+                "Forest".to_string(),
+                zone,
+            )
+        };
+        let mut start = GameState::new_two_player(7);
+        let partner = card(&mut start, Zone::Library);
+        let next = card(&mut start, Zone::Library);
+        card(&mut start, Zone::Library);
+        let kept = card(&mut start, Zone::Graveyard);
+        let carried = card(&mut start, Zone::Graveyard);
+        start.next_tracked_set_id = 1;
+        let mut end = start.clone();
+        end.next_tracked_set_id = 2;
+        let strides = Strides::measure(&start, &end).expect("every mark moved forward");
+
+        let origin = |departure_incarnation| TrackedMemberOrigin {
+            departed_from: Zone::Library,
+            departure_incarnation,
+        };
+        let mut recorded = start.clone();
+        crate::game::ledger::rewrite_tracked_set(&mut recorded, TrackedSetId(1), |row| {
+            row.members = Some(vec![kept, carried]);
+            row.causes = Some(vec![
+                (kept, ThisWayCause::Milled),
+                (carried, ThisWayCause::Milled),
+            ]);
+            row.origins = Some(vec![(kept, origin(4)), (carried, origin(0))]);
+        });
+        let template = slice_between(&start, &recorded).expect("one turn");
+        // Fixed in the template's order: the kept member's origin steps by 2, the carried one's by 0.
+        let plan = slot_values(&template, &[])
+            .into_iter()
+            .map(|(slot, value)| Planned {
+                slot,
+                by: if slot == Slot::Incarnation && value == 4 {
+                    2
+                } else {
+                    0
+                },
+            })
+            .collect();
+        let top = |id| Positional {
+            owner: PlayerId(0),
+            index: 0,
+            id,
+            incarnation: 0,
+            landing: Zone::Graveyard,
+        };
+        let delta = CertifiedDelta {
+            template,
+            template_marks: Marks::of(&start),
+            positional: vec![top(partner)],
+            carried: vec![Carried {
+                card: top(carried),
+                partner: top(partner),
+            }],
+            strides,
+            plan,
+            start: Marks::of(&end),
+            start_lengths: JournalLengths::of(&end.resolved_rules_journal),
+            leaf: GrowthLeaf::Constant,
+            segment: Segment::default(),
+            settles: Settles::AtEachPoint,
+        };
+        let mut first = end.clone();
+        crate::game::zones::move_to_zone(&mut first, partner, Zone::Graveyard, &mut Vec::new());
+        let mut second = first.clone();
+        crate::game::zones::move_to_zone(&mut second, next, Zone::Graveyard, &mut Vec::new());
+
+        let rows = |slice: RepetitionSlice| -> Vec<TrackedSetRow> {
+            slice
+                .entries
+                .into_iter()
+                .filter_map(|entry| match entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                        edit: ResolvedLedgerEdit::TrackedSet { resulting, .. },
+                        ..
+                    })) => Some(*resulting),
+                    _ => None,
+                })
+                .collect()
+        };
+        let row = |successor, incarnation, kept_incarnation| TrackedSetRow {
+            members: Some(vec![kept, successor]),
+            causes: Some(vec![
+                (successor, ThisWayCause::Milled),
+                (kept, ThisWayCause::Milled),
+            ]),
+            origins: Some(vec![
+                (successor, origin(incarnation)),
+                (kept, origin(kept_incarnation)),
+            ]),
+            participants: None,
+        };
+        let mut advancing = delta.advancing();
+        assert_eq!(
+            rows(advancing.advance(&first).expect("advances")),
+            vec![row(partner, first.objects[&partner].incarnation, 6)]
+        );
+        assert_eq!(
+            rows(advancing.advance(&second).expect("advances")),
+            vec![row(next, second.objects[&next].incarnation, 8)]
         );
     }
 
