@@ -1117,7 +1117,6 @@ fn serial_steps(from: &str, to: &str) -> Option<u64> {
 
 /// Where a numeric operand is stored.
 pub(crate) enum ReadingRef<'a> {
-    U8(&'a mut u8),
     U32(&'a mut u32),
     U64(&'a mut u64),
     Usize(&'a mut usize),
@@ -2080,7 +2079,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 expected_game_history_len,
             } => {
                 record.operands(f);
-                reading(f, ReadingRef::U8(expected_turn_count));
+                reading(f, ReadingRef::U32(expected_turn_count));
                 for value in [
                     expected_game_count,
                     expected_turn_history_len,
@@ -4132,7 +4131,6 @@ impl AdvanceOperands for GameEvent {
 impl ReadingRef<'_> {
     fn get(&self) -> i128 {
         match self {
-            Self::U8(value) => i128::from(**value),
             Self::U32(value) => i128::from(**value),
             Self::U64(value) => i128::from(**value),
             Self::Usize(value) => **value as i128,
@@ -4143,7 +4141,6 @@ impl ReadingRef<'_> {
     /// `None` when `value` is outside the stored type's range.
     fn set(&mut self, value: i128) -> Option<()> {
         match self {
-            Self::U8(stored) => **stored = value.try_into().ok()?,
             Self::U32(stored) => **stored = value.try_into().ok()?,
             Self::U64(stored) => **stored = value.try_into().ok()?,
             Self::Usize(stored) => **stored = value.try_into().ok()?,
@@ -5271,6 +5268,27 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
     .min()
 }
 
+/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v + CR 732.1b: the measured repetition across
+/// which a permanent's survival margin stops being positive or the permanent leaves the
+/// battlefield; a departure by another route is named too, and the named repetition is one
+/// already performed.
+pub(crate) fn survival_crossing(frames: [&GameState; 3]) -> Option<MeasuredRepetition> {
+    let crosses = |start: &GameState, end: &GameState| {
+        start.battlefield.iter().any(|id| {
+            survival_margin(start, *id).is_some_and(|margin| margin > 0)
+                && survival_margin(end, *id).is_none_or(|margin| margin <= 0)
+        })
+    };
+    let [s0, s1, s2] = frames;
+    if crosses(s0, s1) {
+        Some(MeasuredRepetition::First)
+    } else if crosses(s1, s2) {
+        Some(MeasuredRepetition::Second)
+    } else {
+        None
+    }
+}
+
 /// What one recorded command contributes to a segment's end.
 #[derive(Debug, Clone, PartialEq)]
 enum CommandKind {
@@ -5835,7 +5853,6 @@ mod tests {
 
     fn rendered(value: &mut impl AdvanceOperands) -> Vec<String> {
         let number = |value: &ReadingRef<'_>| match value {
-            ReadingRef::U8(v) => u64::from(**v),
             ReadingRef::U32(v) => u64::from(**v),
             ReadingRef::U64(v) => **v,
             ReadingRef::Usize(v) => **v as u64,

@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    certify, first_breakpoint, recompute_derived, two_frame, CertifiedDelta, JournalLengths, Marks,
-    MeasuredRepetition, RepetitionSlice,
+    certify, first_breakpoint, recompute_derived, survival_crossing, two_frame, CertifiedDelta,
+    JournalLengths, Marks, MeasuredRepetition, RepetitionSlice,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture, ResourceVector};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
@@ -650,7 +650,7 @@ pub(crate) fn perform(
                 }
             }
             if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
-                two_frame([&s0, &s1, state])
+                two_frame([&s0, &s1, state]).or_else(|| survival_crossing([&s0, &s1, state]))
             {
                 continue 'segments;
             }

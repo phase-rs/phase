@@ -326,8 +326,8 @@ pub enum PinnedDecision {
     /// CR 601.2h + CR 702.51a/b: pay a convoke `ManaPayment` by tapping the minimal
     /// deterministic set of untapped creatures matching the live post-affinity color
     /// requirement. State-independent: the concrete creatures are re-bound LIVE each
-    /// iteration (fodder-first order — reproduced tokens preferred, then lowest ObjectId
-    /// within each class) via `select_convoke_taps`, a pure function of (live legal untapped
+    /// iteration (fodder-first order — reproduced tokens preferred, newest first; lowest
+    /// ObjectId among nontokens) via `select_convoke_taps`, a pure function of (live legal untapped
     /// set, locked cost) per CR 732.2a — so no per-iteration creature is latched here.
     ConvokeTaps { slot: DecisionSlot },
     /// CR 608.2d + CR 605.3b: a fixed mana-color choice for an "add one mana of any color"

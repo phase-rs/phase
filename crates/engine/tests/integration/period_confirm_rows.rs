@@ -7113,8 +7113,6 @@ enum HandStop {
     Spent,
     /// The last period the offer counts ends the game (CR 104.3b, CR 704.5a).
     GameEnds,
-    /// The hand game goes on past the offer, which stands at the replay's cap.
-    PastTheCap,
 }
 
 fn game_over(state: &GameState) -> bool {
@@ -7198,14 +7196,11 @@ fn assert_counted_offer(
         hand = trial;
     }
     let made = frames.len() as u32 + u32::from(ended);
-    match stop {
-        HandStop::Spent | HandStop::GameEnds => assert_eq!(
-            (made, ended),
-            (count, stop == HandStop::GameEnds),
-            "{case}: the hand count"
-        ),
-        HandStop::PastTheCap => assert!(made > count, "{case}: {made} by hand"),
-    }
+    assert_eq!(
+        (made, ended),
+        (count, stop == HandStop::GameEnds),
+        "{case}: the hand count"
+    );
 
     let mut takes = vec![1, count / 2, count - 1, count];
     takes.retain(|k| *k >= 1);
@@ -7740,26 +7735,34 @@ fn a_counted_take_ending_the_game_records_its_reason() {
     ));
 }
 
-/// CR 732.2a: a count stops at the confirmer's cap, which the replay performed, however much
-/// longer the hand game goes on: the Mana Confluence period from 40 life, and Walking Ballista
-/// with sixty counters against P1 at 200.
+/// CR 732.2a: a long count is the hand game's. The Mana Confluence period from 40 life: Spined
+/// Wurm under Bear Umbra deals P1 7 a combat, and the combat that takes P1's life to 0 ends the
+/// game. Walking Ballista with sixty counters against P1 at 200, one already removed before the
+/// offer: a ping a counter.
 #[test]
-fn a_counted_offer_stands_at_the_cap() {
+fn a_long_counted_period_is_offered_at_its_hand_count() {
     let confluence = AssaultBoard {
         others: &["Mana Confluence"],
         ..UMBRA_FOUR
     };
+    let make = assault_hand(confluence, (40, 0));
+    // CR 704.5a: the count is the combats P1's life at the offer survives, the last ending it.
+    let life = offered_board(&make).players[1].life;
+    let count = u32::try_from(life)
+        .expect("P1 is alive at the offer")
+        .div_ceil(7);
     assert_counted_offer(
         "Mana Confluence from 40",
-        &assault_hand(confluence, (40, 0)),
-        (25, 25),
-        HandStop::PastTheCap,
+        &make,
+        (count, count),
+        HandStop::GameEnds,
     );
+    // CR 118.3 + CR 122.1: each ping removes one of the counters left at the offer.
     assert_counted_offer(
         "Walking Ballista, 60 counters",
         &in_step_hand("Walking Ballista", 60, &[], (20, 200), ping_ability),
-        (25, 25),
-        HandStop::PastTheCap,
+        (59, 59),
+        HandStop::Spent,
     );
 }
 
@@ -7829,17 +7832,14 @@ fn with_capacity(offered: &GameState, capacity: u32) -> GameState {
 
 /// CR 732.2a: a counted take answers to the replay. A declaration the reducer cannot perform in
 /// full is refused whole, never delivered short, even against an offer whose serialized capacity
-/// was raised: Walking Ballista declared one past its counters, and past the cap.
+/// was raised: Walking Ballista declared one past its counters, with eight and with sixty.
 #[test]
 fn a_counted_declaration_the_replay_cannot_perform_is_refused_whole() {
-    for (counters, life, count) in [(8, 20, 7), (60, 200, 25)] {
+    for (counters, life, count) in [(8, 20, 7), (60, 200, 59)] {
         let make = in_step_hand("Walking Ballista", counters, &[], (20, life), ping_ability);
-        let stop = if count == 25 {
-            HandStop::PastTheCap
-        } else {
-            HandStop::Spent
-        };
-        for offered in assert_counted_offer("Walking Ballista", &make, (count, count), stop) {
+        for offered in
+            assert_counted_offer("Walking Ballista", &make, (count, count), HandStop::Spent)
+        {
             let raised = with_capacity(&offered, count + 1);
             let mut declined = GameRunner::from_state(raised.clone());
             act(&mut declined, GameAction::DeclineShortcut);
@@ -8008,8 +8008,8 @@ fn periods_the_counted_road_does_not_take_stay_refused() {
 /// a mana ability, this creature deals 1 damage to that player.") costs the Basalt Monolith +
 /// Power Artifact period 1 life a cycle until Angel's Grace ("... Until end of turn, damage that
 /// would reduce your life total to less than 1 reduces it to 1 instead.") holds the total at 1.
-/// While a cycle costs life the period is counted, and since the floor never lets the count end
-/// it stands at the cap; from the first frame whose cycles cost nothing the period repeats
+/// While a cycle costs life the period is counted, and since the floor lets nothing end the count
+/// it is the shortcut's most; from the first frame whose cycles cost nothing the period repeats
 /// without bound, whether the counted offers were declined or the first was taken.
 #[test]
 fn a_period_costing_life_is_counted_until_a_floor_holds_the_life_total() {
@@ -8021,9 +8021,9 @@ fn a_period_costing_life_is_counted_until_a_floor_holds_the_life_total() {
             .map(|(life, capacity, _)| (life, capacity))
             .collect();
         let expected: &[(i32, Option<u32>)] = if take_first {
-            &[(4, Some(25)), (1, None), (1, None), (1, None)]
+            &[(4, Some(1000)), (1, None), (1, None), (1, None)]
         } else {
-            &[(4, Some(25)), (3, Some(25)), (2, None), (1, None)]
+            &[(4, Some(1000)), (3, Some(1000)), (2, None), (1, None)]
         };
         assert_eq!(offers[..4], *expected, "take first: {take_first}");
     }
@@ -8166,7 +8166,7 @@ fn a_period_fed_by_an_each_opponent_drain_is_offered_inside_its_step() {
         assert!(!offers.is_empty(), "{case}");
         for (life, count) in offers {
             // CR 119.4: three life is paid while three is left.
-            assert_eq!(i64::from(count), (life / 3).min(25), "{case} at {life}");
+            assert_eq!(i64::from(count), life / 3, "{case} at {life}");
         }
         let offer: GameState = first_offer.expect("an offer");
         let (_, counted) = take_both_ways(&offer, 6);
@@ -9220,21 +9220,32 @@ fn a_life_series_period_is_offered_within_the_representable_life_total() {
 fn counted_capacity(
     make: &dyn Fn(LoopDetectionMode) -> HandBoard,
 ) -> (u32, engine::game::perf_counters::PeriodBatchCounters) {
-    let mut board = make(LoopDetectionMode::Interactive);
     let before = engine::game::perf_counters::period_batch_counters();
+    let offered = offered_board(make);
+    let WaitingFor::LoopShortcut { schema, .. } = &offered.waiting_for else {
+        unreachable!("offered_board")
+    };
+    (
+        schema.deliverable_capacity,
+        engine::game::perf_counters::period_batch_counters().since(before),
+    )
+}
+
+/// The board `make` builds, played with detection on to its first offer.
+fn offered_board(make: &dyn Fn(LoopDetectionMode) -> HandBoard) -> GameState {
+    let mut board = make(LoopDetectionMode::Interactive);
     for _ in 0..2000 {
         if is_offer(board.runner.state()) {
             break;
         }
         (board.step)(&mut board.runner).expect("the board's next action");
     }
-    let WaitingFor::LoopShortcut { schema, .. } = &board.runner.state().waiting_for else {
-        panic!("not offered: {:?}", board.runner.state().waiting_for);
-    };
-    (
-        schema.deliverable_capacity,
-        engine::game::perf_counters::period_batch_counters().since(before),
-    )
+    assert!(
+        is_offer(board.runner.state()),
+        "not offered: {:?}",
+        board.runner.state().waiting_for
+    );
+    board.runner.state().clone()
 }
 
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
@@ -9276,14 +9287,14 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
             let _every = engine::game::period_batch::PerformEveryRepetition::enter();
             floor_offers(db, take_first)
         };
-        assert_eq!(offers[0], (4, Some(25), IterationCount::Fixed(25)));
+        assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
         assert_eq!(offers, performed_offers, "take first: {take_first}");
         assert!(batch.applied > 0, "take first: {take_first}: {batch:?}");
         assert_eq!(delivered(&takes), delivered(&performed_takes));
         assert_eq!(
             delivered(&takes),
             if take_first {
-                vec![(25, 25, 25)]
+                vec![(1000, 1000, 1000)]
             } else {
                 vec![]
             }

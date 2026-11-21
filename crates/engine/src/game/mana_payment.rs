@@ -488,8 +488,8 @@ pub(crate) enum ConvokeTapOrder {
     /// opt into an order explicitly rather than silently inherit the detection preference.
     #[cfg_attr(not(test), allow(dead_code))]
     Canonical,
-    /// Reproduced fodder (token) creatures first, then lowest ObjectId within each class.
-    /// Used only by the CR 732.2a object-growth loop-detection replay so it taps the
+    /// Reproduced fodder (token) creatures first, newest token first; lowest ObjectId among
+    /// nontokens. Used only by the CR 732.2a object-growth loop-detection replay so it taps the
     /// disposable fodder it reproduces rather than a stable-partition engine permanent.
     DetectionFodderFirst,
 }
@@ -567,10 +567,11 @@ pub(crate) fn select_convoke_taps(
         // fail-CLOSED — the sort merely reorders preference; `pick`'s `.find()` below still
         // taps the engine when fodder can't cover a colored pip (no payability regression, the
         // cover check just fails conservatively). Unknown/missing objects sort as nontoken
-        // (stable), the fail-closed direction.
+        // (stable), the fail-closed direction. Newest token first: a repetition taps the token
+        // its predecessor minted, which the identity advance carries.
         ConvokeTapOrder::DetectionFodderFirst => candidates.sort_by_cached_key(|id| {
             let is_fodder = state.objects.get(id).is_some_and(|o| o.is_token);
-            (!is_fodder, id.0)
+            (!is_fodder, if is_fodder { u64::MAX - id.0 } else { id.0 })
         }),
     }
 
@@ -10874,13 +10875,13 @@ mod convoke_selection_tests {
             "Canonical taps the lowest-id creature (the nontoken engine)"
         );
 
-        // DetectionFodderFirst: fodder tokens preferred ⇒ taps the lowest-id TOKEN, never the
-        // lower-id nontoken engine.
+        // DetectionFodderFirst: newest token first, nontokens by ascending id ⇒ taps the
+        // highest-id TOKEN, never the lower-id nontoken engine.
         let fodder = select_convoke_taps(&state, P0, &cost, ConvokeTapOrder::DetectionFodderFirst)
             .expect("payable via convoke");
         assert_eq!(
             fodder,
-            vec![(tokens[0], ManaType::Green)],
+            vec![(*tokens.last().expect("fixture has tokens"), ManaType::Green)],
             "DetectionFodderFirst prefers a fodder token over the lower-id nontoken engine"
         );
         assert_ne!(

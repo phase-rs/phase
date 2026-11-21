@@ -3071,7 +3071,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     &repetition,
                     count.repetitions,
                     crate::game::period_batch::Until::Count(
-                        COUNT_CAP.saturating_sub(count.repetitions),
+                        crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(count.repetitions),
                     ),
                     None,
                 );
@@ -3784,10 +3784,6 @@ pub(crate) fn decision_points(
         },
     )
 }
-
-/// CR 732.2a: the most repetitions the counting replay performs for one offer. An offer at the cap
-/// states the cap, which the replay performed; what remains is the next offer's.
-pub(crate) const COUNT_CAP: u32 = 25;
 
 /// The players still in the game (CR 800.4a).
 pub(crate) fn seats(state: &GameState) -> BTreeSet<PlayerId> {

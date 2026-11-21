@@ -1299,7 +1299,7 @@ fn elementals(r: &GameRunner) -> usize {
 }
 
 /// P0's cast history: (spells cast this turn, P0's turn records, P0's game count).
-fn cast_history(r: &GameRunner) -> (u8, usize, u32) {
+fn cast_history(r: &GameRunner) -> (u32, usize, u32) {
     let s = r.state();
     (
         s.spells_cast_this_turn,
@@ -1413,7 +1413,7 @@ fn an_aborted_copy_is_never_cast() {
         assert_eq!(
             cast_history(&r),
             (
-                baseline.0 + casts,
+                baseline.0 + u32::from(casts),
                 baseline.1 + usize::from(casts),
                 baseline.2 + u32::from(casts)
             ),

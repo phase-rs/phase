@@ -518,6 +518,10 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             obj.prepared_copy_source = None;
             // CR 400.7: the spell's identity ends with the spell.
             obj.spell_announcement = None;
+            // CR 400.7 + CR 702.51c: "convoked" names the creatures tapped while casting that
+            // spell; the card that leaves the stack is a new object. CR 400.7d's permanent keeps
+            // them through the cast link.
+            obj.convoked_creatures.clear();
         }
     }
     // CR 122.2 + CR 113.6b: Decide counter persistence using the still-current

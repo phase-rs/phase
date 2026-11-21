@@ -5214,7 +5214,7 @@ enum ConsumptionDerivation {
     /// Signed, with the threshold the reduction measured.
     Measured(ConsumptionBound),
     /// CR 732.2a: a period the counting replay counted. Its take answers to the reducer and the
-    /// replay's cap, never to the threshold reduction; these are the departures the count saw
+    /// replay's reach, never to the threshold reduction; these are the departures the count saw
     /// within the accepted count.
     Replayed(Vec<crate::analysis::resource::PredictedDeparture>),
 }
@@ -5455,12 +5455,10 @@ fn shortcut_count_is_drivable(
             // measured none — so the budget conjunct above is the only bound either gets.
             ConsumptionDerivation::Unsigned | ConsumptionDerivation::NoMeasurement => true,
             ConsumptionDerivation::Measured(bound) => count <= bound.ceiling,
-            // A performed declaration is driven as far as its performance reached; the cap is the
-            // only ceiling known before the period is performed.
+            // A performed declaration is driven as far as its performance reached; before it is
+            // performed, the budget conjunct above is its ceiling.
             ConsumptionDerivation::Replayed(_) => {
-                count
-                    <= performed_record(proposal)
-                        .map_or(super::period_confirm::COUNT_CAP, |record| record.reach)
+                performed_record(proposal).is_none_or(|record| count <= record.reach)
             }
         }
 }

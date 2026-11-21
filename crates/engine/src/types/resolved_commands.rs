@@ -1398,7 +1398,7 @@ pub enum ResolvedLedgerEdit {
     SpellCast {
         player: PlayerId,
         record: SpellCastRecord,
-        expected_turn_count: u8,
+        expected_turn_count: u32,
         expected_game_count: u32,
         expected_turn_history_len: u32,
         expected_game_history_len: u32,

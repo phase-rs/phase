@@ -27505,7 +27505,7 @@ declare_game_state! {
     #[serde(default)]
     pub day_night: Option<DayNight>,
     #[serde(default)]
-    pub spells_cast_this_turn: u8,
+    pub spells_cast_this_turn: u32,
     /// CR 502.2 + CR 502.2a + CR 731.2: the most spells any one active player of the previous
     /// turn cast during it: the active player alone, or each member of the active team when the
     /// game uses shared team turns (CR 805.4a). CR 731.2a's "no player ... cast a spell" is a

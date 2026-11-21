@@ -12860,31 +12860,37 @@ fn self_damage_recast_offers(
         }
     }
     for _ in 0..12 {
-        if matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }) {
-            runner.act(GameAction::DeclineShortcut).expect("decline");
-        }
-        let state = runner.state();
-        let card = state
-            .objects
-            .values()
-            .find(|o| o.name == "Sprout Swarm" && o.zone == engine::types::zones::Zone::Hand)
-            .map(|o| o.id)
-            .expect("Sprout Swarm returns by buyback");
-        let tapper = state
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| state.objects[id].name == "Saproling" && !state.objects[id].tapped)
-            .expect("an untapped Saproling");
-        runner
-            .cast(card)
-            .accept_optional()
-            .convoke_with(&[tapper])
-            .commit()
-            .resolve();
+        decline_and_recast_sprout(&mut runner);
         offers.push(offered(runner.state()));
     }
     offers
+}
+
+/// Declines a pending offer, then recasts the bought-back Sprout Swarm with buyback, convoked by
+/// an untapped Saproling.
+fn decline_and_recast_sprout(runner: &mut GameRunner) {
+    if matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }) {
+        runner.act(GameAction::DeclineShortcut).expect("decline");
+    }
+    let state = runner.state();
+    let card = state
+        .objects
+        .values()
+        .find(|o| o.name == "Sprout Swarm" && o.zone == Zone::Hand)
+        .map(|o| o.id)
+        .expect("Sprout Swarm returns by buyback");
+    let tapper = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == "Saproling" && !state.objects[id].tapped)
+        .expect("an untapped Saproling");
+    runner
+        .cast(card)
+        .accept_optional()
+        .convoke_with(&[tapper])
+        .commit()
+        .resolve();
 }
 
 fn runner_capacity(runner: &GameRunner) -> u32 {
@@ -12897,14 +12903,14 @@ fn runner_capacity(runner: &GameRunner) -> u32 {
 /// CR 704.5g + CR 732.2a: each recast fires "Whenever you cast a spell, Test Drain Engine deals 1
 /// damage to Test Drain Engine." on the controller's 9/9, so damage grows on the engine and the
 /// period is counted by replay, not left unbounded. Nothing stops the recasts when the engine
-/// dies, so the count stands at the cap; a take of the whole count makes a Saproling a cycle and
-/// the engine is gone. Once it is gone the period repeats without bound: after the take at once,
+/// dies, so the count is the shortcut's most; a take of the whole count makes a Saproling a cycle
+/// and the engine is gone. Once it is gone the period repeats without bound: after the take at once,
 /// and after declining once its death is behind the count. Where the replay would cross its death
 /// the reproduced-class arm refuses the pair, so the seventh and eighth recasts are not offered.
 /// The same loop without the drain is unbounded from the first recast.
 #[test]
 fn object_growth_self_damage_recast_is_counted() {
-    let counted = Some((true, 25));
+    let counted = Some((true, 1000));
     let unbounded = Some((false, 1000));
     let mode = LoopDetectionMode::Interactive;
     let mut declined = vec![counted; 6];
@@ -13027,6 +13033,128 @@ fn object_growth_self_damage_recast_is_counted() {
         panic!("the drain-free loop is not offered");
     };
     assert!(!schema.is_bounded());
+}
+
+/// CR 732.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
+/// of the declined path confirms its count by applying certified stretches, and a take of six from
+/// the first offer applies one and ends as performing every repetition does.
+#[test]
+fn the_self_damage_recast_confirms_batch() {
+    use engine::game::perf_counters::period_batch_counters;
+    let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let before = period_batch_counters();
+    runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit()
+        .resolve();
+    let mut applied = vec![period_batch_counters().since(before).applied];
+    let offer = runner.state().clone();
+    assert!(
+        matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the first recast is offered"
+    );
+    for n in 2..=6 {
+        let before = period_batch_counters();
+        decline_and_recast_sprout(&mut runner);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),
+            "reach: recast {n} is offered"
+        );
+        applied.push(period_batch_counters().since(before).applied);
+    }
+    assert!(applied.iter().all(|&a| a > 0), "{applied:?}");
+
+    let before = saproling_count(&offer);
+    let (taken, (), records) = taken_both_ways(&offer, |state| {
+        r6a_declare_and_accept_all(state, P0, 6);
+    });
+    assert_eq!(saproling_count(&taken), before + 6);
+    assert!(
+        records.iter().map(|take| take.applied).sum::<u32>() > 0,
+        "{records:?}"
+    );
+}
+
+/// A bought-back Sprout Swarm, cast with buyback and convoked by `fodder[0]`, with loop detection
+/// off. Returns `(runner, sprout, fodder)`.
+fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    let committed = runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit();
+    assert_eq!(
+        committed.state().objects[&sprout].convoked_creatures,
+        vec![fodder[0]],
+        "reach: the spell on the stack names its convoker"
+    );
+    committed.resolve();
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&sprout].zone,
+        Zone::Hand,
+        "reach: bought back"
+    );
+    assert!(
+        state.objects[&fodder[0]].tapped,
+        "reach: the convoker is tapped"
+    );
+    (runner, sprout, fodder)
+}
+
+/// CR 400.7 + CR 702.27a + CR 702.51c: buyback returns a new object to hand, which names no
+/// creature as having convoked it.
+#[test]
+fn a_bought_back_convoke_spell_carries_no_convoke_record() {
+    let (runner, sprout, _) = bought_back_convoked_sprout();
+    assert!(runner.state().objects[&sprout]
+        .convoked_creatures
+        .is_empty());
+}
+
+/// CR 733.1: cancelling an unconvoked recast of a bought-back Sprout Swarm at its mana payment
+/// returns it to hand and leaves the earlier, resolved cast's convoker tapped.
+#[test]
+fn cancelling_an_unconvoked_recast_leaves_the_earlier_convoker_tapped() {
+    let (mut runner, sprout, fodder) = bought_back_convoked_sprout();
+    let card_id = runner.state().objects[&sprout].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: sprout,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "reach: the buyback choice, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("buyback");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: the mana payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.act(GameAction::CancelCast).expect("cancel");
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&sprout].zone,
+        Zone::Hand,
+        "the cancel reverses the cast"
+    );
+    assert!(state.objects[&fodder[0]].tapped);
 }
 
 /// Verbatim Oracle texts (Scryfall) for the departure boards below.

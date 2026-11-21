@@ -424,7 +424,9 @@ pub fn apply_resolved_ledger_edit(
             {
                 return Err(ResolvedLedgerEditReplayInvariantError::SpellCastPreconditionMismatch);
             }
-            let next_turn_count = expected_turn_count.saturating_add(1);
+            let next_turn_count = expected_turn_count
+                .checked_add(1)
+                .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
             let next_game_count = expected_game_count
                 .checked_add(1)
                 .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
@@ -983,6 +985,51 @@ mod tests {
         assert_eq!(state.spells_cast_this_turn_by_player, before_turn_history);
         assert_eq!(state.spells_cast_this_game_by_player, before_game_history);
         assert_eq!(state.resolved_rules_journal.entries().len(), before_journal);
+    }
+
+    #[test]
+    fn spell_cast_tally_counts_past_255_and_refuses_overflow() {
+        let mut state = GameState::new_two_player(7);
+        let object = GameObject::new(
+            ObjectId(71),
+            CardId(71),
+            PlayerId(0),
+            "Tally Test".to_string(),
+            Zone::Stack,
+        );
+        let record = crate::game::restrictions::spell_cast_record_for(
+            &object,
+            Zone::Hand,
+            crate::types::game_state::CastingVariant::Normal,
+            false,
+        );
+
+        state.spells_cast_this_turn = 255;
+        record_spell_cast(&mut state, PlayerId(0), record.clone()).expect("the 256th cast");
+        assert_eq!(state.spells_cast_this_turn, 256);
+
+        state.spells_cast_this_turn = u32::MAX;
+        let before_game = state.spells_cast_this_game.clone();
+        let before_turn_history = state.spells_cast_this_turn_by_player.clone();
+        let before_game_history = state.spells_cast_this_game_by_player.clone();
+        let commands = |state: &GameState| {
+            state
+                .resolved_rules_journal
+                .entries()
+                .iter()
+                .filter(|entry| entry.command.is_some())
+                .count()
+        };
+        let before_commands = commands(&state);
+        assert_eq!(
+            record_spell_cast(&mut state, PlayerId(0), record),
+            Err(ResolvedLedgerEditReplayInvariantError::CounterOverflow)
+        );
+        assert_eq!(state.spells_cast_this_turn, u32::MAX);
+        assert_eq!(state.spells_cast_this_game, before_game);
+        assert_eq!(state.spells_cast_this_turn_by_player, before_turn_history);
+        assert_eq!(state.spells_cast_this_game_by_player, before_game_history);
+        assert_eq!(commands(&state), before_commands);
     }
 
     /// CR 601.2i + CR 603.4: every finalized cast opens the since-window of
