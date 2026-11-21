@@ -3813,11 +3813,10 @@ pub fn resolve_all(
 
     // Clean up consumed tracked set after scanning.
     if let TargetFilter::TrackedSet { id } = &effective_filter {
-        state.tracked_object_sets.remove(id);
         // CR 608.2c: drop the consumed set's member-cause provenance in lockstep.
-        state.tracked_set_member_causes.remove(id);
-        state.tracked_set_participants.remove(id);
-        state.tracked_set_member_origins.remove(id);
+        crate::game::ledger::rewrite_tracked_set(state, *id, |row| {
+            *row = crate::types::resolved_commands::TrackedSetRow::default();
+        });
     }
 
     // CR 614.12 + CR 614.1c: the same snapshot also serves population-counting

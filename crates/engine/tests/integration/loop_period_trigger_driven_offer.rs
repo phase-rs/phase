@@ -618,17 +618,18 @@ fn each_apply_evaluates_the_loop_shortcut_at_most_once() {
     }
 }
 
-/// CR 603.7 + CR 607.2a + CR 400.7: Abdel Adrian enters and leaves each repetition of Board A, so
-/// a repetition installs and fires a delayed trigger, links and releases exiled cards and captures
-/// last known information; its slice re-applied onto its own start frame refuses nothing and
-/// rebuilds those carriers as the repetition left them.
+/// CR 603.7 + CR 607.2a + CR 400.7 + CR 608.2c: Abdel Adrian enters and leaves each repetition of
+/// Board A, so a repetition installs and fires a delayed trigger, links and releases exiled cards,
+/// captures last known information and publishes the cards it exiled as a tracked set; its slice
+/// re-applied onto its own start frame refuses nothing and rebuilds those carriers as the
+/// repetition left them.
 #[test]
 fn a_board_a_repetition_slice_rebuilds_its_trigger_and_lki_carriers() {
     use engine::analysis::repetition_delta::slice_between;
     use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
     use engine::game::period_batch::{apply_slice, PerformEveryRepetition};
     use engine::types::resolved_commands::{
-        ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
+        ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
     };
     let Some((mut drive, _)) = offered(Board::A) else {
         return;
@@ -664,6 +665,28 @@ fn a_board_a_repetition_slice_rebuilds_its_trigger_and_lki_carriers() {
         )),
         "reach: the repetition's delayed trigger fires"
     );
+    assert!(
+        commands.iter().any(|c| matches!(
+            c,
+            ResolvedRulesCommand::LedgerEdit(command)
+                if matches!(command.edit, ResolvedLedgerEdit::TrackedSet { .. })
+        )),
+        "reach: Abdel Adrian's exile publishes the exiled-this-way set"
+    );
+    assert_eq!(replayed.tracked_object_sets, live.tracked_object_sets);
+    assert_eq!(
+        replayed.tracked_set_member_causes,
+        live.tracked_set_member_causes
+    );
+    assert_eq!(
+        replayed.tracked_set_member_origins,
+        live.tracked_set_member_origins
+    );
+    assert_eq!(
+        replayed.tracked_set_participants,
+        live.tracked_set_participants
+    );
+    assert_eq!(replayed.next_tracked_set_id, live.next_tracked_set_id);
     assert_eq!(replayed.delayed_triggers, live.delayed_triggers);
     assert_eq!(replayed.linked_exile_lki, live.linked_exile_lki);
     assert_eq!(replayed.deferred_triggers, live.deferred_triggers);

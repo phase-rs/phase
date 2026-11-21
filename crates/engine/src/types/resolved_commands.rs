@@ -15,7 +15,7 @@ use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContex
 
 use super::ability::{
     AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, KickerVariant,
+    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, KickerVariant, ThisWayCause,
     TriggerDefinitionRef,
 };
 use super::card::TokenImageRef;
@@ -25,12 +25,12 @@ use super::events::PlayerActionKind;
 use super::game_state::{
     BattlefieldEntryRecord, CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot,
     LinkedExileLki, ManaSpentSourceSnapshot, SpellAnnouncement, SpellCastRecord, StackEntry,
-    StackEntryKind, StackPaidSnapshot, TransientContinuousEffect, TriggerSourceContext,
-    ZoneChangeRecord,
+    StackEntryKind, StackPaidSnapshot, TrackedMemberOrigin, TransientContinuousEffect,
+    TriggerSourceContext, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
-    ObjectIncarnationRef, TriggerFiring, LEGACY_INCARNATION,
+    ObjectIncarnationRef, TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
 };
 use super::keywords::Keyword;
 use super::mana::{ColoredManaCount, ManaPipId, ManaUnit};
@@ -1486,6 +1486,47 @@ pub enum ResolvedLedgerEdit {
     /// CR 903.9a: the owner declined to put this commander, in a graveyard or
     /// exile, into the command zone.
     CommanderZoneReturnDeclined { commander: ObjectIncarnationRef },
+    /// CR 608.2c + CR 400.7j: one tracked set's row, the population a later
+    /// instruction of the same effect names, changes from `expected_old` to
+    /// `resulting`.
+    TrackedSet {
+        set: TrackedSetId,
+        expected_old: Box<TrackedSetRow>,
+        resulting: Box<TrackedSetRow>,
+    },
+}
+
+/// One tracked set's entries in the four maps keyed by its id; `None` is an
+/// absent entry. Causes and origins are sorted by object id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackedSetRow {
+    pub members: Option<Vec<ObjectId>>,
+    pub causes: Option<Vec<(ObjectId, ThisWayCause)>>,
+    pub origins: Option<Vec<(ObjectId, TrackedMemberOrigin)>>,
+    pub participants: Option<Vec<(PlayerId, ThisWayCause)>>,
+}
+
+impl ResolvedLedgerEdit {
+    /// The retention of this edit, decided by every reader of its kind.
+    pub fn retention(&self) -> JournalRetention {
+        match self {
+            // Read only by replay inside its action and by a take's measurement.
+            Self::TrackedSet { .. } => JournalRetention::Action,
+            // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
+            Self::SpellCast { .. }
+            | Self::AbilityActivated { .. }
+            | Self::CrimeCommitted { .. }
+            | Self::TriggerFired { .. }
+            | Self::OncePerTurnPermission { .. }
+            | Self::CardsDrawn { .. }
+            | Self::LoopDecisionTallied { .. }
+            | Self::TurnTally { .. }
+            | Self::PlayerActionRecorded { .. }
+            | Self::DamageDealt { .. }
+            | Self::CreatureFought { .. }
+            | Self::CommanderZoneReturnDeclined { .. } => JournalRetention::Turn,
+        }
+    }
 }
 
 fn one_u32() -> u32 {
@@ -2280,8 +2321,7 @@ impl ResolvedRulesCommand {
             // CR 701.20a: `remember_public_reveals` reads the controller reveals since the action's
             // start at the action boundary, after a shortcut's repetitions have committed.
             Self::Information(_) => JournalRetention::Turn,
-            // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
-            Self::LedgerEdit(_) => JournalRetention::Turn,
+            Self::LedgerEdit(command) => command.edit.retention(),
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
             Self::CombatMembership(_) => JournalRetention::Turn,
             // Read only inside the recording action. A zone change a player's leave
@@ -2713,6 +2753,7 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     },
     CreatureAlreadyFought(ObjectIncarnationRef),
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
+    TrackedSetRowMismatch(TrackedSetId),
 }
 
 impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
@@ -2784,6 +2825,11 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
             Self::CommanderReturnNotDeclinable(commander) => write!(
                 f,
                 "resolved decline names a commander not awaiting a return: {commander:?}"
+            ),
+            Self::TrackedSetRowMismatch(set) => write!(
+                f,
+                "resolved tracked-set rewrite does not match set {}'s row",
+                set.0
             ),
         }
     }
@@ -5013,6 +5059,11 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
         | ResolvedLedgerEdit::OncePerTurnPermission { .. }
         | ResolvedLedgerEdit::CreatureFought { .. }
         | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
+        ResolvedLedgerEdit::TrackedSet {
+            expected_old,
+            resulting,
+            ..
+        } => expected_old == resulting,
     }
 }
 
@@ -6158,5 +6209,55 @@ mod tests {
             serde_json::from_value::<ResolvedRulesJournal>(nonmonotonic).is_err(),
             "a repeated ordinal is still refused"
         );
+    }
+
+    /// CR 732.1b + CR 601.2i: a tracked-set rewrite is read only inside its action, so retiring
+    /// from a position drops it, while a spell-cast edit, which a later finalize's load check
+    /// names, is kept.
+    #[test]
+    fn retiring_drops_a_tracked_set_rewrite_and_keeps_a_spell_cast_edit() {
+        use crate::types::game_state::GameState;
+        use crate::types::zones::Zone;
+        let mut state = GameState::new_two_player(7);
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        let record = crate::game::restrictions::spell_cast_record_for(
+            &object,
+            Zone::Hand,
+            crate::types::game_state::CastingVariant::Normal,
+            false,
+        );
+        crate::game::ledger::rewrite_tracked_set(&mut state, TrackedSetId(1), |row| {
+            row.members = Some(vec![ObjectId(9)]);
+        });
+        crate::game::ledger::record_spell_cast(&mut state, PlayerId(0), record)
+            .expect("the cast records");
+        let edits = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => Some(match command.edit {
+                        ResolvedLedgerEdit::TrackedSet { .. } => "tracked set",
+                        ResolvedLedgerEdit::SpellCast { .. } => "spell cast",
+                        _ => "other",
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut journal = state.resolved_rules_journal.clone();
+        assert_eq!(
+            edits(&journal),
+            ["tracked set", "spell cast"],
+            "reach: both edits are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(edits(&journal), ["spell cast"]);
     }
 }

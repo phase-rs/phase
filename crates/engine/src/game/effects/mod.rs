@@ -64,6 +64,7 @@ use crate::types::resolution::{
     PendingRepeatedOptionalPayment, RepeatedOptionalPaymentFrame, ResolutionFrame,
     ResolutionPosition,
 };
+use crate::types::resolved_commands::TrackedSetRow;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
@@ -18200,7 +18201,7 @@ pub(crate) fn mandatory_parent_effect_performed(effect: &Effect, events: &[GameE
 /// "the highest tracked-set id" the right answer under CR 608.2c is ordering,
 /// not selection:
 ///
-/// > [`publish_tracked_set`]'s else-branch allocates
+/// > [`publish_chain_tracked_set`]'s no-chain branch allocates
 /// > `TrackedSetId(next_tracked_set_id)` and increments; `next_tracked_set_id` is
 /// > monotone (seeded at 1, never decremented). `resolve_ability_chain` sets
 /// > `chain_tracked_set_id = None` at every CR 700.2 mode boundary, so the first
@@ -18217,6 +18218,21 @@ pub(crate) fn mandatory_parent_effect_performed(effect: &Effect, events: &[GameE
 /// consumer must bind that empty set rather than fall back to a preceding mode's
 /// non-empty one.
 pub(crate) fn publish_tracked_set(state: &mut GameState, affected_ids: Vec<ObjectId>) {
+    publish_chain_tracked_set(state, affected_ids, None, |_| {});
+}
+
+/// A member's producer action and, when verifiable, its producing transition.
+type MemberStamp = (ObjectId, ThisWayCause, Option<TrackedMemberOrigin>);
+
+/// Publishes `affected_ids` into the chain set, or into a newly allocated one
+/// that becomes the chain set, stamping `stamps` and then applying `finish`, as
+/// one row rewrite. `None` stamps leave the row's causes and origins untouched.
+fn publish_chain_tracked_set(
+    state: &mut GameState,
+    affected_ids: Vec<ObjectId>,
+    stamps: Option<Vec<MemberStamp>>,
+    finish: impl FnOnce(&mut TrackedSetRow),
+) {
     // CR 608.2c: Chain unification. If an ancestor in this
     // resolution chain already published a tracked set, extend that set with
     // the current publish so compound zone-changing effects expose every
@@ -18256,22 +18272,27 @@ pub(crate) fn publish_tracked_set(state: &mut GameState, affected_ids: Vec<Objec
     // (`union_in_first_publish_order`), so a complete referent — a CopyToken
     // owner's whole list at its completion — is published in time linear in its
     // size.
-    if let Some(chain_id) = state.chain_tracked_set_id {
-        union_in_first_publish_order(
-            state.tracked_object_sets.entry(chain_id).or_default(),
-            affected_ids,
-        );
-    } else {
+    let chain = state.chain_tracked_set_id;
+    let set_id = chain.unwrap_or_else(|| {
         let set_id = TrackedSetId(state.next_tracked_set_id);
         state.next_tracked_set_id += 1;
+        set_id
+    });
+    state.chain_tracked_set_id = Some(set_id);
+    crate::game::ledger::rewrite_tracked_set(state, set_id, |row| {
         // A single publish can also repeat an id (a producer that reports the
         // same object under two events); the invariant is the set's, not the
-        // caller's, so it is enforced on this path too.
-        let mut members: Vec<ObjectId> = Vec::with_capacity(affected_ids.len());
-        union_in_first_publish_order(&mut members, affected_ids);
-        state.tracked_object_sets.insert(set_id, members);
-        state.chain_tracked_set_id = Some(set_id);
-    }
+        // caller's, so a new set is deduplicated too.
+        let members = match chain {
+            Some(_) => row.members.get_or_insert_with(Vec::new),
+            None => row.members.insert(Vec::new()),
+        };
+        union_in_first_publish_order(members, affected_ids);
+        if let Some(stamps) = stamps {
+            stamp_member_causes(row, stamps);
+        }
+        finish(row);
+    });
 }
 
 /// Append `affected` to `members`, skipping any id already there or earlier in
@@ -18308,51 +18329,56 @@ pub(crate) fn publish_tracked_set_with_causes(
     affected: Vec<(ObjectId, Option<ThisWayCause>)>,
 ) {
     let ids: Vec<ObjectId> = affected.iter().map(|(id, _)| *id).collect();
-    // Publish/extend the id-only set first (identical to `publish_tracked_set`),
-    // which establishes or reuses `chain_tracked_set_id`.
-    publish_tracked_set(state, ids);
-    stamp_member_causes(state, affected);
+    let stamps = member_stamps(state, affected);
+    publish_chain_tracked_set(state, ids, Some(stamps), |_| {});
 }
 
-/// CR 608.2c: stamp each member's producer action under the now-current chain
-/// set so an action-bound "this way" consumer can discriminate producers that
-/// contributed to the same merged set. The only writer of
-/// [`GameState::tracked_set_member_causes`] that adds an entry, shared by both
-/// recording publications so neither can record a cause the other cannot.
-/// Origins stamp alongside causes (same key, same overwrite policy): a
+/// CR 608.2c: stamp each member's producer action into the published row so an
+/// action-bound "this way" consumer can discriminate producers that
+/// contributed to the same merged set. The only edit that adds a cause, shared
+/// by both recording publications so neither can record a cause the other
+/// cannot. Origins stamp alongside causes (same key, same overwrite policy): a
 /// zone-transition cause ([`ThisWayCause::is_zone_transition`]) makes the
 /// member's latest zone-change record — verified, not assumed — its producing
 /// transition; a non-moving cause (`Tapped`) has none. Unverifiable members
 /// stamp no origin and keep the live read.
-fn stamp_member_causes(state: &mut GameState, affected: Vec<(ObjectId, Option<ThisWayCause>)>) {
-    if let Some(chain_id) = state.chain_tracked_set_id {
-        let derived: Vec<(ObjectId, ThisWayCause, Option<TrackedMemberOrigin>)> = affected
-            .into_iter()
-            .filter_map(|(id, cause)| {
-                cause.map(|cause| (id, cause, producing_origin_for(state, id, cause)))
-            })
-            .collect();
-        let causes = state.tracked_set_member_causes.entry(chain_id).or_default();
-        let origins = state
-            .tracked_set_member_origins
-            .entry(chain_id)
-            .or_default();
-        for (id, cause, origin) in derived {
-            causes.insert(id, cause);
-            // The origin follows the member's latest cause: a cause with no
-            // verifiable producing transition (a tap, CR 701.26a, or an
-            // unverifiable record) clears any origin an earlier cause stamped,
-            // so a stale departure never outlives the cause that produced it.
-            match origin {
-                Some(origin) => {
-                    origins.insert(id, origin);
-                }
-                None => {
-                    origins.remove(&id);
-                }
-            }
-        }
+fn stamp_member_causes(row: &mut TrackedSetRow, stamps: Vec<MemberStamp>) {
+    let causes = row.causes.get_or_insert_with(Vec::new);
+    let origins = row.origins.get_or_insert_with(Vec::new);
+    for (id, cause, origin) in stamps {
+        set_sorted(causes, id, Some(cause));
+        // The origin follows the member's latest cause: a cause with no
+        // verifiable producing transition (a tap, CR 701.26a, or an
+        // unverifiable record) clears any origin an earlier cause stamped,
+        // so a stale departure never outlives the cause that produced it.
+        set_sorted(origins, id, origin);
     }
+}
+
+/// Sets, or with `None` clears, `id`'s value among `pairs` sorted by id.
+fn set_sorted<V>(pairs: &mut Vec<(ObjectId, V)>, id: ObjectId, value: Option<V>) {
+    match (pairs.binary_search_by_key(&id, |(key, _)| *key), value) {
+        (Ok(at), Some(value)) => pairs[at].1 = value,
+        (Err(at), Some(value)) => pairs.insert(at, (id, value)),
+        (Ok(at), None) => {
+            pairs.remove(at);
+        }
+        (Err(_), None) => {}
+    }
+}
+
+/// The stamps of the members whose producer names a "this way" verb, each with
+/// its producing origin derived at publication.
+fn member_stamps(
+    state: &GameState,
+    affected: Vec<(ObjectId, Option<ThisWayCause>)>,
+) -> Vec<MemberStamp> {
+    affected
+        .into_iter()
+        .filter_map(|(id, cause)| {
+            cause.map(|cause| (id, cause, producing_origin_for(state, id, cause)))
+        })
+        .collect()
 }
 
 /// CR 608.2h + CR 400.7: derive one member's producing-transition origin at
@@ -18413,8 +18439,9 @@ pub(crate) fn publish_fresh_tracked_set_with_causes(
 ) -> TrackedSetId {
     let affected: Vec<(ObjectId, Option<ThisWayCause>)> =
         members.iter().map(|id| (*id, cause)).collect();
-    let set_id = publish_fresh_tracked_set(state, members);
-    stamp_member_causes(state, affected);
+    let stamps = member_stamps(state, affected);
+    let set_id = publish_new_tracked_set(state, members, Some(stamps));
+    state.chain_tracked_set_id = Some(set_id);
     set_id
 }
 
@@ -18786,7 +18813,7 @@ fn publish_prospective_tracked_set(
     if !extends_same_population {
         state.chain_tracked_set_id = None;
     }
-    publish_tracked_set_with_causes(
+    let stamps = member_stamps(
         state,
         objects
             .iter()
@@ -18794,19 +18821,18 @@ fn publish_prospective_tracked_set(
             .map(|id| (id, Some(cause)))
             .collect(),
     );
-    let set_id = state
-        .chain_tracked_set_id
-        .expect("prospective publication establishes a tracked set");
-    let members = state.tracked_object_sets.entry(set_id).or_default();
-    members.sort_unstable_by_key(|id| id.0);
-    members.dedup();
-    let ledger = state.tracked_set_participants.entry(set_id).or_default();
-    for player in participants.iter().copied() {
-        if !ledger.contains(&(player, cause)) {
-            ledger.push((player, cause));
+    publish_chain_tracked_set(state, objects.to_vec(), Some(stamps), |row| {
+        let members = row.members.get_or_insert_with(Vec::new);
+        members.sort_unstable_by_key(|id| id.0);
+        members.dedup();
+        let ledger = row.participants.get_or_insert_with(Vec::new);
+        for player in participants.iter().copied() {
+            if !ledger.contains(&(player, cause)) {
+                ledger.push((player, cause));
+            }
         }
-    }
-    ledger.sort_unstable_by_key(|(player, _)| player.0);
+        ledger.sort_unstable_by_key(|(player, _)| player.0);
+    });
 }
 
 /// CR 701.24c + CR 608.2c: a selected-object shuffle starts a new owner
@@ -18904,10 +18930,26 @@ pub(crate) fn publish_fresh_tracked_set(
     state: &mut GameState,
     affected_ids: Vec<ObjectId>,
 ) -> TrackedSetId {
+    let set_id = publish_new_tracked_set(state, affected_ids, None);
+    state.chain_tracked_set_id = Some(set_id);
+    set_id
+}
+
+/// Allocates a set strictly greater than every earlier one and publishes
+/// `members`, with `stamps` when given, as its row in one rewrite.
+fn publish_new_tracked_set(
+    state: &mut GameState,
+    members: Vec<ObjectId>,
+    stamps: Option<Vec<MemberStamp>>,
+) -> TrackedSetId {
     let set_id = TrackedSetId(state.next_tracked_set_id);
     state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(set_id, affected_ids);
-    state.chain_tracked_set_id = Some(set_id);
+    crate::game::ledger::rewrite_tracked_set(state, set_id, |row| {
+        row.members = Some(members);
+        if let Some(stamps) = stamps {
+            stamp_member_causes(row, stamps);
+        }
+    });
     set_id
 }
 
@@ -19122,13 +19164,14 @@ pub(super) fn complete_reciprocal_consume_selection(
     let id = plan.tracked_set_id.ok_or_else(|| {
         EffectError::MissingParam("validated reciprocal set id disappeared".to_string())
     })?;
-    state
-        .tracked_object_sets
-        .get_mut(&id)
-        .ok_or_else(|| {
-            EffectError::MissingParam("validated reciprocal tracked set disappeared".to_string())
-        })?
-        .extend(selected);
+    if !state.tracked_object_sets.contains_key(&id) {
+        return Err(EffectError::MissingParam(
+            "validated reciprocal tracked set disappeared".to_string(),
+        ));
+    }
+    crate::game::ledger::rewrite_tracked_set(state, id, |row| {
+        row.members.get_or_insert_with(Vec::new).extend(selected);
+    });
     if let Some(tail) = frame.pending.chain.sub_ability.take() {
         resolve_ability_chain(state, &tail, events, 1)?;
     } else {
@@ -25337,10 +25380,7 @@ fn cards_revealed_in(window: &[GameEvent]) -> Vec<ObjectId> {
 /// the chain publication, while the instruction's own population anaphors read
 /// only its reveal, never an earlier publisher's members.
 fn allocate_reveal_population(state: &mut GameState, revealed: Vec<ObjectId>) -> TrackedSetId {
-    let set_id = TrackedSetId(state.next_tracked_set_id);
-    state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(set_id, revealed);
-    set_id
+    publish_new_tracked_set(state, revealed, None)
 }
 
 /// A copy of `ability` carrying `rebind`'s edit, boxed. `resolve_chain_body`

@@ -407,9 +407,9 @@ fn prompt_reassemble_sprocket_choice(
         return Ok(());
     }
 
-    state
-        .tracked_object_sets
-        .insert(TrackedSetId(0), vec![target_id]);
+    crate::game::ledger::rewrite_tracked_set(state, TrackedSetId(0), |row| {
+        row.members = Some(vec![target_id]);
+    });
     state.chain_tracked_set_id = Some(TrackedSetId(0));
     choose_one_of::prompt_next(
         state,

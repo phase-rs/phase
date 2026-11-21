@@ -6,12 +6,12 @@ use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, CastOccurrence, GameState, LoopDecisionTally,
     SpellCastRecord,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ledger_edit_is_invalid, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
     ResolvedLedgerEditReplayInvariantError, ResolvedLoopDecisionCounter,
-    ResolvedOncePerTurnPermission, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
+    ResolvedOncePerTurnPermission, ResolvedTriggerLedgerEdit, ResolvedTurnTally, TrackedSetRow,
 };
 use crate::types::zones::Zone;
 
@@ -867,6 +867,61 @@ pub fn apply_resolved_ledger_edit(
                 );
             }
         }
+        ResolvedLedgerEdit::TrackedSet {
+            set,
+            expected_old,
+            resulting,
+        } => {
+            if ledger_edit_is_invalid(&command.edit)
+                || tracked_set_row(state, *set) != **expected_old
+            {
+                return Err(ResolvedLedgerEditReplayInvariantError::TrackedSetRowMismatch(*set));
+            }
+            let TrackedSetRow {
+                members,
+                causes,
+                origins,
+                participants,
+            } = resulting.as_ref().clone();
+            match members {
+                Some(members) => {
+                    state.tracked_object_sets.insert(*set, members);
+                }
+                None => {
+                    state.tracked_object_sets.remove(set);
+                }
+            }
+            match causes {
+                Some(causes) => {
+                    state
+                        .tracked_set_member_causes
+                        .insert(*set, causes.into_iter().collect());
+                }
+                None => {
+                    state.tracked_set_member_causes.remove(set);
+                }
+            }
+            match origins {
+                Some(origins) => {
+                    state
+                        .tracked_set_member_origins
+                        .insert(*set, origins.into_iter().collect());
+                }
+                None => {
+                    state.tracked_set_member_origins.remove(set);
+                }
+            }
+            match participants {
+                Some(participants) => {
+                    state.tracked_set_participants.insert(*set, participants);
+                }
+                None => {
+                    state.tracked_set_participants.remove(set);
+                }
+            }
+            // A rewrite naming a set implies the allocator has passed it.
+            state.next_tracked_set_id = state.next_tracked_set_id.max(set.0.saturating_add(1));
+        }
         ResolvedLedgerEdit::OncePerTurnPermission { source, permission } => {
             let inserted = match permission {
                 ResolvedOncePerTurnPermission::GraveyardCast => {
@@ -901,6 +956,45 @@ pub fn apply_resolved_ledger_edit(
         }
     }
     Ok(())
+}
+
+/// One tracked set's row as the four keyed maps hold it, causes and origins sorted by object id.
+pub(crate) fn tracked_set_row(state: &GameState, set: TrackedSetId) -> TrackedSetRow {
+    fn sorted<V: Copy>(map: &im::HashMap<ObjectId, V>) -> Vec<(ObjectId, V)> {
+        let mut pairs: Vec<_> = map.iter().map(|(id, value)| (*id, *value)).collect();
+        pairs.sort_unstable_by_key(|(id, _)| *id);
+        pairs
+    }
+    TrackedSetRow {
+        members: state.tracked_object_sets.get(&set).cloned(),
+        causes: state.tracked_set_member_causes.get(&set).map(sorted),
+        origins: state.tracked_set_member_origins.get(&set).map(sorted),
+        participants: state.tracked_set_participants.get(&set).cloned(),
+    }
+}
+
+/// CR 608.2c: the one live writer of a tracked set. Applies `edit` to a copy of `set`'s row and,
+/// when the row changed, applies and journals the rewrite.
+pub(crate) fn rewrite_tracked_set(
+    state: &mut GameState,
+    set: TrackedSetId,
+    edit: impl FnOnce(&mut TrackedSetRow),
+) {
+    let expected_old = tracked_set_row(state, set);
+    let mut resulting = expected_old.clone();
+    edit(&mut resulting);
+    if resulting == expected_old {
+        return;
+    }
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::TrackedSet {
+            set,
+            expected_old: Box::new(expected_old),
+            resulting: Box::new(resulting),
+        },
+    )
+    .expect("a rewrite built from the live row applies to it");
 }
 
 fn history_len(len: usize) -> Result<u32, ResolvedLedgerEditReplayInvariantError> {
@@ -1325,5 +1419,171 @@ mod tests {
             Err(ResolvedLedgerEditReplayInvariantError::AbilityActivationPreconditionMismatch)
         );
         assert!(state == before, "nothing changes");
+    }
+
+    fn tracked_set_command(
+        set: TrackedSetId,
+        expected_old: TrackedSetRow,
+        resulting: TrackedSetRow,
+    ) -> ResolvedLedgerEditCommand {
+        ResolvedLedgerEditCommand {
+            edit: ResolvedLedgerEdit::TrackedSet {
+                set,
+                expected_old: Box::new(expected_old),
+                resulting: Box::new(resulting),
+            },
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(0)),
+        }
+    }
+
+    fn tracked_set_rewrites(state: &GameState) -> Vec<(TrackedSetId, TrackedSetRow)> {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(
+                    ResolvedLedgerEditCommand {
+                        edit: ResolvedLedgerEdit::TrackedSet { set, resulting, .. },
+                        ..
+                    },
+                )) => Some((*set, resulting.as_ref().clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 608.2c: a tracked-set rewrite applies only onto the row it expects, writes all four
+    /// maps from its resulting row, and lifts the allocator past the set it names.
+    #[test]
+    fn a_tracked_set_rewrite_applies_only_onto_its_expected_row() {
+        use crate::types::ability::ThisWayCause;
+        use crate::types::game_state::TrackedMemberOrigin;
+        let mut state = GameState::new_two_player(7);
+        let set = TrackedSetId(5);
+        let row = TrackedSetRow {
+            members: Some(vec![ObjectId(3), ObjectId(4)]),
+            causes: Some(vec![(ObjectId(3), ThisWayCause::Exiled)]),
+            origins: Some(vec![(
+                ObjectId(3),
+                TrackedMemberOrigin {
+                    departed_from: Zone::Battlefield,
+                    departure_incarnation: 1,
+                },
+            )]),
+            participants: Some(vec![(PlayerId(1), ThisWayCause::Exiled)]),
+        };
+        let held = |state: &GameState| {
+            [
+                state.tracked_object_sets.contains_key(&set),
+                state.tracked_set_member_causes.contains_key(&set),
+                state.tracked_set_member_origins.contains_key(&set),
+                state.tracked_set_participants.contains_key(&set),
+            ]
+        };
+
+        let before = state.clone();
+        assert_eq!(
+            apply_resolved_ledger_edit(
+                &mut state,
+                &tracked_set_command(set, row.clone(), TrackedSetRow::default()),
+            ),
+            Err(ResolvedLedgerEditReplayInvariantError::TrackedSetRowMismatch(set))
+        );
+        assert!(state == before, "a mismatched rewrite changes nothing");
+
+        assert_eq!(
+            apply_resolved_ledger_edit(
+                &mut state,
+                &tracked_set_command(set, TrackedSetRow::default(), row.clone()),
+            ),
+            Ok(())
+        );
+        assert_eq!(held(&state), [true; 4]);
+        assert_eq!(tracked_set_row(&state, set), row);
+        assert_eq!(state.next_tracked_set_id, 6);
+
+        assert_eq!(
+            apply_resolved_ledger_edit(
+                &mut state,
+                &tracked_set_command(set, row, TrackedSetRow::default()),
+            ),
+            Ok(())
+        );
+        assert_eq!(held(&state), [false; 4]);
+    }
+
+    /// CR 608.2c + CR 400.7j: a cause-stamped publication is one journaled rewrite of its set's
+    /// whole row, members, causes and origins together; extending the chain set records one more,
+    /// and a publication that changes nothing records nothing.
+    #[test]
+    fn a_cause_stamped_publication_records_one_rewrite_of_its_row() {
+        use crate::game::effects::{publish_tracked_set, publish_tracked_set_with_causes};
+        use crate::types::ability::ThisWayCause;
+        let mut state = GameState::new_two_player(7);
+        let exile = |state: &mut GameState, card: u64| {
+            let id = crate::game::zones::create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                format!("Exiled {card}"),
+                Zone::Battlefield,
+            );
+            crate::game::zones::move_to_zone(state, id, Zone::Exile, &mut Vec::new());
+            id
+        };
+        let exiled = [exile(&mut state, 1), exile(&mut state, 2)];
+        let stamped = |ids: &[ObjectId]| -> Vec<(ObjectId, Option<ThisWayCause>)> {
+            ids.iter()
+                .map(|id| (*id, Some(ThisWayCause::Exiled)))
+                .collect()
+        };
+
+        publish_tracked_set_with_causes(&mut state, stamped(&exiled));
+        let set = state
+            .chain_tracked_set_id
+            .expect("the publication establishes the chain set");
+        let rewrites = tracked_set_rewrites(&state);
+        assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+        let (recorded, row) = &rewrites[0];
+        assert_eq!(*recorded, set);
+        assert_eq!(row.members, Some(exiled.to_vec()));
+        assert_eq!(
+            row.causes,
+            Some(
+                exiled
+                    .iter()
+                    .map(|id| (*id, ThisWayCause::Exiled))
+                    .collect()
+            )
+        );
+        assert_eq!(
+            row.origins.as_ref().map(|origins| origins
+                .iter()
+                .map(|(id, origin)| (*id, origin.departed_from))
+                .collect::<Vec<_>>()),
+            Some(exiled.iter().map(|id| (*id, Zone::Battlefield)).collect())
+        );
+        assert_eq!(
+            *row,
+            tracked_set_row(&state, set),
+            "the journal holds the live row"
+        );
+
+        let third = exile(&mut state, 3);
+        publish_tracked_set_with_causes(&mut state, stamped(&[third]));
+        let rewrites = tracked_set_rewrites(&state);
+        assert_eq!(rewrites.len(), 2);
+        assert_eq!(
+            rewrites[1].1.members,
+            Some(vec![exiled[0], exiled[1], third])
+        );
+
+        publish_tracked_set(&mut state, vec![exiled[0]]);
+        assert_eq!(
+            tracked_set_rewrites(&state).len(),
+            2,
+            "an unchanged row records nothing"
+        );
     }
 }

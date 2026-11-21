@@ -41,8 +41,8 @@ use crate::types::game_state::{
     AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
     CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki, LinkedExileSnapshot,
     ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement, SpellCastRecord, StackEntry,
-    StackEntryKind, TransientContinuousEffect, TriggerSourceContext, ZoneChangeCombatStatus,
-    ZoneChangeRecord,
+    StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext,
+    ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -73,7 +73,7 @@ use crate::types::resolved_commands::{
     ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
     ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
     ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
-    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit,
+    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow,
     TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
@@ -2175,8 +2175,44 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
             }
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
             ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
+            ResolvedLedgerEdit::TrackedSet {
+                set,
+                expected_old,
+                resulting,
+            } => {
+                // `TrackedSetId(0)` is the parse-time placeholder, never allocated (the allocator
+                // starts at 1), so it names the same set in every repetition.
+                if set.0 != 0 {
+                    f(Operand::Id(Allocator::TrackedSet, &mut set.0));
+                }
+                expected_old.operands(f);
+                resulting.operands(f);
+            }
         }
         cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for TrackedSetRow {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            members,
+            causes,
+            origins,
+            participants: _,
+        } = self;
+        members.operands(f);
+        for (id, _) in causes.iter_mut().flatten() {
+            id.operands(f);
+        }
+        for (id, origin) in origins.iter_mut().flatten() {
+            let TrackedMemberOrigin {
+                departed_from: _,
+                departure_incarnation,
+            } = origin;
+            f(Operand::Incarnation(*id, departure_incarnation));
+            id.operands(f);
+        }
     }
 }
 
@@ -6285,6 +6321,82 @@ mod tests {
             Strides::steady([&s0, &s1, &s2]).is_some(),
             "the serial is exempt"
         );
+    }
+
+    /// A tracked-set rewrite's minted set advances by the stride while the placeholder
+    /// `TrackedSetId(0)` stays, and a member that is a moved positional card becomes its
+    /// successor, its origin's incarnation advanced with it.
+    #[test]
+    fn a_tracked_set_rewrite_advances_its_minted_set_and_its_moved_members() {
+        use crate::types::ability::ThisWayCause;
+        use crate::types::identifiers::TrackedSetId;
+        let mut s1 = GameState::new_two_player(7);
+        s1.next_tracked_set_id = 1;
+        let mut s2 = s1.clone();
+        s2.next_tracked_set_id = 2;
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+        assert_eq!(
+            strides.numeric[&Allocator::TrackedSet],
+            1,
+            "reach: a nonzero stride"
+        );
+
+        let (card, successor) = (ObjectId(30), ObjectId(31));
+        let mut recorded = s1.clone();
+        for set in [TrackedSetId(0), TrackedSetId(1)] {
+            crate::game::ledger::rewrite_tracked_set(&mut recorded, set, |row| {
+                row.members = Some(vec![card]);
+                row.causes = Some(vec![(card, ThisWayCause::Exiled)]);
+                row.origins = Some(vec![(
+                    card,
+                    TrackedMemberOrigin {
+                        departed_from: Zone::Library,
+                        departure_incarnation: 0,
+                    },
+                )]);
+            });
+        }
+        let template = slice_between(&s1, &recorded).expect("one turn");
+        let positional = |id, incarnation| Positional {
+            owner: PlayerId(0),
+            index: 0,
+            id,
+            incarnation,
+            landing: Zone::Exile,
+        };
+        let advanced = advance_identities(
+            &template,
+            &Marks::of(&s1),
+            &strides,
+            &[(positional(card, 0), positional(successor, 3))],
+            &[],
+            &s2,
+        )
+        .expect("representable");
+        let rewrites: Vec<_> = advanced
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                    edit: ResolvedLedgerEdit::TrackedSet { set, resulting, .. },
+                    ..
+                })) => Some((set.0, resulting.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        let row = TrackedSetRow {
+            members: Some(vec![successor]),
+            causes: Some(vec![(successor, ThisWayCause::Exiled)]),
+            origins: Some(vec![(
+                successor,
+                TrackedMemberOrigin {
+                    departed_from: Zone::Library,
+                    departure_incarnation: 3,
+                },
+            )]),
+            participants: None,
+        };
+        assert_eq!(rewrites, vec![(0, row.clone()), (2, row)]);
     }
 
     #[test]

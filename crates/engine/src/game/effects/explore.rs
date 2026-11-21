@@ -128,7 +128,9 @@ fn continuation_for_remaining(
 
     let tracked_set_id = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
     state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(tracked_set_id, remaining);
+    crate::game::ledger::rewrite_tracked_set(state, tracked_set_id, |row| {
+        row.members = Some(remaining);
+    });
 
     Some(
         ResolvedAbility::new(

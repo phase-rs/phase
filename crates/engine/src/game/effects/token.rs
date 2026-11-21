@@ -928,12 +928,11 @@ pub(crate) fn resolve_with_host_override(
             .max_by_key(|(id, _)| id.0)
             .map(|(&id, _)| id);
         if let Some(id) = latest {
-            state.tracked_object_sets.remove(&id);
             // CR 608.2c: drop the consumed set's member-cause provenance too so
             // the side map never outlives its `tracked_object_sets` entry.
-            state.tracked_set_member_causes.remove(&id);
-            state.tracked_set_participants.remove(&id);
-            state.tracked_set_member_origins.remove(&id);
+            crate::game::ledger::rewrite_tracked_set(state, id, |row| {
+                *row = crate::types::resolved_commands::TrackedSetRow::default();
+            });
         }
     }
 

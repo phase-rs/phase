@@ -11488,6 +11488,153 @@ fn an_additive_life_gain_replacement_batches_and_a_doubling_one_does_not() {
     }
 }
 
+/// Ghostly Flicker's board at its offer: Arbor Adherent under Freed from the Real pays for each
+/// Flicker on Archaeomancer and Flourishing Hunter, beside Ludevic's Abomination.
+fn ghostly_flicker_offer() -> GameState {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let adherent = scenario.add_real_card(P0, "Arbor Adherent", Zone::Battlefield, db);
+    for name in [
+        "Archaeomancer",
+        "Flourishing Hunter",
+        "Ludevic's Abomination",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    scenario.add_real_card(P1, "Swamp", Zone::Graveyard, db);
+    for seat in [P0, P1] {
+        for _ in 0..90 {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let freed = place(runner.state_mut(), P0, "Freed from the Real", db);
+    attach_to(runner.state_mut(), freed, adherent);
+    let untap = runner.state().objects[&freed]
+        .abilities
+        .iter()
+        .rposition(|a| a.kind == AbilityKind::Activated)
+        .expect("Freed from the Real's untap");
+    let x_mana = runner.state().objects[&adherent]
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.kind == AbilityKind::Activated && is_mana_ability(a))
+        .map(|(i, _)| i)
+        .nth(1)
+        .expect("Arbor Adherent's X ability");
+    for cycle in 0..14 {
+        let state = runner.state();
+        let (arch, hunter) = (
+            on_battlefield(state, "Archaeomancer"),
+            on_battlefield(state, "Flourishing Hunter"),
+        );
+        let flicker = state.players[0]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == "Ghostly Flicker")
+            .expect("Archaeomancer returned Ghostly Flicker");
+        let ids = [arch, hunter, flicker];
+        let score = |action: &GameAction| {
+            2 * names(&ids)(action)
+                + i32::from(matches!(
+                    action,
+                    GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(ManaType::Blue),
+                        ..
+                    }
+                ))
+        };
+        let steps: [&dyn Fn(&mut GameRunner); 3] = [
+            &|r| activate(r, adherent, x_mana),
+            &|r| cast(r, flicker, vec![arch, hunter], CastPaymentMode::Auto),
+            &|r| activate(r, freed, untap),
+        ];
+        for step in steps {
+            if is_offer(runner.state()) {
+                act(&mut runner, GameAction::DeclineShortcut);
+                settle(&mut runner, &score);
+            }
+            step(&mut runner);
+            settle(&mut runner, &score);
+        }
+        if is_offer(runner.state()) && cycle >= 1 {
+            break;
+        }
+    }
+    assert!(is_offer(runner.state()), "reach: the period is offered");
+    runner.state().clone()
+}
+
+/// CR 608.2c + CR 400.7j + CR 732.2a: Ghostly Flicker ("Exile two target artifacts, creatures,
+/// and/or lands you control, then return those cards to the battlefield under your control.") on
+/// Archaeomancer ("When this creature enters, return target instant or sorcery card from your
+/// graveyard to your hand.") and Flourishing Hunter ("When this creature enters, you gain life
+/// equal to the greatest toughness among other creatures you control."), paid from Arbor Adherent
+/// ("{T}: Add one mana of any color." and "{T}: Add X mana of any one color, where X is the
+/// greatest toughness among other creatures you control.") untapped by Freed from the Real ("{U}:
+/// Untap enchanted creature."). Ludevic's Abomination's 13 toughness is both reads' greatest, so a
+/// repetition gains 13 life and floats 13 - 3 - 1 = 9 mana. "Those cards" is the tracked set each
+/// Flicker publishes, journaled with the repetition, so the period certifies with nothing left
+/// differing; every repetition reads an extremum, so a take of 8 performs each one.
+#[test]
+fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
+    use engine::analysis::repetition_delta::{
+        certify, condition_two_residual_for_tests, slice_between,
+    };
+    use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
+    let offer = ghostly_flicker_offer();
+    let s = captured_frames(&mut GameRunner::from_state(offer.clone()), 2);
+    let frames = [&s[0], &s[1], &s[2]];
+    for pair in s.windows(2) {
+        assert_eq!(
+            pair[1].players[0].life - pair[0].players[0].life,
+            13,
+            "reach: Flourishing Hunter re-enters each repetition"
+        );
+    }
+    let residual: Vec<String> = condition_two_residual_for_tests(frames, GameState::clone, P0)
+        .expect("the repetitions measure and re-apply")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(residual, Vec::<String>::new());
+    assert!(certify(frames, GameState::clone, P0).is_some());
+    let (arch, hunter) = (
+        on_battlefield(&offer, "Archaeomancer"),
+        on_battlefield(&offer, "Flourishing Hunter"),
+    );
+    for pair in s.windows(2) {
+        let slice = slice_between(&pair[0], &pair[1]).expect("one turn");
+        assert!(
+            slice.entries.iter().any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::LedgerEdit(command))
+                    if matches!(
+                        &command.edit,
+                        ResolvedLedgerEdit::TrackedSet { resulting, .. }
+                            if resulting.members.as_ref().is_some_and(|members| {
+                                members.contains(&arch) && members.contains(&hunter)
+                            })
+                    )
+            )),
+            "reach: the repetition journals the exiled pair as a tracked set"
+        );
+    }
+
+    let (taken, counted) = take_both_ways(&offer, 8);
+    assert_eq!(counted.applied, 0);
+    assert_eq!(taken.players[0].life, offer.players[0].life + 104);
+    assert_eq!(
+        taken.players[0].mana_pool.total(),
+        offer.players[0].mana_pool.total() + 72
+    );
+}
+
 /// The object named `name` on the battlefield.
 fn on_battlefield(state: &GameState, name: &str) -> ObjectId {
     state
