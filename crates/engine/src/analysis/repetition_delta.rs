@@ -432,6 +432,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         players_attacked_this_turn,
         attacking_creatures_this_turn,
         attacked_defenders_this_turn,
+        attacked_players_directly_this_turn,
         attacked_defenders_last_turn,
         creature_attacked_defenders_this_turn,
         creature_blocked_attackers_this_turn,
@@ -626,6 +627,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         baxter_set_aside,
         initiative,
         combat_prevention_tally,
+        prevention_tally_batch,
         damage_batch_ledger,
         damage_event_losses,
     } = &a;
@@ -757,7 +759,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         lands_played_this_turn_by_player, players_who_searched_library_this_turn,
         players_attacked_this_step, players_attacked_this_turn,
         attacking_creatures_this_turn, attacked_defenders_this_turn,
-        attacked_defenders_last_turn, creature_attacked_defenders_this_turn,
+        attacked_players_directly_this_turn, attacked_defenders_last_turn, creature_attacked_defenders_this_turn,
         creature_blocked_attackers_this_turn, creatures_attacked_this_turn,
         creatures_blocked_this_turn, players_who_created_token_this_turn,
         players_who_flipped_coins_this_turn, players_who_discarded_card_this_turn,
@@ -772,7 +774,7 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         lki_copiable_values, lki_by_incarnation, lki_copiable_values_by_incarnation,
         departed_stack_spells, departed_activated_abilities, linked_exile_lki,
         pending_taps_for_mana_overrides, ring_level, ring_bearer, dungeon_progress,
-        planar_die_actions_this_turn, combat_prevention_tally,
+        planar_die_actions_this_turn, combat_prevention_tally, prevention_tally_batch,
     );
     diff.objects(objects, &b.objects);
     diff.players(players, &b.players);
@@ -1810,6 +1812,7 @@ impl AdvanceOperands for ResolvedTokenCreationCommand {
             resulting_tapped: _,
             entry_choices: _,
             resulting_next_object_id,
+            entry_zone: _,
             cause,
         } = self;
         object.operands(f);
@@ -3012,6 +3015,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             end_permission: _,
             granting_object,
             source_name: _,
+            bound_actor: _,
         } = self;
         source_id.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));

@@ -10589,6 +10589,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::WasStartingPlayer { .. }
         | StaticCondition::SpellCastWithVariantThisTurn { .. }
         | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+        | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
         | StaticCondition::FirstCombatPhaseOfTurn
@@ -10819,6 +10820,7 @@ fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<Com
         | AbilityCondition::IsYourTurn
         | AbilityCondition::WasStartingPlayer { .. }
         | AbilityCondition::SpellCastWithVariantThisTurn { .. }
+        | AbilityCondition::PlayerAttackedPlayer { .. }
         | AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
         | AbilityCondition::ZoneChangedThisWay { .. }

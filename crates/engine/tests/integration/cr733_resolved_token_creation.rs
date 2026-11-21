@@ -514,3 +514,69 @@ fn gingerbrute_spec_birth_replays_its_catalog_mana_cost() {
         "CR 202.3: the replayed Gingerbrute's mana value is 1"
     );
 }
+
+/// CR 614.6 + CR 111.1: under Hallowed Moonlight a created creature token is
+/// created in exile instead, and the turn's created-token ledger records exile.
+/// Replaying the birth onto the pre-birth state must record the same row.
+#[test]
+fn redirected_token_birth_replays_its_exile_ledger_row() {
+    const HALLOWED_MOONLIGHT: &str = "Until end of turn, if a creature would enter and it \
+         wasn't cast, exile it instead.\nDraw a card.";
+    const RECRUIT_THE_WORTHY: &str = "Buyback {3} (You may pay an additional {3} as you cast \
+         this spell. If you do, put this card into your hand as it resolves.)\nCreate a 1/1 \
+         white Soldier creature token.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island", "Island"]);
+    let moonlight = scenario
+        .add_spell_to_hand_from_oracle(P0, "Hallowed Moonlight", true, HALLOWED_MOONLIGHT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let recruit = scenario
+        .add_spell_to_hand_from_oracle(P0, "Recruit the Worthy", true, RECRUIT_THE_WORTHY)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+
+    let mut runner = scenario.build();
+    runner.cast(moonlight).resolve();
+    let committed = runner.cast(recruit).commit();
+    let pre_state = committed.state().clone();
+    let journal_start = pre_state.resolved_rules_journal.entries().len();
+    let outcome = committed.resolve();
+    let state = outcome.state();
+
+    let birth = state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .skip(journal_start)
+        .filter_map(|entry| entry.command.clone())
+        .find_map(|command| match command {
+            ResolvedRulesCommand::TokenCreation(command) => Some(command),
+            _ => None,
+        })
+        .expect("the Soldier birth is journaled");
+    let token_id = birth.object.object_id;
+    assert_eq!(birth.entry_zone, Some(Zone::Exile), "reach: born in exile");
+    let live_row = state
+        .created_tokens_this_turn
+        .iter()
+        .find(|record| record.object_id == token_id)
+        .expect("the live birth reaches the created-token ledger");
+    assert_eq!(
+        live_row.to_zone,
+        Zone::Exile,
+        "reach: the live row records exile"
+    );
+
+    let mut replay = pre_state;
+    engine::game::effects::token::apply_resolved_token_creation(&mut replay, &birth)
+        .expect("the redirected birth replays");
+    let replayed_row = replay
+        .created_tokens_this_turn
+        .iter()
+        .find(|record| record.object_id == token_id)
+        .expect("replay records the birth on the created-token ledger");
+    assert_eq!(replayed_row, live_row);
+}

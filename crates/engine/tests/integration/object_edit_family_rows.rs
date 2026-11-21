@@ -322,15 +322,12 @@ fn flame_spill_at_myr() -> (GameState, GameState, GameState, ObjectId) {
 /// CR 120.4a: lethal damage for Darksteel Myr's toughness 1 is 1, so Myr keeps 1 of Flame Spill's
 /// 4 and its controller is dealt 3.
 #[test]
-fn an_excess_redirect_unmarks_through_the_journal() {
+fn an_excess_redirect_marks_only_the_lethal_portion_through_the_journal() {
     let (before, _, after, myr) = flame_spill_at_myr();
     assert_eq!(after.objects[&myr].zone, Zone::Battlefield);
     assert_eq!(after.objects[&myr].damage_marked, 1, "reach");
     assert_eq!(after.players[1].life, before.players[1].life - 3, "reach");
-    assert_eq!(
-        object_edits(&before, &after, myr),
-        [marked(0, 4), marked(4, 1)]
-    );
+    assert_eq!(object_edits(&before, &after, myr), [marked(0, 1)]);
     assert_eq!(reapplied(&before, &after).objects[&myr].damage_marked, 1);
 }
 

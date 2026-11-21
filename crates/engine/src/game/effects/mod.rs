@@ -32152,16 +32152,16 @@ struct ConditionReferent {
 /// exit that `exit_lki_for_incarnation` answers from (limit: a spell that went on to leave
 /// exile or the battlefield before the trigger resolved has a later record, which answers
 /// instead). `None` when no record survives.
-#[expect(clippy::disallowed_methods, reason = "latest incarnation")]
 fn spell_event_incarnation(state: &GameState, id: ObjectId) -> Option<ObjectIncarnationRef> {
     if let Some(object) = state.objects.get(&id).filter(|o| o.zone == Zone::Stack) {
         return Some(ObjectIncarnationRef::from_object(object));
     }
-    state
+    #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
+    let latest = state
         .lki_by_incarnation
         .get(&id)
-        .and_then(|history| history.keys().max().copied())
-        .map(|incarnation| ObjectIncarnationRef::of(id, incarnation))
+        .and_then(|history| history.keys().max().copied());
+    latest.map(|incarnation| ObjectIncarnationRef::of(id, incarnation))
 }
 
 /// CR 608.2c + CR 603.2: resolve the referent of a `TargetMatchesFilter` condition.
