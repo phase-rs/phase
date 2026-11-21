@@ -1569,6 +1569,8 @@ impl AdvanceOperands for CombatParticipation {
         blocked_by.operands(f);
         damage_assignments.operands(f);
         attacked_by.operands(f);
+        // An advanced id must not break `CombatParticipation::capture`'s order.
+        attacked_by.sort_unstable();
         if let Some(identity) = outgoing_attack_target_identity {
             identity.operands(f);
         }
@@ -2213,6 +2215,13 @@ impl AdvanceOperands for TrackedSetRow {
             f(Operand::Incarnation(*id, departure_incarnation));
             id.operands(f);
         }
+        // An advanced key must not break `ledger::tracked_set_row`'s id order.
+        if let Some(causes) = causes {
+            causes.sort_unstable_by_key(|(id, _)| *id);
+        }
+        if let Some(origins) = origins {
+            origins.sort_unstable_by_key(|(id, _)| *id);
+        }
     }
 }
 
@@ -2605,6 +2614,8 @@ impl AdvanceOperands for ZoneChangeRecord {
         linked_exile_snapshot.operands(f);
         combat_status.operands(f);
         block_pairs.operands(f);
+        // An advanced id must not break `combat::live_block_pairs_of`'s order.
+        block_pairs.sort_unstable();
         co_departed.operands(f);
         co_entered.operands(f);
         reading(f, ReadingRef::Usize(turn_zone_change_index));
@@ -3861,6 +3872,8 @@ impl AdvanceOperands for GameEvent {
             }
             Self::ResolutionHalted { involved } => {
                 involved.operands(f);
+                // An advanced id must not break the halt's id order.
+                involved.sort_unstable();
             }
             Self::ShortcutRepetition {
                 controller: _,
@@ -6397,6 +6410,122 @@ mod tests {
             participants: None,
         };
         assert_eq!(rewrites, vec![(0, row.clone()), (2, row)]);
+    }
+
+    /// A moved card whose successor sorts before a kept card leaves the advanced row's causes
+    /// and origins in the id order the live row keeps, while the members keep their order.
+    #[test]
+    fn an_advanced_tracked_set_row_keeps_its_keys_in_id_order() {
+        use crate::types::ability::ThisWayCause;
+        use crate::types::identifiers::TrackedSetId;
+        let mut s1 = GameState::new_two_player(7);
+        s1.next_tracked_set_id = 1;
+        let mut s2 = s1.clone();
+        s2.next_tracked_set_id = 2;
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+
+        let (kept, card, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
+        let origin = |departure_incarnation| TrackedMemberOrigin {
+            departed_from: Zone::Library,
+            departure_incarnation,
+        };
+        let mut recorded = s1.clone();
+        crate::game::ledger::rewrite_tracked_set(&mut recorded, TrackedSetId(1), |row| {
+            row.members = Some(vec![kept, card]);
+            row.causes = Some(vec![
+                (kept, ThisWayCause::Milled),
+                (card, ThisWayCause::Milled),
+            ]);
+            row.origins = Some(vec![(kept, origin(0)), (card, origin(0))]);
+        });
+        let template = slice_between(&s1, &recorded).expect("one turn");
+        let positional = |id, incarnation| Positional {
+            owner: PlayerId(0),
+            index: 0,
+            id,
+            incarnation,
+            landing: Zone::Graveyard,
+        };
+        let advanced = advance_identities(
+            &template,
+            &Marks::of(&s1),
+            &strides,
+            &[(positional(card, 0), positional(successor, 3))],
+            &[],
+            &s2,
+        )
+        .expect("representable");
+        let rewrites: Vec<_> = advanced
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                    edit: ResolvedLedgerEdit::TrackedSet { set, resulting, .. },
+                    ..
+                })) => Some((set.0, resulting.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        let row = TrackedSetRow {
+            members: Some(vec![kept, successor]),
+            causes: Some(vec![
+                (successor, ThisWayCause::Milled),
+                (kept, ThisWayCause::Milled),
+            ]),
+            origins: Some(vec![(successor, origin(3)), (kept, origin(0))]),
+            participants: None,
+        };
+        assert_eq!(rewrites, vec![(2, row)]);
+    }
+
+    /// Rewrites every `from` operand of `value` to `to`, as an advance does a moved card.
+    fn advance_object(value: &mut impl AdvanceOperands, from: ObjectId, to: ObjectId) {
+        value.operands(&mut |operand| {
+            if let Operand::Object(id) = operand {
+                if *id == from {
+                    *id = to;
+                }
+            }
+        });
+    }
+
+    /// Each id-sorted vector an advance rewrites stays id-sorted, as its live capture is.
+    #[test]
+    fn an_advanced_id_keeps_each_id_sorted_vector_in_order() {
+        let (low, high, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
+        let pin = |object_id| ObjectIncarnationRef {
+            object_id,
+            incarnation: 0,
+        };
+
+        let mut participation = CombatParticipation {
+            attacked_by: vec![low, high],
+            ..CombatParticipation::default()
+        };
+        advance_object(&mut participation, high, successor);
+        assert_eq!(participation.attacked_by, vec![successor, low]);
+
+        let pair = |blocker| BlockHistoryPair {
+            blocker: pin(blocker),
+            attacker: pin(ObjectId(40)),
+        };
+        let mut record = ZoneChangeRecord {
+            block_pairs: vec![pair(low), pair(high)],
+            ..ZoneChangeRecord::test_minimal(ObjectId(40), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        advance_object(&mut record, high, successor);
+        assert_eq!(record.block_pairs, vec![pair(successor), pair(low)]);
+
+        let mut halt = GameEvent::ResolutionHalted {
+            involved: vec![low, high],
+        };
+        advance_object(&mut halt, high, successor);
+        assert_eq!(
+            halt,
+            GameEvent::ResolutionHalted {
+                involved: vec![successor, low],
+            }
+        );
     }
 
     #[test]
