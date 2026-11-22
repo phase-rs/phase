@@ -231,6 +231,8 @@ describe("getKeywordDetail", () => {
         typed([{ type: "HasSupertype", value: "Legendary" }], [{ AnyOf: ["Artifact", "Creature"] }]),
       ),
     ).toBe("");
+    // A malformed type-filter entry prints nothing instead of throwing.
+    expect(getKeywordDetail(typed([], [null]))).toBe("");
     // An empty AnyOf property has no word.
     expect(getKeywordDetail(typed([{ type: "AnyOf", props: [] }], ["Creature"]))).toBe("");
     // Only the color-count shapes the parser lowers have a printed form.
