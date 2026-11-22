@@ -825,20 +825,44 @@ pub fn apply_resolved_ledger_edit(
                 );
             }
             let source_id = record.source_id;
+            let source_incarnation = record.source_incarnation;
+            let is_combat = record.is_combat;
             state
                 .damage_dealt_this_turn
                 .push_back(record.as_ref().clone());
             // CR 120.3 + CR 120.6 + CR 702.11b + CR 613.1f: a battlefield source
             // that actually dealt damage keeps this sticky flag until it leaves
-            // (`apply_zone_exit_cleanup`). A new insert marks layers fully dirty, so
-            // "has hexproof if it hasn't dealt damage yet" drops at the next flush.
-            if state
-                .objects
-                .get(&source_id)
-                .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                && state.objects_that_dealt_damage.insert(source_id)
-            {
-                state.layers_dirty.mark_full();
+            // (`zones::retire_damage_history_on_zone_change`). A new insert marks
+            // layers fully dirty, so "has hexproof if it hasn't dealt damage yet"
+            // drops at the next flush.
+            //
+            // CR 120.2a / CR 120.2b: the same guard records the damage kind on the
+            // source's `dealt_damage_kinds` latch; the dirty flag ORs both stores
+            // (`|`, so both are always written). The latch is read before
+            // `get_mut` so a repeat same-kind hit does not unshare the object.
+            //
+            // CR 400.7: both stores belong to the incarnation that dealt the
+            // damage; a returned object is a new object that dealt nothing. A
+            // record without an incarnation keeps the zone check alone.
+            let (source_is_live_incarnation, kind_pending) =
+                state.objects.get(&source_id).map_or((false, false), |obj| {
+                    (
+                        obj.zone == Zone::Battlefield
+                            && source_incarnation
+                                .is_none_or(|incarnation| obj.incarnation == incarnation),
+                        obj.dealt_damage_kinds.would_record(is_combat),
+                    )
+                });
+            if source_is_live_incarnation {
+                let newly_any = state.objects_that_dealt_damage.insert(source_id);
+                let newly_kind = kind_pending
+                    && state
+                        .objects
+                        .get_mut(&source_id)
+                        .is_some_and(|obj| obj.dealt_damage_kinds.record(is_combat));
+                if newly_any | newly_kind {
+                    state.layers_dirty.mark_full();
+                }
             }
         }
         ResolvedLedgerEdit::CreatureFought { fighter } => {

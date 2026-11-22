@@ -1475,8 +1475,9 @@ pub enum ResolvedLedgerEdit {
         action: PlayerActionKind,
         expected_len: u32,
     },
-    /// CR 120.1: append one damage record; its source joins
-    /// `objects_that_dealt_damage` while it is on the battlefield.
+    /// CR 120.1: append one damage record; while the incarnation that dealt it
+    /// is on the battlefield, its source joins `objects_that_dealt_damage` and
+    /// its kind joins that object's `dealt_damage_kinds` latch.
     DamageDealt {
         record: Box<DamageRecord>,
         expected_len: u32,
