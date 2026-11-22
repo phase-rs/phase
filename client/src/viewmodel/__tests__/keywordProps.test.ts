@@ -224,6 +224,15 @@ describe("getKeywordDetail", () => {
         ),
       ),
     ).toBe("");
+    // A type line with no single printed word (an AnyOf member) is not dropped:
+    // the Rust renderer prints the bare keyword for the same filter.
+    expect(
+      getKeywordDetail(
+        typed([{ type: "HasSupertype", value: "Legendary" }], [{ AnyOf: ["Artifact", "Creature"] }]),
+      ),
+    ).toBe("");
+    // An empty AnyOf property has no word.
+    expect(getKeywordDetail(typed([{ type: "AnyOf", props: [] }], ["Creature"]))).toBe("");
     // Only the color-count shapes the parser lowers have a printed form.
     expect(
       getKeywordDetail(typed([{ type: "ColorCount", comparator: "LE", count: 1 }], ["Creature"])),

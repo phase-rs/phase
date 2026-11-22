@@ -484,6 +484,9 @@ fn protection_property_text(prop: &FilterProp) -> Option<String> {
             .iter()
             .map(protection_property_text)
             .collect::<Option<Vec<String>>>()?;
+        if words.is_empty() {
+            return None;
+        }
         return Some(words.join(" or "));
     }
     if let FilterProp::Not { prop: inner } = prop {
@@ -516,8 +519,11 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
         type_filters: typed.type_filters.clone(),
         ..TypedFilter::default()
     };
-    if let Some(types) = type_line_words(&type_line) {
-        words.push(plural_word(&types));
+    // A type line with no single printed word (an `AnyOf` or `Any` member)
+    // would print a phrase naming a wider set than the quality, so it prints
+    // no phrase at all.
+    if !typed.type_filters.is_empty() {
+        words.push(plural_word(&type_line_words(&type_line)?));
     }
     match &typed.controller {
         None => {}
@@ -1048,5 +1054,25 @@ mod protection_quality_text_tests {
             }],
         };
         assert_eq!(keyword_text(&protection(any_of)), "Protection");
+        // An empty `AnyOf` property has no word.
+        let empty_any_of = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::AnyOf { props: vec![] }],
+        };
+        assert_eq!(keyword_text(&protection(empty_any_of)), "Protection");
+        // A type line with no single printed word is not dropped: dropping it
+        // would print "Protection from legendary", a wider set than the quality.
+        let any_of_types = TypedFilter {
+            type_filters: vec![TypeFilter::AnyOf(vec![
+                TypeFilter::Artifact,
+                TypeFilter::Creature,
+            ])],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        };
+        assert_eq!(keyword_text(&protection(any_of_types)), "Protection");
     }
 }

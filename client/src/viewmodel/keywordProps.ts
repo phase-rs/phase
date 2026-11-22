@@ -619,6 +619,7 @@ function formatProtectionFilter(filter: unknown): string {
       cardTypes.push(typeFilter.toLowerCase());
       continue;
     }
+    if (!typeFilter || typeof typeFilter !== "object") return "";
     const { Non: negated, Subtype: subtype } = typeFilter as {
       Non?: unknown;
       Subtype?: unknown;
