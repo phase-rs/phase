@@ -739,8 +739,8 @@ pub fn token_art_derivation_count() -> usize {
 /// CR 120.2a / CR 120.2b: which kinds of damage this permanent has dealt since
 /// it entered the battlefield (CR 400.7). Two monotone latches (a source can
 /// have dealt both); `DamageKindFilter::Any` is their union. Written only by the
-/// damage-history authority (`emit_damage_dealt_and_record`, shared by the
-/// synchronous, replacement-resumed, post-loss and combat-remnant paths) for
+/// damage-history authority (`ledger::apply_resolved_ledger_edit`'s
+/// `DamageDealt` arm, shared by live and replayed records) for
 /// battlefield sources, on a nonzero amount actually dealt (CR 120.8); cleared
 /// only by `GameObject::retire_dealt_damage_kinds`, which
 /// `GameObject::reset_for_battlefield_exit` calls and which

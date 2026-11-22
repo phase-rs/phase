@@ -5957,3 +5957,71 @@ fn b12_6_channel_discarded_source_still_deals_its_damage() {
             if *source_id == raider && *source_incarnation == Some(announced)
     )));
 }
+
+/// P2 - CR 120.2a + CR 400.7: the `DamageDealt` edit Ruric's combat damage
+/// recorded, replayed through `apply_resolved_ledger_edit`, marks the
+/// incarnation that dealt it as the live hit does, and marks nothing for a
+/// Ruric that left and returned, which is a new object that dealt no damage.
+#[test]
+fn p2_replayed_damage_dealt_edit_marks_only_the_dealing_incarnation() {
+    use engine::types::resolved_commands::ResolvedLedgerEdit;
+
+    let mut scenario = base_scenario();
+    let ruric = add_ruric(&mut scenario, P0, 7);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    let dealing = pre.objects[&ruric].incarnation;
+
+    run_combat(&mut runner, &[ruric], &[]);
+    flush_layers(runner.state_mut());
+    let edits: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(pre.resolved_rules_journal.entries().len())
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::LedgerEdit(command)) => match &command.edit {
+                ResolvedLedgerEdit::DamageDealt { record, .. } if record.source_id == ruric => {
+                    Some(command.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits.len(), 1, "Ruric's combat damage journaled one edit");
+    assert!(matches!(
+        &edits[0].edit,
+        ResolvedLedgerEdit::DamageDealt { record, .. }
+            if record.is_combat && record.source_incarnation == Some(dealing)
+    ));
+    let marked = (true, false, true, false, Zone::Battlefield, dealing);
+    assert_eq!(damage_history_row(runner.state(), ruric), marked, "live");
+
+    let mut replay = pre.clone();
+    engine::game::ledger::apply_resolved_ledger_edit(&mut replay, &edits[0])
+        .expect("the edit replays on the board it was recorded on");
+    flush_layers(&mut replay);
+    assert_eq!(damage_history_row(&replay, ruric), marked, "replay");
+
+    let mut returned = pre.clone();
+    let mut events = Vec::new();
+    move_to_zone(&mut returned, ruric, Zone::Exile, &mut events);
+    move_to_zone(&mut returned, ruric, Zone::Battlefield, &mut events);
+    let records_before = returned.damage_dealt_this_turn.len();
+    let new_object = returned.objects[&ruric].incarnation;
+    assert_ne!(new_object, dealing);
+    engine::game::ledger::apply_resolved_ledger_edit(&mut returned, &edits[0])
+        .expect("the edit replays after the blink");
+    flush_layers(&mut returned);
+    assert_eq!(
+        returned.damage_dealt_this_turn.len(),
+        records_before + 1,
+        "reach-guard: the replayed edit appended its record"
+    );
+    assert_eq!(
+        damage_history_row(&returned, ruric),
+        (false, false, false, true, Zone::Battlefield, new_object),
+        "the returned Ruric dealt no damage and keeps hexproof"
+    );
+}

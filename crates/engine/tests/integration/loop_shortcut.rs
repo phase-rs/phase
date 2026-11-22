@@ -8440,8 +8440,14 @@ fn a_bloodloop_take_carries_its_drawn_card_forward() {
             "{players}p"
         );
         assert_eq!(batched.players[0].library.len(), library - 12, "{players}p");
-        for seat in 1..usize::from(players) {
-            assert_eq!(batched.players[seat].life, 7, "{players}p seat {seat}");
+        for (seat, player) in batched
+            .players
+            .iter()
+            .enumerate()
+            .take(usize::from(players))
+            .skip(1)
+        {
+            assert_eq!(player.life, 7, "{players}p seat {seat}");
         }
     }
 }

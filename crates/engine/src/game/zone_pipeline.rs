@@ -3205,6 +3205,7 @@ fn next_staged_decisions(
             .position(|seat| *seat == player)
             .unwrap_or(usize::MAX)
     };
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
     let chooser = staged
         .members
         .iter()
