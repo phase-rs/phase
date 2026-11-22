@@ -527,8 +527,71 @@ function formatProtection(val: unknown): string {
 }
 
 /**
+ * CR 702.16a + CR 105 + CR 205.4: the word(s) one typed-filter property prints
+ * as within a protection quality ("white", "nonlegendary", "multicolored",
+ * "white or blue"), or null when the shape has no printed form here.
+ */
+function formatProtectionProperty(prop: unknown): string | null {
+  if (!prop || typeof prop !== "object" || !("type" in prop)) return null;
+  const { type } = prop;
+  switch (type) {
+    case "HasSupertype": {
+      if (!("value" in prop) || typeof prop.value !== "string") return null;
+      return prop.value.toLowerCase();
+    }
+    case "NotSupertype": {
+      if (!("value" in prop) || typeof prop.value !== "string") return null;
+      return `non${prop.value.toLowerCase()}`;
+    }
+    case "HasColor": {
+      if (!("color" in prop) || typeof prop.color !== "string") return null;
+      return prop.color.toLowerCase();
+    }
+    case "NotColor": {
+      if (!("color" in prop) || typeof prop.color !== "string") return null;
+      return `non${prop.color.toLowerCase()}`;
+    }
+    case "Not": {
+      if (!("prop" in prop) || !prop.prop || typeof prop.prop !== "object") return null;
+      const inner = prop.prop;
+      if (!("type" in inner)) return null;
+      if (inner.type !== "HasSupertype" && inner.type !== "HasColor") return null;
+      const word = formatProtectionProperty(inner);
+      return word === null ? null : `non${word}`;
+    }
+    case "AnyOf": {
+      if (!("props" in prop) || !Array.isArray(prop.props) || prop.props.length === 0) {
+        return null;
+      }
+      const words = prop.props.map(formatProtectionProperty);
+      if (words.some((word) => word === null)) return null;
+      return words.join(" or ");
+    }
+    case "ColorCount": {
+      if (!("comparator" in prop) || !("count" in prop)) return null;
+      const { comparator, count } = prop;
+      if (typeof count !== "number") return null;
+      if (comparator === "GE") {
+        if (count === 1) return "colored";
+        if (count >= 2) return "multicolored";
+        return null;
+      }
+      if (comparator === "EQ") {
+        if (count === 0) return "colorless";
+        if (count === 1) return "monocolored";
+        if (count >= 2) return `${count}-colored`;
+        return null;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
  * CR 702.16a: a typed protection quality prints as the noun phrase the engine
- * lowered it from: supertypes, then the type line (plural), then the controller
+ * lowered it from: properties, then the type line (plural), then the controller
  * ("from non-Spirit creatures", "from snow", "from creatures your opponents
  * control"). Mirrors the engine's own keyword renderer; a shape with no printed
  * form here (a mana-value filter) prints nothing.
@@ -544,9 +607,9 @@ function formatProtectionFilter(filter: unknown): string {
   if (typed.type !== "Typed") return "";
   const words: string[] = [];
   for (const prop of typed.properties ?? []) {
-    const { type, value } = prop as { type?: string; value?: unknown };
-    if (type !== "HasSupertype" || typeof value !== "string") return "";
-    words.push(value.toLowerCase());
+    const word = formatProtectionProperty(prop);
+    if (word === null) return "";
+    words.push(word);
   }
   const negations: string[] = [];
   const subtypes: string[] = [];

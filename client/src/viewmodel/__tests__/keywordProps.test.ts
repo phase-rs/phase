@@ -118,6 +118,60 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail(typed([{ type: "HasSupertype", value: "Snow" }], []))).toBe(
       "from snow",
     );
+    // CR 105: colors, negated colors, and negated supertypes print as words.
+    expect(
+      getKeywordDetail(typed([{ type: "HasColor", color: "White" }], ["Creature"])),
+    ).toBe("from white creatures");
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            { type: "NotColor", color: "White" },
+            { type: "NotSupertype", value: "Legendary" },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("from nonwhite nonlegendary creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "Not", prop: { type: "HasSupertype", value: "Legendary" } }], ["Creature"])),
+    ).toBe("from nonlegendary creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "Not", prop: { type: "HasColor", color: "Black" } }], ["Creature"])),
+    ).toBe("from nonblack creatures");
+    // A disjunction prints its members' words.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "AnyOf",
+              props: [
+                { type: "HasColor", color: "White" },
+                { type: "HasColor", color: "Blue" },
+              ],
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("from white or blue creatures");
+    // CR 105: color-count props print as the color-set-size words the parser lowers.
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "GE", count: 1 }], ["Creature"])),
+    ).toBe("from colored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "GE", count: 2 }], ["Creature"])),
+    ).toBe("from multicolored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 1 }], ["Creature"])),
+    ).toBe("from monocolored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 0 }], ["Creature"])),
+    ).toBe("from colorless creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 3 }], ["Creature"])),
+    ).toBe("from 3-colored creatures");
     expect(getKeywordDetail(typed([], ["Creature"], "Opponent"))).toBe(
       "from creatures your opponents control",
     );
@@ -126,6 +180,59 @@ describe("getKeywordDetail", () => {
       getKeywordDetail(
         typed([{ type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } }], []),
       ),
+    ).toBe("");
+    // An unprintable property makes the whole filter print nothing.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            { type: "HasColor", color: "White" },
+            { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // Negation only has a printed form over a supertype or color.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "Not",
+              prop: { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // A disjunction with one unprintable member has no printed form.
+    expect(
+      getKeywordDetail(
+        typed(
+          [
+            {
+              type: "AnyOf",
+              props: [
+                { type: "HasColor", color: "White" },
+                { type: "Cmc", comparator: "LE", value: { type: "Fixed", value: 3 } },
+              ],
+            },
+          ],
+          ["Creature"],
+        ),
+      ),
+    ).toBe("");
+    // Only the color-count shapes the parser lowers have a printed form.
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "LE", count: 1 }], ["Creature"])),
+    ).toBe("");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "EQ", count: 5 }], ["Creature"])),
+    ).toBe("from 5-colored creatures");
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "NE", count: 0 }], ["Creature"])),
     ).toBe("");
   });
 

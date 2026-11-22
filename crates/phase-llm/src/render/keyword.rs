@@ -27,7 +27,8 @@
 
 use engine::parser::oracle::keyword_display_name;
 use engine::types::ability::{
-    AbilityCost, ControllerRef, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, Comparator, ControllerRef, FilterProp, QuantityExpr, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use engine::types::keywords::{
     BestowCost, BlitzCost, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost, EchoCost,
@@ -445,22 +446,71 @@ fn enchant_text(filter: &TargetFilter) -> Option<String> {
     }
 }
 
+/// CR 702.16a + CR 105.2 + CR 205.4: one property of a typed protection
+/// quality as the keyword prints it: `legendary`, `nonlegendary`, `white`,
+/// `nonwhite`, `multicolored`, `white or blue`. `None` for a property with no
+/// printed word here (a mana-value comparison), for `Not` of anything but a
+/// supertype or a color, and for an `AnyOf` with a member that has no word.
+fn protection_property_text(prop: &FilterProp) -> Option<String> {
+    if let FilterProp::HasSupertype { value } = prop {
+        return Some(value.to_string().to_lowercase());
+    }
+    if let FilterProp::NotSupertype { value } = prop {
+        return Some(format!("non{}", value.to_string().to_lowercase()));
+    }
+    if let FilterProp::HasColor { color } = prop {
+        return Some(color_word(*color).to_string());
+    }
+    if let FilterProp::NotColor { color } = prop {
+        return Some(format!("non{}", color_word(*color)));
+    }
+    if let FilterProp::ColorCount { comparator, count } = prop {
+        return match comparator {
+            Comparator::GE if *count == 1 => Some("colored".to_string()),
+            Comparator::GE if *count >= 2 => Some("multicolored".to_string()),
+            Comparator::EQ if *count == 0 => Some("colorless".to_string()),
+            Comparator::EQ if *count == 1 => Some("monocolored".to_string()),
+            Comparator::EQ if *count >= 2 => Some(format!("{count}-colored")),
+            Comparator::GE
+            | Comparator::EQ
+            | Comparator::GT
+            | Comparator::LT
+            | Comparator::LE
+            | Comparator::NE => None,
+        };
+    }
+    if let FilterProp::AnyOf { props } = prop {
+        let words = props
+            .iter()
+            .map(protection_property_text)
+            .collect::<Option<Vec<String>>>()?;
+        return Some(words.join(" or "));
+    }
+    if let FilterProp::Not { prop: inner } = prop {
+        if !matches!(
+            &**inner,
+            FilterProp::HasSupertype { value: _ } | FilterProp::HasColor { color: _ }
+        ) {
+            return None;
+        }
+        return Some(format!("non{}", protection_property_text(inner)?));
+    }
+    None
+}
+
 /// CR 702.16a: the quality of a typed protection filter as the keyword prints
-/// it: supertypes, then the type line (plural), then the controller phrase
-/// (`non-Spirit creatures`, `legendary creatures`, `snow`, `creatures your
-/// opponents control`). `None` for a filter with a property that has no printed
-/// word here (a mana-value comparison) or a controller other than you or an
-/// opponent.
+/// it: the properties' words, then the type line (plural), then the controller
+/// phrase (`non-Spirit creatures`, `legendary creatures`, `white creatures`,
+/// `multicolored creatures`, `snow`, `creatures your opponents control`).
+/// `None` for a filter with a property that has no printed word here (a
+/// mana-value comparison) or a controller other than you or an opponent.
 fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     let TargetFilter::Typed(typed) = filter else {
         return None;
     };
     let mut words = Vec::new();
     for prop in &typed.properties {
-        let FilterProp::HasSupertype { value } = prop else {
-            return None;
-        };
-        words.push(value.to_string().to_lowercase());
+        words.push(protection_property_text(prop)?);
     }
     let type_line = TypedFilter {
         type_filters: typed.type_filters.clone(),
@@ -841,6 +891,112 @@ mod protection_quality_text_tests {
                 },
                 "Protection from creatures your opponents control",
             ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::HasColor {
+                        color: ManaColor::White,
+                    }],
+                    ..creature()
+                },
+                "Protection from white creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::NotColor {
+                        color: ManaColor::White,
+                    }],
+                    ..creature()
+                },
+                "Protection from nonwhite creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::NotSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..creature()
+                },
+                "Protection from nonlegendary creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::Not {
+                        prop: Box::new(FilterProp::HasColor {
+                            color: ManaColor::Black,
+                        }),
+                    }],
+                    ..creature()
+                },
+                "Protection from nonblack creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::GE,
+                        count: 1,
+                    }],
+                },
+                "Protection from colored",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::GE,
+                        count: 2,
+                    }],
+                    ..creature()
+                },
+                "Protection from multicolored creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 1,
+                    }],
+                    ..creature()
+                },
+                "Protection from monocolored creatures",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 0,
+                    }],
+                },
+                "Protection from colorless",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: 3,
+                    }],
+                    ..creature()
+                },
+                "Protection from 3-colored creatures",
+            ),
+            (
+                TypedFilter {
+                    properties: vec![FilterProp::AnyOf {
+                        props: vec![
+                            FilterProp::HasColor {
+                                color: ManaColor::White,
+                            },
+                            FilterProp::HasColor {
+                                color: ManaColor::Blue,
+                            },
+                        ],
+                    }],
+                    ..creature()
+                },
+                "Protection from white or blue creatures",
+            ),
         ];
         for (filter, printed) in cases {
             assert_eq!(keyword_text(&protection(filter)), printed);
@@ -859,5 +1015,38 @@ mod protection_quality_text_tests {
             }],
         };
         assert_eq!(keyword_text(&protection(mana_value)), "Protection");
+        // A color-count comparison no quality word states, and `Not` of a
+        // property that is not a supertype or a color.
+        let color_count = TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::ColorCount {
+                comparator: Comparator::GT,
+                count: 1,
+            }],
+        };
+        assert_eq!(keyword_text(&protection(color_count)), "Protection");
+        let not_tapped = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::Not {
+                prop: Box::new(FilterProp::Tapped),
+            }],
+        };
+        assert_eq!(keyword_text(&protection(not_tapped)), "Protection");
+        // An `AnyOf` one of whose members has no printed word.
+        let any_of = TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                    FilterProp::Tapped,
+                ],
+            }],
+        };
+        assert_eq!(keyword_text(&protection(any_of)), "Protection");
     }
 }
