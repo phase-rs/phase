@@ -14,8 +14,7 @@ use crate::types::ability::{
     ControllerRef, CostCategory, CountScope, CrewRelation, DamageKindFilter, FilterProp,
     LinkedExileReturn, NameStickerSet, ObjectProperty, ObjectScope, Parity, ParitySource,
     PlayerFilter, PlayerRelation, PropertyAggregate, ProtectionSourceRead, PtStat, PtValueScope,
-    QuantityExpr,
-    QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation, TargetFilter,
+    QuantityExpr, QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation, TargetFilter,
     TargetSelectionMode, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};

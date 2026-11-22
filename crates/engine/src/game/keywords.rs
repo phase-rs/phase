@@ -1676,14 +1676,16 @@ fn protection_type_filter_matches(
         TypeFilter::Planeswalker => core_types.contains(&CoreType::Planeswalker),
         TypeFilter::Battle => core_types.contains(&CoreType::Battle),
         TypeFilter::Kindred => core_types.contains(&CoreType::Kindred),
-        // CR 110.1: a permanent is a card or token on the battlefield; its
-        // types are the six permanent types (CR 301-310).
-        TypeFilter::Permanent => {
-            source
-                .live()
-                .is_none_or(|object| object.zone == Zone::Battlefield)
-                && core_types.iter().any(|core| core.is_permanent_type())
-        }
+        // CR 110.1: a permanent is a card or token on the battlefield, and
+        // CR 110.4c: it stays one after it loses every permanent type
+        // (CR 110.4 names the six). A last-known snapshot records no zone, so
+        // it counts when it had a permanent type; a name-only source has no
+        // characteristics and fails closed.
+        TypeFilter::Permanent => match source {
+            ProtectionSourceRef::Live(object) => object.zone == Zone::Battlefield,
+            ProtectionSourceRef::Lki(_) => core_types.iter().any(|core| core.is_permanent_type()),
+            ProtectionSourceRef::NameOnly => false,
+        },
         TypeFilter::Non(inner) => !protection_type_filter_matches(inner, source),
         TypeFilter::Subtype(name) => {
             source
@@ -4906,5 +4908,21 @@ mod typed_protection_quality_tests {
                 "a source in {zone:?} is not a permanent"
             );
         }
+    }
+
+    /// CR 110.4c: a permanent that has lost all its permanent types is still a
+    /// permanent, so "permanents" still names it.
+    #[test]
+    fn typed_quality_permanent_head_counts_a_battlefield_source_with_no_permanent_type() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![],
+        });
+        let source = object(2, OPPONENT, &[], &[]);
+        assert_eq!(source.zone, Zone::Battlefield);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none());
     }
 }
