@@ -1543,8 +1543,8 @@ fn game_has_damage_kind_reader(state: &GameState) -> bool {
 /// latch. Returns whether any latch changed.
 ///
 /// Trigger (idempotence): an object on the battlefield, in
-/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The writer
-/// above sets both stores under one guard and retirement clears both
+/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The ledger's
+/// `DamageDealt` applier sets both stores under one guard and retirement clears both
 /// (CR 400.7), so a current-format state never matches and this is a no-op on it;
 /// the recovered latch serializes as an ordinary latch, so a second restore is
 /// a no-op too.
