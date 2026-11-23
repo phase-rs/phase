@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
+use std::sync::Arc;
 
 use crate::analysis::resource::{
     bound_comparators, functioning_comparators, AnnouncedLead, ChargeBound, FunctioningComparator,
@@ -283,6 +284,7 @@ impl PositionEq for StackEntry {}
 impl PositionEq for StackEntryKind {}
 impl PositionEq for RepetitionSlice {}
 impl PositionEq for ResolvedCommandJournalEntry {}
+impl<T: PositionEq> PositionEq for Arc<T> {}
 impl PositionEq for SettlementNode {}
 impl PositionEq for ProducedManaUnit {}
 impl PositionEq for SpentManaUnit {}
@@ -308,15 +310,16 @@ thread_local! {
     static RENDERING: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
 }
 
-/// A `fmt::Write` that consumes `rest` and fails at the first chunk it does not start with.
+/// A `fmt::Write` that consumes `rest` and fails at, and after, the first chunk it does not start
+/// with, so a `Debug` that ignores the error and keeps writing cannot match a later chunk.
 struct Matching<'a> {
-    rest: &'a str,
+    rest: Option<&'a str>,
 }
 
 impl fmt::Write for Matching<'_> {
     fn write_str(&mut self, chunk: &str) -> fmt::Result {
-        self.rest = self.rest.strip_prefix(chunk).ok_or(fmt::Error)?;
-        Ok(())
+        self.rest = self.rest.and_then(|rest| rest.strip_prefix(chunk));
+        self.rest.map(|_| ()).ok_or(fmt::Error)
     }
 }
 
@@ -328,8 +331,10 @@ pub fn rendered_eq<T: Debug>(a: &T, b: &T) -> bool {
     let mut rendering = RENDERING.with(std::cell::Cell::take);
     rendering.clear();
     write!(rendering, "{a:?}").expect("a Debug implementation returned an error");
-    let mut matching = Matching { rest: &rendering };
-    let compact_eq = write!(matching, "{b:?}").is_ok() && matching.rest.is_empty();
+    let mut matching = Matching {
+        rest: Some(&rendering),
+    };
+    let compact_eq = write!(matching, "{b:?}").is_ok() && matching.rest == Some("");
     RENDERING.with(|cell| cell.set(rendering));
     // Equal compact renderings are equal values; only a differing pair pays for the sort.
     compact_eq || canonical_debug(a) == canonical_debug(b)
@@ -1108,7 +1113,7 @@ fn debug_fields(text: &str) -> BTreeMap<&str, Vec<&str>> {
 /// The journal records one repetition appended, in journal order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepetitionSlice {
-    pub entries: im::Vector<ResolvedCommandJournalEntry>,
+    pub entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     pub nodes: im::Vector<SettlementNode>,
     pub produced: im::Vector<ProducedManaUnit>,
     pub spent: im::Vector<SpentManaUnit>,
@@ -3647,6 +3652,12 @@ impl AdvanceOperands for ResolvedCommandJournalEntry {
     }
 }
 
+impl<T: AdvanceOperands + Clone> AdvanceOperands for Arc<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        Arc::make_mut(self).operands(f);
+    }
+}
+
 impl<T: AdvanceOperands + Clone> AdvanceOperands for im::Vector<T> {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         self.iter_mut().for_each(|value| value.operands(f));
@@ -6158,6 +6169,57 @@ mod tests {
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
 
+    /// An operand walk over a slice's copy copies each entry it visits and leaves the entries the
+    /// slice was cut from as recorded.
+    #[test]
+    fn an_operand_walk_over_a_slice_copy_never_writes_through() {
+        let mut journal = ResolvedRulesJournal::default();
+        journal.begin_proposal().expect("the journal has room");
+        let start = JournalLengths::of(&journal);
+        for _ in 0..3 {
+            journal.begin_proposal().expect("the journal has room");
+        }
+        let source = RepetitionSlice::appended(&journal, start);
+        let ids = |slice: &RepetitionSlice| {
+            let mut entries = slice.entries.clone();
+            let mut out = Vec::new();
+            entries.operands(&mut |operand| {
+                if let Operand::Id(_, id) = operand {
+                    out.push(*id);
+                }
+            });
+            out
+        };
+        let recorded_ids = ids(&source);
+        let recorded: Vec<ResolvedCommandJournalEntry> = source
+            .entries
+            .iter()
+            .map(|entry| (**entry).clone())
+            .collect();
+
+        let mut walked = source.clone();
+        let mut visited = 0;
+        walked.operands(&mut |operand| {
+            if let Operand::Id(_, id) = operand {
+                *id += 1000;
+                visited += 1;
+            }
+        });
+
+        assert!(visited > 0 && !recorded_ids.is_empty());
+        let after: Vec<ResolvedCommandJournalEntry> = source
+            .entries
+            .iter()
+            .map(|entry| (**entry).clone())
+            .collect();
+        assert_eq!(after, recorded);
+        assert_eq!(ids(&source), recorded_ids);
+        for (walked, source) in walked.entries.iter().zip(&source.entries) {
+            assert!(!Arc::ptr_eq(walked, source));
+            assert_eq!(walked.ordinal.0, source.ordinal.0 + 1000);
+        }
+    }
+
     fn board() -> (GameState, ObjectId) {
         let mut state = GameState::new_two_player(7);
         let bear = crate::game::zones::create_object(
@@ -7048,6 +7110,7 @@ mod tests {
             slice
                 .entries
                 .into_iter()
+                .map(Arc::unwrap_or_clone)
                 .filter_map(|entry| match entry.command {
                     Some(ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
                         edit: ResolvedLedgerEdit::TrackedSet { resulting, .. },
@@ -7347,6 +7410,21 @@ mod tests {
         let mut out = Vec::new();
         walk(&file.items, trait_name, &mut out);
         out
+    }
+
+    /// Every `PositionEq` impl in `files`, whichever file holds it, with its type closure's taints.
+    fn position_eq_operand_taints(
+        files: &[syn::File],
+        types: &Types,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        files
+            .iter()
+            .flat_map(|file| trait_impls(file, "PositionEq"))
+            .map(|operand| {
+                let taints = types.walk_named(&operand).taints;
+                (operand, taints)
+            })
+            .collect()
     }
 
     /// Every `.rs` file under `crates/engine/src` and `crates/phase-ast/src`, parsed, skipping
@@ -7750,8 +7828,8 @@ mod tests {
         groups
     }
 
-    /// CR 104.4b: each compared field and each `PositionEq` operand decides by `PartialEq` only
-    /// where its type closure agrees with its rendering.
+    /// Each compared field and each `PositionEq` operand decides by `PartialEq` only where its type
+    /// closure agrees with its rendering.
     #[test]
     fn the_census_walk_assigns_each_compared_field_its_mechanism() {
         let files = source_files(&["bin"]);
@@ -7774,15 +7852,23 @@ mod tests {
         assert!(by_eq.contains("stack") && by_render.contains("play_trace"));
         assert_eq!(misplaced, Vec::<String>::new());
 
-        let operands: Vec<String> = trait_impls(&this, "PositionEq");
-        assert!(
-            operands.iter().any(|operand| operand == "StackEntry"),
-            "{operands:?}"
-        );
-        for operand in &operands {
-            let walk = types.walk_named(operand);
-            assert_eq!(walk.taints, BTreeSet::new(), "{operand}");
+        let operands = position_eq_operand_taints(&files, &types);
+        assert!(operands.contains_key("StackEntry"), "{operands:?}");
+        for (operand, taints) in &operands {
+            assert_eq!(taints, &BTreeSet::new(), "{operand}");
         }
+        // An impl in a file other than its type's is walked and refused.
+        let planted = [
+            syn::parse_file("#[derive(PartialEq, Debug)] struct S { x: f64 }").unwrap(),
+            syn::parse_file("impl PositionEq for S {}").unwrap(),
+        ];
+        let planted_taints = position_eq_operand_taints(&planted, &Types::of(&planted));
+        assert!(
+            planted_taints
+                .get("S")
+                .is_some_and(|taints| !taints.is_empty()),
+            "{planted_taints:?}"
+        );
         let stack_entry = types.walk_named("StackEntry");
         assert!(
             stack_entry.seen.contains("ResolvedAbility")
@@ -8077,7 +8163,9 @@ pub(crate) mod position_eq_tests {
             .expect("the Altar's mana is journaled")
             .clone();
         let mut repipped = insert.clone();
-        let Some(ResolvedRulesCommand::ManaInsert(command)) = &mut repipped.command else {
+        let Some(ResolvedRulesCommand::ManaInsert(command)) =
+            &mut Arc::make_mut(&mut repipped).command
+        else {
             unreachable!("matched above")
         };
         command.unit.pip_id = ManaPipId(command.unit.pip_id.0 + 1000);
@@ -8211,6 +8299,16 @@ pub(crate) mod position_eq_tests {
             .find(|map| format!("{map:?}") != format!("{forward:?}"))
             .expect("a separately built map renders in a different order");
         decides(&forward, &reversed, true);
+
+        // Writes `self.0`, ignores the result, then writes "AB".
+        struct Swallow(&'static str);
+        impl Debug for Swallow {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let _ = f.write_str(self.0);
+                f.write_str("AB")
+            }
+        }
+        decides(&Swallow(""), &Swallow("X"), false);
 
         struct Nested(AnswerReceipts, AnswerReceipts);
         impl Debug for Nested {

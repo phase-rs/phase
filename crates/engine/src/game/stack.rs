@@ -574,7 +574,7 @@ pub(crate) fn edit_stack_entry<R>(
     let expected_old = state.stack[entry_position].clone();
     let mut resulting = expected_old.clone();
     let output = edit(&mut resulting);
-    // An edit is recorded exactly when it changes the entry's rendering (R2's equality).
+    // An edit is recorded exactly when it changes the entry's rendering.
     if !position_eq(&resulting, &expected_old) {
         let command = ResolvedStackEntryEditCommand {
             object: id,

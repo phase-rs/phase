@@ -2308,3 +2308,33 @@ fn an_order_only_map_difference_is_no_difference() {
     assert!(repetition_states_equal(&a, &b));
     assert_eq!(differing(&a, &b), Vec::<String>::new());
 }
+
+/// A copy of the journal that appends shares every entry it did not write.
+#[test]
+fn a_journal_copy_that_appends_shares_the_entries_it_did_not_write() {
+    use engine::types::resolved_commands::ResolvedRulesJournal;
+    use std::sync::Arc;
+    let mut source = ResolvedRulesJournal::default();
+    // More than one 64-entry chunk.
+    for _ in 0..100 {
+        source.begin_proposal().expect("the journal has room");
+    }
+    let mut copy = source.clone();
+    copy.begin_proposal().expect("the journal has room");
+
+    assert_eq!(copy.entries().len(), source.entries().len() + 1);
+    let appended = copy.entries().back().expect("the copy appended");
+    assert!(source
+        .entries()
+        .iter()
+        .all(|entry| entry.ordinal != appended.ordinal));
+    let unshared: Vec<usize> = source
+        .entries()
+        .iter()
+        .zip(copy.entries())
+        .enumerate()
+        .filter(|(_, (a, b))| !Arc::ptr_eq(a, b))
+        .map(|(position, _)| position)
+        .collect();
+    assert_eq!(unshared, Vec::<usize>::new());
+}

@@ -1055,6 +1055,7 @@ fn magda_repetition_delta_reaches_the_performed_repetitions() {
     let recipients: std::collections::BTreeSet<&str> = [(0, 1), (1, 2)]
         .into_iter()
         .flat_map(|(a, b)| slice_between(&s[a], &s[b]).expect("one turn").entries)
+        .map(std::sync::Arc::unwrap_or_clone)
         .filter_map(|entry| match entry.command {
             Some(ResolvedRulesCommand::ObjectCounter(command))
                 if matches!(command.edit, ResolvedObjectCounterEdit::Add { .. }) =>
@@ -1132,10 +1133,12 @@ fn edit_first(
     slice: &mut engine::analysis::repetition_delta::RepetitionSlice,
     mut edit: impl FnMut(&mut engine::types::resolved_commands::ResolvedRulesCommand) -> bool,
 ) -> bool {
-    slice
-        .entries
-        .iter_mut()
-        .any(|entry| entry.command.as_mut().is_some_and(&mut edit))
+    slice.entries.iter_mut().any(|entry| {
+        std::sync::Arc::make_mut(entry)
+            .command
+            .as_mut()
+            .is_some_and(&mut edit)
+    })
 }
 
 /// CR 732.2a: condition 1 refuses a minted id off its stride, an amount no leaf predicts and a
@@ -1483,7 +1486,9 @@ fn the_slice_checks_decide_on_what_a_slice_renders() {
     }));
     let mut edited = slice.clone();
     for entry in edited.entries.iter_mut() {
-        if let Some(ResolvedRulesCommand::StackRemoval(recorded)) = &mut entry.command {
+        if let Some(ResolvedRulesCommand::StackRemoval(recorded)) =
+            &mut std::sync::Arc::make_mut(entry).command
+        {
             if recorded.entry.id == removal.entry.id {
                 **recorded = keyed.clone();
             }

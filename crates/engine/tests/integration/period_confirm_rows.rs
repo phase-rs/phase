@@ -10606,10 +10606,8 @@ fn aetherflux_gain_matches_its_linear_leaf() {
         .expect("one shape");
     assert!(!bare.condition_one);
     let off = probe_certification_for_tests(frames, GameState::clone, P0, |slice| {
-        let edited = slice
-            .entries
-            .iter_mut()
-            .any(|entry| match &mut entry.command {
+        let edited = slice.entries.iter_mut().any(|entry| {
+            match &mut std::sync::Arc::make_mut(entry).command {
                 Some(ResolvedRulesCommand::PlayerEdit(edit)) => match &mut edit.edit {
                     ResolvedPlayerEdit::Life { delta } => {
                         *delta += 1;
@@ -10618,7 +10616,8 @@ fn aetherflux_gain_matches_its_linear_leaf() {
                     _ => false,
                 },
                 _ => false,
-            });
+            }
+        });
         assert!(edited);
     })
     .expect("one shape");

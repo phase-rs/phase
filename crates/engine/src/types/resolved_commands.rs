@@ -4,6 +4,7 @@
 //! spend commands executable through their owning authority appliers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -3071,7 +3072,7 @@ impl std::error::Error for ResolvedRulesJournalError {}
 pub struct ResolvedRulesJournal {
     next_command_ordinal: u64,
     next_settlement_node_ordinal: u64,
-    entries: im::Vector<ResolvedCommandJournalEntry>,
+    entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     nodes: im::Vector<SettlementNode>,
     produced_mana: im::Vector<ProducedManaUnit>,
     spent_mana: im::Vector<SpentManaUnit>,
@@ -3122,9 +3123,12 @@ impl JournalIndex {
     fn forget_delayed_installs_from(
         &mut self,
         start: usize,
-        entries: &im::Vector<ResolvedCommandJournalEntry>,
+        entries: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
     ) {
-        for origin in entries.iter().filter_map(delayed_install_origin) {
+        for origin in entries
+            .iter()
+            .filter_map(|entry| delayed_install_origin(entry))
+        {
             forget_positions_from(&mut self.delayed_by_token, origin.token, start);
             forget_positions_from(&mut self.delayed_by_instance, origin.instance, start);
         }
@@ -3186,7 +3190,7 @@ struct ResolvedRulesJournalWire {
     next_command_ordinal: u64,
     next_settlement_node_ordinal: u64,
     #[serde(default)]
-    entries: im::Vector<ResolvedCommandJournalEntry>,
+    entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     #[serde(default)]
     nodes: im::Vector<SettlementNode>,
     #[serde(default)]
@@ -3249,14 +3253,22 @@ impl ResolvedRulesJournal {
         }
         self.next_command_ordinal == other.next_command_ordinal
             && self.next_settlement_node_ordinal == other.next_settlement_node_ordinal
-            && same(&self.entries, &other.entries)
+            // An inline `im::Vector` is never `ptr_eq` to a copy, so the entries are compared by
+            // pointer.
+            && self.entries.len() == other.entries.len()
+            && (same(&self.entries, &other.entries)
+                || self
+                    .entries
+                    .iter()
+                    .zip(&other.entries)
+                    .all(|(entry, other)| Arc::ptr_eq(entry, other)))
             && same(&self.nodes, &other.nodes)
             && same(&self.produced_mana, &other.produced_mana)
             && same(&self.spent_mana, &other.spent_mana)
             && same(&self.settles, &other.settles)
     }
 
-    pub fn entries(&self) -> &im::Vector<ResolvedCommandJournalEntry> {
+    pub fn entries(&self) -> &im::Vector<Arc<ResolvedCommandJournalEntry>> {
         &self.entries
     }
 
@@ -3286,7 +3298,7 @@ impl ResolvedRulesJournal {
 
     /// The entries from `start` on; empty when `start` is past the end, as it is once a turn
     /// boundary has truncated the journal under a caller's earlier length.
-    pub fn entries_since(&self, start: usize) -> im::Vector<ResolvedCommandJournalEntry> {
+    pub fn entries_since(&self, start: usize) -> im::Vector<Arc<ResolvedCommandJournalEntry>> {
         self.entries.skip(start.min(self.entries.len()))
     }
 
@@ -3366,11 +3378,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = RulesExecutionNodeRef::Proposal(command);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -3402,11 +3415,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = RulesExecutionNodeRef::PlayerLeave(command);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -3941,11 +3955,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = identity_for(ordinal);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -3974,7 +3989,7 @@ impl ResolvedRulesJournal {
             command: Some(command),
         };
         self.index.record_entry(self.entries.len(), &entry);
-        self.entries.push_back(entry);
+        self.entries.push_back(Arc::new(entry));
         self.nodes[node_index].journal_ordinals.push(ordinal);
         Ok(ordinal)
     }
@@ -5356,7 +5371,9 @@ mod tests {
 
         let mut mismatched_insert = journal.clone();
         let Some(ResolvedRulesCommand::ManaInsert(command)) =
-            mismatched_insert.entries[1].command.as_mut()
+            Arc::make_mut(&mut mismatched_insert.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the insert command");
         };
@@ -5367,9 +5384,9 @@ mod tests {
         .is_err());
 
         let mut duplicate_spend = journal.clone();
-        let mut duplicate_entry = duplicate_spend.entries[3].clone();
+        let mut duplicate_entry = (*duplicate_spend.entries[3]).clone();
         duplicate_entry.ordinal = ResolvedCommandOrdinal(4);
-        duplicate_spend.entries.push_back(duplicate_entry);
+        duplicate_spend.entries.push_back(Arc::new(duplicate_entry));
         duplicate_spend.nodes[1]
             .journal_ordinals
             .push(ResolvedCommandOrdinal(4));
@@ -5420,7 +5437,9 @@ mod tests {
 
         let mut empty_player_edit = journal.clone();
         let Some(ResolvedRulesCommand::PlayerEdit(command)) =
-            empty_player_edit.entries[1].command.as_mut()
+            Arc::make_mut(&mut empty_player_edit.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the player edit");
         };
@@ -5446,7 +5465,9 @@ mod tests {
         {
             let mut no_op_edit = journal.clone();
             let Some(ResolvedRulesCommand::ObjectEdit(command)) =
-                no_op_edit.entries[2 + index].command.as_mut()
+                Arc::make_mut(&mut no_op_edit.entries[2 + index])
+                    .command
+                    .as_mut()
             else {
                 panic!("entries 2 and 3 must be the object edits");
             };
@@ -5459,7 +5480,9 @@ mod tests {
 
         let mut unrelated_cause = journal.clone();
         let Some(ResolvedRulesCommand::PlayerEdit(command)) =
-            unrelated_cause.entries[1].command.as_mut()
+            Arc::make_mut(&mut unrelated_cause.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the player edit");
         };
@@ -5531,7 +5554,9 @@ mod tests {
 
         let mut duplicate_card = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            duplicate_card.entries[1].command.as_mut()
+            Arc::make_mut(&mut duplicate_card.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -5543,7 +5568,9 @@ mod tests {
 
         let mut backwards_entropy = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            backwards_entropy.entries[1].command.as_mut()
+            Arc::make_mut(&mut backwards_entropy.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -5557,7 +5584,9 @@ mod tests {
         // not have come from a real shuffle and must be rejected.
         let mut zero_span_multi_card = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            zero_span_multi_card.entries[1].command.as_mut()
+            Arc::make_mut(&mut zero_span_multi_card.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -5598,7 +5627,8 @@ mod tests {
         );
 
         let mut empty = journal.clone();
-        let Some(ResolvedRulesCommand::Information(command)) = empty.entries[1].command.as_mut()
+        let Some(ResolvedRulesCommand::Information(command)) =
+            Arc::make_mut(&mut empty.entries[1]).command.as_mut()
         else {
             panic!("entry 1 must be the controller information command");
         };
@@ -5610,7 +5640,9 @@ mod tests {
 
         let mut invalid_lifetime = journal.clone();
         let Some(ResolvedRulesCommand::Information(command)) =
-            invalid_lifetime.entries[2].command.as_mut()
+            Arc::make_mut(&mut invalid_lifetime.entries[2])
+                .command
+                .as_mut()
         else {
             panic!("entry 2 must be the public information command");
         };
@@ -5622,7 +5654,9 @@ mod tests {
 
         let mut legacy_occurrence = journal.clone();
         let Some(ResolvedRulesCommand::Information(command)) =
-            legacy_occurrence.entries[1].command.as_mut()
+            Arc::make_mut(&mut legacy_occurrence.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the controller information command");
         };
@@ -5697,7 +5731,9 @@ mod tests {
 
         let mut empty_counter = journal.clone();
         let Some(ResolvedRulesCommand::ObjectCounter(command)) =
-            empty_counter.entries[1].command.as_mut()
+            Arc::make_mut(&mut empty_counter.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the counter command");
         };
@@ -5724,7 +5760,9 @@ mod tests {
 
         let mut impossible_ledger = journal.clone();
         let Some(ResolvedRulesCommand::LedgerEdit(command)) =
-            impossible_ledger.entries[2].command.as_mut()
+            Arc::make_mut(&mut impossible_ledger.entries[2])
+                .command
+                .as_mut()
         else {
             panic!("entry 2 must be the ledger command");
         };
@@ -5914,7 +5952,7 @@ mod tests {
         let installs: Vec<DelayedTriggerOrigin> = journal
             .entries()
             .iter()
-            .filter_map(delayed_install_origin)
+            .filter_map(|entry| delayed_install_origin(entry))
             .collect();
         for origin in &installs {
             assert_eq!(
@@ -6285,7 +6323,7 @@ mod tests {
             .node
     }
 
-    /// CR 405.2: an edit confined to a field `ResolvedAbility`'s `PartialEq` skips is recorded,
+    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips is recorded,
     /// and a replayed edit, finalize or removal whose recorded entry differs from the live one only
     /// there is refused, on Zulaport Cutthroat's trigger.
     #[test]
