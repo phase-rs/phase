@@ -1432,7 +1432,7 @@ fn advance_hero_event_queue(
                 min,
             } => {
                 queue.remove(0);
-                state.waiting_for = WaitingFor::HeroEventChoice {
+                state.set_waiting_for(WaitingFor::HeroEventChoice {
                     player: hero,
                     event: kind,
                     event_id,
@@ -1444,7 +1444,7 @@ fn advance_hero_event_queue(
                     answers,
                     copies_pending,
                     fired_baxters,
-                };
+                });
                 return HeroEventProgress::Prompted;
             }
         }
@@ -1840,8 +1840,9 @@ fn apply_one_hero_event_step(
             ) {
                 ZoneMoveResult::Done => {}
                 ZoneMoveResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                 }
                 // ZoneMove producers move non-Aura cards (Ninjas, Events);
                 // no Aura attachment choice can arise.
@@ -1896,8 +1897,9 @@ fn apply_one_hero_event_step(
                 ) {
                     ZoneMoveResult::Done => {}
                     ZoneMoveResult::NeedsChoice(player) => {
-                        state.waiting_for =
-                            crate::game::replacement::replacement_choice_waiting_for(player, state);
+                        state.set_waiting_for(
+                            crate::game::replacement::replacement_choice_waiting_for(player, state),
+                        );
                         break;
                     }
                     // Graveyard destination: no Aura attachment choice can arise.

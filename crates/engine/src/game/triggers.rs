@@ -11859,9 +11859,9 @@ pub(crate) fn handle_order_triggers(
     let resume_after_ordering = order_state.resume_after_ordering.map(|wf| *wf);
     // CR 117.3b + CR 800.4j: the active player, or once they have left the game
     // the next player in turn order still in it, receives priority.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: super::engine::living_priority_seat(state),
-    };
+    });
     // CR 603.3b: register an ephemeral coverage marker for each genuinely-prompted
     // (order-DEPENDENT) group, so a parked-tail re-drain auto-applies the chosen order
     // instead of re-prompting after every targeted trigger. An order-INDEPENDENT len>1
@@ -15006,7 +15006,7 @@ fn dispatch_pending_trigger_context_core(
                         ) {
                             return TriggerDispatchDisposition::Pushed;
                         }
-                        state.waiting_for = waiting_for;
+                        state.set_waiting_for(waiting_for);
                         return TriggerDispatchDisposition::Paused;
                     }
                     Ok(None) | Err(_) => {
@@ -15159,14 +15159,14 @@ fn dispatch_pending_trigger_context_core(
                             state.pending_trigger = Some(Box::new(pending_for_state));
                             state.pending_trigger_firing = Some(firing);
                             state.pending_trigger_entry = Some(entry_id);
-                            state.waiting_for =
+                            state.set_waiting_for(
                                 crate::types::game_state::WaitingFor::DistributeAmong {
                                     player,
                                     total,
                                     targets: assigned_targets,
                                     unit,
                                     scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
-                                };
+                                });
                             restore_trigger_event_context(state, context_snapshot);
                             return TriggerDispatchDisposition::Paused;
                         }
@@ -16390,7 +16390,7 @@ fn drain_deferred_trigger_queue_unchecked(
             // this arm must NOT clear — the covering ephemeral marker must survive the
             // re-prompt). A blanket clear after the match would wipe it here.
             let wf = *wf;
-            state.waiting_for = wf.clone();
+            state.set_waiting_for(wf.clone());
             Some(wf)
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
@@ -17570,7 +17570,7 @@ pub fn check_delayed_triggers(state: &mut GameState, events: &[GameEvent]) -> Ve
     // no-legal-mode/inline-mana) unchanged.
     match begin_trigger_ordering(state, pending) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
-            state.waiting_for = *wf;
+            state.set_waiting_for(*wf);
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
             dispatch_deferred_triggers_in_order(state, pending, &mut new_events);
@@ -20482,7 +20482,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     // authority above; do not re-sort it here.
     match begin_trigger_ordering(state, pending) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
-            state.waiting_for = *wf;
+            state.set_waiting_for(*wf);
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
             dispatch_deferred_triggers_in_order(state, pending, events_out);

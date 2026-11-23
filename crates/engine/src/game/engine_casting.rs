@@ -1794,9 +1794,7 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                             grant.once_per_turn_source,
                         );
                     }
-                    if let Some(slot) = state.pending_cast_at_mut(owner) {
-                        *slot = live;
-                    }
+                    state.edit_pending_cast_at(owner, |slot| *slot = live);
                 }
             }
             if paid_alternative.is_some()

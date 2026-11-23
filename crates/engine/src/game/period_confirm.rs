@@ -4025,10 +4025,12 @@ pub(crate) fn perform_declared(
 #[cfg(any(test, feature = "test-support"))]
 pub fn leave_declare_budget_for_tests(state: &mut GameState, remaining: u32) {
     let revision = state.state_revision;
-    crate::game::engine::answer_receipts(&mut state.waiting_for)
-        .expect("an open loop-shortcut offer")
-        .at_mut(revision)
-        .declared_spent = crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(remaining);
+    state.edit_waiting_for(|prompt| {
+        crate::game::engine::answer_receipts(prompt)
+            .expect("an open loop-shortcut offer")
+            .at_mut(revision)
+            .declared_spent = crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(remaining);
+    });
 }
 
 /// [`perform_declared`] of `period` from `state`'s view for `holder`, as its offer frame was.

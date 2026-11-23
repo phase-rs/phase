@@ -78,10 +78,11 @@ use super::resolution::debug_assert_runtime_resolution_invariants;
 #[cfg(test)]
 use super::resolution::RESOLUTION_STATE_WIRE_VERSION;
 use super::resolution::{
-    AbilityContinuationFrame, ChangeZoneFrame, ChildStackDepth, FrameGate, MultiDrawFrame,
-    OptionalEffectFrame, PendingCoinFlip, PendingDieRoll, PendingDieRollInstruction,
-    PendingMutateMerge, PendingProliferateActions, RepeatedOptionalPaymentFrame, ResolutionFrame,
-    ResolutionStack, ResolutionStackError, ResolutionStateWire,
+    AbilityContinuationFrame, ChangeZoneFrame, ChildStackDepth, FrameGate, FrameKind,
+    MultiDrawFrame, OptionalEffectFrame, PendingCoinFlip, PendingDieRoll,
+    PendingDieRollInstruction, PendingMutateMerge, PendingProliferateActions,
+    RepeatedOptionalPaymentFrame, ResolutionFrame, ResolutionStack, ResolutionStackError,
+    ResolutionStateWire,
 };
 use super::resolved_commands::{
     ManaPaymentRecipient, PoolUnitEdit, ResolvedContinuousEffectCommand,
@@ -14371,11 +14372,10 @@ impl GameState {
         &mut self,
         collection: Box<crate::game::triggers::PendingActivationTriggerCollection>,
     ) {
-        if let Some(pending) = self
-            .pending_trigger_carrier_owner()
-            .and_then(|owner| self.pending_cast_at_mut(owner))
-        {
-            pending.activation_trigger_collection = Some(collection);
+        if let Some(owner) = self.pending_trigger_carrier_owner() {
+            self.edit_pending_cast_at(owner, |pending| {
+                pending.activation_trigger_collection = Some(collection);
+            });
         }
     }
 
@@ -14478,14 +14478,26 @@ impl GameState {
         }
     }
 
-    /// Mutable counterpart of [`Self::pending_cast_at`].
-    pub(crate) fn pending_cast_at_mut(
+    /// Edits `owner`'s [`PendingCast`]; the prompt's copy is rewritten through the prompt setter.
+    pub(crate) fn edit_pending_cast_at<R>(
         &mut self,
         owner: PendingCastOwner,
-    ) -> Option<&mut PendingCast> {
+        edit: impl FnOnce(&mut PendingCast) -> R,
+    ) -> Option<R> {
+        if owner == PendingCastOwner::Prompt {
+            let mut next = self.waiting_for.clone();
+            let result = edit(next.pending_cast_mut()?);
+            self.set_waiting_for(next);
+            return Some(result);
+        }
+        self.pending_cast_at_mut(owner).map(edit)
+    }
+
+    /// Mutable counterpart of [`Self::pending_cast_at`] for every owner but the prompt.
+    fn pending_cast_at_mut(&mut self, owner: PendingCastOwner) -> Option<&mut PendingCast> {
         match owner {
             PendingCastOwner::External => self.pending_cast.as_deref_mut(),
-            PendingCastOwner::Prompt => self.waiting_for.pending_cast_mut(),
+            PendingCastOwner::Prompt => unreachable!("edit_pending_cast_at sets the prompt"),
             PendingCastOwner::DeferredLifeCost => {
                 match self.pending_deferred_life_cost_resume.as_mut()? {
                     DeferredLifeCostResume::Cast { pending, .. } => pending.as_deref_mut(),
@@ -14551,7 +14563,7 @@ impl GameState {
                     && self.waiting_for.pending_cast_ref().is_none()
                 {
                     if let Some(player) = self.waiting_for.acting_player() {
-                        self.waiting_for = WaitingFor::Priority { player };
+                        self.set_waiting_for(WaitingFor::Priority { player });
                     }
                 }
             }
@@ -14567,7 +14579,7 @@ impl GameState {
                 } else {
                     self.active_player
                 };
-                self.waiting_for = WaitingFor::Priority { player };
+                self.set_waiting_for(WaitingFor::Priority { player });
             }
             PendingCastOwner::DeferredLifeCost => {
                 self.pending_deferred_life_cost_resume = None;
@@ -14596,9 +14608,9 @@ impl GameState {
             && !self.waiting_for.has_pending_cast()
             && self.waiting_for.acting_player() == Some(departing_player);
         if orphaned {
-            self.waiting_for = WaitingFor::Priority {
+            self.set_waiting_for(WaitingFor::Priority {
                 player: departing_player,
-            };
+            });
         }
     }
 }
@@ -15664,7 +15676,7 @@ pub enum PtDirection {
 /// whenever the distinction is intrinsic to the effect rather than to this
 /// one announcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(tag = "type")]
+#[serde(tag = "type", content = "value")]
 pub enum TargetEffectDetail {
     /// The kind is self-describing; no extra fact is needed (the default, and
     /// the honest answer whenever the deciding value is not statically known).
@@ -18926,13 +18938,16 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
             }
             Ok(())
         };
-    if let WaitingFor::CastOffer {
-        kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
-        ..
-    } = &mut state.waiting_for
-    {
-        allocate_missing(cleanup)?;
-    }
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::CastOffer {
+            kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
+            ..
+        } = prompt
+        {
+            allocate_missing(cleanup)?;
+        }
+        Ok::<(), String>(())
+    })?;
     for (_, object) in state.objects.iter_mut() {
         for permission in &mut object.casting_permissions {
             if let CastingPermission::ExileWithAltCost {
@@ -21152,15 +21167,17 @@ impl GameState {
             ..
         } = rederived
         {
-            if let WaitingFor::ReplacementChoice {
-                kind: restored_kind,
-                remember_identity: restored_identity,
-                ..
-            } = &mut self.waiting_for
-            {
-                *restored_kind = kind;
-                *restored_identity = remember_identity;
-            }
+            self.edit_waiting_for(|prompt| {
+                if let WaitingFor::ReplacementChoice {
+                    kind: restored_kind,
+                    remember_identity: restored_identity,
+                    ..
+                } = prompt
+                {
+                    *restored_kind = kind;
+                    *restored_identity = remember_identity;
+                }
+            });
         }
     }
 
@@ -33079,8 +33096,10 @@ pub(crate) mod replacement_library_placement_wire_tests {
             }))
             .unwrap(),
         );
-        state.waiting_for =
-            crate::game::replacement::replacement_choice_waiting_for(PlayerId(0), &state);
+        state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+            PlayerId(0),
+            &state,
+        ));
         state
     }
 
@@ -38250,8 +38269,15 @@ impl GameState {
         &mut self,
         frame: RepeatedOptionalPaymentFrame,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack
-            .replace_active_repeated_optional_payment(frame)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::RepeatedOptionalPayment(_))
+        ) {
+            return self
+                .resolution_stack
+                .replace_active_repeated_optional_payment(frame);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::RepeatedOptionalPayment(frame))
     }
 
     /// Consumes the completed repeated optional-payment owner after its
@@ -38259,8 +38285,15 @@ impl GameState {
     pub fn take_active_repeated_optional_payment_frame(
         &mut self,
     ) -> Result<Option<RepeatedOptionalPaymentFrame>, ResolutionStackError> {
-        self.resolution_stack
-            .take_active_repeated_optional_payment()
+        let Some(ResolutionFrame::RepeatedOptionalPayment(frame)) =
+            self.resolution_stack.last().cloned()
+        else {
+            return self
+                .resolution_stack
+                .take_active_repeated_optional_payment();
+        };
+        self.pop_active_frame_journaled(FrameKind::RepeatedOptionalPayment)?;
+        Ok(Some(frame))
     }
 
     /// Returns the parked optional-effect authority only when its direct-choice
@@ -38285,7 +38318,13 @@ impl GameState {
         &mut self,
         frame: OptionalEffectFrame,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack.replace_active_optional_effect(frame)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::OptionalEffect(_))
+        ) {
+            return self.resolution_stack.replace_active_optional_effect(frame);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::OptionalEffect(frame))
     }
 
     /// Consumes exactly the active optional-effect frame when its answer is
@@ -38293,7 +38332,12 @@ impl GameState {
     pub fn take_active_optional_effect_frame(
         &mut self,
     ) -> Result<Option<OptionalEffectFrame>, ResolutionStackError> {
-        self.resolution_stack.take_active_optional_effect()
+        let Some(ResolutionFrame::OptionalEffect(frame)) = self.resolution_stack.last().cloned()
+        else {
+            return self.resolution_stack.take_active_optional_effect();
+        };
+        self.pop_active_frame_journaled(FrameKind::OptionalEffect)?;
+        Ok(Some(frame))
     }
 
     /// Returns the parked coin-flip authority only when its keep-choice frame
@@ -38334,7 +38378,11 @@ impl GameState {
     pub fn take_active_die_roll_frame(
         &mut self,
     ) -> Result<Option<PendingDieRoll>, ResolutionStackError> {
-        self.resolution_stack.take_active_die_roll()
+        let Some(ResolutionFrame::DieRoll(frame)) = self.resolution_stack.last().cloned() else {
+            return self.resolution_stack.take_active_die_roll();
+        };
+        self.pop_active_frame_journaled(FrameKind::DieRoll)?;
+        Ok(Some(*frame))
     }
 
     /// CR 706.3a: Re-parks the active die-roll owner after a results branch
@@ -38343,7 +38391,13 @@ impl GameState {
         &mut self,
         pending: PendingDieRoll,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack.replace_active_die_roll(pending)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::DieRoll(_))
+        ) {
+            return self.resolution_stack.replace_active_die_roll(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::DieRoll(Box::new(pending)))
     }
 
     /// Re-parks the active coin-flip owner after it suspends for another keep
@@ -38352,7 +38406,13 @@ impl GameState {
         &mut self,
         pending: PendingCoinFlip,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack.replace_active_coin_flip(pending)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::CoinFlip(_))
+        ) {
+            return self.resolution_stack.replace_active_coin_flip(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::CoinFlip(pending))
     }
 
     /// Consumes exactly the active coin-flip frame when the player keeps a
@@ -38360,7 +38420,11 @@ impl GameState {
     pub fn take_active_coin_flip_frame(
         &mut self,
     ) -> Result<Option<PendingCoinFlip>, ResolutionStackError> {
-        self.resolution_stack.take_active_coin_flip()
+        let Some(ResolutionFrame::CoinFlip(frame)) = self.resolution_stack.last().cloned() else {
+            return self.resolution_stack.take_active_coin_flip();
+        };
+        self.pop_active_frame_journaled(FrameKind::CoinFlip)?;
+        Ok(Some(frame))
     }
 
     /// Returns the parked proliferate authority only when its target-choice
@@ -38392,7 +38456,13 @@ impl GameState {
         &mut self,
         pending: PendingProliferateActions,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack.replace_active_proliferate(pending)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::Proliferate(_))
+        ) {
+            return self.resolution_stack.replace_active_proliferate(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::Proliferate(pending))
     }
 
     /// Consumes exactly the active proliferate frame when its player submits
@@ -38400,7 +38470,12 @@ impl GameState {
     pub fn take_active_proliferate_frame(
         &mut self,
     ) -> Result<Option<PendingProliferateActions>, ResolutionStackError> {
-        self.resolution_stack.take_active_proliferate()
+        let Some(ResolutionFrame::Proliferate(frame)) = self.resolution_stack.last().cloned()
+        else {
+            return self.resolution_stack.take_active_proliferate();
+        };
+        self.pop_active_frame_journaled(FrameKind::Proliferate)?;
+        Ok(Some(frame))
     }
 
     /// Returns the parked mutate-merge authority only when its top/bottom
@@ -38480,7 +38555,12 @@ impl GameState {
     pub fn take_active_cipher_encode_frame(
         &mut self,
     ) -> Result<Option<super::resolution::PendingCipherEncode>, ResolutionStackError> {
-        self.resolution_stack.take_active_cipher_encode()
+        let Some(ResolutionFrame::CipherEncode(frame)) = self.resolution_stack.last().cloned()
+        else {
+            return self.resolution_stack.take_active_cipher_encode();
+        };
+        self.pop_active_frame_journaled(FrameKind::CipherEncode)?;
+        Ok(Some(frame))
     }
 
     /// Re-parks the active mutate-merge owner without exposing an empty-stack
@@ -38489,7 +38569,13 @@ impl GameState {
         &mut self,
         pending: PendingMutateMerge,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack.replace_active_mutate_merge(pending)
+        if !matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::MutateMerge(_))
+        ) {
+            return self.resolution_stack.replace_active_mutate_merge(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::MutateMerge(pending))
     }
 
     /// Consumes exactly the active mutate-merge frame when its controller
@@ -38497,7 +38583,12 @@ impl GameState {
     pub fn take_active_mutate_merge_frame(
         &mut self,
     ) -> Result<Option<PendingMutateMerge>, ResolutionStackError> {
-        self.resolution_stack.take_active_mutate_merge()
+        let Some(ResolutionFrame::MutateMerge(frame)) = self.resolution_stack.last().cloned()
+        else {
+            return self.resolution_stack.take_active_mutate_merge();
+        };
+        self.pop_active_frame_journaled(FrameKind::MutateMerge)?;
+        Ok(Some(frame))
     }
 
     /// Returns the complete draw authority only when its MultiDraw frame owns
@@ -40223,14 +40314,32 @@ impl GameState {
         candidate.push_inner(frame);
         candidate.validate(&waiting_for)?;
 
-        let previous_waiting_for = std::mem::replace(&mut self.waiting_for, waiting_for);
+        let previous_waiting_for = self.waiting_for.clone();
+        self.set_waiting_for(waiting_for);
         if let Err(error) = self.resolve_and_apply_frame_transition(transition) {
-            self.waiting_for = previous_waiting_for;
+            self.set_waiting_for(previous_waiting_for);
             return Err(match error {
                 ResolvedFrameTransitionReplayInvariantError::Stack(error) => error,
             });
         }
         Ok(())
+    }
+
+    /// Pops the active frame of `kind` through the journaled frame applier.
+    fn pop_active_frame_journaled(&mut self, kind: FrameKind) -> Result<(), ResolutionStackError> {
+        self.resolve_and_apply_frame_transition(ResolvedFrameTransition::PopExpected { kind })
+            .map(drop)
+            .map_err(|ResolvedFrameTransitionReplayInvariantError::Stack(error)| error)
+    }
+
+    /// Re-parks the active frame as `frame` through the journaled frame applier.
+    fn replace_active_frame_journaled(
+        &mut self,
+        frame: ResolutionFrame,
+    ) -> Result<(), ResolutionStackError> {
+        self.resolve_and_apply_frame_transition(ResolvedFrameTransition::ReplaceActive { frame })
+            .map(drop)
+            .map_err(|ResolvedFrameTransitionReplayInvariantError::Stack(error)| error)
     }
 
     /// Applies and journals one already-resolved player resource edit.
@@ -75726,5 +75835,157 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+    }
+}
+
+#[cfg(test)]
+mod prompt_and_frame_journal_tests {
+    use super::{
+        CardId, GameState, ManaCost, ObjectId, PendingCast, PendingCastOwner, PlayerId,
+        PtDirection, TargetEffectDetail, WaitingFor, Zone,
+    };
+    use crate::game::period_batch::apply_command;
+    use crate::types::ability::{Effect, ResolvedAbility};
+    use crate::types::resolution::{PendingProliferateActions, ResolutionFrame};
+    use crate::types::resolved_commands::{
+        ResolvedFrameTransition, ResolvedPromptTransition, ResolvedRulesCommand,
+    };
+
+    const P0: PlayerId = PlayerId(0);
+
+    fn commands_since(state: &GameState, start: usize) -> Vec<ResolvedRulesCommand> {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .skip(start)
+            .filter_map(|entry| entry.command.clone())
+            .collect()
+    }
+
+    fn shape(command: &ResolvedRulesCommand) -> &'static str {
+        match command {
+            ResolvedRulesCommand::PromptTransition(_) => "Prompt",
+            ResolvedRulesCommand::FrameTransition(command) => match command.transition {
+                ResolvedFrameTransition::Push { .. } => "Push",
+                ResolvedFrameTransition::ReplaceActive { .. } => "ReplaceActive",
+                ResolvedFrameTransition::PopExpected { .. } => "PopExpected",
+                ResolvedFrameTransition::InsertParentOfActive { .. }
+                | ResolvedFrameTransition::ParkBeneathLivePrompt { .. } => "OtherFrame",
+            },
+            _ => "Other",
+        }
+    }
+
+    #[test]
+    fn a_direct_choice_frame_lifecycle_replays_from_its_journal() {
+        let mut state = GameState::new_two_player(7);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        let start = state.clone();
+        let pending = |remaining| PendingProliferateActions {
+            actor: P0,
+            source_id: ObjectId(9),
+            remaining,
+        };
+
+        state
+            .install_direct_choice_frame(
+                ResolutionFrame::Proliferate(pending(1)),
+                WaitingFor::ProliferateChoice {
+                    player: P0,
+                    eligible: Vec::new(),
+                },
+            )
+            .unwrap();
+        state.replace_active_proliferate_frame(pending(0)).unwrap();
+        assert_eq!(
+            state.take_active_proliferate_frame().unwrap(),
+            Some(pending(0))
+        );
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
+
+        let commands = commands_since(&state, start.resolved_rules_journal.entries().len());
+        assert_eq!(
+            commands.iter().map(shape).collect::<Vec<_>>(),
+            ["Prompt", "Push", "ReplaceActive", "PopExpected", "Prompt"]
+        );
+        let mut replay = start;
+        for command in &commands {
+            apply_command(&mut replay, command).unwrap();
+        }
+        assert_eq!(replay.waiting_for, state.waiting_for);
+        assert_eq!(replay.resolution_stack, state.resolution_stack);
+    }
+
+    #[test]
+    fn the_prompt_pending_cast_is_edited_through_one_prompt_command() {
+        let mut state = GameState::new_two_player(7);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        let start = state.resolved_rules_journal.entries().len();
+        assert_eq!(
+            state.edit_pending_cast_at(PendingCastOwner::Prompt, |_| unreachable!()),
+            None::<()>
+        );
+        assert!(commands_since(&state, start).is_empty());
+
+        let pending = PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), P0),
+            ManaCost::NoCost,
+        );
+        state.waiting_for = WaitingFor::ChooseXValue {
+            player: P0,
+            min: 0,
+            max: 3,
+            pending_cast: Box::new(pending),
+            convoke_mode: None,
+            x_cost_previews: Vec::new(),
+        };
+        let before = state.waiting_for.clone();
+        assert_eq!(
+            state.edit_pending_cast_at(PendingCastOwner::Prompt, |pending| {
+                pending.activation_cost_committed = true;
+                7
+            }),
+            Some(7)
+        );
+        assert!(
+            state
+                .waiting_for
+                .pending_cast_ref()
+                .unwrap()
+                .activation_cost_committed
+        );
+        let commands = commands_since(&state, start);
+        let [ResolvedRulesCommand::PromptTransition(command)] = commands.as_slice() else {
+            panic!("expected one prompt command, got {commands:?}");
+        };
+        assert_eq!(
+            command.transition,
+            ResolvedPromptTransition::Prompt {
+                expected_old: before,
+                resulting: state.waiting_for.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn every_target_effect_detail_round_trips_through_a_json_value() {
+        for detail in [
+            TargetEffectDetail::None,
+            TargetEffectDetail::Destination(Zone::Graveyard),
+            TargetEffectDetail::Modification(PtDirection::Increase),
+        ] {
+            let value = serde_json::to_value(detail).unwrap();
+            assert_eq!(
+                serde_json::from_value::<TargetEffectDetail>(value).unwrap(),
+                detail
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(TargetEffectDetail::None).unwrap(),
+            serde_json::json!({"type": "None"})
+        );
     }
 }

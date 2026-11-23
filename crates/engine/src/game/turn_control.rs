@@ -543,9 +543,9 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
             .as_ref()
             .expect("exact Resolve All recovery retains its run")
             .priority_snapshot;
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: snapshot.waiting_player,
-        };
+        });
         state.priority_player = snapshot.priority_player;
         state.priority_pass_count = snapshot.priority_pass_count;
         state.priority_passes = snapshot.priority_passes.clone();
@@ -560,7 +560,7 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
                 .copied()
         })
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();

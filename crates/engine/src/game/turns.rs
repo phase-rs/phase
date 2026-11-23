@@ -138,15 +138,17 @@ fn take_scheduled_successor(
         | ScheduledSuccessor::Natural { unwound, .. } => unwound,
     };
     let depth = state.extra_phase_resume.len() - unwound;
-    state.extra_phase_resume.truncate(depth);
+    super::effects::edit_extra_phase_resume(state, |resume| resume.truncate(depth));
     match successor {
         ScheduledSuccessor::Natural { next, .. } => (None, next),
         ScheduledSuccessor::Insert { index, .. } => {
             let ep = state.extra_phases.remove(index);
-            state.extra_phase_resume.push(InsertedPhaseResume {
-                anchor: ep.anchor,
-                segment: ep.segment,
-                entry: ep.id,
+            super::effects::edit_extra_phase_resume(state, |resume| {
+                resume.push(InsertedPhaseResume {
+                    anchor: ep.anchor,
+                    segment: ep.segment,
+                    entry: ep.id,
+                });
             });
             let next = ep.segment.first_step();
             (Some(ep), next)
@@ -418,7 +420,7 @@ fn park_phase_begin_choice(
 ) {
     use crate::types::game_state::{PhaseTransitionDrainState, PhaseTransitionProgress};
 
-    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+    state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
     state.pending_phase_transition_progress = Some(PhaseTransitionProgress {
         remaining_players: std::collections::VecDeque::new(),
         next_phase: next,
@@ -445,9 +447,9 @@ pub(super) fn resume_phase_begin_choice(
         );
         return state.waiting_for.clone();
     };
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     let next = progress.next_phase;
     match result {
         ReplacementResult::Prevented => {
@@ -492,23 +494,24 @@ pub(super) fn resume_abandoned_phase_transition(
         // remaining player must choose, begins.
         PhaseTransitionDrainState::AwaitingBeginChoice => {
             let next = progress.next_phase;
-            state.waiting_for = match propose_step_begin(state, next, events) {
+            let next_wait = match propose_step_begin(state, next, events) {
                 ReplacementResult::NeedsChoice(player) => {
                     replacement::replacement_choice_waiting_for(player, state)
                 }
                 result => resume_phase_begin_choice(state, result, events),
             };
+            state.set_waiting_for(next_wait);
         }
         // CR 500.5 + CR 117.3a: the remaining players' pools empty, then the step
         // begins and its beginning triggers are put on the stack before the
         // active player receives priority.
         PhaseTransitionDrainState::Ready => {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             drain_pending_phase_transition_progress(state, events);
             if let Some(resumed) = resume_deferred_step_triggers(state, events) {
-                state.waiting_for = resumed;
+                state.set_waiting_for(resumed);
             }
         }
         PhaseTransitionDrainState::AwaitingPostReplacementContinuation => {}
@@ -714,7 +717,7 @@ pub fn end_combat_phase_to_postcombat(state: &mut GameState, events: &mut Vec<Ga
 /// for a caller that skips the rest of the turn's added units.
 fn discard_scheduled_units(state: &mut GameState) {
     state.extra_phases.clear();
-    state.extra_phase_resume.clear();
+    super::effects::edit_extra_phase_resume(state, Vec::clear);
 }
 
 /// CR 508.8: Mark the end-of-combat step after no creature was declared as an
@@ -1252,7 +1255,7 @@ pub(super) fn drain_pending_phase_transition_progress(
                     .get(&controller)
                     .map(|items| LoopCollapseAxis::from_materializations(items))
                     .unwrap_or(LoopCollapseAxis::Mixed);
-                state.waiting_for = WaitingFor::PayAmountChoice {
+                state.set_waiting_for(WaitingFor::PayAmountChoice {
                     player: controller,
                     resource: PayableResource::LoopCollapse { axis },
                     // CR 732.2a: a proposal may be "a loop that repeats a specified number of
@@ -1291,7 +1294,7 @@ pub(super) fn drain_pending_phase_transition_progress(
                     accumulated: 0,
                     source_id: ObjectId(0),
                     pending_mana_ability: None,
-                };
+                });
                 // Leave the (now-empty) `pending_phase_transition_progress` INTACT
                 // (do NOT null it): nulling here would strand a stale `LoopCollapse`
                 // `waiting_for` until the next boundary. The `SubmitPayAmount` handler
@@ -1407,8 +1410,10 @@ pub(super) fn drain_pending_phase_transition_progress(
                 // prompt and return — the queue (with subsequent players)
                 // remains in `pending_phase_transition_progress` for resume
                 // via `handle_replacement_choice`'s EmptyManaPool arm.
-                state.waiting_for =
-                    replacement::replacement_choice_waiting_for(choosing_player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                    choosing_player,
+                    state,
+                ));
                 return;
             }
             ReplacementResult::Prevented => {
@@ -2262,7 +2267,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 500.8: inserted-unit records are per-turn state; clear them on the
     // turn boundary. (Note: `turn_direction` is durable and is deliberately NOT
     // reset here — CR 103.1.)
-    state.extra_phase_resume.clear();
+    super::effects::edit_extra_phase_resume(state, Vec::clear);
     // CR 500.8 + CR 603.7b: a "that combat" trigger names a phase added to the
     // turn that just ended. Whether that phase began or was discarded
     // (CR 724.1d, CR 724.2d), it can no longer begin, so the trigger can never
@@ -3866,8 +3871,10 @@ pub fn finish_cleanup_discard(
         if let super::effects::discard::DiscardOutcome::NeedsReplacementChoice(choice_player) =
             super::effects::discard::discard_as_cost(state, card_id, player, events)
         {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
             // Known limitation: remaining discards and damage clearing (CR 514.2)
             // are skipped when a replacement choice interrupts mid-cleanup.
             return true;
@@ -4479,7 +4486,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     .acting_player()
                     .is_some_and(|player| !super::players::is_alive(state, player));
                 if !matches!(waiting_for, WaitingFor::Priority { .. }) && !unanswerable {
-                    state.waiting_for = waiting_for.clone();
+                    state.set_waiting_for(waiting_for.clone());
                     return AutoAdvanceStep::waiting(waiting_for);
                 }
             }
@@ -4777,7 +4784,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
             // resolve_combat_damage may pause for interactive assignment (2+ blockers)
             // or for a CR 616.1 replacement-ordering choice (parked batch).
             if let Some(waiting) = combat_damage::resolve_combat_damage(state, events) {
-                state.waiting_for = waiting.clone();
+                state.set_waiting_for(waiting.clone());
                 return AutoAdvanceStep::waiting(waiting);
             }
             // CR 603.3b + issue #1350: deferred triggers collapsed during

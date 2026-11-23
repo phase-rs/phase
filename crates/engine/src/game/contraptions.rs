@@ -168,13 +168,13 @@ pub fn perform_contraption_upkeep_turn_based_action(
         player,
     );
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-    state.waiting_for = WaitingFor::ChooseObjectsSelection {
+    state.set_waiting_for(WaitingFor::ChooseObjectsSelection {
         player,
         eligible,
         min: 0,
         max: None,
         trigger_event: None,
-    };
+    });
     let _ = events;
     Some(state.waiting_for.clone())
 }

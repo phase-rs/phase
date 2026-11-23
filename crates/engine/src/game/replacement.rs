@@ -1817,7 +1817,7 @@ pub fn park_waiting_for(state: &mut GameState, player: PlayerId) {
     {
         return;
     }
-    state.waiting_for = replacement_choice_waiting_for(player, state);
+    state.set_waiting_for(replacement_choice_waiting_for(player, state));
 }
 
 /// Labels the two outcomes of an optional replacement choice.
@@ -15145,7 +15145,7 @@ fn park_entry_controller_choice(
         delivery_boundary: None,
         unrepresentable_life_change: state.ingress_life_policy(),
     });
-    state.waiting_for = WaitingFor::EntryControllerChoice { player, candidates };
+    state.set_waiting_for(WaitingFor::EntryControllerChoice { player, candidates });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -15279,7 +15279,7 @@ fn raise_as_enters_named_choice(
         source_id: object_id,
         subject: None,
     });
-    state.waiting_for = WaitingFor::NamedChoice {
+    state.set_waiting_for(WaitingFor::NamedChoice {
         decision_subject_id: None,
         player,
         free_entry: choice_type.free_entry(),
@@ -15287,7 +15287,7 @@ fn raise_as_enters_named_choice(
         options,
         source,
         persist_player: None,
-    };
+    });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -15611,7 +15611,7 @@ fn raise_as_enters_pay_choice(
         source_id: object_id,
         subject: None,
     });
-    state.waiting_for = WaitingFor::PayAmountChoice {
+    state.set_waiting_for(WaitingFor::PayAmountChoice {
         player,
         resource: PayableResource::Life,
         min: 0,
@@ -15619,7 +15619,7 @@ fn raise_as_enters_pay_choice(
         accumulated: 0,
         source_id: object_id,
         pending_mana_ability: None,
-    };
+    });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -17537,10 +17537,10 @@ fn continue_replacement_impl(
                 pending.candidates = vec![rid];
                 pending.is_optional = false;
                 state.pending_replacement = Some(pending);
-                state.waiting_for = WaitingFor::EntryControllerChoice {
+                state.set_waiting_for(WaitingFor::EntryControllerChoice {
                     player,
                     candidates: entry_candidates,
-                };
+                });
                 return ReplacementResult::NeedsChoice(player);
             }
         }
@@ -18053,10 +18053,10 @@ fn apply_chosen_mandatory_replacement(
         pending.candidates = vec![rid];
         pending.is_optional = false;
         state.pending_replacement = Some(pending);
-        state.waiting_for = WaitingFor::EntryControllerChoice {
+        state.set_waiting_for(WaitingFor::EntryControllerChoice {
             player,
             candidates: entry_candidates,
-        };
+        });
         return ReplacementResult::NeedsChoice(player);
     }
     // CR 614.12a + CR 616.1e: choosing an as-enters choice's turn to apply

@@ -2859,16 +2859,22 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // correct by a different route — the spell is put onto the battlefield
                 // "under the control of the spell's controller" via the ETB
                 // `controller_override` path (CR 110.2b).
-                state.push_mutate_merge_frame(crate::types::resolution::PendingMutateMerge {
-                    merging_id: entry.id,
-                    target_id,
-                    controller: live_controller,
-                });
-                state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
-                    player: live_controller,
-                    merging_id: entry.id,
-                    target_id,
-                };
+                state
+                    .install_direct_choice_frame(
+                        crate::types::resolution::ResolutionFrame::MutateMerge(
+                            crate::types::resolution::PendingMutateMerge {
+                                merging_id: entry.id,
+                                target_id,
+                                controller: live_controller,
+                            },
+                        ),
+                        crate::types::game_state::WaitingFor::MutateMergeChoice {
+                            player: live_controller,
+                            merging_id: entry.id,
+                            target_id,
+                        },
+                    )
+                    .expect("a mutate-merge owner installs with its own prompt");
                 events.push(GameEvent::StackResolved {
                     object_id: entry.id,
                 });
@@ -3598,8 +3604,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         &spell_targets,
                         live_controller,
                     ));
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     // Emit StackResolved now — the spell has left the stack even though
                     // the replacement choice is pending.
                     events.push(GameEvent::StackResolved {
@@ -3759,14 +3766,14 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                 &spell_targets,
                                 live_controller,
                             ));
-                            state.waiting_for = wf;
+                            state.set_waiting_for(wf);
                         }
                         WaitingFor::Priority { .. } => {}
                         other => {
                             // Tribute / Siege NamedChoice — surface the prompt
                             // and continue the caller epilogue. Do not push
                             // SpellResolution on top of an AbilityContinuation.
-                            state.waiting_for = other;
+                            state.set_waiting_for(other);
                         }
                     }
                 }

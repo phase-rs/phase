@@ -1301,7 +1301,9 @@ fn move_batch_member_with_terminal(
                 ReplacementResult::NeedsChoice(player) => {
                     // CR 616.1: park at the single unparked origin (mirrors
                     // `execute_zone_move`'s NeedsChoice arm) so the prompt surfaces.
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     ZoneMoveTerminalResult::NeedsChoice(player)
                 }
             };
@@ -1382,7 +1384,7 @@ fn move_batch_member_with_terminal(
                 // `valid_card: None` class is destination-gated to Graveyard), so
                 // this is unreachable for the current pool — parked for
                 // correctness if a future to-Hand redirect surfaces a choice.
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 ZoneMoveTerminalResult::NeedsChoice(player)
             }
         };
@@ -3101,9 +3103,9 @@ fn hold_parked_decision(
     let member = &mut owner.staged.as_mut().expect("staged").members[index];
     member.held_decision = Some(Box::new(decision));
     state.pending_replacement = None;
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     true
 }
 
@@ -3273,10 +3275,10 @@ fn schedule_staged_decisions(
         }
         publish_held_decision(state, owner, index);
     } else {
-        state.waiting_for = WaitingFor::ReplacementDecisionOrder {
+        state.set_waiting_for(WaitingFor::ReplacementDecisionOrder {
             player: chooser,
             objects: mine.iter().map(|(_, object)| *object).collect(),
-        };
+        });
     }
     StagedConsult::Paused
 }
@@ -3399,7 +3401,7 @@ fn reconsult_held_decision(
         // itself uses when nothing parks.
         match result {
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             }
             ReplacementResult::Execute(event) => {
                 crate::game::effects::destroy::apply_destroy_after_replacement(
@@ -3426,7 +3428,7 @@ fn reconsult_held_decision(
             if let Some(pending) = state.pending_replacement.as_mut() {
                 pending.inherit_delivery_boundary(&boundary_event);
             }
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return settle_staged_consult(state, owner, index, StagedConsult::Paused, point);
         }
         ReplacementResult::Execute(event) => StagedMemberOutcome::Approved(event),
@@ -3534,12 +3536,12 @@ fn restore_held_decision(
 /// replacement pipeline left, and make it the asking member.
 fn publish_held_decision(state: &mut GameState, owner: &mut PendingBatchDeliveries, index: usize) {
     let (chooser, prompt) = restore_held_decision(state, owner, index);
-    state.waiting_for = match prompt {
+    state.set_waiting_for(match prompt {
         HeldDecisionPrompt::Replacement => {
             replacement::replacement_choice_waiting_for(chooser, state)
         }
         HeldDecisionPrompt::Raised(waiting) => *waiting,
-    };
+    });
 }
 
 /// CR 101.4d + CR 616.1: an answer to the asking member's decision left its
@@ -3890,9 +3892,9 @@ pub(crate) fn publish_selected_staged_decision(
         .ok()
         .flatten()?;
     let boundary = state.resolution_stack.capture_child_boundary();
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     let decision = owner.staged.as_ref().expect("staged").members[index]
         .held_decision
         .clone()
@@ -4145,7 +4147,7 @@ fn consult_staged_member(
                     PendingZoneChangeDelivery::new(member.identity, prepared.proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -4258,7 +4260,7 @@ fn consult_staged_destroy_outer(
                     PendingZoneChangeDelivery::new(member.identity, proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -4333,7 +4335,7 @@ fn consult_staged_destroy_inner(
                     PendingZoneChangeDelivery::new(member.identity, proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -4869,7 +4871,7 @@ fn publish_next_staged_arrangement(
             _ => None,
         })
         .or(owner.source_id);
-    state.waiting_for = WaitingFor::new_dig_rest_split_for_batch(
+    state.set_waiting_for(WaitingFor::new_dig_rest_split_for_batch(
         library_owner,
         library_owner,
         cards,
@@ -4877,7 +4879,7 @@ fn publish_next_staged_arrangement(
         DigRestSplitScope::OrderOnly,
         source_id,
         owner.logical_zone_change_group.logical_group_id,
-    );
+    ));
     Some(StagedStop::Arranging)
 }
 
@@ -5598,9 +5600,9 @@ fn retain_asking_member_outcome(
         release_staged_asking(owner, cursor);
         return true;
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     if !finalize_staged_pending_outcome_on(state, owner, events) {
         return false;
     }
@@ -5896,9 +5898,9 @@ pub(crate) fn submit_staged_batch_arrangement(
         state.repark_batch_owner_below_children(owner, boundary);
         return Ok(());
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     match run_staged_batch(state, &mut owner, events, run_start) {
         StagedStop::Delivered => {
             let deferred_events = owner.deferred_events.clone();
@@ -6202,9 +6204,9 @@ fn reconcile_staged_owner(
         if actor_alive && group_still_valid {
             return false;
         }
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
     }
     // CR 101.4c + CR 101.4d: this batch's selection prompt (only an approving
     // batch with no asking member raises one) stays while its chooser and
@@ -6238,9 +6240,9 @@ fn reconcile_staged_owner(
             {
                 return false;
             }
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
         }
     }
 
@@ -6938,9 +6940,9 @@ fn drain_staged_batch(
         }
         StagedStop::Delivered => {
             if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
             }
             let deferred_events = std::mem::take(&mut owner.deferred_events);
             settle_batch_owner(state, owner, deferred_events, events);
@@ -7543,7 +7545,7 @@ pub(crate) fn apply_zone_delivery_tail(
                             });
                     }
                 }
-                state.waiting_for = wf;
+                state.set_waiting_for(wf);
                 return replacement_pause_delivery_result(state);
             }
         }
@@ -7952,7 +7954,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         if completion != ZoneMoveCompletion::Moved {
             return AuraAwareZoneDelivery::Completed(completion);
         }
-        state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+        state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
             player: controller,
             source_id: source_id.unwrap_or(aura_id),
             returned_id: aura_id,
@@ -7971,7 +7973,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
                 source_id.unwrap_or(aura_id),
                 controller,
             )),
-        };
+        });
         return AuraAwareZoneDelivery::NeedsAuraHostChoice;
     }
     AuraAwareZoneDelivery::Completed(zone_move_completion_from_delivery(
@@ -11121,7 +11123,7 @@ fn execute_zone_move_with_applied_terminal(
                     ZoneDeliveryExileTracking::None
                 };
             }
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             ZoneMoveTerminalResult::NeedsChoice(player)
         }
     }

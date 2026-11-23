@@ -100,10 +100,10 @@ pub fn perform_meld(
         [] => emit_resolved(state, ability.source_id, events),
         [only] => begin_selected_meld(state, only.clone(), events),
         _ => {
-            state.waiting_for = WaitingFor::MeldPairChoice {
+            state.set_waiting_for(WaitingFor::MeldPairChoice {
                 player: controller,
                 choices,
-            };
+            });
         }
     }
     Ok(())
@@ -454,11 +454,11 @@ pub(crate) fn finish_deferred_meld_entry(
 
     if targets.len() > 1 {
         park_meld_entry_event(state, context.source_id, events);
-        state.waiting_for = WaitingFor::MeldAttackTargetChoice {
+        state.set_waiting_for(WaitingFor::MeldAttackTargetChoice {
             player: controller,
             context,
             valid_targets: targets,
-        };
+        });
         return;
     }
 

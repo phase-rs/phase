@@ -21435,14 +21435,20 @@ fn drive_sequential_repeated_optional_payment(
     if !offer_repeated_payment(state, &payment_unit) {
         return Ok(ResolutionProgress::Complete);
     }
-    state.push_repeated_optional_payment_frame(RepeatedOptionalPaymentFrame {
-        pending: Some(Box::new(PendingRepeatedOptionalPayment {
-            payment_unit: Box::new(payment_unit),
-            reflexive: Box::new(reflexive.clone()),
-            remaining: (n - 1) as u32,
-        })),
-        optional_cost_payments_this_resolution: 0,
-    });
+    let prompt = state.waiting_for.clone();
+    state
+        .install_direct_choice_frame(
+            ResolutionFrame::RepeatedOptionalPayment(RepeatedOptionalPaymentFrame {
+                pending: Some(Box::new(PendingRepeatedOptionalPayment {
+                    payment_unit: Box::new(payment_unit),
+                    reflexive: Box::new(reflexive.clone()),
+                    remaining: (n - 1) as u32,
+                })),
+                optional_cost_payments_this_resolution: 0,
+            }),
+            prompt,
+        )
+        .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
     Ok(ResolutionProgress::Waiting)
 }
 
@@ -21475,12 +21481,15 @@ pub(super) fn resolve_repeated_optional_payment_choice(
     accept: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let Some(pending) = state
-        .active_repeated_optional_payment_frame_mut()
-        .and_then(|frame| frame.pending.take())
-    else {
+    let Some(mut frame) = state.active_repeated_optional_payment_frame().cloned() else {
         return Ok(());
     };
+    let Some(pending) = frame.pending.take() else {
+        return Ok(());
+    };
+    state
+        .replace_active_repeated_optional_payment_frame(frame)
+        .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
     let PendingRepeatedOptionalPayment {
         payment_unit,
         reflexive,
@@ -21498,8 +21507,9 @@ pub(super) fn resolve_repeated_optional_payment_choice(
         // CR 603.12a: count only successful payments toward K.
         if !state.cost_payment_failed_flag {
             let optional_cost_payments_this_resolution = {
-                let frame = state
-                    .active_repeated_optional_payment_frame_mut()
+                let mut frame = state
+                    .active_repeated_optional_payment_frame()
+                    .cloned()
                     .ok_or_else(|| {
                         EffectError::InvalidParam(
                             "repeated optional-payment frame must remain active during payment"
@@ -21509,7 +21519,11 @@ pub(super) fn resolve_repeated_optional_payment_choice(
                 frame.optional_cost_payments_this_resolution = frame
                     .optional_cost_payments_this_resolution
                     .saturating_add(1);
-                frame.optional_cost_payments_this_resolution
+                let count = frame.optional_cost_payments_this_resolution;
+                state
+                    .replace_active_repeated_optional_payment_frame(frame)
+                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
+                count
             };
             // CR 118.3 + CR 603.12a: only a payment that actually succeeded can
             // lead to another "you may pay {1} [again]" offer. A failed payment

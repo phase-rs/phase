@@ -933,11 +933,11 @@ fn check_commander_zone_return(state: &mut GameState) {
     if let Some((commander_id, owner, current_zone)) =
         super::commander::commander_eligible_for_zone_return(state)
     {
-        state.waiting_for = WaitingFor::CommanderZoneChoice {
+        state.set_waiting_for(WaitingFor::CommanderZoneChoice {
             player: owner,
             commander_id,
             current_zone,
-        };
+        });
     }
 }
 
@@ -1339,8 +1339,9 @@ fn perform_creature_deaths(
                         }
                         ReplacementResult::Prevented => {}
                         ReplacementResult::NeedsChoice(player) => {
-                            state.waiting_for =
-                                replacement::replacement_choice_waiting_for(player, state);
+                            state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                                player, state,
+                            ));
                             return;
                         }
                     }
@@ -1358,7 +1359,7 @@ fn perform_creature_deaths(
                 *any_performed = true;
             }
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 return;
             }
         }
@@ -1498,11 +1499,11 @@ fn check_legend_rule(
                 continue;
             }
 
-            state.waiting_for = WaitingFor::ChooseLegend {
+            state.set_waiting_for(WaitingFor::ChooseLegend {
                 player: player_id,
                 legend_name: name,
                 candidates: ids,
-            };
+            });
             // The modern path only parks its own prompt — nothing has moved, so
             // there is no unsettled event and the pass continues as it always has.
             return SbaPassControl::Continue;
@@ -2423,11 +2424,11 @@ fn check_battle_protector(
                 // the controller must choose. Pause the SBA fixpoint and yield
                 // a WaitingFor (mirrors `check_legend_rule`). The SBA re-runs
                 // on the next apply and finds any remaining battles.
-                state.waiting_for = WaitingFor::BattleProtectorChoice {
+                state.set_waiting_for(WaitingFor::BattleProtectorChoice {
                     player: controller,
                     battle_id,
                     candidates: legal_choices,
-                };
+                });
                 return;
             }
         }

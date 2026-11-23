@@ -10,7 +10,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::ObjectId;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
-use crate::types::resolution::PendingProliferateActions;
+use crate::types::resolution::{PendingProliferateActions, ResolutionFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlayerCounterSource {
@@ -101,16 +101,19 @@ fn drive_single_proliferate_action(
         return true;
     }
 
-    state.push_proliferate_frame(PendingProliferateActions {
-        actor,
-        source_id,
-        remaining: remaining_after_this,
-    });
-
-    state.waiting_for = WaitingFor::ProliferateChoice {
-        player: actor,
-        eligible,
-    };
+    state
+        .install_direct_choice_frame(
+            ResolutionFrame::Proliferate(PendingProliferateActions {
+                actor,
+                source_id,
+                remaining: remaining_after_this,
+            }),
+            WaitingFor::ProliferateChoice {
+                player: actor,
+                eligible,
+            },
+        )
+        .expect("a proliferate owner installs with its own prompt");
     false
 }
 

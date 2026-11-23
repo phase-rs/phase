@@ -686,9 +686,9 @@ pub(super) fn execute_prepared_mana_ability(
     // payment that activated it; only a cost move paused on a prompt replaces
     // the caller's root.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = waiting_before;
+        state.set_waiting_for(waiting_before);
     } else {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
     }
     Ok(())
 }
@@ -918,9 +918,12 @@ fn with_bound_mana_activation<R>(
     // way" amount when it picks the production (CR 608.2c), as the stack route's
     // resolution does.
     let outer_last_effect_amount = cost_removed_counters.map(|n| {
-        state
-            .last_effect_amount
-            .replace(super::arithmetic::u32_to_i32_saturating(n))
+        let outer = state.last_effect_amount;
+        super::effects::set_last_effect_amount(
+            state,
+            Some(super::arithmetic::u32_to_i32_saturating(n)),
+        );
+        outer
     });
     // CR 117.1 + CR 202.3: Build a transient `ResolvedAbility` carrying the
     // cost-paid object snapshot so quantity resolution sees it. Reused for
@@ -938,7 +941,7 @@ fn with_bound_mana_activation<R>(
     resolved.context.cost_removed_counter_amount = cost_removed_counters;
     let result = body(state, &resolved);
     if let Some(outer) = outer_last_effect_amount {
-        state.last_effect_amount = outer;
+        super::effects::set_last_effect_amount(state, outer);
     }
     result
 }
@@ -5714,8 +5717,10 @@ fn mill_for_mana_cost(
         // library still pays the cost (milling zero cards is legal).
         super::replacement::ReplacementResult::Prevented => {}
         super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choosing_player, state);
+            state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                choosing_player,
+                state,
+            ));
         }
     }
     Ok(())

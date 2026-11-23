@@ -627,7 +627,7 @@ pub fn resolve_planeswalk_via_replacements(
             }
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             PlaneswalkResolution::Deferred
         }
     }

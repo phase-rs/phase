@@ -3032,7 +3032,7 @@ fn run_combat_damage_replacements(
                 one_shot_applications: pass.one_shot_applications,
                 settled_guards: pass.settled_guards,
             });
-            state.waiting_for = (*waiting_for).clone();
+            state.set_waiting_for((*waiting_for).clone());
             let events = record.batch_events.clone();
             state.pending_combat_lifelink = Some(Box::new(record));
             CombatDamageBatch::Paused {

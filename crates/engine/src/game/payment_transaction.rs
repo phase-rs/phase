@@ -176,7 +176,7 @@ pub(crate) fn begin(
     *state = base;
     record_failure(state, recorded_failure(&shadow));
     state.payment_transaction = Some(Box::new(transaction));
-    state.waiting_for = shadow.waiting_for;
+    state.set_waiting_for(shadow.waiting_for);
     state.cost_payment_failed_flag = false;
     state.payment_transaction_replay = false;
     state.payment_transaction_just_handled = true;
@@ -236,7 +236,7 @@ fn replay(
             shadow.payment_transaction_replay = true;
             shadow.payment_transaction_just_handled = false;
             shadow.cost_payment_failed_flag = false;
-            shadow.waiting_for = transaction.base_waiting_for.clone();
+            shadow.set_waiting_for(transaction.base_waiting_for.clone());
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
 
             let mut buffered = Vec::new();
@@ -441,7 +441,7 @@ fn settle_replay_outcome(
             restored.payment_transaction = None;
             restored.payment_transaction_replay = false;
             restored.payment_transaction_just_handled = false;
-            restored.waiting_for = transaction.base_waiting_for;
+            restored.set_waiting_for(transaction.base_waiting_for);
             restored.cost_payment_failed_flag = true;
             *state = restored;
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
@@ -477,7 +477,7 @@ fn settle_replay_outcome(
             }
             let mut projected = state.clone();
             projected.payment_transaction = Some(Box::new(transaction));
-            projected.waiting_for = waiting_for.clone();
+            projected.set_waiting_for(waiting_for.clone());
             projected.cost_payment_failed_flag = false;
             projected.payment_transaction_replay = false;
             projected.payment_transaction_just_handled = false;
@@ -879,6 +879,7 @@ pub(crate) fn hydrated_checkpoint(
     let mut shadow = (*checkpoint.state).clone();
     shadow.payment_transaction = None;
     shadow.payment_transaction_replay = false;
+    shadow.action_prompt_node = None;
     shadow.payment_transaction_just_handled = false;
     shadow.cost_payment_failed_flag = false;
     hydrate_runtime_authorities(&mut shadow, live);
@@ -1010,7 +1011,7 @@ pub(crate) fn abandon_failed_recovery(state: &mut GameState) {
         } else {
             state.active_player
         };
-        state.waiting_for = WaitingFor::Priority { player };
+        state.set_waiting_for(WaitingFor::Priority { player });
     }
 }
 

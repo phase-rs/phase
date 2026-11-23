@@ -1486,11 +1486,13 @@ pub fn choose_entry_attack_target_or_enter(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: controller,
-                object_id,
-                valid_targets,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: controller,
+                    object_id,
+                    valid_targets,
+                },
+            );
             Some(controller)
         }
     }
@@ -8252,7 +8254,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // existing binding), so it must route through the shared builder or the
             // new field would silently stay unpopulated.
             let rebuilt = build_declare_attackers_waiting_for(state);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
             // Copy `player` out before the immutable-borrowing queries below.
@@ -8261,7 +8263,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // builder so this in-place writer (the one `E0063` cannot flag)
             // cannot silently leave a field unpopulated.
             let rebuilt = build_declare_blockers_waiting_for(state, player);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         _ => {}
     }

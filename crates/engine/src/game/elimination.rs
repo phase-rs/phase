@@ -126,9 +126,9 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
         super::casting_costs::take_and_settle_parked_resolution_optional_sacrifice(state, events)
             .expect("parked optional sacrifice payment must own its resume cursor")
     };
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, payer),
-    };
+    });
     Some(frame)
 }
 
@@ -677,7 +677,7 @@ pub(crate) fn eliminate_players(
             } else if let Some((next, rest)) = pending.remaining_players.split_first() {
                 pending.current_player = *next;
                 pending.remaining_players = rest.to_vec();
-                state.waiting_for = WaitingFor::UnlessPayment {
+                state.set_waiting_for(WaitingFor::UnlessPayment {
                     player: pending.current_player,
                     cost: pending.cost.clone(),
                     pending_effect: pending.pending_effect.clone(),
@@ -686,7 +686,7 @@ pub(crate) fn eliminate_players(
                     remaining: Vec::new(),
                     affected_object: None,
                     repeat: None,
-                };
+                });
                 state.pending_player_scope_unless_payment = Some(pending);
                 super::engine_resolution_choices::DepartureSettlement::NotSettled
             } else {
@@ -805,7 +805,7 @@ pub(crate) fn eliminate_players(
         {
             super::turns::abandon_phase_begin_choice(state, phase);
         }
-        state.waiting_for = WaitingFor::GameOver { winner };
+        state.set_waiting_for(WaitingFor::GameOver { winner });
     } else {
         // CR 800.4a + CR 701.21a: the replacement settlement below can resume a
         // sacrifice batch parked on a CR 616.1 choice, so the batch is pruned to
@@ -1178,7 +1178,7 @@ pub(crate) fn eliminate_players(
                     }
                     _ => None,
                 };
-                state.waiting_for = owed.unwrap_or(WaitingFor::Priority { player: next });
+                state.set_waiting_for(owed.unwrap_or(WaitingFor::Priority { player: next }));
             }
         }
 
@@ -1408,13 +1408,14 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .into_iter()
                 .filter(|d| players::is_alive(state, d.player))
                 .collect();
-            state.waiting_for = super::mulligan::advance_after_decision(
+            let next = super::mulligan::advance_after_decision(
                 state,
                 alive,
                 declared,
                 free_first_mulligan,
                 events,
             );
+            state.set_waiting_for(next);
         }
         // CR 702.139a + CR 800.4a: a player who leaves answers no companion
         // reveal. Resume the seat-order walk (CR 103.2b) from that chooser's
@@ -1423,14 +1424,16 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
         // `check_all_companion_reveals` would re-offer a companion a living
         // player already declined.
         WaitingFor::CompanionReveal { player, .. } if !players::is_alive(state, player) => {
-            state.waiting_for = super::companion::advance_companion_reveal(state, player, events);
+            let next = super::companion::advance_companion_reveal(state, player, events);
+            state.set_waiting_for(next);
         }
         // CR 800.4a: a player who leaves answers no agenda prompt; the pregame
         // procedure carries on for the players who remain.
         WaitingFor::SecretAgendaChoice { player, .. } if !players::is_alive(state, player) => {
             // CR 103.2b precedes the CR 103.2e agenda step, so a departure here
             // resumes at the agenda step; the companion walk is already done.
-            state.waiting_for = super::conspiracy::agenda_choices_or_mulligan(state, events);
+            let next = super::conspiracy::agenda_choices_or_mulligan(state, events);
+            state.set_waiting_for(next);
         }
         // CR 800.4a + CR 103.1a: a departed seat is no longer a candidate to take
         // the first turn. The candidates are re-derived from the living side
@@ -1443,10 +1446,10 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
             } else {
                 players::next_player_in_turn_order(state, player)
             };
-            state.waiting_for = WaitingFor::ChooseStartingPlayer {
+            state.set_waiting_for(WaitingFor::ChooseStartingPlayer {
                 player,
                 candidates: super::topology::turn_representatives(state),
-            };
+            });
         }
         WaitingFor::OpeningHandBottomCards { pending, reason } => {
             let alive: Vec<_> = pending
@@ -1454,12 +1457,12 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .filter(|e| players::is_alive(state, e.player))
                 .collect();
             if alive.is_empty() {
-                state.waiting_for = super::mulligan::enter_normal_mulligan_public(state);
+                state.set_waiting_for(super::mulligan::enter_normal_mulligan_public(state));
             } else {
-                state.waiting_for = WaitingFor::OpeningHandBottomCards {
+                state.set_waiting_for(WaitingFor::OpeningHandBottomCards {
                     pending: alive,
                     reason,
-                };
+                });
             }
         }
         _ => {}
@@ -1530,7 +1533,7 @@ fn prune_pending_trigger_order(state: &mut GameState) {
         // it points at the next-most-AP unordered group (possibly the same one
         // if its controller is alive).
         if let Some(wf) = super::triggers::build_next_order_triggers_prompt_public(state) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 
@@ -1600,7 +1603,7 @@ pub(crate) fn drain_or_clear_deferred_triggers_after_elimination(
             )
         };
         if let Some(wf) = settled {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 }
@@ -1967,9 +1970,9 @@ fn abandon_pending_zone_change_member_for_player_left(
         // `DepartureResume`, and the concession or player-loss safety net that
         // caused it finishes it before priority. No unrelated continuation is
         // cleared here.
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: players::next_player(state, leaving_player),
-        };
+        });
     }
 }
 
@@ -2774,9 +2777,9 @@ fn abandon_source_bound_resolution_prompt(
         && !parked_resolution_sacrifice
     {
         super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: players::next_player(state, player),
-        };
+        });
         return;
     }
 
@@ -2802,9 +2805,9 @@ fn abandon_source_bound_resolution_prompt(
     }
 
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
-    };
+    });
 }
 
 /// CR 608.2n + CR 800.4a: abandon the resolution family a departing player's
@@ -2878,9 +2881,9 @@ fn abandon_change_zone_family_for_controller(
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
-    };
+    });
 }
 
 /// CR 104.2a: A player wins if all opponents have left. CR 104.3g: A team loses if all members have lost.
@@ -2897,7 +2900,7 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // `waiting_for`. The recorded result stands; its `GameEvent::GameOver` was already
     // emitted by `end_game`.
     if let Some(GameEnd { winner }) = state.game_end {
-        state.waiting_for = WaitingFor::GameOver { winner };
+        state.set_waiting_for(WaitingFor::GameOver { winner });
         return;
     }
 
@@ -2996,7 +2999,7 @@ pub(super) fn end_game(
     // revealed to all players.
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);
     events.push(GameEvent::GameOver { winner });
-    state.waiting_for = WaitingFor::GameOver { winner };
+    state.set_waiting_for(WaitingFor::GameOver { winner });
 
     // CR 104.1: this is the game-layer instant at which the game ends, so player
     // control ends here too. CR 800.4a's leave-game teardown covers only the

@@ -5517,9 +5517,9 @@ pub(crate) fn abandon_stale_resolution_sacrifice_cursor(
         state,
         super::lifecycle::DelayedTerminalDisposition::Removed,
     );
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     Some(state.waiting_for.clone())
 }
 
@@ -5920,9 +5920,9 @@ pub(crate) fn resume_sacrifice_for_cost(
                 state,
                 super::lifecycle::DelayedTerminalDisposition::Removed,
             );
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             return Ok(state.waiting_for.clone());
         }
         match super::sacrifice::sacrifice_permanent(state, chosen[index], player, events)
@@ -8939,8 +8939,10 @@ fn surface_next_interactive_activation_cost_leg(
                 );
             }
             super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-                state.waiting_for =
-                    super::replacement::replacement_choice_waiting_for(choosing_player, state);
+                state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                    choosing_player,
+                    state,
+                ));
             }
         }
         state.pending_cost_move_resume = Some(PendingCostMoveResume::ActivationMillPayment {

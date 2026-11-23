@@ -17,7 +17,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::resolution::{FlipBranchContext, PendingCoinFlip, PendingCoinFlipKind};
+use crate::types::resolution::{
+    FlipBranchContext, PendingCoinFlip, PendingCoinFlipKind, ResolutionFrame,
+};
 
 /// CR 705.1 + CR 614.1a: Outcome of routing a single logical coin flip through
 /// the replacement pipeline.
@@ -518,7 +520,11 @@ fn drive_flip_run(
                     CoinFlipOutcome::Suspended => {
                         // CR 614.1a: doubled flip — stash the run position and resume after
                         // the keep choice. The position excludes the paused flip itself.
-                        state.push_coin_flip_frame(run.park(state, kind_after, &start, set));
+                        let parked = run.park(state, kind_after, &start, set);
+                        let prompt = state.waiting_for.clone();
+                        state
+                            .install_direct_choice_frame(ResolutionFrame::CoinFlip(parked), prompt)
+                            .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
                         FlipRunStep::Suspended
                     }
                 };

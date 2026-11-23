@@ -277,8 +277,10 @@ pub(crate) fn stage_announcement_trigger_events(
         let mut collection = take_announcing(state, object_id)
             .or_else(|| {
                 state
-                    .pending_cast_at_mut(owner)
-                    .and_then(|pending| pending.activation_trigger_collection.take())
+                    .edit_pending_cast_at(owner, |pending| {
+                        pending.activation_trigger_collection.take()
+                    })
+                    .flatten()
             })
             .unwrap_or_else(|| Box::new(PendingActivationTriggerCollection::for_spell()));
         collection.collect(state, &new_events);
@@ -291,14 +293,15 @@ pub(crate) fn stage_announcement_trigger_events(
             collection,
         });
     } else {
-        let Some(pending) = state.pending_cast_at_mut(owner) else {
+        let Some(mut collection) = state.edit_pending_cast_at(owner, |pending| {
+            pending.begin_activation_trigger_collection();
+            pending
+                .activation_trigger_collection
+                .take()
+                .expect("begin_activation_trigger_collection installs a carrier")
+        }) else {
             return;
         };
-        pending.begin_activation_trigger_collection();
-        let mut collection = pending
-            .activation_trigger_collection
-            .take()
-            .expect("begin_activation_trigger_collection installs a carrier");
         collection.collect(state, &new_events);
         state.restore_pending_activation_trigger_collection(collection);
     }
@@ -357,10 +360,13 @@ pub(crate) fn begin_action(state: &mut GameState) {
     let Some(object_id) = live_spell_announcement(state) else {
         return;
     };
-    let collection = state
-        .pending_trigger_carrier_owner()
-        .and_then(|owner| state.pending_cast_at_mut(owner))
-        .and_then(|pending| pending.activation_trigger_collection.take());
+    let collection = state.pending_trigger_carrier_owner().and_then(|owner| {
+        state
+            .edit_pending_cast_at(owner, |pending| {
+                pending.activation_trigger_collection.take()
+            })
+            .flatten()
+    });
     if let Some(collection) = collection {
         state.in_flight_spell_trigger_carrier = Some(InFlightSpellTriggerCarrier {
             object_id,
@@ -385,11 +391,10 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
         return;
     };
     if live_spell_announcement(state) == Some(carrier.object_id) {
-        if let Some(pending) = state
-            .pending_trigger_carrier_owner()
-            .and_then(|owner| state.pending_cast_at_mut(owner))
-        {
-            pending.activation_trigger_collection = Some(carrier.collection);
+        if let Some(owner) = state.pending_trigger_carrier_owner() {
+            state.edit_pending_cast_at(owner, |pending| {
+                pending.activation_trigger_collection = Some(carrier.collection);
+            });
         }
         return;
     }
@@ -540,15 +545,21 @@ pub(crate) fn publish_abandoned_announcement(state: &mut GameState, owner: Pendi
         0,
         &[],
     );
-    let Some(pending) = state.pending_cast_at_mut(owner) else {
+    let Some((object_id, is_spell, mut collection)) =
+        state.edit_pending_cast_at(owner, |pending| {
+            let is_spell = pending.activation_ability_index.is_none();
+            if !completed_prefix.is_empty() && !is_spell {
+                pending.begin_activation_trigger_collection();
+            }
+            (
+                pending.object_id,
+                is_spell,
+                pending.activation_trigger_collection.take(),
+            )
+        })
+    else {
         return;
     };
-    let object_id = pending.object_id;
-    let is_spell = pending.activation_ability_index.is_none();
-    if !completed_prefix.is_empty() && !is_spell {
-        pending.begin_activation_trigger_collection();
-    }
-    let mut collection = pending.activation_trigger_collection.take();
     if is_spell {
         if let Some(carried) = take_announcing(state, object_id) {
             collection = Some(carried);
