@@ -1,4 +1,4 @@
-use crate::analysis::repetition_delta::rendered_eq;
+use crate::analysis::repetition_delta::position_eq;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
@@ -574,9 +574,8 @@ pub(crate) fn edit_stack_entry<R>(
     let expected_old = state.stack[entry_position].clone();
     let mut resulting = expected_old.clone();
     let output = edit(&mut resulting);
-    // `ResolvedAbility`'s `PartialEq` skips `announced_usage_key`, unaligned pins and cost-paid
-    // records past their ids, so it would drop an edit confined to them.
-    if !rendered_eq(&resulting, &expected_old) {
+    // An edit is recorded exactly when it changes the entry's rendering (R2's equality).
+    if !position_eq(&resulting, &expected_old) {
         let command = ResolvedStackEntryEditCommand {
             object: id,
             entry_position,
@@ -616,7 +615,7 @@ pub fn apply_resolved_stack_entry_edit(
             },
         );
     }
-    if !rendered_eq(entry, command.expected_old.as_ref()) {
+    if !position_eq(entry, command.expected_old.as_ref()) {
         return Err(
             ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(command.entry_position),
         );
@@ -659,7 +658,7 @@ pub fn apply_resolved_stack_entry_finalize(
             },
         );
     }
-    if !rendered_eq(&entry.kind, command.expected_old_kind.as_ref()) {
+    if !position_eq(&entry.kind, command.expected_old_kind.as_ref()) {
         return Err(
             ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(
                 command.entry_position,
@@ -973,7 +972,7 @@ pub fn apply_resolved_stack_removal(
     };
     // Compared WHOLE rather than by id: an applier that matched on `id` alone
     // would discard a divergent object that merely reused the identifier.
-    if !rendered_eq(found, command.entry.as_ref()) {
+    if !position_eq(found, command.entry.as_ref()) {
         return Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch);
     }
 

@@ -205,9 +205,11 @@ impl ShortenRun {
 
 /// CR 732.2a: a receipt memoises a take over the position it was taken on and is no part of that
 /// position, so, like `LifeTotalReading`, it never makes two otherwise equal states differ.
+/// Under `RenderingStrict` it compares by rendering: its `RunFrontier` has no `PartialEq`.
 impl PartialEq for AnswerReceipts {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        !crate::types::mana::rendering_strict()
+            || crate::analysis::repetition_delta::rendered_eq(self, other)
     }
 }
 
@@ -5623,6 +5625,71 @@ mod tests {
         assert_eq!(choice_options(&prompt, ORDER_EDGES), None);
         let wide = reveal_prompt((1..=40).map(ObjectId).collect(), Card::AnyNumber);
         assert_eq!(choice_options(&wide, usize::MAX), None);
+    }
+
+    /// CR 732.2a: two offers differing only in a recorded declaration are one position outside
+    /// the comparator's scope and differ under it, as their renderings do. Marauding Raptor's and
+    /// Polyraptor's mandatory loop ("Whenever another creature you control enters, this creature
+    /// deals 2 damage to it. ..."; "Enrage — Whenever this creature is dealt damage, create a token
+    /// that's a copy of this creature.") is offered once Shock deals the first damage, with
+    /// P1's Prodigal Sorcerer as the out (CR 732.5).
+    #[test]
+    fn an_offer_differs_in_its_answer_receipts_under_the_comparator() {
+        use crate::analysis::repetition_delta::{
+            rendered_eq, repetition_state_diff, repetition_states_equal,
+        };
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::LoopDetectionMode;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Marauding Raptor", Zone::Battlefield, db);
+        let polyraptor = scenario.add_real_card(P0, "Polyraptor", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Prodigal Sorcerer", Zone::Battlefield, db);
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        drop(runner.cast(shock).target_object(polyraptor).commit());
+        for _ in 0..80 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        let offer = runner.state().clone();
+        assert_eq!(offer.waiting_for.variant_name(), "LoopShortcut");
+        let mut declared = offer.clone();
+        let revision = declared.state_revision;
+        crate::game::engine::answer_receipts(&mut declared.waiting_for)
+            .expect("the offer holds receipts")
+            .record_declared(
+                revision,
+                PerformedReach {
+                    decisions: Vec::new(),
+                    reach: 0,
+                    ending: None,
+                    departures: Vec::new(),
+                },
+            );
+        assert_eq!(offer.waiting_for, declared.waiting_for);
+        assert!(!rendered_eq(&offer.waiting_for, &declared.waiting_for));
+        assert!(!repetition_states_equal(&offer, &declared));
+        assert_eq!(
+            repetition_state_diff(&offer, &declared)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["waiting_for"]
+        );
     }
 
     /// Every recorded declaration charges at least one repetition, so a window retains at most

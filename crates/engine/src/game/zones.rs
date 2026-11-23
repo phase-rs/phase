@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{EffectKind, InstructionJoin, StaticDefinition};
 use crate::types::card_type::CoreType;
@@ -3987,7 +3988,7 @@ pub fn resolve_and_apply_zone_record_edit(
 
 /// Row `index` of `rows` and the row `edit` makes of it; `None` when there is no
 /// such row or `edit` changes nothing.
-pub(crate) fn row_rewrite<T: Clone + PartialEq>(
+pub(crate) fn row_rewrite<T: Clone + PositionEq>(
     rows: &im::Vector<T>,
     index: usize,
     edit: impl FnOnce(&mut T),
@@ -3995,7 +3996,7 @@ pub(crate) fn row_rewrite<T: Clone + PartialEq>(
     let expected_old = rows.get(index)?.clone();
     let mut resulting = expected_old.clone();
     edit(&mut resulting);
-    (resulting != expected_old).then(|| {
+    (!position_eq(&resulting, &expected_old)).then(|| {
         Box::new(ResolvedRowRewrite {
             index,
             expected_old,
@@ -4120,12 +4121,12 @@ pub fn apply_resolved_zone_record_edit(
             zone_change,
             battlefield_entry,
         } => {
-            fn holds<T: PartialEq + Clone>(
+            fn holds<T: PositionEq + Clone>(
                 rows: &im::Vector<T>,
                 rewrite: &ResolvedRowRewrite<T>,
             ) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
                 match rows.get(rewrite.index) {
-                    Some(row) if *row == rewrite.expected_old => Ok(()),
+                    Some(row) if position_eq(row, &rewrite.expected_old) => Ok(()),
                     _ => Err(ResolvedZoneRecordReplayInvariantError::RowMismatch(
                         rewrite.index,
                     )),

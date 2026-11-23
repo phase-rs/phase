@@ -323,7 +323,8 @@ fn recorded_take(
 
 /// CR 732.1b + CR 732.2c: Niv's take of the offered 40 applies its certified stretches and reaches
 /// the board, the record and the winner its repetitions performed one by one reach; each
-/// opponent's departure is in a performed repetition, which records it.
+/// opponent's departure is in a performed repetition, which records it. Its repetitions' windows
+/// certify as many times as at the merge base.
 #[test]
 fn niv_take_batched_reaches_the_performed_take() {
     let mut offer = niv();
@@ -365,6 +366,20 @@ fn niv_take_batched_reaches_the_performed_take() {
         (performed_take.applied, performed_take.cycles.len()),
         (0, 40)
     );
+    let frames = repetition_frames(&captured_take(&mut offer.clone(), 40));
+    let certified = frames
+        .windows(3)
+        .filter(|window| {
+            engine::analysis::repetition_delta::probe_certification_for_tests(
+                [&window[0], &window[1], &window[2]],
+                identity,
+                P0,
+                |_| {},
+            )
+            .is_some_and(|probe| probe.certified)
+        })
+        .count();
+    assert_eq!((frames.len(), certified), (41, 32));
     let mut lost: Vec<PlayerId> = batched_events
         .iter()
         .filter_map(|event| match event {
@@ -863,8 +878,8 @@ fn committed_boards_render_no_unclassified_opaque_debug() {
     use engine::analysis::repetition_delta::{DEBUG_CENSUS, FOREIGN_OPAQUE_DEBUG};
     let known: std::collections::BTreeSet<&str> = DEBUG_CENSUS
         .iter()
-        .chain(FOREIGN_OPAQUE_DEBUG)
-        .map(|(ty, _)| *ty)
+        .map(|(ty, _, _)| *ty)
+        .chain(FOREIGN_OPAQUE_DEBUG.iter().map(|(ty, _)| *ty))
         .collect();
     let mut niv_state = niv();
     assert!(niv_offer(&mut niv_state));
@@ -1428,4 +1443,78 @@ fn a_mill_past_the_end_of_a_library_is_a_breakpoint() {
     let mut cut = frames[2].clone();
     cut.players[1].library.truncate(8);
     assert_eq!(first_breakpoint(&delta, &cut, 100), Some(3));
+}
+
+/// CR 732.2a: Niv's first take repetition's slice, with one recorded removal's
+/// `announced_usage_key` changed. The `Rerecorded` check's comparison and the journal-prefix check
+/// refuse the pair, as its rendering does; through `apply_slice`, the removal's applier refuses
+/// it first, so a pair differing only in a field a looser impl skips never reaches `Rerecorded`.
+#[test]
+fn the_slice_checks_decide_on_what_a_slice_renders() {
+    use engine::analysis::repetition_delta::{position_eq, rendered_eq, slice_between};
+    use engine::game::period_batch::{apply_slice, BatchRefusal, CommandRefusal};
+    use engine::types::game_state::AbilityUsageKey;
+    use engine::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedStackRemovalReplayInvariantError,
+    };
+    let mut state = niv();
+    assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    let s = repetition_frames(&captured_take(&mut state, 2));
+    let slice = slice_between(&s[0], &s[1]).expect("one turn");
+    let removal = slice
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::StackRemoval(removal))
+                if removal.entry.ability().is_some() =>
+            {
+                Some((**removal).clone())
+            }
+            _ => None,
+        })
+        .expect("the repetition removes a resolved trigger");
+    let mut keyed = removal.clone();
+    keyed.entry.ability_mut().unwrap().announced_usage_key = Some(Box::new(AbilityUsageKey {
+        source: removal.entry.source_id,
+        provenance: None,
+        description: None,
+        fingerprint: "Niv-Mizzet, Parun".to_string(),
+        grant_chain: Vec::new(),
+    }));
+    let mut edited = slice.clone();
+    for entry in edited.entries.iter_mut() {
+        if let Some(ResolvedRulesCommand::StackRemoval(recorded)) = &mut entry.command {
+            if recorded.entry.id == removal.entry.id {
+                **recorded = keyed.clone();
+            }
+        }
+    }
+
+    assert!(slice == edited, "a class end: equal outside the scope");
+    assert!(!position_eq(&slice, &edited));
+    assert!(!rendered_eq(&slice, &edited));
+    assert_eq!(apply_slice(&mut s[0].clone(), &slice), Ok(()));
+    assert!(matches!(
+        apply_slice(&mut s[0].clone(), &edited),
+        Err(BatchRefusal::Command {
+            refusal: CommandRefusal::StackRemoval(
+                ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch
+            ),
+            ..
+        })
+    ));
+
+    // Two frames whose journals end in the same removal, one recorded with the changed key.
+    let recorded = |command: &engine::types::resolved_commands::ResolvedStackRemovalCommand| {
+        let mut frame = s[1].clone();
+        frame
+            .resolved_rules_journal
+            .record_stack_removal(command.clone())
+            .expect("the removal's cause is in the journal");
+        frame
+    };
+    let (plain, with_key) = (recorded(&removal), recorded(&keyed));
+    assert!(slice_between(&plain, &plain.clone()).is_some());
+    assert!(slice_between(&with_key, &plain).is_none());
+    assert!(slice_between(&plain, &with_key).is_none());
 }

@@ -416,24 +416,50 @@ pub struct CombatState {
     pub regular_damage_done: bool,
 }
 
+/// Under `RenderingStrict` it also compares the damage-step working state its `Debug` renders.
 impl PartialEq for CombatState {
     fn eq(&self, other: &Self) -> bool {
-        self.attackers == other.attackers
-            && self.attacked_permanents == other.attacked_permanents
-            && self.attacked_permanent_kinds == other.attacked_permanent_kinds
-            && self.blocker_assignments == other.blocker_assignments
-            && self.blocker_to_attacker == other.blocker_to_attacker
-            && self.blockers_declared_by == other.blockers_declared_by
-            && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
-            && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
-            && self.creature_attacked_defenders_this_combat
-                == other.creature_attacked_defenders_this_combat
-            && self.attacking_incarnations_this_combat == other.attacking_incarnations_this_combat
-            && self.creature_blocked_attackers_this_combat
-                == other.creature_blocked_attackers_this_combat
-            && self.removed_attackers_this_combat == other.removed_attackers_this_combat
-            && self.first_strike_done == other.first_strike_done
-            && self.first_strike_participants == other.first_strike_participants
+        let CombatState {
+            attackers,
+            attacked_permanents,
+            attacked_permanent_kinds,
+            blocker_assignments,
+            blocker_to_attacker,
+            blockers_declared_by,
+            pending_blocker_declaration_events,
+            attacked_defenders_this_combat,
+            creature_attacked_defenders_this_combat,
+            attacking_incarnations_this_combat,
+            creature_blocked_attackers_this_combat,
+            removed_attackers_this_combat,
+            damage_assignments,
+            first_strike_done,
+            first_strike_participants,
+            damage_step_index,
+            pending_damage,
+            regular_damage_done,
+        } = self;
+        attackers == &other.attackers
+            && attacked_permanents == &other.attacked_permanents
+            && attacked_permanent_kinds == &other.attacked_permanent_kinds
+            && blocker_assignments == &other.blocker_assignments
+            && blocker_to_attacker == &other.blocker_to_attacker
+            && blockers_declared_by == &other.blockers_declared_by
+            && pending_blocker_declaration_events == &other.pending_blocker_declaration_events
+            && attacked_defenders_this_combat == &other.attacked_defenders_this_combat
+            && creature_attacked_defenders_this_combat
+                == &other.creature_attacked_defenders_this_combat
+            && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && creature_blocked_attackers_this_combat
+                == &other.creature_blocked_attackers_this_combat
+            && removed_attackers_this_combat == &other.removed_attackers_this_combat
+            && first_strike_done == &other.first_strike_done
+            && first_strike_participants == &other.first_strike_participants
+            && (!crate::types::mana::rendering_strict()
+                || (damage_assignments == &other.damage_assignments
+                    && damage_step_index == &other.damage_step_index
+                    && pending_damage == &other.pending_damage
+                    && regular_damage_done == &other.regular_damage_done))
     }
 }
 

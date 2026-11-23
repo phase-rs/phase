@@ -2177,3 +2177,134 @@ fn a_checked_restore_keeps_the_settle_points() {
         .expect("the save finalizes");
     assert_eq!(restored.resolved_rules_journal.settles(), saved.settles());
 }
+
+/// CR 700.4: Phyrexian Altar ("Sacrifice a creature: Add one mana of any color.") sacrifices
+/// Gravecrawler ("This creature can't block. / You may cast this card from your graveyard as long
+/// as you control a Zombie.") beside Zulaport Cutthroat ("Whenever this creature or another
+/// creature you control dies, each opponent loses 1 life and you gain 1 life."), whose trigger
+/// goes on the stack.
+fn altar_board() -> GameState {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::{CastPaymentMode, ManaChoice};
+    use engine::types::mana::ManaType;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    for action in [
+        GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        GameAction::SelectCards {
+            cards: vec![gravecrawler],
+        },
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Black),
+            count: 1,
+        },
+    ] {
+        runner.act(action).expect("the Altar activates");
+    }
+    runner.state().clone()
+}
+
+/// CR 202.1 + CR 707.2: a trigger source's latched mana cost is part of the position, so two
+/// states differing only in it differ, and a replayed edit recorded against the other is refused.
+#[test]
+fn a_trigger_sources_mana_cost_is_compared() {
+    use engine::analysis::repetition_delta::repetition_states_equal;
+    use engine::types::mana::ManaCostShard;
+    use engine::types::resolved_commands::{
+        ResolvedStackEntryEditCommand, ResolvedStackEntryEditReplayInvariantError as E,
+    };
+    let state = altar_board();
+    let position = state.stack.len() - 1;
+    let entry = state.stack[position].clone();
+    let cost = |generic| ManaCost::Cost {
+        shards: vec![ManaCostShard::Black],
+        generic,
+    };
+    assert_eq!(
+        entry
+            .ability()
+            .and_then(|ability| ability.trigger_source.as_ref())
+            .map(|context| &context.mana_cost),
+        Some(&cost(1)),
+        "Zulaport's trigger carries Zulaport's cost"
+    );
+    let mut recosted = entry.clone();
+    recosted
+        .ability_mut()
+        .unwrap()
+        .trigger_source
+        .as_mut()
+        .unwrap()
+        .mana_cost = cost(0);
+    assert_ne!(entry, recosted);
+    let mut other = state.clone();
+    other.stack.set(position, recosted.clone());
+    assert_eq!(differing(&state, &other), ["stack"]);
+    assert!(!repetition_states_equal(&state, &other));
+
+    let edit =
+        |expected_old: &engine::types::game_state::StackEntry| ResolvedStackEntryEditCommand {
+            object: entry.id,
+            entry_position: position,
+            expected_old: Box::new(expected_old.clone()),
+            resulting: Box::new(recosted.clone()),
+            cause: state
+                .resolved_rules_journal
+                .entries()
+                .back()
+                .expect("the board's play is journaled")
+                .node,
+        };
+    assert_eq!(
+        engine::game::stack::apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&entry)),
+        Ok(())
+    );
+    assert_eq!(
+        engine::game::stack::apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&recosted)),
+        Err(E::ExpectedOldMismatch(position))
+    );
+}
+
+/// Two Niv frames equal but for the order a hashed map inside them was filled in are one
+/// position to the window comparison and its namer.
+#[test]
+fn an_order_only_map_difference_is_no_difference() {
+    use engine::analysis::repetition_delta::repetition_states_equal;
+    use engine::game::combat::{CombatState, DamageAssignment, DamageTarget};
+    let (_, prompt, _) = niv_trigger_target();
+    let keys: Vec<ObjectId> = (100..116).map(ObjectId).collect();
+    let assigned = |id: ObjectId| {
+        (
+            id,
+            vec![DamageAssignment {
+                target: DamageTarget::Object(id),
+                amount: 1,
+            }],
+        )
+    };
+    let combat = |order: &mut dyn Iterator<Item = ObjectId>| CombatState {
+        damage_assignments: order.map(assigned).collect(),
+        ..CombatState::default()
+    };
+    let mut a = prompt.clone();
+    a.combat = Some(combat(&mut keys.iter().copied()));
+    let rendered = format!("{:?}", a.combat);
+    let mut b = prompt.clone();
+    b.combat = (0..64)
+        .map(|_| Some(combat(&mut keys.iter().rev().copied())))
+        .find(|combat| format!("{combat:?}") != rendered)
+        .expect("a separately built map renders in a different order");
+    assert_ne!(format!("{:?}", a.combat), format!("{:?}", b.combat));
+    assert!(repetition_states_equal(&a, &b));
+    assert_eq!(differing(&a, &b), Vec::<String>::new());
+}

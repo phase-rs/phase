@@ -412,7 +412,10 @@ pub(crate) fn apply_slice_settling(
         observe(state);
     }
     settle_through(state, &mut settles, None, mode);
-    if RepetitionSlice::appended(&state.resolved_rules_journal, start) == *slice {
+    if crate::analysis::repetition_delta::position_eq(
+        &RepetitionSlice::appended(&state.resolved_rules_journal, start),
+        slice,
+    ) {
         Ok(())
     } else {
         Err(BatchRefusal::Rerecorded)

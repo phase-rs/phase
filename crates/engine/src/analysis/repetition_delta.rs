@@ -1,8 +1,8 @@
 //! The repetition comparator: which `GameState` fields differ between two states.
 //!
-//! Each field compares by [`rendered_eq`]: its `Debug` rendering, which sees every value
-//! serialization and a hand-written `PartialEq` drop, with each map or set's entries sorted,
-//! because two equal hashed containers built separately render in different orders. A field
+//! Two values are equal when their `Debug` renderings agree, with each map or set's entries
+//! unordered: a field compares by [`position_eq`] when the census walk calls its type closure
+//! clean, and by [`rendered_eq`] otherwise. A field
 //! outside the comparison is bound `_` below with the rule that makes it no part of the
 //! position. Both sides are clones (analysis mutates no live state), brought to the same derived
 //! state first by [`recompute_derived`] and the action-boundary clears.
@@ -96,47 +96,243 @@ impl fmt::Display for RepetitionField {
     }
 }
 
-/// Every hand-written `Debug` impl in `crates/engine/src` and `crates/phase-ast/src`, with what
-/// the comparator does about what its rendering omits.
-pub const DEBUG_CENSUS: &[(&str, &str)] = &[
+/// How the census walk reads a type whose `PartialEq` or `Debug` is hand-written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionRead {
+    /// Under `RenderingStrict` its `PartialEq` compares exactly what its `Debug` writes, so the
+    /// walk descends into its fields.
+    Fieldwise,
+    /// As `Fieldwise`, through the named types instead of its private fields.
+    Through(&'static [&'static str]),
+    /// Its equality and rendering agree whatever it holds.
+    Opaque,
+    /// No `PositionEq` operand reaches it; the walk taints it when reached.
+    Unread,
+}
+
+/// Every hand-written `Debug` impl in `crates/engine/src` and `crates/phase-ast/src`: its class,
+/// and what its rendering omits with what the comparator does about each.
+pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "ManaPool",
+        PositionRead::Through(&["ManaShape", "ManaPipId"]),
         "omits provenance, compared through is_verified, and next_slot, a slot allocator",
     ),
-    ("ObjectMap", "renders every entry"),
+    ("ObjectMap", PositionRead::Fieldwise, "renders every entry"),
     (
         "TriggerSourceContext",
-        "omits subject_scope, which is Live on every stored context",
+        PositionRead::Fieldwise,
+        "omits printing, display data whose equality is constant, and subject_scope, matching-local",
     ),
     (
         "PreEntryBoardCache",
+        PositionRead::Unread,
         "renders whether a scratch board is leased; dropped by Clone, never position",
     ),
     (
         "DisplayOnly",
+        PositionRead::Opaque,
         "renders a constant; its contents are display data",
     ),
     (
         "CardDbHandle",
+        PositionRead::Unread,
         "renders a face count; the card database is static reference data",
     ),
     (
         "RunFrontier",
+        PositionRead::Unread,
         "renders a constant; an offer's performance memo, derived from its position",
     ),
-    ("Effect", "renders every field"),
-    ("AbilityDefinition", "renders every field"),
+    (
+        "Effect",
+        PositionRead::Fieldwise,
+        "renders every field as JSON; a CounterType string and an unmaterialized trigger \
+         occurrence ref could render two values alike, and no position state holds either",
+    ),
+    (
+        "AbilityDefinition",
+        PositionRead::Fieldwise,
+        "renders every field as JSON, as Effect",
+    ),
+];
+
+/// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
+/// and cross-type: its class, and what it skips outside `RenderingStrict`.
+pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
+    ("ManaUnit", PositionRead::Fieldwise, "skips pip_id"),
+    (
+        "ManaPool",
+        PositionRead::Through(&["ManaShape", "ManaPipId"]),
+        "skips each unit's pip",
+    ),
+    (
+        "ResolvedAbility",
+        PositionRead::Fieldwise,
+        "skips announced_usage_key, unaligned pins and cost-paid records past their ids",
+    ),
+    (
+        "CombatState",
+        PositionRead::Fieldwise,
+        "skips the damage-step working state",
+    ),
+    (
+        "LifeTotalReading",
+        PositionRead::Fieldwise,
+        "skips its reading",
+    ),
+    (
+        "DepartedStackSpell",
+        PositionRead::Fieldwise,
+        "skips what object_content_eq skips",
+    ),
+    (
+        "TriggerSourceContext",
+        PositionRead::Fieldwise,
+        "skips nothing; printing and subject_scope only under the scope",
+    ),
+    (
+        "AnswerReceipts",
+        PositionRead::Opaque,
+        "skips everything; compares by rendering under the scope",
+    ),
+    (
+        "ProducedManaUnit",
+        PositionRead::Fieldwise,
+        "skips nothing; compares its unit's pip_id",
+    ),
+    (
+        "SpentManaUnit",
+        PositionRead::Fieldwise,
+        "skips nothing; compares its unit's pip_id",
+    ),
+    ("DisplayOnly", PositionRead::Opaque, "always equal"),
+    (
+        "SpellCastReversal",
+        PositionRead::Unread,
+        "skips undo when a comparison undo is present",
+    ),
+    (
+        "GameState",
+        PositionRead::Unread,
+        "CR 104.4b's equality, looser by design",
+    ),
+    (
+        "BatchRunKey",
+        PositionRead::Unread,
+        "skips source_id between same-source members",
+    ),
+    (
+        "DeferredTriggerQueue",
+        PositionRead::Unread,
+        "cross-type, against a Vec of deferred triggers",
+    ),
+    ("FaceIndex", PositionRead::Unread, "test-only"),
+];
+
+/// Foreign types whose `PartialEq` agrees with their `Debug` in both directions, the hashed ones
+/// order-insensitively on both sides.
+pub const FOREIGN_POSITION_EQ: &[&str] = &[
+    "Vec",
+    "VecDeque",
+    "BTreeMap",
+    "BTreeSet",
+    "HashMap",
+    "HashSet",
+    "Option",
+    "Box",
+    "Arc",
+    "Rc",
+    "Cow",
+    "String",
+    "str",
+    "bool",
+    "char",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "NonZeroU8",
+    "NonZeroU16",
+    "NonZeroU32",
+    "NonZeroU64",
+    "NonZeroUsize",
+    "PhantomData",
+    "Vector",
+    "OrdMap",
+    "OrdSet",
 ];
 
 /// Foreign types whose `Debug` renders no contents, and where the comparator reads them instead.
 pub const FOREIGN_OPAQUE_DEBUG: &[(&str, &str)] =
     &[("ChaChaXCore", "rng word position and outcome draws")];
 
+/// The types a record or replay check compares by [`position_eq`]; the census walk requires each
+/// one's closure to be clean.
+pub trait PositionEq: PartialEq + Debug {}
+
+impl PositionEq for StackEntry {}
+impl PositionEq for StackEntryKind {}
+impl PositionEq for RepetitionSlice {}
+impl PositionEq for ResolvedCommandJournalEntry {}
+impl PositionEq for SettlementNode {}
+impl PositionEq for ProducedManaUnit {}
+impl PositionEq for SpentManaUnit {}
+impl PositionEq for ResolvedCommandOrdinal {}
+impl PositionEq for PendingTriggerContext {}
+impl PositionEq for DelayedTrigger {}
+impl PositionEq for ZoneChangeRecord {}
+impl PositionEq for BattlefieldEntryRecord {}
+impl PositionEq for GameObject {}
+impl PositionEq for Player {}
+
+/// Whether `a` and `b` render equal, decided by `PartialEq` under `RenderingStrict`.
+pub fn position_eq<T: PositionEq + ?Sized>(a: &T, b: &T) -> bool {
+    scoped_eq(a, b)
+}
+
+fn scoped_eq<T: PartialEq + ?Sized>(a: &T, b: &T) -> bool {
+    let _strict = crate::types::mana::RenderingStrict::enter();
+    a == b
+}
+
+thread_local! {
+    static RENDERING: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+}
+
+/// A `fmt::Write` that consumes `rest` and fails at the first chunk it does not start with.
+struct Matching<'a> {
+    rest: &'a str,
+}
+
+impl fmt::Write for Matching<'_> {
+    fn write_str(&mut self, chunk: &str) -> fmt::Result {
+        self.rest = self.rest.strip_prefix(chunk).ok_or(fmt::Error)?;
+        Ok(())
+    }
+}
+
 /// Whether `a` and `b` render equal by pretty `Debug`, up to the iteration order of any map or
 /// set at any depth.
 pub fn rendered_eq<T: Debug>(a: &T, b: &T) -> bool {
+    use std::fmt::Write as _;
+    // Taken, so a call nested in a rendering gets its own buffer.
+    let mut rendering = RENDERING.with(std::cell::Cell::take);
+    rendering.clear();
+    write!(rendering, "{a:?}").expect("a Debug implementation returned an error");
+    let mut matching = Matching { rest: &rendering };
+    let compact_eq = write!(matching, "{b:?}").is_ok() && matching.rest.is_empty();
+    RENDERING.with(|cell| cell.set(rendering));
     // Equal compact renderings are equal values; only a differing pair pays for the sort.
-    format!("{a:?}") == format!("{b:?}") || canonical_debug(a) == canonical_debug(b)
+    compact_eq || canonical_debug(a) == canonical_debug(b)
 }
 
 /// `value`'s pretty `Debug` rendering with every map or set block's entries in sorted order.
@@ -206,15 +402,28 @@ pub fn clear_action_scope(state: &mut GameState) {
     state.clear_completed_hidden_search_audiences();
 }
 
+/// Whether `a` and `b` are the same position; stops at the first differing field.
+pub fn repetition_states_equal(a: &GameState, b: &GameState) -> bool {
+    compare(a, b, true).is_empty()
+}
+
 /// The fields in which `a` and `b` differ, each once, in field order.
 pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionField> {
+    compare(a, b, false)
+}
+
+/// The fields in which `a` and `b` differ, or only the first of them when `first` holds.
+fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
     let mut a = a.clone();
     let mut b = b.clone();
     for state in [&mut a, &mut b] {
         recompute_derived(state);
         clear_action_scope(state);
     }
-    let mut diff = Diff::default();
+    let mut diff = Diff {
+        fields: Vec::new(),
+        first,
+    };
     let GameState {
         turn_number,
         active_player,
@@ -640,86 +849,71 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
             $( diff.$method(stringify!($field), $field, &b.$field); )*
         };
     }
-    compare!(by_debug:
+    compare!(by_eq:
         turn_number, active_player, phase, priority_player, turn_decision_controller,
-        turn_decision_control_timestamp, active_full_turn_control,
-        active_combat_phase_control, active_library_searches,
-        active_search_decision_controls, next_object_id, next_delayed_trigger_token,
-        next_delayed_trigger_instance, next_resolution_cast_offer_id,
-        next_logical_zone_change_group_id, next_pip_id, next_spell_announcement,
-        resolved_rules_journal, ability_onset_record, active_payment_pins,
+        turn_decision_control_timestamp, active_full_turn_control, active_combat_phase_control,
+        next_object_id, next_delayed_trigger_token, next_delayed_trigger_instance,
+        next_resolution_cast_offer_id, next_logical_zone_change_group_id, next_pip_id,
+        next_spell_announcement, resolved_rules_journal, ability_onset_record, active_payment_pins,
         active_rules_execution_node, active_copy_token_resolution_tokens,
         active_casting_permission_index, active_graveyard_permission_latch,
-        active_paid_resolution_offer_tail, active_spend_only_on_x_count,
-        ingress_life_window, released_entry_rows, replacement_quantity_overflow,
-        active_auto_tap_row_policy, battlefield, stack, exile, command_zone, rng_seed,
-        rng_word_pos, combat, waiting_for, game_end, next_resolve_all_consent_epoch,
-        viewer_projection, resolve_all_consent_run, stack_resolution_session,
-        interaction_session_id, interaction_generation, next_interaction_serial,
-        has_pending_cast, allows_cancel_cast, lands_played_this_turn, max_lands_per_turn,
-        pending_replacement, pending_combat_lifelink, pending_liminal_entry_resume,
-        entering_aura_authority, replacement_may_cost_paused, staged_population_parent,
+        active_paid_resolution_offer_tail, active_spend_only_on_x_count, ingress_life_window,
+        released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
+        stack, exile, command_zone, rng_seed, rng_word_pos, combat, waiting_for, game_end,
+        next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
+        stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
+        allows_cancel_cast, lands_played_this_turn, max_lands_per_turn, pending_replacement,
+        pending_combat_lifelink, replacement_may_cost_paused, staged_population_parent,
         post_replacement_token_substitution_count, deferred_entry_events,
-        unsettled_entry_batch_events, pending_token_battlefield_entry,
-        layers_read_current_step, static_source_index, static_mode_presence,
-        loop_decision_tally, play_trace, precast_shortcut_runtime, life_safety_probe,
-        next_timestamp, public_state_dirty, transient_continuous_effects,
-        next_continuous_effect_id, next_end_effect_group_id, day_night,
-        spells_cast_this_turn,
-        most_spells_cast_by_one_previous_active_player, cancelled_casts,
-        pending_activations, pending_trigger, pending_trigger_firing,
+        unsettled_entry_batch_events, pending_token_battlefield_entry, layers_read_current_step,
+        static_mode_presence, loop_decision_tally, next_timestamp, public_state_dirty,
+        transient_continuous_effects, next_continuous_effect_id, next_end_effect_group_id,
+        day_night, spells_cast_this_turn, most_spells_cast_by_one_previous_active_player,
+        cancelled_casts, pending_activations, pending_trigger, pending_trigger_firing,
         pending_trigger_event_batch, pending_trigger_entry, deferred_triggers,
         pending_trigger_order, consumed_before_priority_trigger_events, exile_links,
         paradigm_primed, delayed_triggers, next_tracked_set_id, chain_tracked_set_id,
-        return_result_frames, active_return_result_occurrence,
-        next_return_result_occurrence_id, resolving_modal_instruction, extra_turns,
-        extra_turn_sequence_anchor, turns_to_skip, pending_combat_phase_skips,
-        combat_phase_skip_next_turn, scheduled_turn_controls, extra_phases,
-        extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
-        current_combat_attacker_restriction, current_combat_attacker_restriction_source,
-        seat_order, format_config, eliminated_players, commander_damage, debug_mode,
-        debug_permitted, debug_infinite_mana, unbounded_resources, unbounded_rising,
-        unbounded_loop_pile, unbounded_counter_targets, pending_unbounded_materialization,
-        pending_materialization_count, unimplemented_oracle_ids, pending_trigger_abandons,
-        loop_detection, match_config, match_phase, match_score, match_forfeit_result,
-        game_number, current_starting_player, next_game_chooser, deck_pools,
-        outside_game_cards_brought_in, sideboard_submitted, pending_attack_trigger_events,
-        pending_permanent_type_slot, pending_miracle_offers,
-        pending_paradigm_remaining_offers, player_actions_this_turn,
-        steps_started_this_turn, attacker_declarations_this_turn, created_tokens_this_turn,
-        counter_added_this_turn, sacrificed_permanents_this_turn, zone_changes_this_turn,
-        battlefield_entry_observations, instruction_boundary_marks,
-        battlefield_entries_this_turn, damage_dealt_this_turn,
-        creatures_exploited_this_turn, pending_spell_cost_reductions,
-        pending_next_spell_modifiers, pending_etb_counters, stack_bound_reveals,
-        product_knowledge_state, resolution_stack, payment_transaction, spell_cast_reversal,
+        return_result_frames, active_return_result_occurrence, next_return_result_occurrence_id,
+        resolving_modal_instruction, extra_turns, extra_turn_sequence_anchor, turns_to_skip,
+        pending_combat_phase_skips, combat_phase_skip_next_turn, scheduled_turn_controls,
+        extra_phases, extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
+        current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
+        format_config, eliminated_players, commander_damage, debug_mode, debug_permitted,
+        debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
+        unbounded_counter_targets, pending_unbounded_materialization, pending_materialization_count,
+        unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
+        match_phase, match_score, match_forfeit_result, game_number, current_starting_player,
+        next_game_chooser, deck_pools, outside_game_cards_brought_in, sideboard_submitted,
+        pending_attack_trigger_events, pending_permanent_type_slot, pending_miracle_offers,
+        pending_paradigm_remaining_offers, player_actions_this_turn, steps_started_this_turn,
+        attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
+        sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
+        instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
+        pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
         payment_transaction_replay, payment_transaction_just_handled,
         resolving_continuation_attach_host, resolving_head_payment_origin,
-        resolving_player_scope_tail, resolving_created_token_seats,
-        merged_card_component_route, leaving_game_departure, resolution_coin_flip,
-        repeat_process_requested, pending_player_scope_sacrifice_choice,
-        pending_player_scope_choice, pending_player_scope_unless_payment,
-        pending_player_scope_unless_punishment,
-        pending_simultaneous_unless,
-        pending_discard_batch, pending_hero_event, pending_horde_reveal,
-        pending_damage_post_loss, pending_damage_post_counter, pending_single_discard, pending_exile_from_top_until,
-        pending_mass_library_order_choice, pending_scoped_library_search,
-        pending_library_search_delivery, completed_hidden_search_audiences,
-        pending_search_found_batch, pending_die_roll_instruction, may_trigger_auto_choices,
-        un_actions, replacement_auto_choices, replacement_auto_choice_tail,
-        decision_templates, priority_yields, pending_begin_game_abilities,
-        resolving_begin_game_abilities, last_named_choice,
+        resolving_player_scope_tail, resolving_created_token_seats, merged_card_component_route,
+        leaving_game_departure, resolution_coin_flip, repeat_process_requested,
+        pending_player_scope_sacrifice_choice, pending_player_scope_choice,
+        pending_player_scope_unless_payment, pending_player_scope_unless_punishment,
+        pending_simultaneous_unless, pending_discard_batch, pending_hero_event,
+        pending_horde_reveal, pending_damage_post_loss, pending_damage_post_counter,
+        pending_single_discard, pending_exile_from_top_until, pending_mass_library_order_choice,
+        pending_scoped_library_search, pending_library_search_delivery,
+        completed_hidden_search_audiences, pending_search_found_batch, pending_die_roll_instruction,
+        may_trigger_auto_choices, un_actions, replacement_auto_choices,
+        replacement_auto_choice_tail, decision_templates, priority_yields,
+        pending_begin_game_abilities, resolving_begin_game_abilities, last_named_choice,
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
-        named_color_this_resolution, named_label_this_resolution,
-        named_card_name_this_resolution, placed_sticker_this_resolution,
-        noted_numbers_this_resolution, last_chosen_damage_source, all_creature_types,
-        all_card_names, card_db, booster_shelf, booster_pack_pool, log_player_names,
+        named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
+        placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
+        all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         last_parent_target_missing_reason, private_look_ids, private_look_player,
-        last_zone_changed_ids, exile_rider_countered_ids, last_vote_ballots,
-        last_effect_amount, last_effect_excess_amount, die_result_this_resolution,
-        die_result_publication, last_effect_count, clause_minimum_snapshot,
-        control_change_captures, next_control_change_capture_id,
+        last_zone_changed_ids, exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
+        last_effect_excess_amount, die_result_this_resolution, die_result_publication,
+        last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
         exiled_from_hand_this_resolution, monarch, epic_effects, replacement_continuations,
         restrictions, pending_step_end_mana_handlers, pending_phase_transition_progress,
@@ -729,24 +923,21 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         resolving_stack_object, pending_resolution_completion, announced_source_x,
         turn_up_paid_cost_source, resolution_source_relatch, current_trigger_events,
         last_discover_value, cost_payment_failed_flag, current_triggered_mana_override,
-        pending_cost_move_resume, pending_deferred_life_cost_resume,
-        pending_triggered_mana_resume, pending_trigger_construction_priority_recipient,
-        active_accepted_triggered_mana_node, mana_subresolution_depth,
-        pending_discard_for_cost, pending_cast, legacy_unrouted_pending_casts,
-        in_flight_spell_trigger_carrier, announcement_event_scope, planar_deck,
-        planar_controller, scheme_deck, archenemy, horde_wave_remaining,
+        pending_cost_move_resume, pending_deferred_life_cost_resume, pending_triggered_mana_resume,
+        pending_trigger_construction_priority_recipient, active_accepted_triggered_mana_node,
+        mana_subresolution_depth, pending_discard_for_cost, pending_cast,
+        legacy_unrouted_pending_casts, in_flight_spell_trigger_carrier, announcement_event_scope,
+        planar_deck, planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
-        horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside,
-        initiative, damage_batch_ledger, damage_event_losses, liminal_entries,
-        active_simultaneous_entrants, next_extra_turn_id, last_granted_extra_turn_ids,
-        current_extra_turn, instruction_scopes,
-        layer_control_changes, announced_control_changes,
-        stack_paid_facts, post_replacement_token_choice_applied,
+        horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside, initiative,
+        damage_batch_ledger, damage_event_losses, active_simultaneous_entrants, next_extra_turn_id,
+        last_granted_extra_turn_ids, current_extra_turn, instruction_scopes, layer_control_changes,
+        announced_control_changes, stack_paid_facts, post_replacement_token_choice_applied,
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
         commander_declined_zone_return, objects_that_dealt_damage, steps_to_skip, auto_pass,
-        phase_stops, priority_passing_modes, lands_tapped_for_mana,
-        prepaid_mulligan_bottoms, triggers_fired_this_turn, trigger_fire_counts_this_turn,
+        phase_stops, priority_passing_modes, lands_tapped_for_mana, prepaid_mulligan_bottoms,
+        triggers_fired_this_turn, trigger_fire_counts_this_turn,
         triggers_fired_this_turn_per_opponent, trigger_indicated_actions_this_turn,
         triggers_fired_this_game, triggered_abilities_added_mana_this_turn,
         activated_abilities_this_turn, activated_abilities_this_game,
@@ -763,43 +954,49 @@ pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionFiel
         first_card_drawn_this_turn, cards_drawn_this_turn, spells_cast_this_game,
         spells_cast_this_game_by_player, spells_cast_this_turn_by_player,
         lands_played_this_turn_by_player, players_who_searched_library_this_turn,
-        players_attacked_this_step, players_attacked_this_turn,
-        attacking_creatures_this_turn, attacked_defenders_this_turn,
-        attacked_players_directly_this_turn, attacked_defenders_last_turn, creature_attacked_defenders_this_turn,
+        players_attacked_this_step, players_attacked_this_turn, attacking_creatures_this_turn,
+        attacked_defenders_this_turn, attacked_players_directly_this_turn,
+        attacked_defenders_last_turn, creature_attacked_defenders_this_turn,
         creature_blocked_attackers_this_turn, creatures_attacked_this_turn,
         creatures_blocked_this_turn, players_who_created_token_this_turn,
         players_who_flipped_coins_this_turn, players_who_discarded_card_this_turn,
         cards_discarded_this_turn_by_player, players_who_sacrificed_artifact_this_turn,
-        batched_zone_change_trigger_fired,
-        assassin_or_commander_dealt_combat_damage_this_turn,
+        batched_zone_change_trigger_fired, assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn, mana_spent_on_spells_this_turn,
         modal_modes_chosen_this_turn, modal_modes_chosen_this_game, revealed_cards,
-        public_revealed_cards, card_face_registry, meld_pair_registry,
-        player_actions_this_way, last_effect_counts_by_player, city_blessing,
-        enduring_story, stack_trigger_event_batches, stack_trigger_firings, lki_cache,
-        lki_copiable_values, lki_by_incarnation, lki_copiable_values_by_incarnation,
-        departed_stack_spells, departed_activated_abilities, linked_exile_lki,
-        pending_taps_for_mana_overrides, ring_level, ring_bearer, dungeon_progress,
-        planar_die_actions_this_turn, combat_prevention_tally, prevention_tally_batch,
+        public_revealed_cards, card_face_registry, meld_pair_registry, player_actions_this_way,
+        last_effect_counts_by_player, city_blessing, enduring_story, stack_trigger_event_batches,
+        stack_trigger_firings, lki_cache, lki_copiable_values, lki_by_incarnation,
+        lki_copiable_values_by_incarnation, departed_stack_spells, departed_activated_abilities,
+        linked_exile_lki, pending_taps_for_mana_overrides, ring_level, ring_bearer,
+        dungeon_progress, planar_die_actions_this_turn, combat_prevention_tally,
+        prevention_tally_batch,
+    );
+    compare!(by_render:
+        pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
+        precast_shortcut_runtime, life_safety_probe, card_db, clause_minimum_snapshot,
+        liminal_entries, active_library_searches, active_search_decision_controls,
+        interaction_session_id, payment_transaction, spell_cast_reversal,
     );
     diff.objects(objects, &b.objects);
     diff.players(players, &b.players);
     // `GameRng`'s rendering omits its ChaCha core, so it is compared through its stream
     // position and outcome draws (the seed is `rng_seed`).
-    diff.by_debug(
+    diff.by_eq(
         "rng",
         &(rng.get_word_pos(), rng.outcome_draws()),
         &(b.rng.get_word_pos(), b.rng.outcome_draws()),
     );
-    if !crate::types::game_state::pending_shields_loop_eq(&a, &b) {
+    if !diff.decided() && !crate::types::game_state::pending_shields_loop_eq(&a, &b) {
         diff.push("pending_damage_replacements", None);
     }
     diff.fields
 }
 
-#[derive(Default)]
 struct Diff {
     fields: Vec<RepetitionField>,
+    /// Stop at the first differing field.
+    first: bool,
 }
 
 impl Diff {
@@ -807,23 +1004,40 @@ impl Diff {
         self.fields.push(RepetitionField { field, sub });
     }
 
-    fn by_debug<T: Debug>(&mut self, field: &'static str, a: &T, b: &T) {
-        if !rendered_eq(a, b) {
+    fn decided(&self) -> bool {
+        self.first && !self.fields.is_empty()
+    }
+
+    fn by_eq<T: PartialEq + Debug>(&mut self, field: &'static str, a: &T, b: &T) {
+        if !self.decided() && !scoped_eq(a, b) {
+            self.push(field, None);
+        }
+    }
+
+    fn by_render<T: Debug>(&mut self, field: &'static str, a: &T, b: &T) {
+        if !self.decided() && !rendered_eq(a, b) {
             self.push(field, None);
         }
     }
 
     fn objects(&mut self, a: &ObjectMap, b: &ObjectMap) {
+        if self.decided() {
+            return;
+        }
         let mut subs = BTreeSet::new();
         for (id, a_object) in a.iter() {
             match b.get(id) {
+                Some(b_object) if position_eq(a_object, b_object) => {}
                 Some(b_object) => subs.extend(entry_diff(a_object, b_object)),
                 None => {
                     subs.insert("<absent-from-b>".to_string());
                 }
             }
+            if self.first && !subs.is_empty() {
+                break;
+            }
         }
-        if b.keys().any(|id| !a.contains_key(id)) {
+        if !(self.first && !subs.is_empty()) && b.keys().any(|id| !a.contains_key(id)) {
             subs.insert("<absent-from-a>".to_string());
         }
         for sub in subs {
@@ -832,12 +1046,20 @@ impl Diff {
     }
 
     fn players(&mut self, a: &[Player], b: &[Player]) {
+        if self.decided() {
+            return;
+        }
         let mut subs = BTreeSet::new();
         if a.len() != b.len() {
             subs.insert("<count>".to_string());
         }
         for (a_player, b_player) in a.iter().zip(b) {
-            subs.extend(entry_diff(a_player, b_player));
+            if self.first && !subs.is_empty() {
+                break;
+            }
+            if !position_eq(a_player, b_player) {
+                subs.extend(entry_diff(a_player, b_player));
+            }
             // `ManaPool`'s rendering omits its provenance.
             if a_player.mana_pool.is_verified() != b_player.mana_pool.is_verified() {
                 subs.insert("mana_pool".to_string());
@@ -932,8 +1154,8 @@ impl RepetitionSlice {
 /// record for record within `a`'s turn: the turn boundary truncates the journal and restarts its
 /// ordinals, so a new turn's first records can repeat the last turn's.
 pub fn slice_between(a: &GameState, b: &GameState) -> Option<RepetitionSlice> {
-    fn extends<T: PartialEq + Clone>(a: &im::Vector<T>, b: &im::Vector<T>) -> bool {
-        a.len() <= b.len() && a.iter().eq(b.iter().take(a.len()))
+    fn extends<T: PositionEq + Clone>(a: &im::Vector<T>, b: &im::Vector<T>) -> bool {
+        a.len() <= b.len() && a.iter().zip(b.iter()).all(|(x, y)| position_eq(x, y))
     }
     let same_turn = a.turn_number == b.turn_number;
     let (a, b) = (&a.resolved_rules_journal, &b.resolved_rules_journal);
@@ -4988,7 +5210,7 @@ impl Measured {
 
     /// Condition 1: the first repetition advanced is the second.
     fn condition_one(&self) -> bool {
-        rendered_eq(&self.advanced, &self.slice)
+        position_eq(&self.advanced, &self.slice)
     }
 
     /// The first repetition advanced and applied to `s1`, its marks restored; `observe` sees each
@@ -5013,7 +5235,7 @@ impl Measured {
         let observed = watches.as_deref().unwrap_or_default();
         let mut second = Sampler::start(observed, s1);
         let applied = self.reapplied(s1, |state| second.sample(state))?;
-        if !repetition_state_diff(&applied, s2).is_empty() {
+        if !repetition_states_equal(&applied, s2) {
             return None;
         }
         let first = match leaf_of(&self.plan) {
@@ -5052,7 +5274,7 @@ impl Measured {
             Marks::of(s0).restore_advanced(&Strides::measure(s0, s1)?, &mut applied)?;
             apply_slice_settling(&mut applied, &self.advanced, Settles::AtEnd, |_| {}).ok()?;
             self.marks.restore_advanced(&self.strides, &mut applied)?;
-            repetition_state_diff(&applied, s2).is_empty().then_some(())
+            repetition_states_equal(&applied, s2).then_some(())
         };
         let recipients: BTreeSet<ObjectId> = [&first, &self.advanced]
             .into_iter()
@@ -6935,7 +7157,7 @@ mod tests {
 
         let source = include_str!("repetition_delta.rs");
         let body = &source[..source
-            .find("compare!(by_debug")
+            .find("compare!(by_eq")
             .expect("the comparison follows the bindings")];
         let mut excluded = 0;
         let lines: Vec<&str> = body.lines().collect();
@@ -7096,17 +7318,18 @@ mod tests {
         assert_eq!(reported(&a, &reread), ["stack_trigger_event_batches"]);
     }
 
-    fn debug_impls(file: &syn::File) -> Vec<String> {
-        fn walk(items: &[syn::Item], out: &mut Vec<String>) {
+    /// The self types of every `impl <trait_name>` in `file`, whatever its type arguments.
+    fn trait_impls(file: &syn::File, trait_name: &str) -> Vec<String> {
+        fn walk(items: &[syn::Item], trait_name: &str, out: &mut Vec<String>) {
             for item in items {
                 match item {
                     syn::Item::Impl(item) => {
-                        let is_debug = item
+                        let is_trait = item
                             .trait_
                             .as_ref()
                             .and_then(|(_, path, _)| path.segments.last())
-                            .is_some_and(|segment| segment.ident == "Debug");
-                        if let (true, syn::Type::Path(ty)) = (is_debug, item.self_ty.as_ref()) {
+                            .is_some_and(|segment| segment.ident == trait_name);
+                        if let (true, syn::Type::Path(ty)) = (is_trait, item.self_ty.as_ref()) {
                             if let Some(segment) = ty.path.segments.last() {
                                 out.push(segment.ident.to_string());
                             }
@@ -7114,7 +7337,7 @@ mod tests {
                     }
                     syn::Item::Mod(module) => {
                         if let Some((_, items)) = &module.content {
-                            walk(items, out);
+                            walk(items, trait_name, out);
                         }
                     }
                     _ => {}
@@ -7122,36 +7345,65 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        walk(&file.items, &mut out);
+        walk(&file.items, trait_name, &mut out);
         out
     }
 
-    #[test]
-    fn every_hand_written_debug_impl_is_classified() {
+    /// Every `.rs` file under `crates/engine/src` and `crates/phase-ast/src`, parsed, skipping
+    /// the directories `skip` names.
+    fn source_files(skip: &[&str]) -> Vec<syn::File> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut found = std::collections::BTreeSet::new();
+        let mut files = Vec::new();
         let mut dirs = vec![root.join("src"), root.join("../phase-ast/src")];
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).expect("source dir reads") {
                 let path = entry.expect("dir entry").path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if !skip.iter().any(|name| path.ends_with(name)) {
+                        dirs.push(path);
+                    }
                 } else if path.extension().is_some_and(|ext| ext == "rs") {
                     let text = std::fs::read_to_string(&path).expect("source reads");
-                    let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-                    found.extend(debug_impls(&file));
+                    files.push(syn::parse_file(&text).unwrap_or_else(|e| panic!("{path:?}: {e}")));
                 }
             }
         }
-        let classified: std::collections::BTreeSet<String> =
-            DEBUG_CENSUS.iter().map(|(ty, _)| ty.to_string()).collect();
-        assert!(found.contains("ManaPool"), "the walk found {found:?}");
-        assert_eq!(found, classified);
+        files
+    }
+
+    #[test]
+    fn every_hand_written_debug_impl_is_classified() {
+        let files = source_files(&[]);
+        let found = |trait_name: &str| -> BTreeSet<String> {
+            files
+                .iter()
+                .flat_map(|file| trait_impls(file, trait_name))
+                .collect()
+        };
+        let classified = |census: &[(&str, PositionRead, &str)]| -> BTreeSet<String> {
+            census.iter().map(|(ty, _, _)| ty.to_string()).collect()
+        };
+        let debug = found("Debug");
+        assert!(debug.contains("ManaPool"), "the walk found {debug:?}");
+        assert_eq!(debug, classified(DEBUG_CENSUS));
+        let partial_eq = found("PartialEq");
+        assert!(
+            partial_eq.contains("ResolvedAbility"),
+            "the walk found {partial_eq:?}"
+        );
+        assert_eq!(partial_eq, classified(PARTIAL_EQ_CENSUS));
+        for (ty, class, _) in DEBUG_CENSUS {
+            if let Some((_, other, _)) = PARTIAL_EQ_CENSUS.iter().find(|(name, _, _)| name == ty) {
+                assert_eq!(class, other, "{ty} carries one class in both lists");
+            }
+        }
 
         let commented = syn::parse_file("struct Foo; // impl fmt::Debug for Foo {}").unwrap();
-        assert!(debug_impls(&commented).is_empty());
+        assert!(trait_impls(&commented, "Debug").is_empty());
         let nested = syn::parse_file("mod m { impl std::fmt::Debug for Foo { } }").unwrap();
-        assert_eq!(debug_impls(&nested), ["Foo"]);
+        assert_eq!(trait_impls(&nested, "Debug"), ["Foo"]);
+        let cross = syn::parse_file("impl PartialEq<Vec<u8>> for Foo { }").unwrap();
+        assert_eq!(trait_impls(&cross, "PartialEq"), ["Foo"]);
 
         // Two pools equal in units, differing only in what `ManaPool`'s rendering omits.
         let (base, _) = board();
@@ -7162,6 +7414,903 @@ mod tests {
             format!("{:?}", unverified.players[0].mana_pool)
         );
         assert_eq!(reported(&base, &unverified), ["players.*.mana_pool"]);
+    }
+
+    /// Path roots whose types are foreign to the walked crates.
+    const FOREIGN_ROOTS: &[&str] = &[
+        "std",
+        "core",
+        "alloc",
+        "im",
+        "serde",
+        "serde_json",
+        "rand",
+        "rand_chacha",
+        "smallvec",
+        "indexmap",
+    ];
+
+    #[derive(Clone)]
+    struct TypeDef {
+        generics: Vec<String>,
+        fields: Vec<syn::Type>,
+        derives_partial_eq: bool,
+        derives_debug: bool,
+    }
+
+    /// Every non-test struct, enum and alias, by name, with the types whose `PartialEq` (`Self`
+    /// only) or `Debug` is hand-written.
+    #[derive(Default)]
+    struct Types {
+        defs: BTreeMap<String, Vec<TypeDef>>,
+        aliases: BTreeMap<String, Vec<syn::Type>>,
+        hand_partial_eq: BTreeSet<String>,
+        hand_debug: BTreeSet<String>,
+    }
+
+    fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr
+                    .meta
+                    .require_list()
+                    .is_ok_and(|list| list.tokens.to_string() == "test")
+        })
+    }
+
+    fn derives(attrs: &[syn::Attribute], trait_name: &str) -> bool {
+        attrs.iter().any(|attr| {
+            (attr.path().is_ident("derive") || attr.path().is_ident("cfg_attr"))
+                && attr.meta.require_list().is_ok_and(|list| {
+                    list.tokens
+                        .to_string()
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|token| token == trait_name)
+                })
+        })
+    }
+
+    impl Types {
+        fn of(files: &[syn::File]) -> Self {
+            let mut types = Self::default();
+            for file in files {
+                types.read(&file.items);
+            }
+            types
+        }
+
+        fn define<'f>(
+            &mut self,
+            ident: &syn::Ident,
+            generics: &syn::Generics,
+            attrs: &[syn::Attribute],
+            fields: impl Iterator<Item = &'f syn::Field>,
+        ) {
+            self.defs
+                .entry(ident.to_string())
+                .or_default()
+                .push(TypeDef {
+                    generics: generics
+                        .type_params()
+                        .map(|p| p.ident.to_string())
+                        .collect(),
+                    fields: fields.map(|field| field.ty.clone()).collect(),
+                    derives_partial_eq: derives(attrs, "PartialEq"),
+                    derives_debug: derives(attrs, "Debug"),
+                });
+        }
+
+        fn read(&mut self, items: &[syn::Item]) {
+            for item in items {
+                match item {
+                    syn::Item::Struct(s) if !is_cfg_test(&s.attrs) => {
+                        self.define(&s.ident, &s.generics, &s.attrs, s.fields.iter())
+                    }
+                    syn::Item::Enum(e) if !is_cfg_test(&e.attrs) => self.define(
+                        &e.ident,
+                        &e.generics,
+                        &e.attrs,
+                        e.variants.iter().flat_map(|v| v.fields.iter()),
+                    ),
+                    syn::Item::Type(t) if !is_cfg_test(&t.attrs) => self
+                        .aliases
+                        .entry(t.ident.to_string())
+                        .or_default()
+                        .push((*t.ty).clone()),
+                    syn::Item::Impl(i) if !is_cfg_test(&i.attrs) => {
+                        let (Some((_, path, _)), syn::Type::Path(ty)) = (&i.trait_, &*i.self_ty)
+                        else {
+                            continue;
+                        };
+                        let (Some(trait_), Some(name)) =
+                            (path.segments.last(), ty.path.segments.last())
+                        else {
+                            continue;
+                        };
+                        let name = name.ident.to_string();
+                        if trait_.ident == "PartialEq" && trait_.arguments.is_none() {
+                            self.hand_partial_eq.insert(name);
+                        } else if trait_.ident == "Debug" {
+                            self.hand_debug.insert(name);
+                        }
+                    }
+                    syn::Item::Mod(m) if !is_cfg_test(&m.attrs) => {
+                        if let Some((_, items)) = &m.content {
+                            self.read(items);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn is_local(&self, name: &str) -> bool {
+            self.defs.contains_key(name) || self.aliases.contains_key(name)
+        }
+
+        /// The types `root`'s closure reaches and why it is not clean, if it is not.
+        fn walk_named(&self, root: &str) -> Walk<'_> {
+            let mut walk = Walk {
+                types: self,
+                seen: BTreeSet::new(),
+                taints: BTreeSet::new(),
+            };
+            walk.named(root);
+            walk
+        }
+
+        fn walk_type(&self, ty: &syn::Type) -> Walk<'_> {
+            let mut walk = Walk {
+                types: self,
+                seen: BTreeSet::new(),
+                taints: BTreeSet::new(),
+            };
+            walk.ty(ty, &[]);
+            walk
+        }
+    }
+
+    struct Walk<'a> {
+        types: &'a Types,
+        seen: BTreeSet<String>,
+        taints: BTreeSet<String>,
+    }
+
+    impl Walk<'_> {
+        /// How `name`'s `trait_name` impl reads: derived, its census class, or `None` (tainted).
+        fn read(
+            &mut self,
+            name: &str,
+            trait_name: &str,
+            derived: bool,
+            hand: &BTreeSet<String>,
+            census: &[(&str, PositionRead, &str)],
+        ) -> Option<PositionRead> {
+            if hand.contains(name) {
+                match census.iter().find(|(ty, _, _)| *ty == name) {
+                    Some((_, PositionRead::Unread, _)) => {
+                        self.taints.insert(format!("unread {trait_name} {name}"));
+                        None
+                    }
+                    Some((_, class, _)) => Some(*class),
+                    None => {
+                        self.taints
+                            .insert(format!("unclassified {trait_name} {name}"));
+                        None
+                    }
+                }
+            } else if derived {
+                Some(PositionRead::Fieldwise)
+            } else {
+                self.taints.insert(format!("no {trait_name} {name}"));
+                None
+            }
+        }
+
+        fn named(&mut self, name: &str) {
+            if !self.seen.insert(name.to_string()) {
+                return;
+            }
+            let types = self.types;
+            for target in types.aliases.get(name).into_iter().flatten() {
+                self.ty(target, &[]);
+            }
+            let Some(defs) = types.defs.get(name) else {
+                return;
+            };
+            let partial_eq = self.read(
+                name,
+                "PartialEq",
+                defs.iter().any(|def| def.derives_partial_eq),
+                &types.hand_partial_eq,
+                PARTIAL_EQ_CENSUS,
+            );
+            let debug = self.read(
+                name,
+                "Debug",
+                defs.iter().any(|def| def.derives_debug),
+                &types.hand_debug,
+                DEBUG_CENSUS,
+            );
+            let (Some(partial_eq), Some(debug)) = (partial_eq, debug) else {
+                return;
+            };
+            match (partial_eq, debug) {
+                (PositionRead::Opaque, _) | (_, PositionRead::Opaque) => {}
+                (PositionRead::Through(through), _) | (_, PositionRead::Through(through)) => {
+                    through.iter().for_each(|ty| self.named(ty))
+                }
+                _ => {
+                    for def in defs {
+                        for field in &def.fields {
+                            self.ty(field, &def.generics);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn ty(&mut self, ty: &syn::Type, params: &[String]) {
+            match ty {
+                syn::Type::Path(path) if path.qself.is_none() => {
+                    let segments = &path.path.segments;
+                    for segment in segments {
+                        if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+                            for arg in &args.args {
+                                if let syn::GenericArgument::Type(arg) = arg {
+                                    self.ty(arg, params);
+                                }
+                            }
+                        }
+                    }
+                    let first = segments[0].ident.to_string();
+                    let name = segments[segments.len() - 1].ident.to_string();
+                    let foreign_root = segments.len() > 1 && FOREIGN_ROOTS.contains(&&*first);
+                    if segments.len() == 1 && params.contains(&name) {
+                    } else if name == "f32" || name == "f64" {
+                        self.taints.insert(format!("float {name}"));
+                    } else if !foreign_root && self.types.is_local(&name) {
+                        self.named(&name);
+                    } else if !FOREIGN_POSITION_EQ.contains(&&*name) {
+                        self.taints.insert(format!("foreign {first}::{name}"));
+                    }
+                }
+                syn::Type::Reference(r) => self.ty(&r.elem, params),
+                syn::Type::Array(a) => self.ty(&a.elem, params),
+                syn::Type::Slice(s) => self.ty(&s.elem, params),
+                syn::Type::Paren(p) => self.ty(&p.elem, params),
+                syn::Type::Group(g) => self.ty(&g.elem, params),
+                syn::Type::Tuple(t) => t.elems.iter().for_each(|elem| self.ty(elem, params)),
+                other => {
+                    let kind = match other {
+                        syn::Type::TraitObject(_) => "trait object",
+                        syn::Type::ImplTrait(_) => "impl Trait",
+                        syn::Type::BareFn(_) => "fn pointer",
+                        syn::Type::Ptr(_) => "raw pointer",
+                        syn::Type::Path(_) => "qualified path",
+                        _ => "unwalkable type",
+                    };
+                    self.taints.insert(kind.to_string());
+                }
+            }
+        }
+    }
+
+    /// The `GameState` fields `declare_game_state!` declares, with their types.
+    fn game_state_fields(files: &[syn::File]) -> BTreeMap<String, syn::Type> {
+        use syn::parse::Parser;
+        let fields = files
+            .iter()
+            .flat_map(|file| &file.items)
+            .find_map(|item| match item {
+                syn::Item::Macro(m) if m.mac.path.is_ident("declare_game_state") => Some(m),
+                _ => None,
+            })
+            .expect("declare_game_state! is invoked");
+        let parse = |input: syn::parse::ParseStream| {
+            syn::punctuated::Punctuated::<syn::Field, syn::Token![,]>::parse_terminated_with(
+                input,
+                syn::Field::parse_named,
+            )
+        };
+        parse
+            .parse2(fields.mac.tokens.clone())
+            .expect("the fields parse")
+            .into_iter()
+            .map(|field| (field.ident.expect("named").to_string(), field.ty))
+            .collect()
+    }
+
+    /// The `compare!` groups in `compare`'s body, by method.
+    fn compare_groups(file: &syn::File) -> BTreeMap<String, BTreeSet<String>> {
+        let compare = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(f) if f.sig.ident == "compare" => Some(f),
+                _ => None,
+            })
+            .expect("compare is defined");
+        let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for stmt in &compare.block.stmts {
+            let syn::Stmt::Macro(m) = stmt else { continue };
+            if !m.mac.path.is_ident("compare") {
+                continue;
+            }
+            let text = m.mac.tokens.to_string();
+            let (method, fields) = text.split_once(':').expect("a method precedes the fields");
+            groups.entry(method.trim().to_string()).or_default().extend(
+                fields
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|field| !field.is_empty())
+                    .map(str::to_string),
+            );
+        }
+        groups
+    }
+
+    /// CR 104.4b: each compared field and each `PositionEq` operand decides by `PartialEq` only
+    /// where its type closure agrees with its rendering.
+    #[test]
+    fn the_census_walk_assigns_each_compared_field_its_mechanism() {
+        let files = source_files(&["bin"]);
+        let types = Types::of(&files);
+        let fields = game_state_fields(&files);
+        let this = syn::parse_file(include_str!("repetition_delta.rs")).expect("this file parses");
+
+        let groups = compare_groups(&this);
+        let (by_eq, by_render) = (&groups["by_eq"], &groups["by_render"]);
+        let mut misplaced = Vec::new();
+        for field in by_eq.iter().chain(by_render) {
+            let ty = fields
+                .get(field)
+                .unwrap_or_else(|| panic!("{field} is a GameState field"));
+            let walk = types.walk_type(ty);
+            if walk.taints.is_empty() != by_eq.contains(field) {
+                misplaced.push(format!("{field}: {:?}", walk.taints));
+            }
+        }
+        assert!(by_eq.contains("stack") && by_render.contains("play_trace"));
+        assert_eq!(misplaced, Vec::<String>::new());
+
+        let operands: Vec<String> = trait_impls(&this, "PositionEq");
+        assert!(
+            operands.iter().any(|operand| operand == "StackEntry"),
+            "{operands:?}"
+        );
+        for operand in &operands {
+            let walk = types.walk_named(operand);
+            assert_eq!(walk.taints, BTreeSet::new(), "{operand}");
+        }
+        let stack_entry = types.walk_named("StackEntry");
+        assert!(
+            stack_entry.seen.contains("ResolvedAbility")
+                && stack_entry.seen.contains("TriggerSourceContext"),
+            "the walk reaches the strict types"
+        );
+
+        // The record and replay checks that keep their own `PartialEq` reach no impl whose
+        // equality depends on the scope.
+        let scoped: BTreeSet<&str> = PARTIAL_EQ_CENSUS
+            .iter()
+            .filter(|(_, class, _)| {
+                matches!(class, PositionRead::Fieldwise | PositionRead::Through(_))
+            })
+            .map(|(ty, _, _)| *ty)
+            .collect();
+        for kept in [
+            "TrackedSetRow",
+            "CastStamp",
+            "LinkedExileLki",
+            "BattlefieldEntryRecord",
+        ] {
+            let walk = types.walk_named(kept);
+            assert_eq!(walk.taints, BTreeSet::new(), "{kept}");
+            let reached: Vec<&String> = walk
+                .seen
+                .iter()
+                .filter(|ty| scoped.contains(ty.as_str()))
+                .collect();
+            assert_eq!(reached, Vec::<&String>::new(), "{kept}");
+        }
+
+        let control = |source: &str| {
+            let types = Types::of(&[syn::parse_file(source).expect("the control parses")]);
+            types.walk_named("S").taints
+        };
+        assert!(!control("#[derive(PartialEq, Debug)] struct S { x: f64 }").is_empty());
+        assert!(
+            !control("#[derive(PartialEq, Debug)] struct S { x: std::sync::Mutex<u32> }")
+                .is_empty()
+        );
+        assert!(!control(
+            "#[derive(Debug)] struct S { x: u32 } impl PartialEq for S { fn eq(&self, _: &Self) -> bool { true } }"
+        )
+        .is_empty());
+        assert!(!control("#[derive(PartialEq, Debug)] struct S { x: Declared }").is_empty());
+        assert_eq!(
+            control("#[derive(PartialEq, Debug)] struct S { x: Vec<u32>, y: Option<String> }"),
+            BTreeSet::new()
+        );
+    }
+}
+
+/// Real-card boards whose states hold one value of each class end the census names; shared by the
+/// equality rows here and the record and replay rows in `types::resolved_commands`.
+#[cfg(test)]
+pub(crate) mod position_eq_tests {
+    use super::*;
+    use crate::game::combat::{AttackTarget, DamageAssignment, DamageTarget};
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::actions::GameAction;
+    use crate::types::events::LifeTotalReading;
+    use crate::types::game_state::{
+        AbilityUsageKey, CastPaymentMode, ManaChoice, SpellCastUndo, SubjectIncarnationScope,
+        WaitingFor,
+    };
+    use crate::types::mana::{ManaColor, ManaCost, ManaType};
+    use crate::types::phase::Phase;
+    use crate::types::zones::Zone;
+    use std::collections::HashMap;
+
+    fn main_phase() -> GameScenario {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+    }
+
+    fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
+        (0..count)
+            .map(|_| ManaUnit::new(color, ObjectId(0), false, Vec::new()))
+            .collect()
+    }
+
+    /// Passes priority while the stack holds something and `stop` does not hold.
+    fn pass_until(runner: &mut crate::game::scenario::GameRunner, stop: fn(&WaitingFor) -> bool) {
+        for _ in 0..40 {
+            let state = runner.state();
+            if stop(&state.waiting_for)
+                || !matches!(state.waiting_for, WaitingFor::Priority { .. })
+                || state.stack.is_empty()
+            {
+                return;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority passes");
+        }
+    }
+
+    /// `a` and `b` are `==` outside the scope, and the comparator refuses them, as their renderings
+    /// do.
+    fn refused_under_the_scope<T: PositionEq>(a: &T, b: &T) {
+        assert!(a == b, "a class end: equal outside the scope");
+        assert!(!position_eq(a, b));
+        assert!(!rendered_eq(a, b));
+    }
+
+    /// CR 603.3d: Niv-Mizzet, Parun ("Whenever you draw a card, Niv-Mizzet deals 1 damage to any
+    /// target. / Whenever a player casts an instant or sorcery spell, you draw a card.") with
+    /// Divination cast, at its damage trigger's target prompt; the trigger's entry and Niv.
+    pub(crate) fn niv_damage_trigger() -> (StackEntry, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        let niv = scenario.add_real_card(P0, "Niv-Mizzet, Parun", Zone::Battlefield, db);
+        let divination = scenario.add_real_card(P0, "Divination", Zone::Hand, db);
+        scenario.with_library_top(P0, &["Card A", "Card B", "Card C", "Card D"]);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+        }
+        let mut runner = scenario.build();
+        drop(runner.cast(divination).commit());
+        pass_until(&mut runner, |waiting| {
+            matches!(waiting, WaitingFor::TriggerTargetSelection { .. })
+        });
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. }),
+            "{:?}",
+            state.waiting_for
+        );
+        let entry = state
+            .stack
+            .back()
+            .expect("the trigger is on the stack")
+            .clone();
+        assert!(
+            entry.source_id == niv
+                && entry
+                    .ability()
+                    .is_some_and(|ability| ability.trigger_source.is_some()),
+            "Niv's trigger carries its source context"
+        );
+        (entry, niv)
+    }
+
+    /// CR 700.4: Phyrexian Altar ("Sacrifice a creature: Add one mana of any color.") sacrifices
+    /// Gravecrawler beside Zulaport Cutthroat ("Whenever this creature or another creature you
+    /// control dies, each opponent loses 1 life and you gain 1 life."), adding {B}; Zulaport's
+    /// trigger is on the stack.
+    pub(crate) fn altar_sacrificed() -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+        let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        for action in [
+            GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+            GameAction::SelectCards {
+                cards: vec![gravecrawler],
+            },
+            GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Black),
+                count: 1,
+            },
+        ] {
+            runner.act(action).expect("the Altar activates");
+        }
+        (runner.state().clone(), gravecrawler)
+    }
+
+    /// CR 120.3a + CR 603.2 + CR 701.22a: Play with Fire ("Play with Fire deals 2 damage to any
+    /// target. If a player is dealt damage this way, scry 1.") at P1 beside P0's Exquisite Blood
+    /// ("Whenever an opponent loses life, you gain that much life.") pauses on P0's scry, so
+    /// Exquisite Blood's context waits in the deferred queue (CR 603.3).
+    pub(crate) fn play_with_fire_paused() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        scenario.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+        let fire = scenario.add_real_card(P0, "Play with Fire", Zone::Hand, db);
+        scenario.with_library_top(P0, &["Lib One", "Lib Two", "Lib Three"]);
+        scenario.with_mana_pool(P0, mana(ManaType::Red, 1));
+        let mut runner = scenario.build();
+        drop(runner.cast(fire).target_player(P1).commit());
+        pass_until(&mut runner, |_| false);
+        let state = runner.state().clone();
+        assert!(
+            state
+                .deferred_triggers
+                .iter()
+                .any(
+                    |context| context.trigger_events.iter().any(|event| matches!(
+                        event,
+                        GameEvent::LifeChanged {
+                            new_total: LifeTotalReading(Some(_)),
+                            ..
+                        }
+                    ))
+                ),
+            "Exquisite Blood's queued context carries P1's life total, at {:?}",
+            state.waiting_for
+        );
+        state
+    }
+
+    /// `ResolvedAbility` through a stack entry, and `TriggerSourceContext` through its
+    /// `trigger_source`.
+    #[test]
+    fn a_stack_entry_differs_in_what_its_ability_skips() {
+        let (entry, niv) = niv_damage_trigger();
+        let edited = |edit: &dyn Fn(&mut ResolvedAbility)| {
+            let mut entry = entry.clone();
+            edit(entry.ability_mut().expect("a triggered ability"));
+            entry
+        };
+        let key = AbilityUsageKey {
+            source: niv,
+            provenance: None,
+            description: None,
+            fingerprint: "Niv-Mizzet, Parun".to_string(),
+            grant_chain: Vec::new(),
+        };
+        refused_under_the_scope(
+            &entry,
+            &edited(&|ability| ability.announced_usage_key = Some(Box::new(key.clone()))),
+        );
+        refused_under_the_scope(
+            &entry,
+            &edited(&|ability| {
+                ability
+                    .target_pins
+                    .push(Some(ObjectIncarnationRef::of(niv, 1)))
+            }),
+        );
+        let lki = entry
+            .ability()
+            .and_then(|ability| ability.trigger_source.as_ref())
+            .map(|context| context.lki.clone())
+            .expect("a source context");
+        let captured = edited(&|ability| {
+            ability.cost_paid_objects =
+                vec![CostPaidObjectRecord::Captured(CostPaidObjectSnapshot {
+                    object_id: niv,
+                    lki: lki.clone(),
+                    incarnation: 1,
+                })]
+        });
+        let membership = edited(&|ability| {
+            ability.cost_paid_objects = vec![CostPaidObjectRecord::MembershipOnly(niv)]
+        });
+        refused_under_the_scope(&captured, &membership);
+
+        let context = |edit: &dyn Fn(&mut TriggerSourceContext)| {
+            edited(&|ability| edit(ability.trigger_source.as_mut().expect("a source context")))
+        };
+        let scoped =
+            context(&|context| context.subject_scope = SubjectIncarnationScope::DepartureWindow);
+        assert!(entry != scoped);
+        assert!(position_eq(&entry, &scoped) && rendered_eq(&entry, &scoped));
+        let costed = context(&|context| context.mana_cost = ManaCost::zero());
+        assert!(entry != costed);
+        assert!(!position_eq(&entry, &costed) && !rendered_eq(&entry, &costed));
+    }
+
+    /// `ManaPool` through `Player`, and `ManaUnit` through the journal entry that inserted it.
+    #[test]
+    fn a_pool_and_its_journaled_unit_differ_in_their_pip() {
+        let (state, _) = altar_sacrificed();
+        let player = &state.players[0];
+        let (slot, unit) = player
+            .mana_pool
+            .slotted_units()
+            .next()
+            .expect("the Altar added mana");
+        assert_eq!(unit.color, ManaType::Black);
+        let mut repipped = player.clone();
+        repipped
+            .mana_pool
+            .set_pip_at(slot, ManaPipId(unit.pip_id.0 + 1000));
+        refused_under_the_scope(player, &repipped);
+
+        let insert = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .find(|entry| matches!(entry.command, Some(ResolvedRulesCommand::ManaInsert(_))))
+            .expect("the Altar's mana is journaled")
+            .clone();
+        let mut repipped = insert.clone();
+        let Some(ResolvedRulesCommand::ManaInsert(command)) = &mut repipped.command else {
+            unreachable!("matched above")
+        };
+        command.unit.pip_id = ManaPipId(command.unit.pip_id.0 + 1000);
+        refused_under_the_scope(&insert, &repipped);
+    }
+
+    /// `LifeTotalReading` through the queued `PendingTriggerContext`.
+    #[test]
+    fn a_queued_context_differs_in_its_life_reading() {
+        let state = play_with_fire_paused();
+        let context = state.deferred_triggers[0].clone();
+        let mut reread = context.clone();
+        for event in &mut reread.trigger_events {
+            if let GameEvent::LifeChanged {
+                new_total: LifeTotalReading(Some(total)),
+                ..
+            } = event
+            {
+                *total += 1;
+            }
+        }
+        refused_under_the_scope(&context, &reread);
+    }
+
+    fn reported(a: &GameState, b: &GameState) -> Vec<String> {
+        repetition_state_diff(a, b)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// `CombatState` through the window comparison: a pending assignment differs; an order-only
+    /// difference in its assignments map does not.
+    #[test]
+    fn a_combat_differs_in_its_pending_damage_and_not_in_its_map_order() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let firemind =
+            scenario.add_real_card(P0, "Niv-Mizzet, the Firemind", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(firemind, AttackTarget::Player(P1))])
+            .expect("the Firemind attacks");
+        let state = runner.state().clone();
+        assert!(state
+            .combat
+            .as_ref()
+            .is_some_and(|combat| combat.attackers.iter().any(|a| a.object_id == firemind)));
+
+        let mut pending = state.clone();
+        pending.combat.as_mut().unwrap().pending_damage.push((
+            firemind,
+            DamageAssignment {
+                target: DamageTarget::Player(P1),
+                amount: 5,
+            },
+        ));
+        assert_eq!(state.combat, pending.combat);
+        assert!(!rendered_eq(&state.combat, &pending.combat));
+        assert!(!repetition_states_equal(&state, &pending));
+        assert_eq!(reported(&state, &pending), ["combat"]);
+
+        let keys: Vec<ObjectId> = (100..116).map(ObjectId).collect();
+        let assigned = |id: ObjectId| {
+            (
+                id,
+                vec![DamageAssignment {
+                    target: DamageTarget::Object(id),
+                    amount: 1,
+                }],
+            )
+        };
+        let mut a = state.clone();
+        a.combat.as_mut().unwrap().damage_assignments =
+            keys.iter().copied().map(assigned).collect();
+        let rendered = format!("{:?}", a.combat);
+        let rebuilt = (0..64)
+            .map(|_| {
+                keys.iter()
+                    .rev()
+                    .copied()
+                    .map(assigned)
+                    .collect::<HashMap<_, _>>()
+            })
+            .find(|map| {
+                let mut combat = a.combat.clone();
+                combat.as_mut().unwrap().damage_assignments = map.clone();
+                format!("{combat:?}") != rendered
+            })
+            .expect("a separately built map renders in a different order");
+        let mut b = a.clone();
+        b.combat.as_mut().unwrap().damage_assignments = rebuilt;
+        assert_ne!(format!("{:?}", a.combat), format!("{:?}", b.combat));
+        assert!(rendered_eq(&a.combat, &b.combat));
+        assert!(repetition_states_equal(&a, &b));
+        assert_eq!(reported(&a, &b), Vec::<String>::new());
+    }
+
+    /// `rendered_eq` decides as the whole renderings do: equal compact renderings, or else equal
+    /// canonical ones; a call nested in a rendering decides on its own.
+    #[test]
+    fn rendered_eq_keeps_its_contract() {
+        use crate::game::period_confirm::{AnswerReceipts, PerformedReach};
+        fn reference<T: Debug>(a: &T, b: &T) -> bool {
+            format!("{a:?}") == format!("{b:?}") || canonical_debug(a) == canonical_debug(b)
+        }
+        fn decides<T: Debug>(a: &T, b: &T, expected: bool) {
+            assert_eq!(rendered_eq(a, b), expected, "{a:?} against {b:?}");
+            assert_eq!(
+                reference(a, b),
+                expected,
+                "the reference, {a:?} against {b:?}"
+            );
+        }
+        decides(&"abc", &"abc", true);
+        decides(&"abc", &"abd", false);
+        decides(&1u32, &12u32, false);
+        decides(&12u32, &1u32, false);
+
+        let keys: Vec<u32> = (0..16).collect();
+        let forward: HashMap<u32, u32> = keys.iter().map(|&key| (key, key)).collect();
+        let reversed = (0..64)
+            .map(|_| {
+                keys.iter()
+                    .rev()
+                    .map(|&key| (key, key))
+                    .collect::<HashMap<_, _>>()
+            })
+            .find(|map| format!("{map:?}") != format!("{forward:?}"))
+            .expect("a separately built map renders in a different order");
+        decides(&forward, &reversed, true);
+
+        struct Nested(AnswerReceipts, AnswerReceipts);
+        impl Debug for Nested {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", rendered_eq(&self.0, &self.1))
+            }
+        }
+        let empty = AnswerReceipts::default();
+        let mut declared = AnswerReceipts::default();
+        declared.record_declared(
+            1,
+            PerformedReach {
+                decisions: Vec::new(),
+                reach: 0,
+                ending: None,
+                departures: Vec::new(),
+            },
+        );
+        let same = || Nested(empty.clone(), empty.clone());
+        let differs = || Nested(empty.clone(), declared.clone());
+        decides(&same(), &differs(), false);
+        decides(&differs(), &differs(), true);
+
+        assert!(empty == declared, "equality-transparent outside the scope");
+        let _strict = crate::types::mana::RenderingStrict::enter();
+        assert!(empty == empty.clone());
+        assert!(empty != declared);
+    }
+
+    /// CR 608.2h: `DepartedStackSpell` through the window comparison, after Cancel ("Counter
+    /// target spell.") counters Lightning Bolt ("Lightning Bolt deals 3 damage to any target.");
+    /// and `SpellCastReversal`, a rendered field, during Lightning Bolt's announcement (CR 601.2).
+    #[test]
+    fn a_departed_spell_and_an_announced_reversal_differ_in_what_they_skip() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let cancel = scenario.add_real_card(P1, "Cancel", Zone::Hand, db);
+        scenario.with_mana_pool(P0, mana(ManaType::Red, 1));
+        scenario.with_mana_pool(P1, mana(ManaType::Blue, 3));
+        let mut runner = scenario.build();
+
+        let card_id = runner.state().objects[&bolt].card_id;
+        let mut announced = runner.state().clone();
+        crate::game::engine::apply(
+            &mut announced,
+            P0,
+            GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+        .expect("the Bolt is announced");
+        assert!(
+            announced.spell_cast_reversal.is_some(),
+            "{:?}",
+            announced.waiting_for
+        );
+        let mut reversed = announced.clone();
+        std::sync::Arc::make_mut(reversed.spell_cast_reversal.as_mut().unwrap())
+            .undo
+            .push(SpellCastUndo::Value {
+                path: vec!["turn_number".to_string()],
+                before: None,
+            });
+        assert!(reversed
+            .spell_cast_reversal
+            .as_ref()
+            .is_some_and(|reversal| reversal.comparison_undo.is_some()));
+        assert_eq!(announced.spell_cast_reversal, reversed.spell_cast_reversal);
+        assert!(!repetition_states_equal(&announced, &reversed));
+        assert_eq!(reported(&announced, &reversed), ["spell_cast_reversal"]);
+
+        drop(runner.cast(bolt).target_player(P1).commit());
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        drop(runner.cast(cancel).target_object(bolt).commit());
+        pass_until(&mut runner, |_| false);
+        let countered = runner.state().clone();
+        let departed = countered
+            .departed_stack_spells
+            .get(&bolt)
+            .expect("the countered Bolt is recorded");
+        assert_eq!(departed.len(), 1);
+        let mut restamped = countered.clone();
+        for (_, spell) in restamped
+            .departed_stack_spells
+            .get_mut(&bolt)
+            .unwrap()
+            .iter_mut()
+        {
+            spell.object.timestamp += 1;
+        }
+        assert_eq!(
+            countered.departed_stack_spells,
+            restamped.departed_stack_spells
+        );
+        assert!(!repetition_states_equal(&countered, &restamped));
+        assert_eq!(reported(&countered, &restamped), ["departed_stack_spells"]);
     }
 }
 

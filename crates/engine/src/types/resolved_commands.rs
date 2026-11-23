@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::combat::{AttackTarget, CombatParticipation};
 use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(feature = "test-support")]
@@ -1844,7 +1845,7 @@ pub struct PositionalWithdrawal<T> {
     pub removed: Vec<T>,
 }
 
-impl<T: PartialEq> PositionalWithdrawal<T> {
+impl<T: PositionEq> PositionalWithdrawal<T> {
     /// Removes the recorded elements from `queue` after checking every position holds its
     /// element, so a refused withdrawal leaves the queue unchanged.
     pub(crate) fn apply_to(
@@ -1856,11 +1857,15 @@ impl<T: PartialEq> PositionalWithdrawal<T> {
         {
             return Err(ResolvedTriggerCollectionReplayInvariantError::MalformedWithdrawal);
         }
-        if let Some((&position, _)) = self
-            .positions
-            .iter()
-            .zip(&self.removed)
-            .find(|(&position, element)| queue.get(position) != Some(*element))
+        if let Some((&position, _)) =
+            self.positions
+                .iter()
+                .zip(&self.removed)
+                .find(|(&position, element)| {
+                    !queue
+                        .get(position)
+                        .is_some_and(|queued| position_eq(queued, *element))
+                })
         {
             return Err(
                 ResolvedTriggerCollectionReplayInvariantError::WithdrawMismatch { position },
@@ -1875,14 +1880,15 @@ impl<T: PartialEq> PositionalWithdrawal<T> {
 
 /// Applies `rewrites` to `rows` after checking every row holds its `expected_old`, so a refused
 /// rewrite leaves the rows unchanged.
-pub(crate) fn apply_row_rewrites<T: PartialEq + Clone>(
+pub(crate) fn apply_row_rewrites<T: PositionEq + Clone>(
     rows: &mut [T],
     rewrites: &[ResolvedRowRewrite<T>],
 ) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
-    if let Some(rewrite) = rewrites
-        .iter()
-        .find(|rewrite| rows.get(rewrite.index) != Some(&rewrite.expected_old))
-    {
+    if let Some(rewrite) = rewrites.iter().find(|rewrite| {
+        !rows
+            .get(rewrite.index)
+            .is_some_and(|row| position_eq(row, &rewrite.expected_old))
+    }) {
         return Err(
             ResolvedTriggerCollectionReplayInvariantError::RewriteMismatch {
                 index: rewrite.index,
@@ -4841,10 +4847,7 @@ impl ResolvedRulesJournal {
                 if entry.node != command.cause
                     || command.expected_old.id != command.object
                     || command.resulting.id != command.object
-                    || crate::analysis::repetition_delta::rendered_eq(
-                        &command.expected_old,
-                        &command.resulting,
-                    )
+                    || position_eq(command.expected_old.as_ref(), command.resulting.as_ref())
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "stack-entry edit changes nothing, changes the entry's identity, or has \
@@ -5090,7 +5093,7 @@ fn zone_record_edit_is_invalid(edit: &ResolvedZoneRecordEdit) -> bool {
             (zone_change.is_none() && battlefield_entry.is_none())
                 || zone_change
                     .as_ref()
-                    .is_some_and(|row| row.expected_old == row.resulting)
+                    .is_some_and(|row| position_eq(&row.expected_old, &row.resulting))
                 || battlefield_entry
                     .as_ref()
                     .is_some_and(|row| row.expected_old == row.resulting)
@@ -6260,5 +6263,261 @@ mod tests {
         );
         journal.retire_action_scoped_since(0);
         assert_eq!(edits(&journal), ["spell cast"]);
+    }
+
+    use crate::types::game_state::GameState;
+
+    fn commands(state: &GameState, pick: fn(&ResolvedRulesCommand) -> bool) -> usize {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter(|entry| entry.command.as_ref().is_some_and(pick))
+            .count()
+    }
+
+    fn a_cause(state: &GameState) -> RulesExecutionNodeRef {
+        state
+            .resolved_rules_journal
+            .entries()
+            .back()
+            .expect("the board's play is journaled")
+            .node
+    }
+
+    /// CR 405.2: an edit confined to a field `ResolvedAbility`'s `PartialEq` skips is recorded,
+    /// and a replayed edit, finalize or removal whose recorded entry differs from the live one only
+    /// there is refused, on Zulaport Cutthroat's trigger.
+    #[test]
+    fn the_stack_checks_decide_on_what_an_entry_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::altar_sacrificed;
+        use crate::game::stack::{
+            apply_resolved_stack_entry_edit, apply_resolved_stack_entry_finalize,
+            apply_resolved_stack_removal, edit_stack_entry,
+        };
+        use crate::types::game_state::{AbilityUsageKey, StackPaidSnapshot};
+        let (state, _) = altar_sacrificed();
+        let position = state.stack.len() - 1;
+        let entry = state.stack[position].clone();
+        assert!(entry
+            .ability()
+            .is_some_and(|ability| ability.trigger_source.is_some()));
+        let key = Some(Box::new(AbilityUsageKey {
+            source: entry.source_id,
+            provenance: None,
+            description: None,
+            fingerprint: "Zulaport Cutthroat".to_string(),
+            grant_chain: Vec::new(),
+        }));
+        let mut keyed = entry.clone();
+        keyed.ability_mut().unwrap().announced_usage_key = key.clone();
+        assert_eq!(entry, keyed);
+
+        let is_edit = |command: &ResolvedRulesCommand| {
+            matches!(command, ResolvedRulesCommand::StackEntryEdit(_))
+        };
+        let mut recorded = state.clone();
+        edit_stack_entry(&mut recorded, entry.id, |live| {
+            live.ability_mut().unwrap().announced_usage_key = key.clone()
+        });
+        assert_eq!(commands(&recorded, is_edit), commands(&state, is_edit) + 1);
+        assert_eq!(recorded.stack[position], keyed);
+        recorded
+            .resolved_rules_journal
+            .validate_serialized_authority()
+            .expect("the recorded edit validates");
+
+        let cause = a_cause(&state);
+        let edit = |expected_old: &StackEntry| ResolvedStackEntryEditCommand {
+            object: entry.id,
+            entry_position: position,
+            expected_old: Box::new(expected_old.clone()),
+            resulting: Box::new(keyed.clone()),
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&entry)),
+            Ok(())
+        );
+        assert_eq!(
+            apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&keyed)),
+            Err(ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(position))
+        );
+
+        let finalize = |expected_old: &StackEntry| ResolvedStackEntryFinalizeCommand {
+            object: entry.id,
+            entry_position: position,
+            expected_old_kind: Box::new(expected_old.kind.clone()),
+            resulting_kind: Box::new(entry.kind.clone()),
+            expected_old_paid_facts: None,
+            resulting_paid_facts: Box::new(StackPaidSnapshot::default()),
+            expected_old_cast_occurrence: None,
+            resulting_cast_occurrence: None,
+            cause,
+        };
+        let mismatch = ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(position);
+        assert_ne!(
+            apply_resolved_stack_entry_finalize(&mut state.clone(), &finalize(&entry)),
+            Err(mismatch.clone())
+        );
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(&mut state.clone(), &finalize(&keyed)),
+            Err(mismatch)
+        );
+
+        let removal = |removed: &StackEntry| ResolvedStackRemovalCommand {
+            entry: Box::new(removed.clone()),
+            index: position,
+            resulting_depth: position,
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state.clone(), &removal(&entry)),
+            Ok(())
+        );
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state.clone(), &removal(&keyed)),
+            Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch)
+        );
+    }
+
+    /// CR 603.3: the trigger queue's withdrawal and rewrite refuse a recorded context that
+    /// differs from the queued one only in the life total its event reports, and a rewrite of
+    /// only that reading is recorded.
+    #[test]
+    fn the_trigger_queue_checks_decide_on_what_a_context_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::play_with_fire_paused;
+        use crate::types::events::{GameEvent, LifeTotalReading};
+        let state = play_with_fire_paused();
+        let reread = |context: &mut PendingTriggerContext| {
+            for event in &mut context.trigger_events {
+                if let GameEvent::LifeChanged {
+                    new_total: LifeTotalReading(Some(total)),
+                    ..
+                } = event
+                {
+                    *total += 1;
+                }
+            }
+        };
+        let queued = state.deferred_triggers[0].clone();
+        let mut stale = queued.clone();
+        reread(&mut stale);
+        assert_eq!(queued, stale);
+
+        let withdrawal = |removed: &PendingTriggerContext| PositionalWithdrawal {
+            positions: vec![0],
+            removed: vec![removed.clone()],
+        };
+        assert_eq!(
+            withdrawal(&queued).apply_to(&mut state.deferred_triggers.to_vec()),
+            Ok(())
+        );
+        assert_eq!(
+            withdrawal(&stale).apply_to(&mut state.deferred_triggers.to_vec()),
+            Err(ResolvedTriggerCollectionReplayInvariantError::WithdrawMismatch { position: 0 })
+        );
+        let rewrite = |expected_old: &PendingTriggerContext| ResolvedRowRewrite {
+            index: 0,
+            expected_old: expected_old.clone(),
+            resulting: stale.clone(),
+        };
+        assert_eq!(
+            apply_row_rewrites(&mut state.deferred_triggers.to_vec(), &[rewrite(&queued)]),
+            Ok(())
+        );
+        assert_eq!(
+            apply_row_rewrites(&mut state.deferred_triggers.to_vec(), &[rewrite(&stale)]),
+            Err(ResolvedTriggerCollectionReplayInvariantError::RewriteMismatch { index: 0 })
+        );
+
+        let is_rewrite = |command: &ResolvedRulesCommand| {
+            matches!(
+                command,
+                ResolvedRulesCommand::TriggerCollection(ResolvedTriggerCollectionCommand {
+                    collection: ResolvedTriggerCollection::Rewrite(rows),
+                    ..
+                }) if rows.len() == 1
+            )
+        };
+        let mut rewritten = state.clone();
+        crate::game::triggers::rewrite_deferred(&mut rewritten, 0.., |_, context| reread(context));
+        assert_eq!(
+            commands(&rewritten, is_rewrite),
+            commands(&state, is_rewrite) + 1
+        );
+    }
+
+    /// CR 400.7: the zone-record checks agree with the rendering of a record's source context,
+    /// which omits `subject_scope` and writes `mana_cost`, on Gravecrawler's record of its
+    /// sacrifice to Phyrexian Altar.
+    #[test]
+    fn the_zone_record_checks_decide_on_what_a_record_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::altar_sacrificed;
+        use crate::analysis::repetition_delta::rendered_eq;
+        use crate::game::zones::{apply_resolved_zone_record_edit, rewrite_zone_rows, row_rewrite};
+        use crate::types::game_state::SubjectIncarnationScope;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+        use crate::types::zones::Zone;
+        let (state, gravecrawler) = altar_sacrificed();
+        let rows = &state.zone_changes_this_turn;
+        let index = rows
+            .iter()
+            .position(|row| {
+                row.object_id == gravecrawler
+                    && row.from_zone == Some(Zone::Battlefield)
+                    && row.to_zone == Zone::Graveyard
+            })
+            .expect("Gravecrawler's sacrifice is recorded");
+        let record = rows[index].clone();
+        assert!(matches!(
+            &record.trigger_source_context,
+            Some(context) if context.mana_cost == ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 0 }
+        ));
+        let scope = |row: &mut ZoneChangeRecord| {
+            row.trigger_source_context.as_mut().unwrap().subject_scope =
+                SubjectIncarnationScope::DepartureWindow
+        };
+        let mut scoped = record.clone();
+        scope(&mut scoped);
+        assert!(record != scoped && rendered_eq(&record, &scoped));
+
+        assert!(row_rewrite(rows, index, |row| row.power = Some(9)).is_some());
+        assert!(row_rewrite(rows, index, scope).is_none());
+        let is_zone_record =
+            |command: &ResolvedRulesCommand| matches!(command, ResolvedRulesCommand::ZoneRecord(_));
+        let mut costed = state.clone();
+        let row = row_rewrite(rows, index, |row| {
+            row.trigger_source_context.as_mut().unwrap().mana_cost = ManaCost::zero()
+        });
+        assert!(row.is_some());
+        rewrite_zone_rows(&mut costed, row, None);
+        assert_eq!(
+            commands(&costed, is_zone_record),
+            commands(&state, is_zone_record) + 1
+        );
+
+        let rewrite = |expected_old: &ZoneChangeRecord, resulting: &ZoneChangeRecord| {
+            ResolvedZoneRecordEdit::Rewrite {
+                zone_change: Some(Box::new(ResolvedRowRewrite {
+                    index,
+                    expected_old: expected_old.clone(),
+                    resulting: resulting.clone(),
+                })),
+                battlefield_entry: None,
+            }
+        };
+        let mut powered = record.clone();
+        powered.power = Some(9);
+        let replay = ResolvedZoneRecordCommand {
+            edit: rewrite(&scoped, &powered),
+            cause: a_cause(&state),
+        };
+        assert_eq!(
+            apply_resolved_zone_record_edit(&mut state.clone(), &replay),
+            Ok(())
+        );
+        assert!(!zone_record_edit_is_invalid(&rewrite(&record, &powered)));
+        assert!(zone_record_edit_is_invalid(&rewrite(&record, &scoped)));
     }
 }

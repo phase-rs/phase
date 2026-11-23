@@ -1531,10 +1531,12 @@ pub(crate) fn rewrite_deferred(
         .filter_map(|(offset, expected_old)| {
             let mut resulting = expected_old.clone();
             edit(start + offset, &mut resulting);
-            (resulting != *expected_old).then(|| ResolvedRowRewrite {
-                index: start + offset,
-                expected_old: expected_old.clone(),
-                resulting,
+            (!crate::analysis::repetition_delta::position_eq(&resulting, expected_old)).then(|| {
+                ResolvedRowRewrite {
+                    index: start + offset,
+                    expected_old: expected_old.clone(),
+                    resulting,
+                }
             })
         })
         .collect();

@@ -1191,7 +1191,7 @@ pub struct LKISnapshot {
 /// is captured by `GameObject::snapshot_for_zone_change` before reset/move and
 /// then completed with the record's relationship, link, and combat snapshots
 /// at the zone-change authority.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Eq, Serialize, Deserialize)]
 pub struct TriggerSourceContext {
     /// The exact source incarnation and the public zone in which it was observed.
     pub identity: ObjectIdentityBinding,
@@ -1206,9 +1206,8 @@ pub struct TriggerSourceContext {
     /// effect on game play, so no rules or AI path reads it. A departed source's stack row discloses it
     /// only while it discloses `lki.name` (`derived_views::stack_row_source`). It is never cleared in
     /// place: it is dropped with the whole context when the source is hidden from a viewer
-    /// (`visibility::redact_zone_change_record`). Deliberately not written by the `Debug` impl below
-    /// (that impl does not destructure, so a new field is not a compile error there). Absent from the
-    /// wire when empty.
+    /// (`visibility::redact_zone_change_record`). Deliberately not written by the `Debug` impl below.
+    /// Absent from the wire when empty.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
@@ -1356,86 +1355,233 @@ pub enum SubjectIncarnationScope {
     DepartureWindow,
 }
 
+/// Compares every field, as the derive did; under `RenderingStrict` it compares exactly what the
+/// `Debug` below writes, skipping `printing` and `subject_scope`.
+impl PartialEq for TriggerSourceContext {
+    fn eq(&self, other: &Self) -> bool {
+        let TriggerSourceContext {
+            identity,
+            lki,
+            card_id,
+            printed_ref,
+            printing,
+            is_token,
+            face_down,
+            mana_cost,
+            transformed,
+            transformed_permanent,
+            is_renowned,
+            is_saddled,
+            echo_due,
+            harnessed,
+            saddled_by,
+            convoked_creatures,
+            case_state,
+            class_level,
+            trigger_entries,
+            timestamp,
+            entered_battlefield_turn,
+            paired_with,
+            pair_controller,
+            attached_to,
+            attachments,
+            linked_exile_snapshot,
+            cards_exiled_this_turn,
+            combat_status,
+            cast_from_zone,
+            played_from_zone,
+            entered_via_ability_source,
+            cast_controller,
+            phase_status,
+            cast_variant_paid,
+            cast_timing_permission,
+            cost_x_paid,
+            cast_spell_keywords,
+            mana_spent_to_cast,
+            colors_spent_to_cast,
+            mana_spent_to_cast_amount,
+            mana_spent_source_snapshots,
+            kickers_paid,
+            additional_cost_payment_count,
+            additional_cost_payments,
+            cast_cost_paid_object,
+            granting_object,
+            subject_scope,
+        } = self;
+        identity == &other.identity
+            && lki == &other.lki
+            && card_id == &other.card_id
+            && printed_ref == &other.printed_ref
+            && is_token == &other.is_token
+            && face_down == &other.face_down
+            && mana_cost == &other.mana_cost
+            && transformed == &other.transformed
+            && transformed_permanent == &other.transformed_permanent
+            && is_renowned == &other.is_renowned
+            && is_saddled == &other.is_saddled
+            && echo_due == &other.echo_due
+            && harnessed == &other.harnessed
+            && saddled_by == &other.saddled_by
+            && convoked_creatures == &other.convoked_creatures
+            && case_state == &other.case_state
+            && class_level == &other.class_level
+            && trigger_entries == &other.trigger_entries
+            && timestamp == &other.timestamp
+            && entered_battlefield_turn == &other.entered_battlefield_turn
+            && paired_with == &other.paired_with
+            && pair_controller == &other.pair_controller
+            && attached_to == &other.attached_to
+            && attachments == &other.attachments
+            && linked_exile_snapshot == &other.linked_exile_snapshot
+            && cards_exiled_this_turn == &other.cards_exiled_this_turn
+            && combat_status == &other.combat_status
+            && cast_from_zone == &other.cast_from_zone
+            && played_from_zone == &other.played_from_zone
+            && entered_via_ability_source == &other.entered_via_ability_source
+            && cast_controller == &other.cast_controller
+            && phase_status == &other.phase_status
+            && cast_variant_paid == &other.cast_variant_paid
+            && cast_timing_permission == &other.cast_timing_permission
+            && cost_x_paid == &other.cost_x_paid
+            && cast_spell_keywords == &other.cast_spell_keywords
+            && mana_spent_to_cast == &other.mana_spent_to_cast
+            && colors_spent_to_cast == &other.colors_spent_to_cast
+            && mana_spent_to_cast_amount == &other.mana_spent_to_cast_amount
+            && mana_spent_source_snapshots == &other.mana_spent_source_snapshots
+            && kickers_paid == &other.kickers_paid
+            && additional_cost_payment_count == &other.additional_cost_payment_count
+            && additional_cost_payments == &other.additional_cost_payments
+            && cast_cost_paid_object == &other.cast_cost_paid_object
+            && granting_object == &other.granting_object
+            && (crate::types::mana::rendering_strict()
+                || (printing == &other.printing && subject_scope == &other.subject_scope))
+    }
+}
+
 impl std::fmt::Debug for TriggerSourceContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let TriggerSourceContext {
+            identity,
+            lki,
+            card_id,
+            printed_ref,
+            printing: _,
+            is_token,
+            face_down,
+            mana_cost,
+            transformed,
+            transformed_permanent,
+            is_renowned,
+            is_saddled,
+            echo_due,
+            harnessed,
+            saddled_by,
+            convoked_creatures,
+            case_state,
+            class_level,
+            trigger_entries,
+            timestamp,
+            entered_battlefield_turn,
+            paired_with,
+            pair_controller,
+            attached_to,
+            attachments,
+            linked_exile_snapshot,
+            cards_exiled_this_turn,
+            combat_status,
+            cast_from_zone,
+            played_from_zone,
+            entered_via_ability_source,
+            cast_controller,
+            phase_status,
+            cast_variant_paid,
+            cast_timing_permission,
+            cost_x_paid,
+            cast_spell_keywords,
+            mana_spent_to_cast,
+            colors_spent_to_cast,
+            mana_spent_to_cast_amount,
+            mana_spent_source_snapshots,
+            kickers_paid,
+            additional_cost_payment_count,
+            additional_cost_payments,
+            cast_cost_paid_object,
+            granting_object,
+            subject_scope: _,
+        } = self;
         let mut debug = formatter.debug_struct("TriggerSourceContext");
         debug
-            .field("identity", &self.identity)
-            .field("lki", &self.lki)
-            .field("card_id", &self.card_id)
-            .field("printed_ref", &self.printed_ref)
-            .field("is_token", &self.is_token)
-            .field("face_down", &self.face_down)
-            .field("transformed", &self.transformed)
-            .field("is_renowned", &self.is_renowned)
-            .field("is_saddled", &self.is_saddled);
-        if self.transformed_permanent {
-            debug.field("transformed_permanent", &self.transformed_permanent);
+            .field("identity", identity)
+            .field("lki", lki)
+            .field("card_id", card_id)
+            .field("printed_ref", printed_ref)
+            .field("is_token", is_token)
+            .field("face_down", face_down)
+            .field("mana_cost", mana_cost)
+            .field("transformed", transformed)
+            .field("is_renowned", is_renowned)
+            .field("is_saddled", is_saddled);
+        if *transformed_permanent {
+            debug.field("transformed_permanent", transformed_permanent);
         }
-        if self.echo_due {
-            debug.field("echo_due", &self.echo_due);
+        if *echo_due {
+            debug.field("echo_due", echo_due);
         }
-        if self.harnessed {
-            debug.field("harnessed", &self.harnessed);
+        if *harnessed {
+            debug.field("harnessed", harnessed);
         }
-        if !self.saddled_by.is_empty() {
-            debug.field("saddled_by", &self.saddled_by);
+        if !saddled_by.is_empty() {
+            debug.field("saddled_by", saddled_by);
         }
-        if !self.convoked_creatures.is_empty() {
-            debug.field("convoked_creatures", &self.convoked_creatures);
+        if !convoked_creatures.is_empty() {
+            debug.field("convoked_creatures", convoked_creatures);
         }
-        if self.case_state.is_some() {
-            debug.field("case_state", &self.case_state);
-        }
-        debug
-            .field("class_level", &self.class_level)
-            .field("trigger_entries", &self.trigger_entries)
-            .field("timestamp", &self.timestamp)
-            .field("entered_battlefield_turn", &self.entered_battlefield_turn)
-            .field("paired_with", &self.paired_with)
-            .field("pair_controller", &self.pair_controller)
-            .field("attached_to", &self.attached_to)
-            .field("attachments", &self.attachments)
-            .field("linked_exile_snapshot", &self.linked_exile_snapshot);
-        if !self.cards_exiled_this_turn.is_empty() {
-            debug.field("cards_exiled_this_turn", &self.cards_exiled_this_turn);
+        if case_state.is_some() {
+            debug.field("case_state", case_state);
         }
         debug
-            .field("combat_status", &self.combat_status)
-            .field("cast_from_zone", &self.cast_from_zone)
-            .field("played_from_zone", &self.played_from_zone);
-        if self.entered_via_ability_source.is_some() {
-            debug.field(
-                "entered_via_ability_source",
-                &self.entered_via_ability_source,
-            );
+            .field("class_level", class_level)
+            .field("trigger_entries", trigger_entries)
+            .field("timestamp", timestamp)
+            .field("entered_battlefield_turn", entered_battlefield_turn)
+            .field("paired_with", paired_with)
+            .field("pair_controller", pair_controller)
+            .field("attached_to", attached_to)
+            .field("attachments", attachments)
+            .field("linked_exile_snapshot", linked_exile_snapshot);
+        if !cards_exiled_this_turn.is_empty() {
+            debug.field("cards_exiled_this_turn", cards_exiled_this_turn);
         }
         debug
-            .field("cast_controller", &self.cast_controller)
-            .field("phase_status", &self.phase_status)
-            .field("cast_variant_paid", &self.cast_variant_paid)
-            .field("cast_timing_permission", &self.cast_timing_permission)
-            .field("cost_x_paid", &self.cost_x_paid)
-            .field("cast_spell_keywords", &self.cast_spell_keywords)
-            .field("mana_spent_to_cast", &self.mana_spent_to_cast)
-            .field("colors_spent_to_cast", &self.colors_spent_to_cast)
-            .field("mana_spent_to_cast_amount", &self.mana_spent_to_cast_amount);
-        if !self.mana_spent_source_snapshots.is_empty() {
-            debug.field(
-                "mana_spent_source_snapshots",
-                &self.mana_spent_source_snapshots,
-            );
+            .field("combat_status", combat_status)
+            .field("cast_from_zone", cast_from_zone)
+            .field("played_from_zone", played_from_zone);
+        if entered_via_ability_source.is_some() {
+            debug.field("entered_via_ability_source", entered_via_ability_source);
         }
         debug
-            .field("kickers_paid", &self.kickers_paid)
+            .field("cast_controller", cast_controller)
+            .field("phase_status", phase_status)
+            .field("cast_variant_paid", cast_variant_paid)
+            .field("cast_timing_permission", cast_timing_permission)
+            .field("cost_x_paid", cost_x_paid)
+            .field("cast_spell_keywords", cast_spell_keywords)
+            .field("mana_spent_to_cast", mana_spent_to_cast)
+            .field("colors_spent_to_cast", colors_spent_to_cast)
+            .field("mana_spent_to_cast_amount", mana_spent_to_cast_amount);
+        if !mana_spent_source_snapshots.is_empty() {
+            debug.field("mana_spent_source_snapshots", mana_spent_source_snapshots);
+        }
+        debug
+            .field("kickers_paid", kickers_paid)
             .field(
                 "additional_cost_payment_count",
-                &self.additional_cost_payment_count,
+                additional_cost_payment_count,
             )
-            .field("additional_cost_payments", &self.additional_cost_payments)
-            .field("cast_cost_paid_object", &self.cast_cost_paid_object);
-        if self.granting_object.is_some() {
-            debug.field("granting_object", &self.granting_object);
+            .field("additional_cost_payments", additional_cost_payments)
+            .field("cast_cost_paid_object", cast_cost_paid_object);
+        if granting_object.is_some() {
+            debug.field("granting_object", granting_object);
         }
         debug.finish()
     }
@@ -27631,17 +27777,24 @@ impl StackEntry {
 
 /// CR 608.2h + CR 707.2: A spell's stack entry and object as they last existed
 /// on the stack, captured at a non-resolving departure (bounced, countered,
-/// exiled) before any off-stack face revert (CR 712.8a). `GameObject` has no
-/// `PartialEq` (see `object_content_eq`), so this carries a manual impl below.
+/// exiled) before any off-stack face revert (CR 712.8a). Its manual impl below compares the
+/// object by `object_content_eq`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DepartedStackSpell {
     pub entry: StackEntry,
     pub object: Box<GameObject>,
 }
 
+/// Under `RenderingStrict` it compares the whole object, as its `Debug` renders it.
 impl PartialEq for DepartedStackSpell {
     fn eq(&self, other: &Self) -> bool {
-        self.entry == other.entry && object_content_eq(&self.object, &other.object)
+        let DepartedStackSpell { entry, object } = self;
+        entry == &other.entry
+            && if crate::types::mana::rendering_strict() {
+                object == &other.object
+            } else {
+                object_content_eq(object, &other.object)
+            }
     }
 }
 

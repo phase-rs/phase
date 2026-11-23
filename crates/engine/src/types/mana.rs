@@ -632,16 +632,25 @@ impl std::fmt::Debug for ManaPool {
     }
 }
 
-// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b).
+// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b). Under `RenderingStrict`
+// each ordered unit's pip is compared too, as the `Debug` renders it.
 impl PartialEq for ManaPool {
     fn eq(&self, other: &Self) -> bool {
+        let ManaPool {
+            entries,
+            next_slot: _,
+            provenance: _,
+        } = self;
+        let strict = rendering_strict();
         let this = self.ordered();
         let that = other.ordered();
         this.len() == that.len()
             && this
                 .iter()
                 .zip(&that)
-                .all(|(&(_, a, _), &(_, b, _))| self.entries[a].shape == other.entries[b].shape)
+                .all(|(&(_, a, a_pip), &(_, b, b_pip))| {
+                    entries[a].shape == other.entries[b].shape && (!strict || a_pip == b_pip)
+                })
     }
 }
 

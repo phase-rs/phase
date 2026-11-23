@@ -998,9 +998,11 @@ impl LifeTotalReading {
     }
 }
 
+/// Under `RenderingStrict` it compares the reading its `Debug` renders.
 impl PartialEq for LifeTotalReading {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        let LifeTotalReading(total) = self;
+        !crate::types::mana::rendering_strict() || total == &other.0
     }
 }
 
