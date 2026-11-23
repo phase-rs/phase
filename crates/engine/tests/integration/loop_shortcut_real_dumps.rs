@@ -323,8 +323,7 @@ fn recorded_take(
 
 /// CR 732.1b + CR 732.2c: Niv's take of the offered 40 applies its certified stretches and reaches
 /// the board, the record and the winner its repetitions performed one by one reach; each
-/// opponent's departure is in a performed repetition, which records it. Its repetitions' windows
-/// certify as many times as at the merge base.
+/// opponent's departure is in a performed repetition, which records it.
 #[test]
 fn niv_take_batched_reaches_the_performed_take() {
     let mut offer = niv();
