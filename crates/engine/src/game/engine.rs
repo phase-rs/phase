@@ -23840,7 +23840,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            55,
+            56,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -23848,8 +23848,8 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 42),
-            "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
+            (4, 10, 42),
+            "the partition, not just the total: four PRODUCTION producers, ten PRODUCTION \
              readers (including the two optional-subject projection reads), and 42 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \

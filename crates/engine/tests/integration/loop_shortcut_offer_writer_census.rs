@@ -335,7 +335,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (29, 24),
+        (30, 24),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -366,6 +366,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/ai_support/candidates.rs".to_string(), 1),
             ("engine/src/analysis/corpus.rs".to_string(), 1),
             ("engine/src/analysis/corpus_tests.rs".to_string(), 1),
+            ("engine/src/analysis/repetition_delta.rs".to_string(), 1),
             ("engine/src/game/derived_views.rs".to_string(), 1),
             ("engine/src/game/engine.rs".to_string(), 5),
             ("engine/src/game/interaction.rs".to_string(), 5),

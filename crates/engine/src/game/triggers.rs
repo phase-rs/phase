@@ -1061,6 +1061,15 @@ pub(crate) struct PendingActivationTriggerCollection {
 }
 
 impl PendingActivationTriggerCollection {
+    /// The announced ability whose targets the collection reads, if it holds one.
+    pub(crate) fn announced_ability_mut(&mut self) -> Option<&mut ResolvedAbility> {
+        self.overlay
+            .virtual_targeting_source
+            .as_mut()?
+            .ability
+            .as_deref_mut()
+    }
+
     #[cfg_attr(not(test), allow(dead_code))] // Construction moves into the activation announcement path next.
     pub(crate) fn for_activated_ability(source_id: ObjectId, controller: PlayerId) -> Self {
         Self {

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use crate::analysis::repetition_delta::position_eq;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
@@ -65,7 +66,9 @@ use crate::types::resolution::{
     PendingRepeatedOptionalPayment, RepeatedOptionalPaymentFrame, ResolutionFrame,
     ResolutionPosition,
 };
-use crate::types::resolved_commands::TrackedSetRow;
+use crate::types::resolved_commands::{
+    ResolvedPromptTransition, ResolvedPromptTransitionReplayInvariantError, TrackedSetRow,
+};
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
@@ -26235,6 +26238,76 @@ fn bind_reveal_population(
         rewrote |= visit(else_ability, &mut set);
     }
     rewrote
+}
+
+/// The one writer of the current prompt and of the continuation state a resolution's later
+/// instructions read, live and in replay: each transition checks its exact precondition and
+/// writes its field.
+pub fn apply_resolution_prompt_transition(
+    state: &mut GameState,
+    transition: &ResolvedPromptTransition,
+) -> Result<(), ResolvedPromptTransitionReplayInvariantError> {
+    use ResolvedPromptTransition as T;
+    use ResolvedPromptTransitionReplayInvariantError as E;
+    match transition {
+        T::Prompt {
+            expected_old,
+            resulting,
+        } => {
+            if !position_eq(&state.waiting_for, expected_old) {
+                return Err(E::PromptMismatch);
+            }
+            state.waiting_for = resulting.clone();
+        }
+        T::Answer { prompt, answer: _ } => {
+            if !position_eq(&state.waiting_for, prompt) {
+                return Err(E::AnswerPromptMismatch);
+            }
+        }
+        T::EffectAmounts {
+            expected_old,
+            resulting,
+        } => {
+            if (state.last_effect_amount, state.last_effect_excess_amount) != *expected_old {
+                return Err(E::EffectAmountsMismatch);
+            }
+            state.last_effect_amount = resulting.0;
+            state.last_effect_excess_amount = resulting.1;
+        }
+        T::PlayerActionsThisWay {
+            expected_old,
+            resulting,
+        } => {
+            if sorted_player_actions_this_way(state) != *expected_old {
+                return Err(E::PlayerActionsThisWayMismatch);
+            }
+            state.player_actions_this_way = resulting.iter().copied().collect();
+        }
+        T::ExtraPhaseResume {
+            expected_old,
+            resulting,
+        } => {
+            if state.extra_phase_resume != *expected_old {
+                return Err(E::ExtraPhaseResumeMismatch);
+            }
+            state.extra_phase_resume = resulting.clone();
+        }
+        // CR 608.2c: no instruction of the new resolution reads what the previous one left, so
+        // the reset holds no precondition on it.
+        T::TopLevelResolutionBegins => {
+            state.last_effect_amount = None;
+            state.last_effect_excess_amount = None;
+            state.player_actions_this_way.clear();
+        }
+    }
+    Ok(())
+}
+
+/// `player_actions_this_way` in the order its journal command carries it.
+fn sorted_player_actions_this_way(state: &GameState) -> Vec<(PlayerId, PlayerActionKind)> {
+    let mut actions: Vec<_> = state.player_actions_this_way.iter().copied().collect();
+    actions.sort_unstable();
+    actions
 }
 
 /// The per-resolution state `resolve_ability_chain` clears before a top-level
@@ -78913,5 +78986,178 @@ mod cycling_candidate_scalar_tests {
             assert_eq!(count(filter.clone()), 0);
             assert!(!matches_player_scope(state, P0, &filter, P0, card));
         }
+    }
+}
+
+#[cfg(test)]
+mod prompt_transition_applier_tests {
+    use super::apply_resolution_prompt_transition;
+    use crate::analysis::repetition_delta::repetition_state_diff;
+    use crate::types::actions::GameAction;
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::{GameState, InsertedPhaseResume, WaitingFor};
+    use crate::types::identifiers::ExtraPhaseId;
+    use crate::types::phase::{Phase, TurnSegment};
+    use crate::types::player::PlayerId;
+    use crate::types::resolved_commands::{
+        ResolvedPromptTransition as T, ResolvedPromptTransitionReplayInvariantError as E,
+    };
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    fn board() -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state
+    }
+
+    fn resume(entry: u64) -> InsertedPhaseResume {
+        InsertedPhaseResume {
+            anchor: Phase::PreCombatMain,
+            segment: TurnSegment::CreatedPhase(Phase::BeginCombat),
+            entry: ExtraPhaseId(entry),
+        }
+    }
+
+    fn written(state: &GameState, transition: &T) -> Result<Vec<String>, E> {
+        let mut after = state.clone();
+        apply_resolution_prompt_transition(&mut after, transition)?;
+        let mut fields: Vec<String> = repetition_state_diff(state, &after)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        fields.sort_unstable();
+        Ok(fields)
+    }
+
+    /// Each transition writes exactly its field when its precondition holds.
+    #[test]
+    fn a_matching_transition_writes_exactly_its_field() {
+        let state = board();
+        let cases: [(T, &[&str]); 5] = [
+            (
+                T::Prompt {
+                    expected_old: WaitingFor::Priority { player: P0 },
+                    resulting: WaitingFor::Priority { player: P1 },
+                },
+                &["waiting_for"],
+            ),
+            (
+                T::Answer {
+                    prompt: WaitingFor::Priority { player: P0 },
+                    answer: GameAction::PassPriority,
+                },
+                &[],
+            ),
+            (
+                T::EffectAmounts {
+                    expected_old: (None, None),
+                    resulting: (Some(3), Some(1)),
+                },
+                &["last_effect_amount", "last_effect_excess_amount"],
+            ),
+            (
+                T::PlayerActionsThisWay {
+                    expected_old: Vec::new(),
+                    resulting: vec![(P1, PlayerActionKind::Scry)],
+                },
+                &["player_actions_this_way"],
+            ),
+            (
+                T::ExtraPhaseResume {
+                    expected_old: Vec::new(),
+                    resulting: vec![resume(4)],
+                },
+                &["extra_phase_resume"],
+            ),
+        ];
+        for (transition, fields) in cases {
+            assert_eq!(
+                written(&state, &transition),
+                Ok(fields.iter().map(ToString::to_string).collect()),
+                "{transition:?}"
+            );
+        }
+    }
+
+    /// A transition whose recorded predecessor is not the live value refuses and writes nothing.
+    #[test]
+    fn a_mismatched_precondition_refuses_and_writes_nothing() {
+        let mut state = board();
+        state.last_effect_amount = Some(2);
+        state
+            .player_actions_this_way
+            .insert((P0, PlayerActionKind::Scry));
+        state.extra_phase_resume = vec![resume(1)];
+        let cases = [
+            (
+                T::Prompt {
+                    expected_old: WaitingFor::Priority { player: P1 },
+                    resulting: WaitingFor::Priority { player: P0 },
+                },
+                E::PromptMismatch,
+            ),
+            (
+                T::Answer {
+                    prompt: WaitingFor::Priority { player: P1 },
+                    answer: GameAction::PassPriority,
+                },
+                E::AnswerPromptMismatch,
+            ),
+            (
+                T::EffectAmounts {
+                    expected_old: (None, None),
+                    resulting: (Some(3), None),
+                },
+                E::EffectAmountsMismatch,
+            ),
+            (
+                T::PlayerActionsThisWay {
+                    expected_old: vec![(P1, PlayerActionKind::Scry)],
+                    resulting: Vec::new(),
+                },
+                E::PlayerActionsThisWayMismatch,
+            ),
+            (
+                T::ExtraPhaseResume {
+                    expected_old: vec![resume(2)],
+                    resulting: Vec::new(),
+                },
+                E::ExtraPhaseResumeMismatch,
+            ),
+        ];
+        for (transition, refusal) in cases {
+            let mut after = state.clone();
+            assert_eq!(
+                apply_resolution_prompt_transition(&mut after, &transition),
+                Err(refusal)
+            );
+            assert_eq!(repetition_state_diff(&state, &after), Vec::new());
+        }
+    }
+
+    /// CR 608.2c: a new resolution's reset clears whatever the previous one left, with no
+    /// precondition on it.
+    #[test]
+    fn the_top_level_reset_clears_any_leftover() {
+        let mut leftover = board();
+        leftover.last_effect_amount = Some(5);
+        leftover.last_effect_excess_amount = Some(2);
+        leftover
+            .player_actions_this_way
+            .insert((P1, PlayerActionKind::Surveil));
+        assert_eq!(
+            written(&leftover, &T::TopLevelResolutionBegins),
+            Ok(vec![
+                "last_effect_amount".to_string(),
+                "last_effect_excess_amount".to_string(),
+                "player_actions_this_way".to_string(),
+            ])
+        );
+        assert_eq!(
+            written(&board(), &T::TopLevelResolutionBegins),
+            Ok(Vec::new())
+        );
     }
 }

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Prompt writes become resolved-rules journal commands (PromptTransition)"
+}

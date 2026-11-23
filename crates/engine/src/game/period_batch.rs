@@ -33,10 +33,11 @@ use crate::types::resolved_commands::{
     ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
     ResolvedObjectProvenanceReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
     ResolvedPlayerEditReplayInvariantError, ResolvedPlayerLeaveReplayInvariantError,
-    ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
-    ResolvedStackEntryEditReplayInvariantError, ResolvedStackEntryFinalizeReplayInvariantError,
-    ResolvedStackPushReplayInvariantError, ResolvedStackRemovalReplayInvariantError,
-    ResolvedTokenCreationReplayInvariantError, ResolvedTriggerCollectionReplayInvariantError,
+    ResolvedPromptTransitionReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
+    ResolvedRulesJournalError, ResolvedStackEntryEditReplayInvariantError,
+    ResolvedStackEntryFinalizeReplayInvariantError, ResolvedStackPushReplayInvariantError,
+    ResolvedStackRemovalReplayInvariantError, ResolvedTokenCreationReplayInvariantError,
+    ResolvedTriggerCollectionReplayInvariantError,
     ResolvedUncommittedTriggerRemovalReplayInvariantError, ResolvedZoneChangeReplayInvariantError,
     ResolvedZoneRecordReplayInvariantError, RulesExecutionNodeKind,
 };
@@ -66,6 +67,7 @@ pub enum CommandRefusal {
     LibraryShuffle(ResolvedLibraryShuffleReplayInvariantError),
     ZoneChange(ResolvedZoneChangeReplayInvariantError),
     FrameTransition(ResolvedFrameTransitionReplayInvariantError),
+    PromptTransition(ResolvedPromptTransitionReplayInvariantError),
     TriggerCollection(ResolvedTriggerCollectionReplayInvariantError),
     StackPush(ResolvedStackPushReplayInvariantError),
     StackEntryFinalize(ResolvedStackEntryFinalizeReplayInvariantError),
@@ -172,6 +174,10 @@ pub fn apply_command(
         C::FrameTransition(command) => state
             .apply_resolved_frame_transition(command.as_ref())
             .map_err(R::FrameTransition),
+        C::PromptTransition(command) => {
+            effects::apply_resolution_prompt_transition(state, &command.transition)
+                .map_err(R::PromptTransition)
+        }
         C::TriggerCollection(command) => {
             triggers::apply_resolved_trigger_collection(state, command)
                 .map_err(R::TriggerCollection)
@@ -261,6 +267,9 @@ fn rerecord(
             .map(drop),
         C::FrameTransition(command) => journal
             .record_frame_transition(command.as_ref().clone())
+            .map(drop),
+        C::PromptTransition(command) => journal
+            .record_prompt_transition(command.as_ref().clone())
             .map(drop),
         C::TriggerCollection(command) => {
             journal.record_trigger_collection(command.clone()).map(drop)

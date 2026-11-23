@@ -35,9 +35,9 @@ use crate::types::ability::{
     ResolvedCoinBranches, SpellContext, TargetFilter, TargetRef, ThisWayCause,
     TriggerDefinitionRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, PlayerActionKind, Targeter};
-use crate::types::game_state::GameState;
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
     AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
@@ -46,11 +46,16 @@ use crate::types::game_state::{
     SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect,
     TriggerSourceContext, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
+use crate::types::game_state::{
+    CostResume, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
+    MayTriggerAutoChoiceKey, PendingCast, PendingManaAbility, PendingTriggerSummary,
+    ReplacementCandidateSummary, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+};
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
     ObjectIncarnationRef, TriggerFiring,
 };
-use crate::types::mana::{ManaPipId, ManaUnit};
+use crate::types::mana::{ManaPipId, ManaSourceSelection, ManaUnit, TapsForManaSelection};
 use crate::types::object_map::ObjectMap;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
@@ -69,14 +74,14 @@ use crate::types::resolved_commands::{
     ResolvedObjectCounterCommand, ResolvedObjectCounterEdit, ResolvedObjectEdit,
     ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand, ResolvedObjectTransformCommand,
     ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand,
-    ResolvedPoolUnitEdit, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
-    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
-    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
-    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
-    ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
-    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow,
-    TriggerQueueWithdrawal,
+    ResolvedPoolUnitEdit, ResolvedPromptTransition, ResolvedPromptTransitionCommand,
+    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditCommand,
+    ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand, ResolvedStackRemovalCommand,
+    ResolvedTokenCreationCommand, ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
+    ResolvedTriggerLedgerEdit, ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand,
+    ResolvedZoneChangeCommand, ResolvedZoneRecordCommand, ResolvedZoneRecordEdit,
+    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
+    SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
 
@@ -295,6 +300,7 @@ impl PositionEq for ZoneChangeRecord {}
 impl PositionEq for BattlefieldEntryRecord {}
 impl PositionEq for GameObject {}
 impl PositionEq for Player {}
+impl PositionEq for WaitingFor {}
 
 /// Whether `a` and `b` render equal, decided by `PartialEq` under `RenderingStrict`.
 pub fn position_eq<T: PositionEq + ?Sized>(a: &T, b: &T) -> bool {
@@ -453,6 +459,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         ability_onset_record,
         active_payment_pins,
         active_rules_execution_node,
+        // A recording cursor for prompt commands, cleared as each action begins.
+        action_prompt_node: _,
         active_copy_token_resolution_tokens,
         active_casting_permission_index,
         active_graveyard_permission_latch,
@@ -1417,6 +1425,58 @@ pub(crate) enum Operand<'a> {
     CardSnapshotEnd(&'a mut ZoneChangeRecord),
     /// A vector its producer keeps in id order, visited after its operands.
     IdSorted(IdSorted<'a>),
+    /// What a prompt offers, derived from the state when it asks: condition 1 compares the
+    /// choices made (CR 732.2a), not these, and takes the second repetition's.
+    Offered(&'a mut dyn OfferedValue),
+}
+
+/// A prompt's offered choice set or snapshot, of any type.
+pub(crate) trait OfferedValue {
+    fn value(&self) -> Box<dyn std::any::Any>;
+    fn assign(&mut self, value: Box<dyn std::any::Any>) -> bool;
+}
+
+impl<T: Clone + 'static> OfferedValue for T {
+    fn value(&self) -> Box<dyn std::any::Any> {
+        Box::new(self.clone())
+    }
+
+    fn assign(&mut self, value: Box<dyn std::any::Any>) -> bool {
+        match value.downcast::<T>() {
+            Ok(value) => {
+                *self = *value;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Writes `from`'s offered values over `onto`'s in walk order; false when their kinds differ.
+fn take_offered(onto: &mut RepetitionSlice, from: &RepetitionSlice) -> bool {
+    let mut values = Vec::new();
+    from.clone().operands(&mut |operand| {
+        if let Operand::Offered(offered) = operand {
+            values.push(offered.value());
+        }
+    });
+    let mut values = values.into_iter();
+    let mut kinds_match = true;
+    onto.operands(&mut |operand| {
+        if let Operand::Offered(offered) = operand {
+            kinds_match &= values.next().is_some_and(|value| offered.assign(value));
+        }
+    });
+    kinds_match && values.next().is_none()
+}
+
+/// Whether `state`'s prompt offers nothing, as a repetition boundary's must for no taken offer
+/// to outlive the slice that carries it.
+fn offers_nothing(state: &GameState) -> bool {
+    let mut prompt = state.waiting_for.clone();
+    let mut none = true;
+    prompt.operands(&mut |operand| none &= !matches!(operand, Operand::Offered(_)));
+    none
 }
 
 /// A vector whose producer sorts it by id, which an advanced id can leave out of order.
@@ -3626,6 +3686,864 @@ impl AdvanceOperands for ResolvedStackRemovalCommand {
     }
 }
 
+impl AdvanceOperands for ResolvedPromptTransitionCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { transition, cause } = self;
+        transition.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedPromptTransition {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Prompt {
+                expected_old,
+                resulting,
+            } => {
+                expected_old.operands(f);
+                resulting.operands(f);
+            }
+            Self::Answer { prompt, answer } => {
+                prompt.operands(f);
+                answer.operands(f);
+            }
+            // CR 608.2c: "that much" is a reading, so a linear series advances.
+            Self::EffectAmounts {
+                expected_old,
+                resulting,
+            } => {
+                for value in [
+                    &mut expected_old.0,
+                    &mut expected_old.1,
+                    &mut resulting.0,
+                    &mut resulting.1,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    reading(f, ReadingRef::I32(value));
+                }
+            }
+            Self::PlayerActionsThisWay {
+                expected_old,
+                resulting,
+            } => {
+                for (_, kind) in expected_old.iter_mut().chain(resulting.iter_mut()) {
+                    kind.operands(f);
+                }
+            }
+            Self::ExtraPhaseResume {
+                expected_old,
+                resulting,
+            } => {
+                for resume in expected_old.iter_mut().chain(resulting.iter_mut()) {
+                    let InsertedPhaseResume {
+                        anchor: _,
+                        segment: _,
+                        entry,
+                    } = resume;
+                    f(Operand::Id(Allocator::ExtraPhase, &mut entry.0));
+                }
+            }
+            Self::TopLevelResolutionBegins => {}
+        }
+    }
+}
+
+impl AdvanceOperands for WaitingFor {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            WaitingFor::TriggerTargetSelection {
+                player: _,
+                trigger_controller: _,
+                trigger_event,
+                trigger_events,
+                target_slots,
+                mode_labels: _,
+                target_constraints: _,
+                selection,
+                source_id,
+                description: _,
+            } => {
+                trigger_event.operands(f);
+                trigger_events.operands(f);
+                target_slots.operands(f);
+                selection.operands(f);
+                source_id.operands(f);
+            }
+            WaitingFor::TargetSelection {
+                player: _,
+                pending_cast,
+                target_slots,
+                mode_labels: _,
+                selection,
+            } => {
+                pending_cast.operands(f);
+                target_slots.operands(f);
+                selection.operands(f);
+            }
+            WaitingFor::ChooseManaColor {
+                player: _,
+                choice: _,
+                context,
+            } => {
+                context.operands(f);
+            }
+            WaitingFor::PayCost {
+                player: _,
+                kind: _,
+                choices,
+                count: _,
+                min_count: _,
+                resume,
+            } => {
+                f(Operand::Offered(choices));
+                resume.operands(f);
+            }
+            WaitingFor::OrderTriggers {
+                player: _,
+                triggers,
+            } => {
+                triggers.operands(f);
+            }
+            WaitingFor::ReplacementChoice {
+                player: _,
+                candidate_count: _,
+                candidates,
+                kind: _,
+                last_applied_decides: _,
+                remember_identity: _,
+            } => {
+                candidates.operands(f);
+            }
+            WaitingFor::OptionalCostChoice {
+                player: _,
+                cost: _,
+                times_kicked: _,
+                origin: _,
+                gift_kind: _,
+                pending_cast,
+            } => {
+                pending_cast.operands(f);
+            }
+            WaitingFor::OptionalEffectChoice {
+                player: _,
+                decision_subject_id,
+                source_id,
+                description: _,
+                may_trigger_key,
+                same_card_may_trigger_choice_available: _,
+            } => {
+                decision_subject_id.operands(f);
+                source_id.operands(f);
+                may_trigger_key.operands(f);
+            }
+            WaitingFor::ProliferateChoice {
+                player: _,
+                eligible,
+            } => {
+                eligible.operands(f);
+            }
+            WaitingFor::ManaSourceSelection {
+                player: _,
+                options,
+                convoke_mode: _,
+            } => {
+                options.operands(f);
+            }
+            WaitingFor::EffectZoneChoice {
+                player: _,
+                cards,
+                count: _,
+                min_count: _,
+                up_to: _,
+                source_id,
+                effect_kind: _,
+                zone: _,
+                destination: _,
+                enter_tapped: _,
+                enter_transformed: _,
+                enters_under_player: _,
+                enters_attacking: _,
+                owner_library: _,
+                track_exiled_by_source: _,
+                face_down_in_exile: _,
+                face_down_profile: _,
+                with_entry_effect: _,
+                enter_with_counters: _,
+                conditional_enter_with_counters: _,
+                count_param: _,
+                library_position: _,
+                library_shuffle: _,
+                mass_library_order: _,
+                is_cost_payment: _,
+                enters_modified_if: _,
+                duration: _,
+                performed_by: _,
+                privacy_zones: _,
+            } => {
+                cards.operands(f);
+                source_id.operands(f);
+            }
+            WaitingFor::AbilityModeChoice {
+                player: _,
+                modal: _,
+                source_id,
+                mode_abilities: _,
+                is_activated: _,
+                ability_index: _,
+                ability_cost: _,
+                activation_cost_snapshot: _,
+                activation_payment_mode: _,
+                unavailable_modes: _,
+            } => {
+                source_id.operands(f);
+            }
+            WaitingFor::ReplacementDecisionOrder { player: _, objects } => {
+                objects.operands(f);
+            }
+            // CR 732.2a: a shortcut's game choices are the answers; what negotiation offers is taken.
+            WaitingFor::LoopShortcut { .. }
+            | WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. } => f(Operand::Offered(self)),
+            WaitingFor::Priority { .. }
+            | WaitingFor::ResolveAllConsent { .. }
+            | WaitingFor::ResolveAllReady { .. }
+            | WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::MulliganDecision { .. }
+            | WaitingFor::OpeningHandBottomCards { .. }
+            | WaitingFor::ManaPayment { .. }
+            | WaitingFor::AssistChoosePlayer { .. }
+            | WaitingFor::AssistPayment { .. }
+            | WaitingFor::ChooseXValue { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::UntapChoice { .. }
+            | WaitingFor::ChooseUntapSubset { .. }
+            | WaitingFor::ExertChoice { .. }
+            | WaitingFor::EnlistChoice { .. }
+            | WaitingFor::GameOver { .. }
+            | WaitingFor::EntryControllerChoice { .. }
+            | WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::ExploreChoice { .. }
+            | WaitingFor::ReturnAsAuraTarget { .. }
+            | WaitingFor::ChooseTokenHost { .. }
+            | WaitingFor::EquipTarget { .. }
+            | WaitingFor::CrewVehicle { .. }
+            | WaitingFor::StationTarget { .. }
+            | WaitingFor::SaddleMount { .. }
+            | WaitingFor::ScryChoice { .. }
+            | WaitingFor::RippleRevealChoice { .. }
+            | WaitingFor::RippleBottomOrder { .. }
+            | WaitingFor::RevealUntilBottomOrder { .. }
+            | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+            | WaitingFor::RedistributeLifeTotals { .. }
+            | WaitingFor::CoinFlipKeepChoice { .. }
+            | WaitingFor::DieKeepChoice { .. }
+            | WaitingFor::DigChoice { .. }
+            | WaitingFor::DigRestSplitChoice { .. }
+            | WaitingFor::SurveilChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::SearchChoice { .. }
+            | WaitingFor::SearchPartitionChoice { .. }
+            | WaitingFor::OutsideGameChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::BeholdChoice { .. }
+            | WaitingFor::EmpowerJaceChoice { .. }
+            | WaitingFor::MemberOrderChoice { .. }
+            | WaitingFor::ChooseOneOfBranch { .. }
+            | WaitingFor::ConniveDiscard { .. }
+            | WaitingFor::DiscardChoice { .. }
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+            | WaitingFor::LearnChoice { .. }
+            | WaitingFor::ManifestDreadChoice { .. }
+            | WaitingFor::BetweenGamesSideboard { .. }
+            | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::NamedChoice { .. }
+            | WaitingFor::OpponentGuess { .. }
+            | WaitingFor::SpellbookDraft { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::ModeChoice { .. }
+            | WaitingFor::DiscardToHandSize { .. }
+            | WaitingFor::ChooseGiftRecipient { .. }
+            | WaitingFor::SpliceOffer { .. }
+            | WaitingFor::DefilerPayment { .. }
+            | WaitingFor::OrderCostReductions { .. }
+            | WaitingFor::CastOffer { .. }
+            | WaitingFor::ModalFaceChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::MutateMergeChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::CastingVariantChoice { .. }
+            | WaitingFor::ChoosePermanentTypeSlot { .. }
+            | WaitingFor::MultiTargetSelection { .. }
+            | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::UnlessPayment { .. }
+            | WaitingFor::UnlessPaymentChooseCost { .. }
+            | WaitingFor::WardDiscardChoice { .. }
+            | WaitingFor::WardSacrificeChoice { .. }
+            | WaitingFor::UnlessBounceChoice { .. }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::ChooseRoomDoor { .. }
+            | WaitingFor::ChooseDungeon { .. }
+            | WaitingFor::ChooseDungeonRoom { .. }
+            | WaitingFor::SpecializeColor { .. }
+            | WaitingFor::ActivationCostOneOfChoice { .. }
+            | WaitingFor::CostTypeChoice { .. }
+            | WaitingFor::BlightChoice { .. }
+            | WaitingFor::PayManaAbilityMana { .. }
+            | WaitingFor::ManaAbilityManaPayment { .. }
+            | WaitingFor::CollectEvidenceChoice { .. }
+            | WaitingFor::HarmonizeTapChoice { .. }
+            | WaitingFor::RevealUntilKeptChoice { .. }
+            | WaitingFor::RepeatDecision { .. }
+            | WaitingFor::TopOrBottomChoice { .. }
+            | WaitingFor::PopulateChoice { .. }
+            | WaitingFor::ClashChooseOpponent { .. }
+            | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+            | WaitingFor::ChooseAnnouncingOpponent { .. }
+            | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::VoteChoice { .. }
+            | WaitingFor::SeparatePilesChooseOpponent { .. }
+            | WaitingFor::SeparatePilesPartition { .. }
+            | WaitingFor::SeparatePilesChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::TimeTravelChoice { .. }
+            | WaitingFor::ChooseObjectsSelection { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::EachPlayerCopyChosenSelection { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CopyRetarget { .. }
+            | WaitingFor::AssignCombatDamage { .. }
+            | WaitingFor::AssignBlockerDamage { .. }
+            | WaitingFor::DistributeAmong { .. }
+            | WaitingFor::MoveCountersDistribution { .. }
+            | WaitingFor::RemoveCountersChoice { .. }
+            | WaitingFor::PayAmountChoice { .. }
+            | WaitingFor::RetargetChoice { .. }
+            | WaitingFor::CombatTaxPayment { .. }
+            | WaitingFor::PhyrexianPayment { .. } => {}
+        }
+    }
+}
+
+impl AdvanceOperands for GameAction {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            GameAction::TapLandForMana { selection } => selection.operands(f),
+            GameAction::ActivateManaSource { selection } => selection.operands(f),
+            GameAction::UntapLandForMana { object_id } => object_id.operands(f),
+            GameAction::SelectCards { cards } => cards.operands(f),
+            GameAction::SelectTargets { targets } => targets.operands(f),
+            GameAction::ChooseTarget { target } => target.operands(f),
+            GameAction::ChooseDamageSource { source } => source.operands(f),
+            GameAction::TapForConvoke {
+                object_id,
+                mana_type: _,
+            } => object_id.operands(f),
+            GameAction::ChooseLegend { keep } => keep.operands(f),
+            GameAction::PassPriority
+            | GameAction::ChooseMeldPair { .. }
+            | GameAction::ChooseEntryAttackTarget { .. }
+            | GameAction::PlayLand { .. }
+            | GameAction::CastSpell { .. }
+            | GameAction::Foretell { .. }
+            | GameAction::ActivateAbility { .. }
+            | GameAction::DeclareAttackers { .. }
+            | GameAction::DeclareBlockers { .. }
+            | GameAction::ChooseUntap { .. }
+            | GameAction::ChooseExert { .. }
+            | GameAction::ChooseEnlist { .. }
+            | GameAction::ChooseClashOpponent { .. }
+            | GameAction::ChooseZoneOpponentChooser { .. }
+            | GameAction::ChoosePileOpponent { .. }
+            | GameAction::ChooseAnnouncingOpponent { .. }
+            | GameAction::ChooseGiftRecipient { .. }
+            | GameAction::ChooseAssistPlayer { .. }
+            | GameAction::CommitAssistPayment { .. }
+            | GameAction::MulliganDecision { .. }
+            | GameAction::ReorderHand { .. }
+            | GameAction::BackToManaPayment
+            | GameAction::SpendPoolMana { .. }
+            | GameAction::UnspendPoolMana { .. }
+            | GameAction::ChooseRemoveCounterCostDistribution { .. }
+            | GameAction::SelectCoinFlips { .. }
+            | GameAction::SelectDieRolls { .. }
+            | GameAction::ChooseOutsideGameCards { .. }
+            | GameAction::ChooseReplacement { .. }
+            | GameAction::ChooseReplacementAndRemember { .. }
+            | GameAction::SetReplacementAutoChoice { .. }
+            | GameAction::ChooseEntryController { .. }
+            | GameAction::OrderTriggers { .. }
+            | GameAction::OrderCostReductions { .. }
+            | GameAction::CancelCast
+            | GameAction::Equip { .. }
+            | GameAction::CrewVehicle { .. }
+            | GameAction::ActivateStation { .. }
+            | GameAction::SaddleMount { .. }
+            | GameAction::Transform { .. }
+            | GameAction::PlayFaceDown { .. }
+            | GameAction::TurnFaceUp { .. }
+            | GameAction::SubmitSideboard { .. }
+            | GameAction::ChoosePlayDraw { .. }
+            | GameAction::ChooseStartingPlayer { .. }
+            | GameAction::ChooseOption { .. }
+            | GameAction::SubmitVoteCandidate { .. }
+            | GameAction::SubmitSpellbookDraft { .. }
+            | GameAction::SubmitPilePartition { .. }
+            | GameAction::ChoosePile { .. }
+            | GameAction::ChooseBranch { .. }
+            | GameAction::SubmitLifeRedistribution { .. }
+            | GameAction::SelectModes { .. }
+            | GameAction::DecideOptionalCost { .. }
+            | GameAction::ChooseAdventureFace { .. }
+            | GameAction::ChooseModalFace { .. }
+            | GameAction::ChooseAlternativeCast { .. }
+            | GameAction::ChooseCastingVariant { .. }
+            | GameAction::KeepAllCopyTargets
+            | GameAction::ChoosePermanentTypeSlot { .. }
+            | GameAction::ActivateNinjutsu { .. }
+            | GameAction::CastSpellAsSneak { .. }
+            | GameAction::CastSpellAsWebSlinging { .. }
+            | GameAction::CastSpellForFree { .. }
+            | GameAction::CastSpellAsMiracle { .. }
+            | GameAction::CastSpellAsMadness { .. }
+            | GameAction::DecideOptionalEffect { .. }
+            | GameAction::ChooseResolutionOptionalPaymentBranch { .. }
+            | GameAction::RespondToSpliceOffer { .. }
+            | GameAction::DecideOptionalEffectAndRemember { .. }
+            | GameAction::PayUnlessCost { .. }
+            | GameAction::ChooseUnlessCostBranch { .. }
+            | GameAction::ChooseActivationCostBranch { .. }
+            | GameAction::PayCombatTax { .. }
+            | GameAction::ChooseRingBearer { .. }
+            | GameAction::ChoosePair { .. }
+            | GameAction::ChooseDungeon { .. }
+            | GameAction::ChooseDungeonRoom { .. }
+            | GameAction::UnlockRoomDoor { .. }
+            | GameAction::RollPlanarDie
+            | GameAction::ChooseRoomDoor { .. }
+            | GameAction::HarmonizeTap { .. }
+            | GameAction::ChooseSecretAgendaNames { .. }
+            | GameAction::DeclareCompanion { .. }
+            | GameAction::CompanionToHand
+            | GameAction::DiscoverChoice { .. }
+            | GameAction::GraveyardPaidCastChoice { .. }
+            | GameAction::CascadeChoice { .. }
+            | GameAction::RippleChoice { .. }
+            | GameAction::FreeCastWindowChoice { .. }
+            | GameAction::ChooseTopOrBottom { .. }
+            | GameAction::ChooseMutateMergeSide { .. }
+            | GameAction::CipherEncode { .. }
+            | GameAction::ChooseBattleProtector { .. }
+            | GameAction::SetAutoPass { .. }
+            | GameAction::CancelAutoPass
+            | GameAction::SetPhaseStops { .. }
+            | GameAction::SetPriorityPassingMode { .. }
+            | GameAction::SetPriorityYield { .. }
+            | GameAction::SetMayTriggerAutoChoice { .. }
+            | GameAction::UnAction { .. }
+            | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::AssignCombatDamage { .. }
+            | GameAction::AssignBlockerDamage { .. }
+            | GameAction::DistributeAmong { .. }
+            | GameAction::ChooseCounterMoveDistribution { .. }
+            | GameAction::ChooseCountersToRemove { .. }
+            | GameAction::SubmitPayAmount { .. }
+            | GameAction::RetargetSpell { .. }
+            | GameAction::LearnDecision { .. }
+            | GameAction::SelectCategoryPermanents { .. }
+            | GameAction::ChooseKeptCreatures { .. }
+            | GameAction::ChooseKeptPermanents { .. }
+            | GameAction::ChooseX { .. }
+            | GameAction::SubmitPhyrexianChoices { .. }
+            | GameAction::ChooseManaColor { .. }
+            | GameAction::PayManaAbilityMana { .. }
+            | GameAction::CastPreparedCopy { .. }
+            | GameAction::ChooseSpecializeColor { .. }
+            | GameAction::CastParadigmCopy { .. }
+            | GameAction::PassParadigmOffer
+            | GameAction::Debug(..)
+            | GameAction::GrantDebugPermission { .. }
+            | GameAction::RevokeDebugPermission { .. }
+            | GameAction::Concede { .. }
+            | GameAction::DeclareShortcut { .. }
+            | GameAction::RespondToShortcut { .. }
+            | GameAction::DeclineShortcut
+            | GameAction::PrecastCopyShortcut { .. }
+            | GameAction::EndContinuousEffect { .. }
+            | GameAction::BeginResolveAll { .. }
+            | GameAction::RespondResolveAllConsent { .. }
+            | GameAction::RevokeResolveAllConsent { .. } => {}
+        }
+    }
+}
+
+impl AdvanceOperands for ManaChoiceContext {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::ManaAbility(pending) => pending.operands(f),
+            Self::ResolvingEffect(ability) => ability.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for MayTriggerAutoChoiceKey {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            source_id,
+            origin,
+        } = self;
+        source_id.operands(f);
+        origin.operands(f);
+    }
+}
+
+impl AdvanceOperands for TargetSelectionSlot {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            legal_targets,
+            optional: _,
+            chooser: _,
+            effect_kind: _,
+            effect_detail: _,
+        } = self;
+        f(Operand::Offered(legal_targets));
+    }
+}
+
+impl AdvanceOperands for TargetSelectionProgress {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            current_slot: _,
+            selected_slots,
+            current_legal_targets,
+        } = self;
+        selected_slots.operands(f);
+        f(Operand::Offered(current_legal_targets));
+    }
+}
+
+impl AdvanceOperands for PendingTriggerSummary {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source_id,
+            source_name: _,
+            description: _,
+        } = self;
+        source_id.operands(f);
+    }
+}
+
+impl AdvanceOperands for ReplacementCandidateSummary {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source_id,
+            source_name: _,
+            description: _,
+        } = self;
+        source_id.operands(f);
+    }
+}
+
+impl AdvanceOperands for ManaSourceSelection {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source,
+            ability_index: _,
+            mana_type: _,
+            output: _,
+            atomic_combination: _,
+            restrictions: _,
+            penalty: _,
+            taps_for_mana,
+        } = self;
+        source.operands(f);
+        taps_for_mana.operands(f);
+    }
+}
+
+impl AdvanceOperands for TapsForManaSelection {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            source,
+            occurrence: _,
+            production_override: _,
+        } = self;
+        source.operands(f);
+    }
+}
+
+impl AdvanceOperands for PendingManaAbility {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            source_id,
+            ability_index: _,
+            rules_execution_node,
+            ability_snapshot: _,
+            announced_source_incarnation,
+            announced_usage_key,
+            color_override: _,
+            selected_taps_for_mana,
+            resume,
+            cost_move_resume,
+            chosen_tappers,
+            chosen_discards,
+            chosen_mana_payment: _,
+            payment_mode: _,
+            pinned_pool_units,
+            chosen_counter_counts: _,
+            chosen_x: _,
+            collected_evidence,
+            chosen_exiled,
+            chosen_sacrificed_battlefield,
+            cost_paid_object,
+            cost_removed_counters: _,
+            batch_siblings,
+        } = self;
+        if let Some(incarnation) = announced_source_incarnation {
+            f(Operand::Incarnation(*source_id, incarnation));
+        }
+        source_id.operands(f);
+        rules_execution_node.operands(f);
+        announced_usage_key.operands(f);
+        selected_taps_for_mana.operands(f);
+        resume.operands(f);
+        cost_move_resume.operands(f);
+        chosen_tappers.operands(f);
+        chosen_discards.operands(f);
+        pinned_pool_units.operands(f);
+        collected_evidence.operands(f);
+        chosen_exiled.operands(f);
+        chosen_sacrificed_battlefield.operands(f);
+        cost_paid_object.operands(f);
+        batch_siblings.operands(f);
+    }
+}
+
+impl AdvanceOperands for ManaAbilityResume {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::TurnFaceUp {
+                player: _,
+                source,
+                cost: _,
+                announced_x: _,
+                cost_source: _,
+            } => source.operands(f),
+            Self::RoomUnlock {
+                player: _,
+                object_id,
+                door: _,
+                cost: _,
+            }
+            | Self::Foretell {
+                player: _,
+                object_id,
+                cost: _,
+                payment_cost: _,
+                turn_foretold: _,
+            } => object_id.operands(f),
+            Self::ManaSourceSelection {
+                player: _,
+                options,
+                convoke_mode: _,
+            } => options.operands(f),
+            Self::UnlessPayment {
+                outer_player: _,
+                cost: _,
+                pending_effect,
+                trigger_event,
+                effect_description: _,
+                remaining: _,
+                affected_object,
+                repeat: _,
+            } => {
+                pending_effect.operands(f);
+                trigger_event.operands(f);
+                affected_object.operands(f);
+            }
+            Self::CombatTaxPayment {
+                player: _,
+                context: _,
+                total_cost: _,
+                per_creature,
+                pending: _,
+            } => {
+                for (id, _) in per_creature {
+                    id.operands(f);
+                }
+            }
+            Self::EffectPayCost {
+                payer: _,
+                return_to: _,
+                ability,
+                cost: _,
+            } => ability.operands(f),
+            Self::ManaAbilityManaPayment {
+                pending_mana_ability,
+            } => pending_mana_ability.operands(f),
+            Self::Priority
+            | Self::CompanionToHand { .. }
+            | Self::PlanarDieRoll { .. }
+            | Self::EndContinuousEffect { .. }
+            | Self::ManaPayment { .. }
+            | Self::PhyrexianCastPayment { .. }
+            | Self::FinalizePendingManaPayment { .. } => {}
+        }
+    }
+}
+
+impl AdvanceOperands for CostResume {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Spell { spell }
+            | Self::SpellCost {
+                spell,
+                cost: _,
+                source: _,
+            } => spell.operands(f),
+            Self::ManaAbility { mana_ability } => mana_ability.operands(f),
+            Self::TeamTapPayment {
+                aggregate: _,
+                eligible,
+                selected,
+                remaining: _,
+                filter: _,
+                ability,
+            } => {
+                eligible.operands(f);
+                selected.operands(f);
+                ability.operands(f);
+            }
+            Self::TurnFaceUp {
+                source,
+                cost_source: _,
+                remaining_cost: _,
+            } => source.operands(f),
+            Self::Resolution => {}
+        }
+    }
+}
+
+/// An activation's record inside a prompt: its source's last known information is what the
+/// prompt shows, so it is offered, not advanced.
+fn offered_activation_record(
+    record: &mut AbilityActivationRecord,
+    f: &mut impl FnMut(Operand<'_>),
+) {
+    let AbilityActivationRecord {
+        activator: _,
+        source,
+        source_lki,
+        source_zone: _,
+        ability_tag: _,
+        is_loyalty_ability: _,
+        activation_cost: _,
+        targets,
+    } = record;
+    source.operands(f);
+    f(Operand::Offered(source_lki));
+    targets.operands(f);
+}
+
+impl AdvanceOperands for PendingCast {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object_id,
+            card_id: _,
+            ability,
+            cost: _,
+            prepaid_actual_mana_spent: _,
+            base_cost: _,
+            declared_mana_additions: _,
+            accepted_cost_reductions: _,
+            cost_reduction_election: _,
+            activation_cost_snapshot: _,
+            activation_cost: _,
+            activation_cost_paused_on_draw: _,
+            deferred_hand_discard_cost: _,
+            prepaid_finalization: _,
+            deferred_life_gain_cost: _,
+            activation_ability_index: _,
+            pending_loyalty_activation_player: _,
+            target_constraints: _,
+            crime_candidate: _,
+            casting_variant: _,
+            alternative_cost_keyword: _,
+            casting_permission_index: _,
+            cast_timing_permission: _,
+            distribute: _,
+            origin_zone: _,
+            additional_cost_flow: _,
+            deferred_required_additional_cost: _,
+            additional_cost_queue: _,
+            additional_cost_source: _,
+            additional_cost_payment_mode: _,
+            deferred_modal_choice: _,
+            deferred_target_selection: _,
+            chosen_modes: _,
+            additional_cost_decided: _,
+            keyword_queue_before_targets: _,
+            alternative_cost_election: _,
+            declared_kickers_to_pay: _,
+            declined_kickers: _,
+            convoked_creatures,
+            delved_cards,
+            deferred_sacrificed_permanents: _,
+            deferred_tapped_permanents: _,
+            pinned_pool_units,
+            cancel_restore_prepared_source,
+            payment_mode: _,
+            assist_state: _,
+            activation_residual: _,
+            activation_target_selection: _,
+            activation_cost_committed: _,
+            alt_cost_grant_source,
+            activation_trigger_collection,
+            activation_phyrexian_intent: _,
+        } = self;
+        if let Some(record) = activation_trigger_collection
+            .as_deref_mut()
+            .and_then(|collection| collection.announced_ability_mut())
+            .and_then(|ability| ability.activation_record.as_deref_mut())
+        {
+            f(Operand::Offered(&mut record.source_lki));
+        }
+        object_id.operands(f);
+        let record = ability.activation_record.take();
+        ability.operands(f);
+        ability.activation_record = record;
+        if let Some(record) = ability.activation_record.as_deref_mut() {
+            offered_activation_record(record, f);
+        }
+        convoked_creatures.operands(f);
+        delved_cards.operands(f);
+        pinned_pool_units.operands(f);
+        cancel_restore_prepared_source.operands(f);
+        alt_cost_grant_source.operands(f);
+    }
+}
+
 impl AdvanceOperands for ResolvedRulesCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
@@ -3649,6 +4567,7 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::LibraryShuffle(command) => command.operands(f),
             Self::ZoneChange(command) => command.operands(f),
             Self::FrameTransition(command) => command.operands(f),
+            Self::PromptTransition(command) => command.operands(f),
             Self::TriggerCollection(command) => command.operands(f),
             Self::StackPush(command) => command.operands(f),
             Self::StackEntryFinalize(command) => command.operands(f),
@@ -4773,7 +5692,8 @@ fn advance_identities(
         Operand::CardSnapshot(_)
         | Operand::Reading(..)
         | Operand::Amount(..)
-        | Operand::IdSorted(_) => {}
+        | Operand::IdSorted(_)
+        | Operand::Offered(_) => {}
     });
     represented
         .then_some(slice)
@@ -4820,7 +5740,11 @@ fn value_slots(
             };
             f(Slot::Amount(subject.key()), track, Some(&subject), value)
         }
-        Operand::Id(..) | Operand::Object(_) | Operand::Incarnation(..) | Operand::IdSorted(_) => {}
+        Operand::Id(..)
+        | Operand::Object(_)
+        | Operand::Incarnation(..)
+        | Operand::IdSorted(_)
+        | Operand::Offered(_) => {}
     });
 }
 
@@ -5232,6 +6156,9 @@ impl Measured {
             predictions,
         );
         advance_values(&mut advanced, &ids, &plan, 0).ok()?;
+        if !frames.into_iter().all(offers_nothing) || !take_offered(&mut advanced, &slice) {
+            return None;
+        }
         Some(Self {
             advanced,
             slice,
@@ -5714,6 +6641,7 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         | C::CombatMembership(_)
         | C::LedgerEdit(_)
         | C::FrameTransition(_)
+        | C::PromptTransition(_)
         | C::TriggerCollection(_)
         | C::StackPush(_)
         | C::StackEntryFinalize(_)
@@ -6193,6 +7121,58 @@ mod tests {
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
 
+    /// CR 732.2a: what a prompt offers is taken from the second repetition, not advanced, and a
+    /// prompt that offers anything is not one a repetition boundary may hold.
+    #[test]
+    fn a_prompt_offer_is_taken_from_the_second_repetition() {
+        use crate::types::game_state::PayCostKind;
+        let pay = |choices: Vec<u64>| WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: PayCostKind::Discard,
+            choices: choices.into_iter().map(ObjectId).collect(),
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Resolution,
+        };
+        let slice = |resulting: WaitingFor| {
+            let mut journal = ResolvedRulesJournal::default();
+            let start = JournalLengths::of(&journal);
+            let cause = journal.begin_proposal().expect("the journal has room");
+            journal
+                .record_prompt_transition(ResolvedPromptTransitionCommand {
+                    transition: ResolvedPromptTransition::Prompt {
+                        expected_old: WaitingFor::Priority {
+                            player: PlayerId(0),
+                        },
+                        resulting,
+                    },
+                    cause,
+                })
+                .expect("the transition records");
+            RepetitionSlice::appended(&journal, start)
+        };
+        let second = slice(pay(vec![30, 31]));
+        let mut first = slice(pay(vec![20]));
+        assert_ne!(first, second, "reach: the offers differ");
+        assert!(take_offered(&mut first, &second));
+        assert_eq!(first, second);
+        let mut offerless = slice(WaitingFor::Priority {
+            player: PlayerId(1),
+        });
+        assert!(
+            !take_offered(&mut offerless, &second),
+            "an offer the slice does not hold refuses"
+        );
+
+        let (mut state, _) = board();
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        assert!(offers_nothing(&state));
+        state.waiting_for = pay(vec![20]);
+        assert!(!offers_nothing(&state));
+    }
+
     /// An operand walk over a slice's copy copies each entry it visits and leaves the entries the
     /// slice was cut from as recorded.
     #[test]
@@ -6275,7 +7255,7 @@ mod tests {
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
                 }
-                Operand::IdSorted(_) => return,
+                Operand::IdSorted(_) | Operand::Offered(_) => return,
             })
         });
         out
@@ -6581,7 +7561,8 @@ mod tests {
                 | Operand::Amount(..)
                 | Operand::CardSnapshot(_)
                 | Operand::CardSnapshotEnd(_)
-                | Operand::IdSorted(_) => {}
+                | Operand::IdSorted(_)
+                | Operand::Offered(_) => {}
             };
             commands.0.operands(&mut advance);
             commands.1.operands(&mut advance);

@@ -375,6 +375,7 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::ZoneChange(_)
             | ResolvedRulesCommand::Information(_)
             | ResolvedRulesCommand::FrameTransition(_)
+            | ResolvedRulesCommand::PromptTransition(_)
             | ResolvedRulesCommand::TriggerCollection(_)
             | ResolvedRulesCommand::StackPush(_)
             | ResolvedRulesCommand::StackEntryFinalize(_)

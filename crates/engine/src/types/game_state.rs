@@ -29561,6 +29561,10 @@ declare_game_state! {
     // (`..GameState::default()`) in sibling engine modules requires access.
     #[serde(skip)]
     pub(crate) active_rules_execution_node: Option<RulesExecutionNodeRef>,
+    /// The node an action's prompt commands record under when no node is active; cleared as
+    /// each action begins, so an action begins at most one.
+    #[serde(skip)]
+    pub(crate) action_prompt_node: Option<RulesExecutionNodeRef>,
     /// CR 603.6a: the prospective entrants of the simultaneous zone change whose
     /// member a logical owner is delivering inline
     /// (`zone_pipeline::SimultaneousEntrants::deliver_member`). Empty outside that
@@ -41386,6 +41390,7 @@ impl GameState {
             ability_onset_record: AbilityOnsetRecord::Recorded,
             active_payment_pins: Vec::new(),
             active_rules_execution_node: None,
+            action_prompt_node: None,
             active_simultaneous_entrants: Vec::new(),
             pre_entry_board_cache: Default::default(),
             active_copy_token_resolution_tokens: None,
@@ -45366,6 +45371,7 @@ impl GameState {
             ability_onset_record: _,
             active_payment_pins: _,
             active_rules_execution_node: _,
+            action_prompt_node: _,
             // Synchronous-window `ObjectId` lists, never serialized and never compared.
             active_simultaneous_entrants: _,
             pre_entry_board_cache: _,
@@ -46963,6 +46969,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         ability_onset_record: _,
         active_payment_pins: _,
         active_rules_execution_node: _,
+        action_prompt_node: _,
         active_simultaneous_entrants: _,
         pre_entry_board_cache: _,
         active_copy_token_resolution_tokens: _,

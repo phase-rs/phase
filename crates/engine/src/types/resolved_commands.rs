@@ -20,15 +20,17 @@ use super::ability::{
     ContinuousModification, CopiableValues, CostPaidObjectSnapshot, KickerVariant, ResolvedAbility,
     ThisWayCause, TriggerDefinitionRef,
 };
+use super::actions::GameAction;
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::PlayerActionKind;
 use super::game_state::{
     BattlefieldEntryRecord, CastOccurrence, CyclingOccurrence, CyclingRecord, DamageRecord,
-    DelayedTrigger, LKISnapshot, LinkedExileLki, ManaSpentSourceSnapshot, SpellAnnouncement,
-    SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot, TrackedMemberOrigin,
-    TransientContinuousEffect, TriggerSourceContext, ZoneChangeRecord,
+    DelayedTrigger, InsertedPhaseResume, LKISnapshot, LinkedExileLki, ManaSpentSourceSnapshot,
+    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
+    TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext, WaitingFor,
+    ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
@@ -1812,6 +1814,48 @@ pub struct ResolvedFrameTransitionCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// One whole-value rewrite of the current prompt or of a resolution's continuation state.
+// clippy::large_enum_variant: the journal stores this behind its command's `Arc`, and boxing the
+// prompts would add two allocations to the commonest entry.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedPromptTransition {
+    /// The current prompt changes from `expected_old` to `resulting`.
+    Prompt {
+        expected_old: WaitingFor,
+        resulting: WaitingFor,
+    },
+    /// `answer` was submitted at `prompt`; writes nothing.
+    Answer {
+        prompt: WaitingFor,
+        answer: GameAction,
+    },
+    /// CR 608.2c: "that much", `(last_effect_amount, last_effect_excess_amount)`.
+    EffectAmounts {
+        expected_old: (Option<i32>, Option<i32>),
+        resulting: (Option<i32>, Option<i32>),
+    },
+    /// CR 608.2c: "this way", `player_actions_this_way`, sorted.
+    PlayerActionsThisWay {
+        expected_old: Vec<(PlayerId, PlayerActionKind)>,
+        resulting: Vec<(PlayerId, PlayerActionKind)>,
+    },
+    /// CR 500.8: `extra_phase_resume`.
+    ExtraPhaseResume {
+        expected_old: Vec<InsertedPhaseResume>,
+        resulting: Vec<InsertedPhaseResume>,
+    },
+    /// CR 608.2c: a new top-level resolution clears a prior resolution's "that much" and "this way".
+    TopLevelResolutionBegins,
+}
+
+/// One exact prompt transition under its causal rules-execution node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedPromptTransitionCommand {
+    pub transition: ResolvedPromptTransition,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// Exact trigger occurrences collected at one logical trigger/LKI boundary.
 ///
 /// CR 603.2 + CR 603.3b: collected trigger contexts retain their already
@@ -2381,6 +2425,7 @@ pub enum ResolvedRulesCommand {
     LibraryShuffle(ResolvedLibraryShuffleCommand),
     ZoneChange(Box<ResolvedZoneChangeCommand>),
     FrameTransition(Box<ResolvedFrameTransitionCommand>),
+    PromptTransition(Arc<ResolvedPromptTransitionCommand>),
     TriggerCollection(ResolvedTriggerCollectionCommand),
     StackPush(Box<ResolvedStackPushCommand>),
     StackEntryFinalize(Box<ResolvedStackEntryFinalizeCommand>),
@@ -2438,6 +2483,7 @@ impl ResolvedRulesCommand {
             | Self::LibraryShuffle(_)
             | Self::ZoneChange(_)
             | Self::FrameTransition(_)
+            | Self::PromptTransition(_)
             | Self::TriggerCollection(_)
             | Self::StackPush(_)
             | Self::StackEntryFinalize(_)
@@ -2474,6 +2520,21 @@ pub enum ResolvedTriggerCollectionReplayInvariantError {
 pub enum ResolvedFrameTransitionReplayInvariantError {
     #[error(transparent)]
     Stack(#[from] ResolutionStackError),
+}
+
+/// Typed failure while applying an already-resolved prompt transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedPromptTransitionReplayInvariantError {
+    #[error("prompt transition precondition mismatch: the current prompt differs")]
+    PromptMismatch,
+    #[error("prompt answer precondition mismatch: the current prompt differs")]
+    AnswerPromptMismatch,
+    #[error("effect amounts precondition mismatch")]
+    EffectAmountsMismatch,
+    #[error("player actions this way precondition mismatch")]
+    PlayerActionsThisWayMismatch,
+    #[error("extra phase resume precondition mismatch")]
+    ExtraPhaseResumeMismatch,
 }
 
 /// Typed failure while advancing the canonical ChaCha20 entropy high-water mark.
@@ -3917,6 +3978,17 @@ impl ResolvedRulesJournal {
         )
     }
 
+    /// Records one exact prompt transition under its causal node.
+    pub fn record_prompt_transition(
+        &mut self,
+        command: ResolvedPromptTransitionCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::PromptTransition(Arc::new(command)),
+        )
+    }
+
     /// Records one exact bounded resolution-frame transition under its causal node.
     pub fn record_frame_transition(
         &mut self,
@@ -4311,6 +4383,7 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::LibraryShuffle(_)
                 | ResolvedRulesCommand::ZoneChange(_)
                 | ResolvedRulesCommand::FrameTransition(_)
+                | ResolvedRulesCommand::PromptTransition(_)
                 | ResolvedRulesCommand::TriggerCollection(_)
                 | ResolvedRulesCommand::StackPush(_)
                 | ResolvedRulesCommand::StackEntryFinalize(_)
@@ -4836,6 +4909,13 @@ impl ResolvedRulesJournal {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "frame-transition command has an unrelated cause".to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::PromptTransition(command) => {
+                if entry.node != command.cause {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "prompt-transition command has an unrelated cause".to_string(),
                     ));
                 }
             }
@@ -6417,6 +6497,97 @@ mod tests {
         );
         journal.retire_action_scoped_since(0);
         assert_eq!(edits(&journal), ["spell cast"]);
+    }
+
+    fn prompt_transition(cause: RulesExecutionNodeRef) -> ResolvedPromptTransitionCommand {
+        ResolvedPromptTransitionCommand {
+            transition: ResolvedPromptTransition::Prompt {
+                expected_old: WaitingFor::Priority {
+                    player: PlayerId(0),
+                },
+                resulting: WaitingFor::Priority {
+                    player: PlayerId(1),
+                },
+            },
+            cause,
+        }
+    }
+
+    /// CR 732.1b: a prompt transition is read only by its action's repetition measurement and
+    /// replay, so retiring drops it, while a spell-cast edit is kept.
+    #[test]
+    fn retiring_drops_a_prompt_transition_and_keeps_a_spell_cast_edit() {
+        use crate::types::game_state::GameState;
+        use crate::types::zones::Zone;
+        let mut state = GameState::new_two_player(7);
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        let record = crate::game::restrictions::spell_cast_record_for(
+            &object,
+            Zone::Hand,
+            crate::types::game_state::CastingVariant::Normal,
+            false,
+        );
+        crate::game::ledger::record_spell_cast(&mut state, PlayerId(0), record)
+            .expect("the cast records");
+        let cause = state.current_or_begin_rules_execution_node();
+        state
+            .resolved_rules_journal
+            .record_prompt_transition(prompt_transition(cause))
+            .expect("the prompt transition records");
+        let kinds = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => {
+                        matches!(command.edit, ResolvedLedgerEdit::SpellCast { .. })
+                            .then_some("spell cast")
+                    }
+                    Some(ResolvedRulesCommand::PromptTransition(_)) => Some("prompt"),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut journal = state.resolved_rules_journal.clone();
+        assert_eq!(
+            kinds(&journal),
+            ["spell cast", "prompt"],
+            "reach: both commands are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(kinds(&journal), ["spell cast"]);
+    }
+
+    /// A journaled prompt transition reloads as it was saved, and one whose cause is not its
+    /// entry's node is refused at load.
+    #[test]
+    fn a_prompt_transition_reloads_and_its_cause_is_checked() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let other = journal.begin_proposal().unwrap();
+        journal
+            .record_prompt_transition(prompt_transition(cause))
+            .unwrap();
+        let serialized = serde_json::to_value(&journal).unwrap();
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serialized.clone()).expect("the journal reloads");
+        assert_eq!(reloaded, journal);
+
+        let mut unrelated = serialized;
+        let last = journal.entries().len() - 1;
+        let recorded = &mut unrelated["entries"][last]["command"]["PromptTransition"]["cause"];
+        assert_eq!(*recorded, serde_json::to_value(cause).unwrap(), "reach");
+        *recorded = serde_json::to_value(other).unwrap();
+        assert!(
+            serde_json::from_value::<ResolvedRulesJournal>(unrelated).is_err(),
+            "a prompt transition attributed to another node is refused"
+        );
     }
 
     use crate::types::game_state::GameState;
