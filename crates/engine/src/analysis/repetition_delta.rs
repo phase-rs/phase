@@ -7436,9 +7436,31 @@ mod tests {
             .iter()
             .flat_map(|file| trait_impl_items(file, "PositionEq"))
             .map(|item| {
+                type Bounds = syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>;
+                let requires_position_eq = |bounds: &Bounds| {
+                    bounds.iter().any(|bound| {
+                        matches!(bound, syn::TypeParamBound::Trait(bound)
+                            if bound.path.segments.last().is_some_and(|s| s.ident == "PositionEq"))
+                    })
+                };
+                // A type parameter counts as clean only where the impl requires `PositionEq` of it.
                 let params: Vec<String> = item
                     .generics
                     .type_params()
+                    .filter(|param| {
+                        requires_position_eq(&param.bounds)
+                            || item
+                                .generics
+                                .where_clause
+                                .iter()
+                                .flat_map(|clause| &clause.predicates)
+                                .any(|predicate| {
+                                    matches!(predicate, syn::WherePredicate::Type(predicate)
+                                        if matches!(&predicate.bounded_ty, syn::Type::Path(ty)
+                                            if ty.qself.is_none() && ty.path.is_ident(&param.ident))
+                                        && requires_position_eq(&predicate.bounds))
+                                })
+                    })
                     .map(|param| param.ident.to_string())
                     .collect();
                 let taints = types.walk_type(&item.self_ty, &params).taints;
@@ -7882,17 +7904,27 @@ mod tests {
         for (operand, taints) in &operands {
             assert_eq!(taints, &BTreeSet::new(), "{operand}");
         }
-        // An impl in a file other than its type's, and one on a foreign wrapper of it, are walked
-        // and refused.
+        // An impl in a file other than its type's, one on a foreign wrapper of it, and one over a
+        // parameter not bound by `PositionEq` are walked and refused.
         let planted = [
             syn::parse_file("#[derive(PartialEq, Debug)] struct S { x: f64 }").unwrap(),
-            syn::parse_file("impl PositionEq for S {} impl PositionEq for Arc<S> {}").unwrap(),
+            syn::parse_file(
+                "impl PositionEq for S {} impl PositionEq for Arc<S> {} \
+                 impl<T: PartialEq + Debug> PositionEq for Vec<T> {}",
+            )
+            .unwrap(),
         ];
         let planted_taints = position_eq_operand_taints(&planted, &Types::of(&planted));
         assert!(
-            planted_taints.len() == 2
+            planted_taints.len() == 3
                 && planted_taints.iter().all(|(_, taints)| !taints.is_empty()),
             "{planted_taints:?}"
+        );
+        let bounded =
+            [syn::parse_file("impl<T> PositionEq for Arc<T> where T: PositionEq {}").unwrap()];
+        assert_eq!(
+            position_eq_operand_taints(&bounded, &Types::of(&bounded)),
+            [("Arc".to_string(), BTreeSet::new())]
         );
         let stack_entry = types.walk_named("StackEntry");
         assert!(
