@@ -3101,6 +3101,11 @@ impl BattlefieldEntryObservations {
     pub fn values(&self) -> impl Iterator<Item = &TriggerSourceContext> {
         self.0.values().map(Arc::as_ref)
     }
+
+    /// Whether both maps share one root, which implies they hold the same observations.
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
 }
 
 /// CR 506.4 / CR 508.1k / CR 509.1g / CR 509.1h: Combat role snapshot for an

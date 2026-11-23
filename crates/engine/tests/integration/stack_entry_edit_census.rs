@@ -37,9 +37,10 @@ const ASSIGN_OPS: &[&str] = &[
 
 /// The `(file, fn)` sites allowed to write a stack entry in place.
 const ALLOWLIST: &[(&str, &str)] = &[
-    // The edit authority and the cast finalization, both journaled.
+    // The edit authority and the cast and cycling finalizations, all journaled.
     ("game/stack.rs", "apply_resolved_stack_entry_edit"),
     ("game/stack.rs", "apply_resolved_stack_entry_finalize"),
+    ("game/stack.rs", "finalize_completed_cycle"),
     (
         "game/casting_costs.rs",
         "finalize_cast_with_phyrexian_choices_inner",

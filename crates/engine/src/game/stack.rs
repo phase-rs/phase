@@ -18516,9 +18516,7 @@ mod stack_entry_edit_tests {
         apply_resolved_stack_removal, edit_stack_entry, push_to_stack,
     };
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
-    use crate::types::game_state::{
-        AbilityUsageKey, GameState, StackEntry, StackEntryKind, StackPaidSnapshot,
-    };
+    use crate::types::game_state::{AbilityUsageKey, GameState, StackEntry, StackEntryKind};
     use crate::types::identifiers::ObjectId;
     use crate::types::player::PlayerId;
     use crate::types::resolved_commands::{
@@ -18622,9 +18620,10 @@ mod stack_entry_edit_tests {
             expected_old_kind: Box::new(recorded.kind.clone()),
             resulting_kind: Box::new(recorded.kind.clone()),
             expected_old_paid_facts: None,
-            resulting_paid_facts: Box::new(StackPaidSnapshot::default()),
+            resulting_paid_facts: None,
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
+            resulting_cycling_occurrence: None,
             cause,
         };
         assert_eq!(

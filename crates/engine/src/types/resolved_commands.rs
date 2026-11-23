@@ -1522,8 +1522,10 @@ impl ResolvedLedgerEdit {
         match self {
             // Read only by replay inside its action and by a take's measurement.
             Self::TrackedSet { .. } => JournalRetention::Action,
-            // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
+            // CR 601.2i + CR 602.2b: a stack-entry finalize's load check names its earlier
+            // spell-cast or completed-cycle edit.
             Self::SpellCast { .. }
+            | Self::CompletedCycle { .. }
             | Self::AbilityActivated { .. }
             | Self::CrimeCommitted { .. }
             | Self::TriggerFired { .. }
@@ -6439,7 +6441,7 @@ mod tests {
 
     /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips is recorded,
     /// and a replayed edit, finalize or removal whose recorded entry differs from the live one only
-    /// there is refused, on Zulaport Cutthroat's trigger.
+    /// there is refused, on Zulaport Cutthroat's trigger and Elixir of Immortality's activation.
     #[test]
     fn the_stack_checks_decide_on_what_an_entry_renders() {
         use crate::analysis::repetition_delta::position_eq_tests::altar_sacrificed;
@@ -6447,7 +6449,7 @@ mod tests {
             apply_resolved_stack_entry_edit, apply_resolved_stack_entry_finalize,
             apply_resolved_stack_removal, edit_stack_entry,
         };
-        use crate::types::game_state::{AbilityUsageKey, StackPaidSnapshot};
+        use crate::types::game_state::AbilityUsageKey;
         let (state, _) = altar_sacrificed();
         let position = state.stack.len() - 1;
         let entry = state.stack[position].clone();
@@ -6496,25 +6498,41 @@ mod tests {
             Err(ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(position))
         );
 
+        // CR 601.2i + CR 602.2b: a finalize settles a spell or an activated ability, so its check
+        // runs on Elixir of Immortality's activation.
+        let activated = crate::analysis::repetition_delta::position_eq_tests::elixir_activated();
+        let activation_position = activated.stack.len() - 1;
+        let activation = activated.stack[activation_position].clone();
+        let mut keyed_activation = activation.clone();
+        keyed_activation.ability_mut().unwrap().announced_usage_key = key.clone();
+        assert_eq!(activation, keyed_activation);
+        let activation_cause = a_cause(&activated);
         let finalize = |expected_old: &StackEntry| ResolvedStackEntryFinalizeCommand {
-            object: entry.id,
-            entry_position: position,
+            object: activation.id,
+            entry_position: activation_position,
             expected_old_kind: Box::new(expected_old.kind.clone()),
-            resulting_kind: Box::new(entry.kind.clone()),
+            resulting_kind: Box::new(activation.kind.clone()),
             expected_old_paid_facts: None,
-            resulting_paid_facts: Box::new(StackPaidSnapshot::default()),
+            resulting_paid_facts: None,
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
-            cause,
+            resulting_cycling_occurrence: None,
+            cause: activation_cause,
         };
-        let mismatch = ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(position);
-        assert_ne!(
-            apply_resolved_stack_entry_finalize(&mut state.clone(), &finalize(&entry)),
-            Err(mismatch.clone())
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(&mut activated.clone(), &finalize(&activation)),
+            Ok(())
         );
         assert_eq!(
-            apply_resolved_stack_entry_finalize(&mut state.clone(), &finalize(&keyed)),
-            Err(mismatch)
+            apply_resolved_stack_entry_finalize(
+                &mut activated.clone(),
+                &finalize(&keyed_activation)
+            ),
+            Err(
+                ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(
+                    activation_position
+                )
+            )
         );
 
         let removal = |removed: &StackEntry| ResolvedStackRemovalCommand {

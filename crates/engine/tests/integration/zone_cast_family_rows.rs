@@ -311,8 +311,11 @@ fn zone_record_observation_settles_once_at_an_entry_row() {
     };
     assert_eq!(apply_record(&mut applied, &after, settle(position)), Ok(()));
     assert_eq!(
-        applied.battlefield_entry_observations.get(&position),
-        Some(&observation)
+        applied
+            .battlefield_entry_observations
+            .values()
+            .collect::<Vec<_>>(),
+        [&observation]
     );
     assert_eq!(
         apply_record(&mut applied, &after, settle(position)),
@@ -1502,4 +1505,59 @@ fn an_augmenting_card_forgets_its_discard_as_it_combines() {
     let state = runner.state();
     assert!(state.objects[&kitten].merged_components.contains(&monkey));
     assert_eq!(state.objects[&monkey].discarded_turn, None);
+}
+
+/// CR 611.3c: a Forest played beside Nature's Revolt ("All lands are 2/2 creatures that are still
+/// lands.") enters as a creature, so the battlefield-entry row Gyome, Master Chef counts ("the
+/// number of nontoken creatures you had enter the battlefield under your control this turn") reads
+/// Creature, live and replayed from the journal.
+#[test]
+fn an_entry_row_takes_its_entry_time_types_live_and_replayed() {
+    use engine::types::card_type::CoreType;
+    let db = shared_card_db().expect("the fixture holds Nature's Revolt and Forest");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Nature's Revolt", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let before = runner.state().clone();
+    let card_id = before.objects[&forest].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        })
+        .expect("the Forest is played");
+    let after = runner.state().clone();
+    let entry_types = |state: &GameState| {
+        let entry = state
+            .battlefield_entries_this_turn
+            .back()
+            .expect("the Forest's entry row");
+        assert_eq!(entry.object_id, forest);
+        entry.core_types.clone()
+    };
+
+    assert!(entry_types(&after).contains(&CoreType::Creature), "live");
+    assert_eq!(
+        entry_types(&reapplied(&before, &after)),
+        entry_types(&after),
+        "replayed"
+    );
+    let rewrites = journaled(&before, &after, |command| match command {
+        ResolvedRulesCommand::ZoneRecord(command) => match &command.edit {
+            ResolvedZoneRecordEdit::Rewrite {
+                battlefield_entry: Some(row),
+                ..
+            } => Some(row.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert!(
+        matches!(rewrites.as_slice(), [row]
+            if !row.expected_old.core_types.contains(&CoreType::Creature)
+                && row.resulting.core_types.contains(&CoreType::Creature)),
+        "the rewrite is journaled once: {rewrites:?}"
+    );
 }

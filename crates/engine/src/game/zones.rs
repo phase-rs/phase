@@ -4118,7 +4118,7 @@ pub fn apply_resolved_zone_record_edit(
             {
                 return Err(E::NotAnEntryRow(*position));
             }
-            if state.battlefield_entry_observations.contains_key(position) {
+            if state.battlefield_entry_observations.get(position).is_some() {
                 return Err(E::AlreadyObserved(*position));
             }
             state

@@ -714,11 +714,12 @@ pub(crate) fn prevention_rider_choice_rank(
     if earliest != usize::MAX {
         return earliest;
     }
-    rider
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
+    let earliest_child = rider
         .child_links()
         .map(|(_, child)| prevention_rider_choice_rank(state, child, amount, event_source, rank))
-        .min()
-        .unwrap_or(usize::MAX)
+        .min();
+    earliest_child.unwrap_or(usize::MAX)
 }
 
 /// CR 608.2d + CR 118.12: can this one node's executable modifiers (its

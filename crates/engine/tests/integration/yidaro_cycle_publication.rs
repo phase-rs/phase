@@ -1312,6 +1312,9 @@ fn apply_cycle_journal_command(state: &mut GameState, command: &ResolvedRulesCom
         ResolvedRulesCommand::FrameTransition(command) => {
             state.apply_resolved_frame_transition(command).unwrap();
         }
+        ResolvedRulesCommand::ObjectProvenance(command) => {
+            zones::apply_resolved_object_provenance(state, command).unwrap();
+        }
         other => panic!("unexpected command in Street Wraith journal: {other:?}"),
     }
 }

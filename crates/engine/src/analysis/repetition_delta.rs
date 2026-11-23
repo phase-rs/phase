@@ -41,10 +41,10 @@ use crate::types::game_state::GameState;
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
     AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
-    CastOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki, LinkedExileSnapshot,
-    ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement, SpellCastRecord, StackEntry,
-    StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext,
-    ZoneChangeCombatStatus, ZoneChangeRecord,
+    CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki,
+    LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement,
+    SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect,
+    TriggerSourceContext, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -640,6 +640,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_paradigm_remaining_offers,
         spells_cast_this_game,
         spells_cast_this_game_by_player,
+        cycles_completed_this_game_by_player,
         spells_cast_this_turn_by_player,
         lands_played_this_turn_by_player,
         players_who_searched_library_this_turn,
@@ -845,7 +846,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         baxter_set_aside,
         initiative,
         combat_prevention_tally,
-        prevention_tally_batch,
         damage_batch_ledger,
         damage_event_losses,
     } = &a;
@@ -957,7 +957,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         exile_play_single_use_consumed, exile_cast_permissions_used,
         top_of_library_cast_permissions_used, cards_exiled_with_source_this_turn,
         first_card_drawn_this_turn, cards_drawn_this_turn, spells_cast_this_game,
-        spells_cast_this_game_by_player, spells_cast_this_turn_by_player,
+        spells_cast_this_game_by_player, cycles_completed_this_game_by_player,
+        spells_cast_this_turn_by_player,
         lands_played_this_turn_by_player, players_who_searched_library_this_turn,
         players_attacked_this_step, players_attacked_this_turn, attacking_creatures_this_turn,
         attacked_defenders_this_turn, attacked_players_directly_this_turn,
@@ -975,7 +976,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         lki_copiable_values_by_incarnation, departed_stack_spells, departed_activated_abilities,
         linked_exile_lki, pending_taps_for_mana_overrides, ring_level, ring_bearer,
         dungeon_progress, planar_die_actions_this_turn, combat_prevention_tally,
-        prevention_tally_batch,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
@@ -1973,6 +1973,7 @@ impl AdvanceOperands for BattlefieldEntryRecord {
             keywords: _,
             controller: _,
             face_state: _,
+            token_status: _,
         } = self;
         object_id.operands(f);
     }
@@ -2340,6 +2341,15 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { edit, cause } = self;
         match edit {
+            ResolvedLedgerEdit::CompletedCycle {
+                player: _,
+                record: _,
+                expected_history_len,
+                stack_entry,
+            } => {
+                reading(f, ReadingRef::Usize(expected_history_len));
+                stack_entry.operands(f);
+            }
             ResolvedLedgerEdit::SpellCast {
                 player: _,
                 record,
@@ -2656,6 +2666,16 @@ impl AdvanceOperands for TargetRef {
 impl AdvanceOperands for SpellAnnouncement {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         f(Operand::Id(Allocator::SpellAnnouncement, &mut self.0));
+    }
+}
+
+impl AdvanceOperands for CyclingOccurrence {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            activator: _,
+            journal_index,
+        } = self;
+        reading(f, ReadingRef::Usize(journal_index));
     }
 }
 
@@ -3014,6 +3034,7 @@ impl AdvanceOperands for ResolvedAbility {
             reads_return_result: _,
             source_id,
             cast_occurrence,
+            cycling_occurrence,
             source_incarnation,
             announced_source_incarnation,
             trigger_source,
@@ -3104,6 +3125,7 @@ impl AdvanceOperands for ResolvedAbility {
         }
         source_id.operands(f);
         cast_occurrence.operands(f);
+        cycling_occurrence.operands(f);
         trigger_source.operands(f);
         trigger_definition_ref.operands(f);
         force_block_attacker.operands(f);
@@ -3543,6 +3565,7 @@ impl AdvanceOperands for ResolvedStackEntryFinalizeCommand {
             resulting_paid_facts: _,
             expected_old_cast_occurrence,
             resulting_cast_occurrence,
+            resulting_cycling_occurrence,
             cause,
         } = self;
         object.operands(f);
@@ -3551,6 +3574,7 @@ impl AdvanceOperands for ResolvedStackEntryFinalizeCommand {
         resulting_kind.operands(f);
         expected_old_cast_occurrence.operands(f);
         resulting_cast_occurrence.operands(f);
+        resulting_cycling_occurrence.operands(f);
         cause.operands(f);
     }
 }
@@ -8100,6 +8124,34 @@ pub(crate) mod position_eq_tests {
             runner.act(action).expect("the Altar activates");
         }
         (runner.state().clone(), gravecrawler)
+    }
+
+    /// CR 602.2b: Elixir of Immortality ("{2}, {T}: You gain 5 life. Shuffle this artifact and
+    /// your graveyard into their owner's library.") activated with two Swamps; its ability is on
+    /// the stack.
+    pub(crate) fn elixir_activated() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        let elixir = scenario.add_real_card(P0, "Elixir of Immortality", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: elixir,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the Elixir activates");
+        let state = runner.state().clone();
+        assert!(
+            matches!(state.stack.back().map(|entry| &entry.kind),
+                Some(StackEntryKind::ActivatedAbility { source_id, .. }) if *source_id == elixir),
+            "{:?}",
+            state.waiting_for
+        );
+        state
     }
 
     /// CR 120.3a + CR 603.2 + CR 701.22a: Play with Fire ("Play with Fire deals 2 damage to any

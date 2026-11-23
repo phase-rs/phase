@@ -5027,7 +5027,7 @@ pub(crate) fn departure_observer_provably_excludes(
 fn battlefield_source_presence_at_event(
     event_idx: usize,
     source_id: ObjectId,
-    observations: &BattlefieldEntryObservations,
+    observations: &BatchEntryObservations,
 ) -> Option<TriggerObservationTime> {
     match observations.by_object.get(&source_id) {
         Some(observation) => observation.presence_at(event_idx),
@@ -5136,11 +5136,11 @@ fn event_subject_observes(trigger: &TriggerDefinition, event: &GameEvent) -> boo
 
 /// Every object that entered the battlefield within one resolved batch, with
 /// the events it observes there.
-struct BattlefieldEntryObservations {
+struct BatchEntryObservations {
     by_object: std::collections::HashMap<ObjectId, EntryObservation>,
 }
 
-impl BattlefieldEntryObservations {
+impl BatchEntryObservations {
     /// CR 614.12a + CR 603.2: an as-enters choice precedes entry, so these
     /// objects cannot observe any event in this batch, including co-entry spans.
     fn treat_as_not_yet_entered(
@@ -5220,7 +5220,7 @@ struct BatchEntry {
 /// (Living Death returning Hill Giant, then Famished Worldsire, whose devour
 /// choice pauses the group, then Soul Warden, "Whenever another creature
 /// enters, you gain 1 life.": Soul Warden misses Hill Giant's entry).
-fn battlefield_entry_observation_indices(events: &[GameEvent]) -> BattlefieldEntryObservations {
+fn battlefield_entry_observation_indices(events: &[GameEvent]) -> BatchEntryObservations {
     let entries: Vec<BatchEntry> = events
         .iter()
         .enumerate()
@@ -5290,7 +5290,7 @@ fn battlefield_entry_observation_indices(events: &[GameEvent]) -> BattlefieldEnt
             (object_id, observation)
         })
         .collect();
-    BattlefieldEntryObservations { by_object }
+    BatchEntryObservations { by_object }
 }
 
 /// Start of the entry span of `object_id`'s battlefield entry at `entry_idx`: the entry itself
@@ -5766,7 +5766,7 @@ fn scan_source_presence_at_event(
     event_idx: usize,
     events: &[GameEvent],
     source_id: ObjectId,
-    observations: &BattlefieldEntryObservations,
+    observations: &BatchEntryObservations,
     entry_ledger_index: &std::collections::HashMap<ObjectId, usize>,
 ) -> Option<TriggerObservationTime> {
     battlefield_source_presence_at_event(event_idx, source_id, observations).or_else(|| {

@@ -11779,11 +11779,10 @@ fn fixture_aggregate_quantities(
             _ => {}
         }
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/integration_cards.json.gz");
-    let file = std::fs::File::open(path).expect("the fixture opens");
-    let export: serde_json::Map<String, Value> =
-        serde_json::from_reader(flate2::read::GzDecoder::new(file)).expect("the fixture parses");
+    let export: serde_json::Map<String, Value> = serde_json::from_reader(
+        engine::database::integration_fixture::reader().expect("the fixture reads"),
+    )
+    .expect("the fixture parses");
     let mut found = Vec::new();
     for card in export.values() {
         let name = card["name"].as_str().expect("a card name").to_string();
