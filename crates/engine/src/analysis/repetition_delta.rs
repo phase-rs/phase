@@ -7381,21 +7381,19 @@ mod tests {
         assert_eq!(reported(&a, &reread), ["stack_trigger_event_batches"]);
     }
 
-    /// The self types of every `impl <trait_name>` in `file`, whatever its type arguments.
-    fn trait_impls(file: &syn::File, trait_name: &str) -> Vec<String> {
-        fn walk(items: &[syn::Item], trait_name: &str, out: &mut Vec<String>) {
+    /// Every `impl <trait_name>` in `file`, nested modules included.
+    fn trait_impl_items<'f>(file: &'f syn::File, trait_name: &str) -> Vec<&'f syn::ItemImpl> {
+        fn walk<'f>(items: &'f [syn::Item], trait_name: &str, out: &mut Vec<&'f syn::ItemImpl>) {
             for item in items {
                 match item {
                     syn::Item::Impl(item) => {
-                        let is_trait = item
+                        if item
                             .trait_
                             .as_ref()
                             .and_then(|(_, path, _)| path.segments.last())
-                            .is_some_and(|segment| segment.ident == trait_name);
-                        if let (true, syn::Type::Path(ty)) = (is_trait, item.self_ty.as_ref()) {
-                            if let Some(segment) = ty.path.segments.last() {
-                                out.push(segment.ident.to_string());
-                            }
+                            .is_some_and(|segment| segment.ident == trait_name)
+                        {
+                            out.push(item);
                         }
                     }
                     syn::Item::Mod(module) => {
@@ -7412,17 +7410,39 @@ mod tests {
         out
     }
 
-    /// Every `PositionEq` impl in `files`, whichever file holds it, with its type closure's taints.
+    /// The last segment of `item`'s self type, when it is a path.
+    fn self_type_name(item: &syn::ItemImpl) -> Option<String> {
+        match item.self_ty.as_ref() {
+            syn::Type::Path(ty) => ty.path.segments.last().map(|s| s.ident.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The self types of every `impl <trait_name>` in `file`, whatever its type arguments.
+    fn trait_impls(file: &syn::File, trait_name: &str) -> Vec<String> {
+        trait_impl_items(file, trait_name)
+            .into_iter()
+            .filter_map(self_type_name)
+            .collect()
+    }
+
+    /// Every `PositionEq` impl in `files`, whichever file holds it, labelled by its self type's
+    /// last segment, with the taints of its whole self type under the impl's type parameters.
     fn position_eq_operand_taints(
         files: &[syn::File],
         types: &Types,
-    ) -> BTreeMap<String, BTreeSet<String>> {
+    ) -> Vec<(String, BTreeSet<String>)> {
         files
             .iter()
-            .flat_map(|file| trait_impls(file, "PositionEq"))
-            .map(|operand| {
-                let taints = types.walk_named(&operand).taints;
-                (operand, taints)
+            .flat_map(|file| trait_impl_items(file, "PositionEq"))
+            .map(|item| {
+                let params: Vec<String> = item
+                    .generics
+                    .type_params()
+                    .map(|param| param.ident.to_string())
+                    .collect();
+                let taints = types.walk_type(&item.self_ty, &params).taints;
+                (self_type_name(item).unwrap_or_default(), taints)
             })
             .collect()
     }
@@ -7637,13 +7657,15 @@ mod tests {
             walk
         }
 
-        fn walk_type(&self, ty: &syn::Type) -> Walk<'_> {
+        /// The types `ty`'s closure reaches and why it is not clean, with `params` as type
+        /// parameters.
+        fn walk_type(&self, ty: &syn::Type, params: &[String]) -> Walk<'_> {
             let mut walk = Walk {
                 types: self,
                 seen: BTreeSet::new(),
                 taints: BTreeSet::new(),
             };
-            walk.ty(ty, &[]);
+            walk.ty(ty, params);
             walk
         }
     }
@@ -7844,7 +7866,7 @@ mod tests {
             let ty = fields
                 .get(field)
                 .unwrap_or_else(|| panic!("{field} is a GameState field"));
-            let walk = types.walk_type(ty);
+            let walk = types.walk_type(ty, &[]);
             if walk.taints.is_empty() != by_eq.contains(field) {
                 misplaced.push(format!("{field}: {:?}", walk.taints));
             }
@@ -7853,20 +7875,23 @@ mod tests {
         assert_eq!(misplaced, Vec::<String>::new());
 
         let operands = position_eq_operand_taints(&files, &types);
-        assert!(operands.contains_key("StackEntry"), "{operands:?}");
+        assert!(
+            operands.iter().any(|(operand, _)| operand == "StackEntry"),
+            "{operands:?}"
+        );
         for (operand, taints) in &operands {
             assert_eq!(taints, &BTreeSet::new(), "{operand}");
         }
-        // An impl in a file other than its type's is walked and refused.
+        // An impl in a file other than its type's, and one on a foreign wrapper of it, are walked
+        // and refused.
         let planted = [
             syn::parse_file("#[derive(PartialEq, Debug)] struct S { x: f64 }").unwrap(),
-            syn::parse_file("impl PositionEq for S {}").unwrap(),
+            syn::parse_file("impl PositionEq for S {} impl PositionEq for Arc<S> {}").unwrap(),
         ];
         let planted_taints = position_eq_operand_taints(&planted, &Types::of(&planted));
         assert!(
-            planted_taints
-                .get("S")
-                .is_some_and(|taints| !taints.is_empty()),
+            planted_taints.len() == 2
+                && planted_taints.iter().all(|(_, taints)| !taints.is_empty()),
             "{planted_taints:?}"
         );
         let stack_entry = types.walk_named("StackEntry");
