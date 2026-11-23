@@ -40825,6 +40825,16 @@ impl GameState {
         Ok(())
     }
 
+    /// Sets the current prompt through its journal command.
+    pub fn set_waiting_for(&mut self, next: WaitingFor) {
+        crate::game::effects::set_waiting_for(self, next);
+    }
+
+    /// Edits a copy of the current prompt and sets it through its journal command.
+    pub(crate) fn edit_waiting_for<R>(&mut self, edit: impl FnOnce(&mut WaitingFor) -> R) -> R {
+        crate::game::effects::edit_waiting_for(self, edit)
+    }
+
     pub(crate) fn current_or_begin_rules_execution_node(&mut self) -> RulesExecutionNodeRef {
         self.live_active_rules_execution_node().unwrap_or_else(|| {
             self.resolved_rules_journal

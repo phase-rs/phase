@@ -23750,6 +23750,7 @@ mod stage2_injector_tests {
             if test_file || spans.iter().any(|(a, b)| (*a..=*b).contains(&n)) {
                 in_test.push(rel.to_string());
             } else if code.contains("waiting_for = ")
+                || code.contains("set_waiting_for(")
                 || code.contains("Ok(Some(")
                 // `install_direct_choice_frame` owns the actual `state.waiting_for`
                 // write, so its typed prompt argument is a mint, not a read. The

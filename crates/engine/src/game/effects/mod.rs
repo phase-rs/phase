@@ -43,19 +43,21 @@ use crate::types::ability::{
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
+use crate::types::actions::GameAction;
 use crate::types::events::{ClashResult, GameEvent, PlayerActionKind};
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, ClauseMinimumSnapshot, ContinuationXAnnouncement,
-    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, GameState, LKISnapshot,
-    ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation,
-    PendingCostMoveResume, PendingDiscardBatchCompletion, PendingPlayerScopeSacrificeChoice,
-    PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
-    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
-    RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
-    RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
-    ResolutionPaymentOrigin, ReturnResultOccurrenceId, SeatCreatedTokens, TrackedMemberOrigin,
-    WaitingFor, ZoneChangeRecord, ZoneOpponentChooserPurpose,
+    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, GameState, InsertedPhaseResume,
+    LKISnapshot, ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose,
+    PendingContinuation, PendingCostMoveResume, PendingDiscardBatchCompletion,
+    PendingPlayerScopeSacrificeChoice, PendingPlayerScopeSacrificeCompletion,
+    PendingPlayerScopeSacrificeFollowUp, PendingPlayerScopeTail, PendingSacrificeMove,
+    PendingSacrificeProvenance, RepeatIterationChoice, RepeatIterationMovement,
+    RepeatProcessRequest, RepeatUntilIterationWitness, RepeatUntilStopWitness,
+    ResolutionOptionalPaymentOption, ResolutionPaymentOrigin, ReturnResultOccurrenceId,
+    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::mana::ManaCost;
@@ -67,7 +69,8 @@ use crate::types::resolution::{
     ResolutionPosition,
 };
 use crate::types::resolved_commands::{
-    ResolvedPromptTransition, ResolvedPromptTransitionReplayInvariantError, TrackedSetRow,
+    ResolvedPromptTransition, ResolvedPromptTransitionCommand,
+    ResolvedPromptTransitionReplayInvariantError, RulesExecutionNodeRef, TrackedSetRow,
 };
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -2580,10 +2583,10 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
             if game_has_ended(state) {
                 return;
             }
-            state.waiting_for = WaitingFor::RepeatDecision {
+            state.set_waiting_for(WaitingFor::RepeatDecision {
                 player: ability.controller,
                 ability,
-            };
+            });
         }
         Some(RepeatContinuation::UntilStopConditions {
             stop_on_put_to_hand,
@@ -3599,12 +3602,12 @@ fn open_member_order_choice(
         // repeated instruction chooses the order those instructions run in.
         MemberOrderPurpose::InstructionLoop => ability.controller,
     };
-    state.waiting_for = WaitingFor::MemberOrderChoice {
+    state.set_waiting_for(WaitingFor::MemberOrderChoice {
         player,
         source_id: ability.source_id,
         choices,
         purpose,
-    };
+    });
     true
 }
 
@@ -4699,7 +4702,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 Box::new(else_resolved.clone()),
                 state,
             ));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 player: else_resolved.controller,
                 cards: candidates,
                 count: 1,
@@ -4707,7 +4710,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 constraint: None,
                 source_id: else_resolved.source_id,
                 reciprocal_role: None,
-            };
+            });
             return Ok(true);
         }
     }
@@ -5055,7 +5058,7 @@ fn try_materialize_reflexive_trigger_inner(
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?
         {
             Some(wf) => {
-                state.waiting_for = wf;
+                state.set_waiting_for(wf);
                 return Ok(Some(ResolutionProgress::Waiting));
             }
             // CR 700.2b: all modes illegal -> the ability can't be put on the
@@ -5140,7 +5143,7 @@ fn try_materialize_reflexive_trigger_inner(
             crate::game::engine::begin_pending_trigger_target_selection(state)
                 .map_err(|error| EffectError::InvalidParam(error.to_string()))?
         {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return Ok(Some(ResolutionProgress::Waiting));
         }
         return Ok(Some(ResolutionProgress::Complete));
@@ -5203,7 +5206,7 @@ fn try_materialize_reflexive_trigger_inner(
     // CR 115.1d + CR 603.3d: the reflexive triggered ability is on the stack
     // before targets are chosen; finalization mutates this pending entry once
     // the controller completes TriggerTargetSelection.
-    state.waiting_for = WaitingFor::TriggerTargetSelection {
+    state.set_waiting_for(WaitingFor::TriggerTargetSelection {
         player: controller,
         trigger_controller: Some(controller),
         trigger_event: prompt_trigger_event,
@@ -5214,7 +5217,7 @@ fn try_materialize_reflexive_trigger_inner(
         selection,
         source_id: Some(source_id),
         description: trigger_description,
-    };
+    });
     Ok(Some(ResolutionProgress::Waiting))
 }
 
@@ -8180,9 +8183,9 @@ fn resolve_optional_effect_decision_step(
                 }
             }
             ability.context.optional_effect_performed = true;
-            state
-                .player_actions_this_way
-                .insert((ability.controller, PlayerActionKind::AcceptedOptionalEffect));
+            edit_player_actions_this_way(state, |actions| {
+                actions.insert((ability.controller, PlayerActionKind::AcceptedOptionalEffect))
+            });
             let producer_events_start = events.len();
             let progress = resolve_ability_chain_step(state, &ability, events, depth)?;
             // CR 608.2c: When an optional effect's prompt suspended the parent
@@ -15406,19 +15409,17 @@ impl LegacyEffectBoundary {
         // answered prompt is still ambient. Only a choice raised by this
         // invocation suspends it, even if that choice equals the old prompt.
         let prior_waiting_for = waits_for_resolution_choice(&state.waiting_for).then(|| {
-            std::mem::replace(
-                &mut state.waiting_for,
-                WaitingFor::Priority {
-                    player: state.active_player,
-                },
-            )
+            let prior = state.waiting_for.clone();
+            let player = state.active_player;
+            state.set_waiting_for(WaitingFor::Priority { player });
+            prior
         });
         let result = resolve(state, &boundary);
         let progress = boundary.classify(state, ability);
         if let Some(prior_waiting_for) =
             prior_waiting_for.filter(|_| matches!(state.waiting_for, WaitingFor::Priority { .. }))
         {
-            state.waiting_for = prior_waiting_for;
+            state.set_waiting_for(prior_waiting_for);
         }
         result.map(|result| (result, progress))
     }
@@ -15957,24 +15958,24 @@ fn resolve_legacy_effect(
         Effect::Ripple { .. } => ripple::resolve(state, ability, events),
         // CR 702.94a: Miracle trigger resolution — offer the cast from hand.
         Effect::MiracleCast { ref cost } => {
-            state.waiting_for = WaitingFor::CastOffer {
+            state.set_waiting_for(WaitingFor::CastOffer {
                 player: ability.controller,
                 kind: CastOfferKind::Miracle {
                     object_id: ability.source_id,
                     cost: cost.clone(),
                 },
-            };
+            });
             Ok(())
         }
         // CR 702.35a: Madness trigger resolution — offer the cast from exile.
         Effect::MadnessCast { ref cost } => {
-            state.waiting_for = WaitingFor::CastOffer {
+            state.set_waiting_for(WaitingFor::CastOffer {
                 player: ability.controller,
                 kind: CastOfferKind::Madness {
                     object_id: ability.source_id,
                     cost: cost.clone(),
                 },
-            };
+            });
             Ok(())
         }
         Effect::PutAtLibraryPosition { .. } => put_on_top::resolve(state, ability, events),
@@ -16253,7 +16254,7 @@ fn park_resolution_object_choice(
     cards: Vec<ObjectId>,
 ) -> ResolutionProgress {
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         player: ability.controller,
         cards,
         count: 1,
@@ -16261,7 +16262,7 @@ fn park_resolution_object_choice(
         constraint: None,
         source_id: ability.source_id,
         reciprocal_role: None,
-    };
+    });
     ResolutionProgress::Waiting
 }
 
@@ -19400,9 +19401,9 @@ pub(super) fn complete_reciprocal_consume_selection(
     if let Some(tail) = frame.pending.chain.sub_ability.take() {
         resolve_ability_chain(state, &tail, events, 1)?;
     } else {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: frame.pending.chain.controller,
-        };
+        });
     }
     Ok(())
 }
@@ -19429,9 +19430,9 @@ pub(super) fn complete_reciprocal_consume_no_candidates(
     if let Some(tail) = tail {
         resolve_ability_chain(state, &tail, events, 1)?;
     } else {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: frame.pending.chain.controller,
-        };
+        });
     }
     Ok(())
 }
@@ -19499,12 +19500,12 @@ fn drive_empty_reciprocal_producer(
         }
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 player: ability.controller,
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
-            };
+            });
             return Ok(Some(ResolutionProgress::Waiting));
         }
     }
@@ -20000,19 +20001,21 @@ fn latch_per_object_choice_subject(
     iteration: &ResolvedAbility,
     member: ObjectId,
 ) {
-    if let WaitingFor::NamedChoice {
-        choice_type,
-        source,
-        decision_subject_id,
-        ..
-    } = &mut state.waiting_for
-    {
-        if choice_type.chooses_player()
-            && choose::named_choice_answer_owned_by(source.as_ref(), iteration)
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::NamedChoice {
+            choice_type,
+            source,
+            decision_subject_id,
+            ..
+        } = prompt
         {
-            *decision_subject_id = Some(member);
+            if choice_type.chooses_player()
+                && choose::named_choice_answer_owned_by(source.as_ref(), iteration)
+            {
+                *decision_subject_id = Some(member);
+            }
         }
-    }
+    });
 }
 
 /// CR 608.2c: the instruction following a per-object repetition runs once,
@@ -21450,14 +21453,14 @@ fn offer_repeated_payment(state: &mut GameState, payment_unit: &ResolvedAbility)
     let Some(player) = optional_prompt_player(state, payment_unit) else {
         return false;
     };
-    state.waiting_for = WaitingFor::OptionalEffectChoice {
+    state.set_waiting_for(WaitingFor::OptionalEffectChoice {
         player,
         decision_subject_id: None,
         source_id: payment_unit.source_id,
         description: payment_unit.description.clone(),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
-    };
+    });
     true
 }
 
@@ -22968,7 +22971,7 @@ fn install_previous_effect_counts_by_player(
         Some(counts_by_player) => {
             let amount = counts_by_player.values().copied().sum();
             state.last_effect_count = Some(amount);
-            state.last_effect_amount = Some(amount);
+            set_last_effect_amount(state, Some(amount));
             state.last_effect_counts_by_player = counts_by_player;
             true
         }
@@ -23027,7 +23030,7 @@ fn publish_player_scope_clause_results(
         if let Some(amount) =
             previous_effect_amount_from_events(state, scoped_template, scoped_events)
         {
-            state.last_effect_amount = Some(amount);
+            set_last_effect_amount(state, Some(amount));
             // CR 120.10: stamp the resolution-local excess channel alongside
             // the running total so a follow-up "if excess damage was dealt
             // this way" condition reads overkill-beyond-lethal. CR 120.6 was
@@ -23037,7 +23040,7 @@ fn publish_player_scope_clause_results(
             // carry-forward is CR 608.2c.
             let excess =
                 previous_effect_excess_amount_from_events(state, scoped_template, scoped_events);
-            state.last_effect_excess_amount = excess;
+            set_last_effect_excess_amount(state, excess);
         }
     }
     let affected_with_causes =
@@ -23902,17 +23905,19 @@ fn quantity_expr_references_event_context_amount(quantity: &QuantityExpr) -> boo
 }
 
 fn mark_exile_choice_tracks_by_source(state: &mut GameState, source: ObjectId) {
-    if let WaitingFor::EffectZoneChoice {
-        source_id,
-        destination: Some(crate::types::zones::Zone::Exile),
-        track_exiled_by_source,
-        ..
-    } = &mut state.waiting_for
-    {
-        if *source_id == source {
-            *track_exiled_by_source = true;
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::EffectZoneChoice {
+            source_id,
+            destination: Some(crate::types::zones::Zone::Exile),
+            track_exiled_by_source,
+            ..
+        } = prompt
+        {
+            if *source_id == source {
+                *track_exiled_by_source = true;
+            }
         }
-    }
+    });
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24034,7 +24039,7 @@ fn set_player_scope_sacrifice_waiting_for(
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: prompt.player,
         cards: prompt.cards,
@@ -24064,7 +24069,7 @@ fn set_player_scope_sacrifice_waiting_for(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
 }
 
 fn perform_player_scope_sacrifices(
@@ -24124,8 +24129,10 @@ fn perform_player_scope_sacrifices(
         // A delivery tail that paused on an ordinary child prompt has already
         // set its own `waiting_for`.
         if state.pending_replacement.is_some() {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
         }
     };
 
@@ -24835,8 +24842,10 @@ pub(crate) fn answer_player_scope_sacrifice_consult(
 ) -> PlayerScopeSacrificeConsultAnswer {
     let consult = crate::game::sacrifice::consult_answered_sacrifice(state, events, operation);
     if let crate::game::sacrifice::SacrificeConsult::NeedsChoice(choice_player) = consult {
-        state.waiting_for =
-            crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+        state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+            choice_player,
+            state,
+        ));
         return PlayerScopeSacrificeConsultAnswer::NeedsChoice;
     }
     let completion = &mut state
@@ -25476,7 +25485,9 @@ fn repark_discard_batch(
     window.extend_from_slice(events);
     batch.preceding_events = window;
     state.pending_discard_batch = Some(batch);
-    state.waiting_for = crate::game::replacement::replacement_choice_waiting_for(chooser, state);
+    state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+        chooser, state,
+    ));
 }
 
 /// Stamp the terminal `Discarded` for the card whose replacement just resolved,
@@ -25778,7 +25789,10 @@ fn resolve_ability_chain_with_root_result(
         // activation's cost are the preceding "this way" amount its instructions
         // read; a later producer re-stamps per CR 608.2c.
         if let Some(n) = cost_removed_seed {
-            state.last_effect_amount = Some(crate::game::arithmetic::u32_to_i32_saturating(n));
+            set_last_effect_amount(
+                state,
+                Some(crate::game::arithmetic::u32_to_i32_saturating(n)),
+            );
         }
     }
 
@@ -25889,10 +25903,10 @@ fn resolve_ability_chain_with_root_result(
                 } else {
                     // CR 107.1c: after the iteration fully resolved, prompt the
                     // controller to repeat the process or stop.
-                    state.waiting_for = WaitingFor::RepeatDecision {
+                    state.set_waiting_for(WaitingFor::RepeatDecision {
                         player: ability.controller,
                         ability: Box::new(ability.clone()),
-                    };
+                    });
                 }
                 Ok(match progress {
                     ResolutionProgress::Complete => ResolutionProgress::Waiting,
@@ -26310,6 +26324,194 @@ fn sorted_player_actions_this_way(state: &GameState) -> Vec<(PlayerId, PlayerAct
     actions
 }
 
+/// The one recorder of prompt transitions: applies `transition` to the live state it was read
+/// from, then journals it under [`prompt_cause`], except for shortcut negotiation.
+pub fn resolve_and_apply_prompt_transition(
+    state: &mut GameState,
+    transition: ResolvedPromptTransition,
+) {
+    apply_resolution_prompt_transition(state, &transition)
+        .expect("a live prompt transition matches the state it was read from");
+    if negotiates(&transition) {
+        return;
+    }
+    let cause = prompt_cause(state);
+    state
+        .resolved_rules_journal
+        .record_prompt_transition(ResolvedPromptTransitionCommand { transition, cause })
+        .expect("a prompt transition records under a live journal node");
+}
+
+/// CR 732.2a + CR 732.2b: suggesting, answering, accepting or shortening a shortcut is not one
+/// of the game choices of the sequence it shortens.
+fn negotiates(transition: &ResolvedPromptTransition) -> bool {
+    let negotiation = |prompt: &WaitingFor| {
+        matches!(
+            prompt,
+            WaitingFor::LoopShortcut { .. }
+                | WaitingFor::RespondToShortcut { .. }
+                | WaitingFor::PrecastCopyShortcutOffer { .. }
+                | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        )
+    };
+    match transition {
+        ResolvedPromptTransition::Prompt {
+            expected_old,
+            resulting,
+        } => negotiation(expected_old) || negotiation(resulting),
+        ResolvedPromptTransition::Answer { prompt, answer: _ } => negotiation(prompt),
+        ResolvedPromptTransition::EffectAmounts { .. }
+        | ResolvedPromptTransition::PlayerActionsThisWay { .. }
+        | ResolvedPromptTransition::ExtraPhaseResume { .. }
+        | ResolvedPromptTransition::TopLevelResolutionBegins => false,
+    }
+}
+
+/// The active node when one is live, else the action's prompt node, begun by its first prompt
+/// command: one node per action, so the node count does not depend on which writes differ.
+fn prompt_cause(state: &mut GameState) -> RulesExecutionNodeRef {
+    let journal = &state.resolved_rules_journal;
+    if let Some(node) = state
+        .active_rules_execution_node
+        .filter(|node| journal.contains_node(*node))
+        .or_else(|| {
+            state
+                .action_prompt_node
+                .filter(|node| journal.contains_node(*node))
+        })
+    {
+        return node;
+    }
+    let node = state.current_or_begin_rules_execution_node();
+    state.action_prompt_node = Some(node);
+    node
+}
+
+/// Sets the current prompt; an unchanged prompt is written through the applier and records
+/// nothing.
+pub(crate) fn set_waiting_for(state: &mut GameState, next: WaitingFor) {
+    if position_eq(&state.waiting_for, &next) {
+        let unchanged = ResolvedPromptTransition::Prompt {
+            expected_old: next.clone(),
+            resulting: next,
+        };
+        apply_resolution_prompt_transition(state, &unchanged)
+            .expect("an unchanged prompt matches the live prompt");
+        return;
+    }
+    let expected_old = state.waiting_for.clone();
+    resolve_and_apply_prompt_transition(
+        state,
+        ResolvedPromptTransition::Prompt {
+            expected_old,
+            resulting: next,
+        },
+    );
+}
+
+/// Edits a copy of the current prompt and sets it.
+pub(crate) fn edit_waiting_for<R>(
+    state: &mut GameState,
+    edit: impl FnOnce(&mut WaitingFor) -> R,
+) -> R {
+    let mut next = state.waiting_for.clone();
+    let result = edit(&mut next);
+    set_waiting_for(state, next);
+    result
+}
+
+/// Records `answer`, submitted at the current prompt.
+pub fn record_prompt_answer(state: &mut GameState, answer: &GameAction) {
+    let prompt = state.waiting_for.clone();
+    resolve_and_apply_prompt_transition(
+        state,
+        ResolvedPromptTransition::Answer {
+            prompt,
+            answer: answer.clone(),
+        },
+    );
+}
+
+/// CR 608.2c: "that much" and its excess twin, rewritten together.
+fn set_effect_amounts(state: &mut GameState, resulting: (Option<i32>, Option<i32>)) {
+    let expected_old = (state.last_effect_amount, state.last_effect_excess_amount);
+    if expected_old == resulting {
+        return;
+    }
+    resolve_and_apply_prompt_transition(
+        state,
+        ResolvedPromptTransition::EffectAmounts {
+            expected_old,
+            resulting,
+        },
+    );
+}
+
+/// CR 608.2c: sets the amount a later "that much" reads.
+pub fn set_last_effect_amount(state: &mut GameState, amount: Option<i32>) {
+    let excess = state.last_effect_excess_amount;
+    set_effect_amounts(state, (amount, excess));
+}
+
+/// CR 120.10 + CR 608.2c: sets the excess a later "if excess damage was dealt this way" reads.
+pub fn set_last_effect_excess_amount(state: &mut GameState, excess: Option<i32>) {
+    let amount = state.last_effect_amount;
+    set_effect_amounts(state, (amount, excess));
+}
+
+/// CR 608.2c: edits the player actions a later "this way" reads.
+pub fn edit_player_actions_this_way<R>(
+    state: &mut GameState,
+    edit: impl FnOnce(&mut HashSet<(PlayerId, PlayerActionKind)>) -> R,
+) -> R {
+    let mut next = state.player_actions_this_way.clone();
+    let result = edit(&mut next);
+    if next != state.player_actions_this_way {
+        let expected_old = sorted_player_actions_this_way(state);
+        let mut resulting: Vec<_> = next.into_iter().collect();
+        resulting.sort_unstable();
+        resolve_and_apply_prompt_transition(
+            state,
+            ResolvedPromptTransition::PlayerActionsThisWay {
+                expected_old,
+                resulting,
+            },
+        );
+    }
+    result
+}
+
+/// CR 500.8: edits the resume points of the added phases.
+pub fn edit_extra_phase_resume<R>(
+    state: &mut GameState,
+    edit: impl FnOnce(&mut Vec<InsertedPhaseResume>) -> R,
+) -> R {
+    let mut next = state.extra_phase_resume.clone();
+    let result = edit(&mut next);
+    if next != state.extra_phase_resume {
+        let expected_old = state.extra_phase_resume.clone();
+        resolve_and_apply_prompt_transition(
+            state,
+            ResolvedPromptTransition::ExtraPhaseResume {
+                expected_old,
+                resulting: next,
+            },
+        );
+    }
+    result
+}
+
+/// CR 608.2c: a new top-level resolution clears the "that much" and "this way" a prior one left.
+fn begin_top_level_resolution_continuations(state: &mut GameState) {
+    if state.last_effect_amount.is_none()
+        && state.last_effect_excess_amount.is_none()
+        && state.player_actions_this_way.is_empty()
+    {
+        return;
+    }
+    resolve_and_apply_prompt_transition(state, ResolvedPromptTransition::TopLevelResolutionBegins);
+}
+
 /// The per-resolution state `resolve_ability_chain` clears before a top-level
 /// chain's first instruction.
 fn reset_top_level_resolution_state(state: &mut GameState) {
@@ -26383,9 +26585,9 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
             )
         });
     }
-    state.last_effect_amount = None;
-    // CR 120.10: resolution-local excess channel resets with its total twin.
-    state.last_effect_excess_amount = None;
+    // CR 608.2c + CR 109.5 + CR 120.10: "that much", its excess twin and the player-action
+    // accumulator "each opponent who searched this way" reads reset per top-level chain.
+    begin_top_level_resolution_continuations(state);
     // NOTE: `state.die_result_this_resolution` is intentionally NOT cleared
     // here. `roll_die::resolve` stamps it AFTER this depth-0 prelude runs
     // (the prelude runs once at chain top, before `RollDie` executes), so
@@ -26426,10 +26628,6 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // from a previous resolution) or fire it against a set the previous
     // resolution owned. Keep them together.
     state.resolving_modal_instruction = None;
-    // CR 608.2c + CR 109.5: Player-action accumulator resets per
-    // top-level chain so "each opponent who searched this way" only sees
-    // players who acted in the current resolution.
-    state.player_actions_this_way.clear();
 }
 
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
@@ -26573,19 +26771,21 @@ fn record_tail_installs_on_paid_offer(
     if receipts.is_empty() {
         return;
     }
-    if let WaitingFor::CastOffer {
-        kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
-        ..
-    } = &mut state.waiting_for
-    {
-        if cleanup.offer_id == Some(offer_id) {
-            for receipt in receipts {
-                if !cleanup.delayed_trigger_receipts.contains(&receipt) {
-                    cleanup.delayed_trigger_receipts.push(receipt);
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::CastOffer {
+            kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
+            ..
+        } = prompt
+        {
+            if cleanup.offer_id == Some(offer_id) {
+                for receipt in receipts {
+                    if !cleanup.delayed_trigger_receipts.contains(&receipt) {
+                        cleanup.delayed_trigger_receipts.push(receipt);
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 fn tail_family_has_runtime_evidence(effect: &Effect) -> bool {
@@ -27865,7 +28065,7 @@ fn resolve_chain_body(
                                     Box::new(cont),
                                     state,
                                 ));
-                                state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                                state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                                     player: chosen,
                                     cards: candidates,
                                     count: 1,
@@ -27873,7 +28073,7 @@ fn resolve_chain_body(
                                     constraint: None,
                                     source_id: ability.source_id,
                                     reciprocal_role: None,
-                                };
+                                });
                                 return Ok(ResolutionProgress::Waiting);
                             }
                         }
@@ -28449,14 +28649,14 @@ fn resolve_chain_body(
                 })
                 .and_then(|head| unless_payers[head..].split_first())
             {
-                state.waiting_for = unless_payment_prompt(
+                state.set_waiting_for(unless_payment_prompt(
                     state,
                     ability,
                     payer,
                     remaining_payers,
                     resolved_cost,
                     repeat,
-                );
+                ));
                 return Ok(ResolutionProgress::Waiting);
             }
         }
@@ -28695,13 +28895,13 @@ fn resolve_chain_body(
                 let mut parked = ability.clone();
                 deal_damage::bind_recipient_pool(&mut parked, &candidates);
                 state.park_ability_continuation(PendingContinuation::new(Box::new(parked), state));
-                state.waiting_for = WaitingFor::ChooseObjectsSelection {
+                state.set_waiting_for(WaitingFor::ChooseObjectsSelection {
                     player: ability.controller,
                     eligible: candidates,
                     min: 1,
                     max: Some(1),
                     trigger_event: state.current_trigger_event.clone(),
-                };
+                });
                 return Ok(ResolutionProgress::Waiting);
             }
         }
@@ -29404,7 +29604,7 @@ fn resolve_chain_body(
         preserve_counts_for_next_consumer,
     ) {
         if let Some(amount) = previous_effect_amount_from_events(state, ability, parent_events) {
-            state.last_effect_amount = Some(amount);
+            set_last_effect_amount(state, Some(amount));
             // CR 120.10: stamp the resolution-local excess channel alongside the
             // running total so a follow-up "if excess damage was dealt this way"
             // condition reads overkill-beyond-lethal. CR 120.6 was cited for that
@@ -29412,7 +29612,7 @@ fn resolve_chain_body(
             // the cleanup step, not the amount one clause leaves for a later
             // clause in the same resolution — that carry-forward is CR 608.2c.
             let excess = previous_effect_excess_amount_from_events(state, ability, parent_events);
-            state.last_effect_excess_amount = excess;
+            set_last_effect_excess_amount(state, excess);
         }
     }
 
@@ -31656,7 +31856,7 @@ fn record_player_actions_performed(state: &mut GameState, new_events: &[GameEven
             player_id, action, ..
         } = event
         {
-            state.player_actions_this_way.insert((*player_id, *action));
+            edit_player_actions_this_way(state, |actions| actions.insert((*player_id, *action)));
             // Draw completions record their turn-ledger entry at the single event
             // emission site in `draw.rs`; overlapping nested chain windows may
             // still see that event for the resolution-local set, but must not
@@ -79159,5 +79359,210 @@ mod prompt_transition_applier_tests {
             written(&board(), &T::TopLevelResolutionBegins),
             Ok(Vec::new())
         );
+    }
+}
+
+#[cfg(test)]
+mod prompt_transition_recorder_tests {
+    use super::{
+        begin_top_level_resolution_continuations, edit_player_actions_this_way,
+        set_last_effect_amount, set_last_effect_excess_amount,
+    };
+    use crate::analysis::repetition_delta::rendered_eq;
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::{GameState, WaitingFor};
+    use crate::types::player::PlayerId;
+    use crate::types::resolved_commands::{
+        ResolvedPromptTransition as T, ResolvedRulesCommand, RulesExecutionNodeRef,
+    };
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    fn board() -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state
+    }
+
+    fn prompt_commands(state: &GameState) -> Vec<(T, RulesExecutionNodeRef)> {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::PromptTransition(command)) => {
+                    Some((command.transition.clone(), command.cause))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn transitions(state: &GameState) -> Vec<T> {
+        prompt_commands(state)
+            .into_iter()
+            .map(|(transition, _)| transition)
+            .collect()
+    }
+
+    /// A changed prompt is applied and recorded once; an unchanged one records nothing; an
+    /// action's prompt commands outside any active node share one node.
+    #[test]
+    fn a_changed_prompt_records_one_command_and_an_unchanged_one_none() {
+        let mut state = board();
+        state.set_waiting_for(WaitingFor::Priority { player: P1 });
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert_eq!(
+            transitions(&state),
+            [T::Prompt {
+                expected_old: WaitingFor::Priority { player: P0 },
+                resulting: WaitingFor::Priority { player: P1 },
+            }]
+        );
+
+        state.set_waiting_for(WaitingFor::Priority { player: P1 });
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert_eq!(transitions(&state).len(), 1);
+
+        state.edit_waiting_for(|prompt| *prompt = WaitingFor::Priority { player: P0 });
+        let commands = prompt_commands(&state);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].1, commands[1].1);
+        assert_eq!(state.action_prompt_node, Some(commands[0].1));
+    }
+
+    /// A live active node is the cause, and no prompt node is begun beside it.
+    #[test]
+    fn an_active_node_is_the_cause_of_a_prompt_command() {
+        let mut state = board();
+        let node = state.resolved_rules_journal.begin_proposal().unwrap();
+        state.active_rules_execution_node = Some(node);
+        state.set_waiting_for(WaitingFor::Priority { player: P1 });
+        assert_eq!(prompt_commands(&state).len(), 1);
+        assert_eq!(prompt_commands(&state)[0].1, node);
+        assert_eq!(state.action_prompt_node, None);
+    }
+
+    /// CR 608.2c: "that much" and its excess twin are one rewrite; an unchanged amount or
+    /// "this way" set records nothing.
+    #[test]
+    fn continuation_setters_record_only_changes() {
+        let mut state = board();
+        set_last_effect_amount(&mut state, Some(3));
+        set_last_effect_amount(&mut state, Some(3));
+        set_last_effect_excess_amount(&mut state, Some(1));
+        edit_player_actions_this_way(&mut state, |actions| {
+            actions.insert((P1, PlayerActionKind::Scry))
+        });
+        edit_player_actions_this_way(&mut state, |actions| {
+            actions.insert((P1, PlayerActionKind::Scry))
+        });
+        assert_eq!(
+            (state.last_effect_amount, state.last_effect_excess_amount),
+            (Some(3), Some(1))
+        );
+        assert_eq!(
+            transitions(&state),
+            [
+                T::EffectAmounts {
+                    expected_old: (None, None),
+                    resulting: (Some(3), None),
+                },
+                T::EffectAmounts {
+                    expected_old: (Some(3), None),
+                    resulting: (Some(3), Some(1)),
+                },
+                T::PlayerActionsThisWay {
+                    expected_old: Vec::new(),
+                    resulting: vec![(P1, PlayerActionKind::Scry)],
+                },
+            ]
+        );
+    }
+
+    /// CR 608.2c: a new top-level resolution records its reset only over a leftover.
+    #[test]
+    fn the_top_level_reset_records_only_over_a_leftover() {
+        let mut state = board();
+        begin_top_level_resolution_continuations(&mut state);
+        assert_eq!(transitions(&state), []);
+
+        set_last_effect_amount(&mut state, Some(2));
+        begin_top_level_resolution_continuations(&mut state);
+        assert_eq!(
+            transitions(&state).last(),
+            Some(&T::TopLevelResolutionBegins)
+        );
+        assert_eq!(transitions(&state).len(), 2);
+        assert_eq!(
+            (state.last_effect_amount, state.last_effect_excess_amount),
+            (None, None)
+        );
+        assert!(state.player_actions_this_way.is_empty());
+    }
+
+    /// CR 732.2a + CR 732.2b: writes into, within and out of a shortcut offer apply and record
+    /// nothing. Marauding Raptor's and Polyraptor's loop ("Whenever another creature you control
+    /// enters, this creature deals 2 damage to it. ..."; "Enrage — Whenever this creature is
+    /// dealt damage, create a token that's a copy of this creature.") is offered once Shock deals
+    /// the first damage, with P1's Prodigal Sorcerer as the out (CR 732.5).
+    #[test]
+    fn shortcut_negotiation_applies_and_records_nothing() {
+        use crate::game::period_confirm::PerformedReach;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::LoopDetectionMode;
+        use crate::types::identifiers::ObjectId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Marauding Raptor", Zone::Battlefield, db);
+        let polyraptor = scenario.add_real_card(P0, "Polyraptor", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Prodigal Sorcerer", Zone::Battlefield, db);
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        drop(runner.cast(shock).target_object(polyraptor).commit());
+        for _ in 0..80 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        let offer = runner.state().clone();
+        assert_eq!(offer.waiting_for.variant_name(), "LoopShortcut");
+        let recorded = prompt_commands(&offer).len();
+
+        let mut state = offer.clone();
+        let revision = state.state_revision;
+        state.edit_waiting_for(|prompt| {
+            crate::game::engine::answer_receipts(prompt)
+                .expect("the offer holds receipts")
+                .record_declared(
+                    revision,
+                    PerformedReach {
+                        decisions: Vec::new(),
+                        reach: 0,
+                        ending: None,
+                        departures: Vec::new(),
+                    },
+                );
+        });
+        assert!(!rendered_eq(&offer.waiting_for, &state.waiting_for));
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        state.set_waiting_for(offer.waiting_for.clone());
+        assert!(rendered_eq(&offer.waiting_for, &state.waiting_for));
+        assert_eq!(prompt_commands(&state).len(), recorded);
     }
 }
