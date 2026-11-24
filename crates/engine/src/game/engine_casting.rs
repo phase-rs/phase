@@ -484,6 +484,14 @@ fn restore_sparse_cast_fields(
         changed.insert(field.clone());
         apply_cast_undo(&mut value, edit)?;
     }
+    // CR 601.2 + CR 733.1: records made after the inverse's base, by the abandoned proposal or
+    // the cancel, survive its splices but lie past the allocators it restores.
+    if let Some(journal) = value.get_mut(JOURNAL_KEY) {
+        crate::types::resolved_commands::ResolvedRulesJournal::retain_allocated_serialized(journal)
+            .map_err(|error| {
+                EngineError::InvalidAction(format!("Invalid cast undo journal: {error}"))
+            })?;
+    }
     // CR 606.3: the ordinary object decoder skips per-permanent rule state.
     // Each serialized object carries it beside itself (`cast_undo_value`), so
     // the captured inverse restores it as one unit. The other skipped object

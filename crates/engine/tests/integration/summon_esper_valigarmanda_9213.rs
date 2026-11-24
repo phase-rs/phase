@@ -1719,7 +1719,12 @@ fn legacy_pending_save(state: &engine::types::game_state::GameState) -> serde_js
         match value {
             serde_json::Value::Object(fields) => {
                 let own = usize::from(fields.remove("alternative_cost_election").is_some());
-                own + fields.values_mut().map(omit_election).sum::<usize>()
+                // A pre-election journal held no prompt commands, so its copies stay current.
+                own + fields
+                    .iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                    .map(|(_, child)| omit_election(child))
+                    .sum::<usize>()
             }
             serde_json::Value::Array(values) => values.iter_mut().map(omit_election).sum(),
             _ => 0,

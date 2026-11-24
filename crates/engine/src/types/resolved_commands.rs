@@ -3401,6 +3401,24 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
 }
 
 impl ResolvedRulesJournal {
+    /// CR 601.2 + CR 733.1: keeps, in a serialized journal, only the records below its
+    /// allocators, so a rewound cast drops what was recorded after the point it returns to.
+    pub(crate) fn retain_allocated_serialized(
+        value: &mut serde_json::Value,
+    ) -> Result<(), serde_json::Error> {
+        let mut wire = ResolvedRulesJournalWire::deserialize(value.take())?;
+        let next = ResolvedCommandOrdinal(wire.next_command_ordinal);
+        let next_node = SettlementNodeOrdinal(wire.next_settlement_node_ordinal);
+        wire.entries.retain(|entry| entry.ordinal < next);
+        wire.nodes.retain(|node| node.ordinal < next_node);
+        for node in wire.nodes.iter_mut() {
+            node.journal_ordinals.retain(|ordinal| *ordinal < next);
+        }
+        wire.settles.retain(|settle| *settle <= next);
+        *value = serde_json::to_value(wire)?;
+        Ok(())
+    }
+
     /// True when `other` holds every serialized part of this journal in the
     /// same storage. An empty vector holds no storage to compare and
     /// serializes identically.
@@ -6588,6 +6606,42 @@ mod tests {
             serde_json::from_value::<ResolvedRulesJournal>(unrelated).is_err(),
             "a prompt transition attributed to another node is refused"
         );
+    }
+
+    /// CR 601.2 + CR 733.1: with a journal's allocators written back over its later records,
+    /// retaining the allocated records restores that journal, and leaves an unextended one as is.
+    #[test]
+    fn retaining_the_allocated_records_restores_the_journal_its_allocators_name() {
+        let mut journal = ResolvedRulesJournal::default();
+        let held = journal.begin_proposal().unwrap();
+        journal
+            .record_prompt_transition(prompt_transition(held))
+            .unwrap();
+        journal.record_settle();
+        assert_eq!(
+            journal.settles().last(),
+            Some(&journal.next_command_ordinal()),
+            "reach: the last settle sits at the command allocator"
+        );
+        let serialized = serde_json::to_value(&journal).unwrap();
+
+        let mut later = journal.clone();
+        later
+            .record_prompt_transition(prompt_transition(held))
+            .unwrap();
+        later.begin_proposal().unwrap();
+        later.record_settle();
+        let mut extended = serde_json::to_value(&later).unwrap();
+        extended["next_command_ordinal"] = serialized["next_command_ordinal"].clone();
+        extended["next_settlement_node_ordinal"] =
+            serialized["next_settlement_node_ordinal"].clone();
+        assert_ne!(extended, serialized, "reach: the later records are present");
+        ResolvedRulesJournal::retain_allocated_serialized(&mut extended).unwrap();
+        assert_eq!(extended, serialized);
+
+        let mut unextended = serialized.clone();
+        ResolvedRulesJournal::retain_allocated_serialized(&mut unextended).unwrap();
+        assert_eq!(unextended, serialized);
     }
 
     use crate::types::game_state::GameState;
