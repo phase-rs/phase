@@ -2327,7 +2327,7 @@ fn reconcile_parked_token_replacement_inner(
             // whose chooser left before it applies an index
             // (`handle_replacement_choice`, `continue_replacement`).
             *waiting_for = engine_replacement::handle_replacement_choice(state, 0, events)?;
-            state.waiting_for = waiting_for.clone();
+            state.set_waiting_for(waiting_for.clone());
         }
         replacement::TokenPruneOutcome::NoSurvivor => {
             replacement::abandon_survivorless_token_park(state, &leaving);

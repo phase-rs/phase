@@ -18702,13 +18702,13 @@ fn accept_token_substitute(
                     payer,
                     TokenSubstituteChoice::CopySource,
                 );
-                state.waiting_for = WaitingFor::CopyTargetChoice {
+                state.set_waiting_for(WaitingFor::CopyTargetChoice {
                     player: controller,
                     source_id: rid.source,
                     valid_targets: valid,
                     max_mana_value: None,
                     purpose: CopyTargetPurpose::CopyTokenSource,
-                };
+                });
                 ReplacementResult::NeedsChoice(payer)
             }
         }

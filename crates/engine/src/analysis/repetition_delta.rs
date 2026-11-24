@@ -497,14 +497,13 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // CR 117.3d: reset by `priority::reset_priority` when the next cycle is reseeded.
         priority_pass_count: _,
         pending_replacement,
+        pending_simultaneous_token_clause,
         pending_combat_lifelink,
         liminal_entries,
         pending_liminal_entry_resume,
         entering_aura_authority,
         replacement_may_cost_paused,
         staged_population_parent,
-        post_replacement_token_choice_applied,
-        post_replacement_token_substitution_count,
         deferred_entry_events,
         unsettled_entry_batch_events,
         pending_token_battlefield_entry,
@@ -877,8 +876,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
         stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
         allows_cancel_cast, lands_played_this_turn, max_lands_per_turn, pending_replacement,
-        pending_combat_lifelink, replacement_may_cost_paused, staged_population_parent,
-        post_replacement_token_substitution_count, deferred_entry_events,
+        pending_simultaneous_token_clause, pending_combat_lifelink, replacement_may_cost_paused,
+        staged_population_parent, deferred_entry_events,
         unsettled_entry_batch_events, pending_token_battlefield_entry, layers_read_current_step,
         static_mode_presence, loop_decision_tally, next_timestamp, public_state_dirty,
         transient_continuous_effects, next_continuous_effect_id, next_end_effect_group_id,
@@ -946,7 +945,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside, initiative,
         damage_batch_ledger, damage_event_losses, active_simultaneous_entrants, next_extra_turn_id,
         last_granted_extra_turn_ids, current_extra_turn, instruction_scopes, layer_control_changes,
-        announced_control_changes, stack_paid_facts, post_replacement_token_choice_applied,
+        announced_control_changes, stack_paid_facts,
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
         tracked_set_participants, commander_cast_count, commander_cast_owners,
         commander_declined_zone_return, objects_that_dealt_damage, steps_to_skip, auto_pass,
@@ -2249,6 +2248,7 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         is_suspected: _,
         was_prepared: _,
         attachments,
+        produceable_mana_types: _,
         intensity,
     } = lki;
     for value in [power, toughness, base_power, base_toughness]
@@ -3025,6 +3025,7 @@ impl AdvanceOperands for SpellContext {
             duration_events: _,
             pay_cost_paid_life_amount: _,
             cost_removed_counter_amount: _,
+            mana_tap_state: _,
             direct_discard_result: _,
             parent_target_iteration_members,
             prior_effect_result: _,
@@ -3059,7 +3060,7 @@ impl AdvanceOperands for SpellContext {
             prior_player_choices: _,
             object_player_assignment: _,
             pending_choice_member,
-            phase_turn_player: _,
+            trigger_bound_player: _,
         } = self;
         granting_object.operands(f);
         creation_lookback_event.operands(f);
@@ -4943,6 +4944,7 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 source_id,
                 produced: _,
+                resolution: _,
                 trigger_state: _,
             }
             | Self::ManaPoolEmptied {

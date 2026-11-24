@@ -27413,7 +27413,7 @@ fn try_resolve_simultaneous_token_fan_out(
         match token::propose_token_batch(state, &bound, None) {
             token::TokenBatchProposal::Ready(event) => singles.push(*event),
             token::TokenBatchProposal::Parked | token::TokenBatchProposal::NoToken => {
-                state.waiting_for = waiting_before;
+                state.set_waiting_for(waiting_before);
                 return SimultaneousTokenOutcome::NotApplicable;
             }
         }
@@ -27547,8 +27547,8 @@ fn try_resolve_simultaneous_token_fan_out(
             // common priority boundary (`resume_pending_continuation_if_priority`)
             // finishes the clause at completion.
             counters::feed_simultaneous_token_clause(state, &events[scoped_events_before..]);
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            let next = crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(next);
             return SimultaneousTokenOutcome::Waiting;
         }
     }

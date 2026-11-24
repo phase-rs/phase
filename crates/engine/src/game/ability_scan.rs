@@ -10313,7 +10313,9 @@ fn effect_census_role(e: &Effect) -> CensusRole {
     }
 }
 
-use crate::game::triggers::{filter_binding_diverges, quantity_expr_binding_diverges};
+use crate::game::triggers::{
+    filter_binding_diverges, quantity_expr_binding_diverges, BindingReader,
+};
 use crate::types::ability::{
     AggregateFunction, Comparator, DevotionColors, ReplacementDefinition, StaticDefinition,
 };
@@ -10329,6 +10331,10 @@ pub(crate) enum ReadScope {
     /// "you" staying the source's controller.
     EachPlayer,
 }
+
+/// A frame binds what a delayed trigger's fire-time check binds: no resolving ability, so no
+/// targets, cost referent or resolution-published ledger.
+const FRAME_READER: BindingReader = BindingReader::DelayedTriggerFireTime;
 
 /// The comparison a condition's evaluator computes.
 #[derive(Debug, Clone, PartialEq)]
@@ -10541,13 +10547,14 @@ pub(crate) fn static_condition_comparators(
     match condition {
         // CR 603.4: a read whose binding diverges is unknown at a frame.
         StaticCondition::QuantityComparison { lhs, rhs, .. }
-            if quantity_expr_binding_diverges(lhs) || quantity_expr_binding_diverges(rhs) =>
+            if quantity_expr_binding_diverges(lhs, FRAME_READER)
+                || quantity_expr_binding_diverges(rhs, FRAME_READER) =>
         {
             out.push(ComparatorRead::Unstated)
         }
         StaticCondition::IsPresent {
             filter: Some(filter),
-        } if filter_binding_diverges(filter) => out.push(ComparatorRead::Unstated),
+        } if filter_binding_diverges(filter, FRAME_READER) => out.push(ComparatorRead::Unstated),
         StaticCondition::QuantityComparison {
             lhs,
             comparator,
@@ -10777,12 +10784,13 @@ fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<Com
     match condition {
         // CR 608.2c + CR 603.4: a read whose binding diverges is unknown at a frame.
         AbilityCondition::QuantityCheck { lhs, rhs, .. }
-            if quantity_expr_binding_diverges(lhs) || quantity_expr_binding_diverges(rhs) =>
+            if quantity_expr_binding_diverges(lhs, FRAME_READER)
+                || quantity_expr_binding_diverges(rhs, FRAME_READER) =>
         {
             out.push(ComparatorRead::Unstated)
         }
         AbilityCondition::ControllerControlsMatching { filter }
-            if filter_binding_diverges(filter) =>
+            if filter_binding_diverges(filter, FRAME_READER) =>
         {
             out.push(ComparatorRead::Unstated)
         }
@@ -10991,7 +10999,8 @@ fn parsed_condition_comparators(
             }
         }
         ParsedCondition::Not { condition } => parsed_condition_comparators(condition, scope, out),
-        ParsedCondition::SourceInZone { .. }
+        ParsedCondition::SourceMatchesFilter { .. }
+        | ParsedCondition::SourceInZone { .. }
         | ParsedCondition::SourceIsAttacking
         | ParsedCondition::SourceIsAttackingOrBlocking
         | ParsedCondition::SourceIsBlocked
@@ -16666,7 +16675,9 @@ mod comparator_query_tests {
     /// opponent would draw two or more cards", Thought-Stalker Warlock's "If they lost life this
     /// turn" of its target opponent, Expand the Sphere's "If you put fewer than two lands onto the
     /// battlefield this way", Brass Knuckles' "as long as two or more Equipment are attached to
-    /// it", and Bolg's Company's printed "another Goblin". Frame-readable reads stay `Stated`.
+    /// it", Bolg's Company's printed "another Goblin", and Search the City's "Then if there are no
+    /// cards exiled with this enchantment", which its own resolution changes before reading.
+    /// Frame-readable reads stay `Stated`.
     #[test]
     fn a_read_a_frame_cannot_bind_is_unstated() {
         use ComparatorRead::Unstated;
@@ -16677,6 +16688,7 @@ mod comparator_query_tests {
             "Expand the Sphere",
             "Brass Knuckles",
             "Bolg's Company",
+            "Search the City",
         ];
         assert_eq!(
             cards.map(card_comparators),
@@ -16684,6 +16696,7 @@ mod comparator_query_tests {
                 vec![Unstated],
                 vec![Unstated],
                 vec![Unstated, Unstated],
+                vec![Unstated],
                 vec![Unstated],
                 vec![Unstated],
                 vec![Unstated],
