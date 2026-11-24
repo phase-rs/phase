@@ -267,6 +267,7 @@ pub(super) fn capture_exit_lki(
         intensity: obj.intensity,
         // CR 701.3d: the caller captures these before any attachment sever.
         attachments,
+        produceable_mana_types: Vec::new(),
     };
     crate::game::triggers::resolve_and_apply_trigger_collection(
         state,
