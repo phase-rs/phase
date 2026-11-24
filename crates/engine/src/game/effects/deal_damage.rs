@@ -679,7 +679,7 @@ pub(crate) fn apply_damage_to_target(
             park_damage_context(state, ctx);
             // Only set waiting_for for non-combat damage; combat damage cannot pause mid-resolution.
             if !is_combat {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             }
             Ok(DamageResult::NeedsChoice)
         }
@@ -2425,7 +2425,7 @@ fn run_damage_batch_phases(
                 // CR 616.1e: this portion's replacements need an order. The answer hands its
                 // replaced event back to the parked batch (`return_answered_portion_to_batch`),
                 // which finishes the other portions' replacement before any delivery.
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 let remaining = park_waiting(&portions, waiting, &mut split);
                 let held = take_held_riders(state);
                 let prevention_tally = take_batch_prevention_tally(state);
@@ -3605,7 +3605,7 @@ fn pause_for_resolution_division(
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;
-    state.waiting_for = crate::types::game_state::WaitingFor::DistributeAmong {
+    state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
         targets: candidates.into_iter().map(TargetRef::Object).collect(),
@@ -3613,7 +3613,7 @@ fn pause_for_resolution_division(
         scope: crate::types::game_state::DistributionScope::ResolutionCandidates {
             pending_effect: Box::new(node),
         },
-    };
+    });
     Ok(())
 }
 

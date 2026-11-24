@@ -258,7 +258,7 @@ fn create_army_token(
                     ability: Box::new(ability.clone()),
                 }],
             );
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             None
         }
     }

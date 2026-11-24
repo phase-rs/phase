@@ -112,13 +112,13 @@ pub fn resolve(
 
     // Digital-only Alchemy spellbook choice: pause for the controller to choose
     // one card from the offer.
-    state.waiting_for = WaitingFor::SpellbookDraft {
+    state.set_waiting_for(WaitingFor::SpellbookDraft {
         player: ability.controller,
         source_id: ability.source_id,
         options,
         destination: *destination,
         tapped: *tapped,
-    };
+    });
     Ok(())
 }
 

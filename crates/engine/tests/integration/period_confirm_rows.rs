@@ -1240,10 +1240,18 @@ fn a_take_of_a_period_feeding_an_opponents_token_trigger_gives_them_its_tokens()
 
 /// The Altar + Gravecrawler board with `payoffs` under P0, driven to its offer.
 fn altar_payoffs_offered(payoffs: &[&str]) -> Option<GameRunner> {
+    altar_payoffs_offered_at(payoffs, None)
+}
+
+/// [`altar_payoffs_offered`] with P0 set to `life` before the warm-up, when given.
+fn altar_payoffs_offered_at(payoffs: &[&str], life: Option<i32>) -> Option<GameRunner> {
     let db = shared_card_db()?;
     let (mut runner, altar, gravecrawler) = altar_board(None, db);
     for payoff in payoffs {
         place(runner.state_mut(), P0, payoff, db);
+    }
+    if let Some(life) = life {
+        runner.state_mut().players[0].life = life;
     }
     let score = |action: &GameAction| {
         2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
@@ -8795,6 +8803,39 @@ fn a_period_whose_cost_mills_is_counted_to_the_library() {
 #[test]
 fn dockside_and_sabertooth_are_offered() {
     let Some(db) = shared_card_db() else { return };
+    let runner = dockside_offered(db);
+    let state = runner.state();
+    assert!(is_offer(state), "{:?}", latest_verdict(state));
+    assert_eq!(
+        treasures(state),
+        6,
+        "reach: Dockside's entry made a Treasure per Ornithopter"
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
+}
+
+/// CR 111.10a + CR 608.2d: each Dockside cycle nets two Treasures (six made, four spent), so a
+/// take of n from the offer's six leaves 6 + 2n.
+#[test]
+fn a_dockside_take_nets_two_treasures_a_cycle() {
+    let db = shared_card_db().expect("card db");
+    for (count, left) in [(5, 16), (12, 30)] {
+        let mut runner = dockside_offered(db);
+        assert_eq!(treasures(runner.state()), 6, "reach: the offer's Treasures");
+        take(&mut runner, count);
+        let state = runner.state();
+        assert_eq!(treasures(state), left, "n={count}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "n={count}: {}",
+            state.waiting_for.variant_name()
+        );
+    }
+}
+
+/// Temur Sabertooth, Dockside Extortionist and four lands against six Ornithopters, driven until
+/// the Dockside period is offered.
+fn dockside_offered(db: &CardDatabase) -> GameRunner {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let sabertooth = scenario.add_real_card(P0, "Temur Sabertooth", Zone::Battlefield, db);
@@ -8833,14 +8874,7 @@ fn dockside_and_sabertooth_are_offered() {
             }
         }
     }
-    let state = runner.state();
-    assert!(is_offer(state), "{:?}", latest_verdict(state));
-    assert_eq!(
-        treasures(state),
-        6,
-        "reach: Dockside's entry made a Treasure per Ornithopter"
-    );
-    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
+    runner
 }
 
 /// Magda, Brazen Outlaw ("Other Dwarves you control get +1/+0. / Whenever a Dwarf you control
@@ -10857,8 +10891,8 @@ fn damage_amounts(slice: &engine::analysis::repetition_delta::RepetitionSlice) -
 /// CR 613.4c + CR 732.2a: beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0
 /// for each time it has attacked this turn."), Hellkite Charger deals one more damage each
 /// repetition; the growth-read leaf admits the rise its certification of the arm covers. Without
-/// Moraug the damage is constant, the arm covers history only, and the slices advance onto each
-/// other with no leaf.
+/// Moraug the damage is constant and the arm covers history only. Each repetition leaves one more
+/// pending additional combat (CR 500.8), so condition 1 refuses with or without Moraug.
 #[test]
 fn moraug_damage_matches_the_growth_read_leaf() {
     use engine::analysis::repetition_delta::{
@@ -10905,12 +10939,7 @@ fn moraug_damage_matches_the_growth_read_leaf() {
         let bare = probe_certification_without_predictions_for_tests(frames, GameState::clone, P0)
             .expect("one shape");
         assert_eq!(bare.leaf, GrowthLeaf::Constant, "{others:?}");
-        assert!(leafed.condition_one, "{others:?}");
-        assert_eq!(
-            bare.condition_one,
-            leaf == GrowthLeaf::Constant,
-            "{others:?}"
-        );
+        assert!(!leafed.condition_one && !bare.condition_one, "{others:?}");
         assert!(
             carries_an_optional_effect_frame(&slice_between(&s[1], &s[2]).expect("one turn")),
             "{others:?}: the Charger's trigger parks at its choice"
@@ -10961,6 +10990,17 @@ fn predicted_and_performed(
     predicted.into_iter().zip(performed).collect()
 }
 
+fn is_extra_phase_resume(
+    entry: &engine::types::resolved_commands::ResolvedCommandJournalEntry,
+) -> bool {
+    use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
+    matches!(
+        entry.command.as_ref(),
+        Some(ResolvedRulesCommand::PromptTransition(command))
+            if matches!(command.transition, ResolvedPromptTransition::ExtraPhaseResume { .. })
+    )
+}
+
 /// The life totals reported by the life-change events a slice's triggered abilities carry.
 fn reported_life_totals(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> Vec<i32> {
     use engine::types::resolved_commands::ResolvedRulesCommand;
@@ -11006,11 +11046,13 @@ fn blood_frames(db: &CardDatabase) -> Vec<GameState> {
 /// ("Each creature you control gets +1/+0 for each time it has attacked this turn."), Hellkite
 /// Charger deals one more combat damage each repetition, and Exquisite Blood ("Whenever an
 /// opponent loses life, you gain that much life.") carries the opponent's life total, which falls
-/// by one more each repetition.
+/// by one more each repetition. The Charger's board also leaves one more pending combat phase each
+/// repetition (CR 500.8), so condition 1 refuses it and its life-total prediction is compared
+/// without the extra-phase resume entries.
 #[test]
 fn a_linear_delta_predicts_its_later_repetitions() {
     use engine::analysis::repetition_delta::{
-        probe_certification_for_tests, rendered_eq, slice_between, GrowthLeaf,
+        condition_one_equal_for_tests, probe_certification_for_tests, slice_between, GrowthLeaf,
     };
     let db = shared_card_db().expect("card db");
     let aetherflux = {
@@ -11037,11 +11079,23 @@ fn a_linear_delta_predicts_its_later_repetitions() {
         )
         .expect("one shape");
         assert_eq!(probe.leaf, GrowthLeaf::Linear, "{board}");
+        let growing_resume = board == "Exquisite Blood";
+        assert_eq!(probe.condition_one, !growing_resume, "{board}");
         let pairs = predicted_and_performed(frames);
         assert_eq!(pairs.len(), 2, "{board}");
         for (at, (predicted, performed)) in pairs.iter().enumerate() {
+            let (mut predicted, mut performed) = (predicted.clone(), performed.clone());
+            if growing_resume {
+                assert!(
+                    !condition_one_equal_for_tests(&predicted, &performed),
+                    "{board}"
+                );
+                for slice in [&mut predicted, &mut performed] {
+                    slice.entries.retain(|entry| !is_extra_phase_resume(entry));
+                }
+            }
             assert!(
-                rendered_eq(predicted, performed),
+                condition_one_equal_for_tests(&predicted, &performed),
                 "{board}: repetition {} predicted as performed",
                 at + 3
             );
@@ -12242,4 +12296,159 @@ fn a_rising_gain_crossing_a_life_threshold_is_the_breakpoint() {
     assert_eq!(p0_lives(&frames), [11, 13, 16], "reach");
     assert_eq!(leaf(&frames), GrowthLeaf::Linear);
     assert_eq!(breakpoint_from(&frames, 100), Some(3));
+}
+
+/// CR 701.34a + CR 608.2d: Contagion Engine ("When this artifact enters, put a -1/-1 counter on
+/// each creature target player controls.\n{4}, {T}: Proliferate twice. ...") activated beside a
+/// creature with a +1/+1 counter journals each proliferate frame's push and pop around its
+/// `ProliferateChoice`, and its journal replays onto the state before the activation.
+#[test]
+fn a_proliferate_activation_journals_its_frame_lifecycle_and_replays() {
+    use engine::types::resolution::FrameKind;
+    use engine::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+    const CONTAGION_ENGINE: &str = "When this artifact enters, put a -1/-1 counter on each \
+creature target player controls.\n{4}, {T}: Proliferate twice. (Choose any number of permanents \
+and/or players, then give each another counter of each kind already there. Then do it again.)";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let engine_id = scenario
+        .add_artifact_from_oracle(P0, "Contagion Engine", CONTAGION_ENGINE)
+        .id();
+    let creature = scenario.add_creature(P0, "Grown", 2, 2).id();
+    scenario.with_counter(creature, CounterType::Plus1Plus1, 1);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Green);
+    }
+    let mut runner = scenario.build();
+    let parsed = serde_json::to_string(&runner.state().objects[&engine_id].abilities)
+        .expect("abilities serialize");
+    assert!(!parsed.contains("Unimplemented"), "{parsed}");
+    let before = runner.state().clone();
+    let ability_index = activated_index(runner.state(), engine_id);
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: engine_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    let mut choices = 0;
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::ProliferateChoice { .. } => {
+                choices += 1;
+                act(
+                    &mut runner,
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(creature)],
+                    },
+                );
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert_eq!(choices, 2, "reach: each proliferate asks its choice");
+    assert_eq!(
+        runner.state().objects[&creature]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
+    let commands: Vec<ResolvedRulesCommand> = runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(before.resolved_rules_journal.entries().len())
+        .iter()
+        .filter_map(|entry| entry.command.clone())
+        .collect();
+    let frame = |command: &ResolvedRulesCommand| match command {
+        ResolvedRulesCommand::FrameTransition(frame) => match &frame.transition {
+            ResolvedFrameTransition::Push { frame } if frame.kind() == FrameKind::Proliferate => {
+                Some(true)
+            }
+            ResolvedFrameTransition::PopExpected {
+                kind: FrameKind::Proliferate,
+            } => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    assert_eq!(
+        commands.iter().filter_map(frame).collect::<Vec<_>>(),
+        [true, false, true, false]
+    );
+    let mut replay = before;
+    for command in &commands {
+        crate::support::try_apply_resolved_command(&mut replay, command)
+            .unwrap_or_else(|error| panic!("{command:?} refused: {error}"));
+    }
+    assert_eq!(
+        replay.objects[&creature]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
+}
+
+/// CR 119.3 + CR 732.2a: on the Genesis Chamber and Rug of Smothering altar board the j-th
+/// repetition of a take casts P0's (k + j)-th spell this turn, so a take of 4 costs 4k + 10 life
+/// and makes 4 Myr; the batched take carries each repetition's offered payment choices and equals
+/// the performed one.
+#[test]
+fn a_take_over_offered_payment_choices_equals_the_performed_take() {
+    let runner = altar_payoffs_offered_at(&["Genesis Chamber", "Rug of Smothering"], Some(40))
+        .expect("the checked-in fixture holds every card");
+    let offer = runner.state().clone();
+    assert!(is_offer(&offer), "reach: the board is offered");
+    let k = offer.spells_cast_this_turn_by_player[&P0].len() as i32;
+    let (taken, counted) = take_both_ways(&offer, 4);
+    assert!(counted.applied > 0, "the take applies a repetition");
+    assert_eq!(taken.players[0].life, offer.players[0].life - (4 * k + 10));
+    assert_eq!(tokens(&taken, P0).len(), tokens(&offer, P0).len() + 4);
+}
+
+/// CR 732.2a: no taken offer outlives the slice carrying it, so frames whose prompts offer choices
+/// do not certify; on the Rug of Smothering board the unedited frames do.
+#[test]
+fn frames_at_an_offering_prompt_are_not_certified() {
+    use engine::analysis::repetition_delta::{probe_certification_for_tests, slice_between};
+    use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
+    let mut runner = altar_payoffs_offered_at(&["Genesis Chamber", "Rug of Smothering"], Some(40))
+        .expect("the checked-in fixture holds every card");
+    let frames = captured_frames(&mut runner, 2);
+    let probe = |frames: &[GameState]| {
+        probe_certification_for_tests(
+            [&frames[0], &frames[1], &frames[2]],
+            GameState::clone,
+            P0,
+            |_| {},
+        )
+    };
+    assert!(
+        probe(&frames).is_some_and(|probe| probe.condition_one && probe.certified),
+        "reach: the unedited frames certify"
+    );
+    let offering = slice_between(&frames[0], &frames[1])
+        .expect("one turn")
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Prompt {
+                    resulting: prompt @ WaitingFor::PayCost { choices, .. },
+                    ..
+                } if !choices.is_empty() => Some(prompt.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("reach: a repetition offers payment choices");
+    let mut offered = frames.clone();
+    for frame in &mut offered {
+        frame.waiting_for = offering.clone();
+    }
+    assert_eq!(probe(&offered), None);
 }

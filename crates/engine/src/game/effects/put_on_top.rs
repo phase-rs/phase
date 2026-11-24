@@ -389,7 +389,7 @@ pub fn resolve(
                 });
                 return Ok(());
             }
-            state.waiting_for = WaitingFor::EffectZoneChoice {
+            state.set_waiting_for(WaitingFor::EffectZoneChoice {
                 performed_by: None,
                 player: choosing_player,
                 cards: eligible,
@@ -425,7 +425,7 @@ pub fn resolve(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
-            };
+            });
             return Ok(());
         }
         // CR 701.23b: A search/forward continuation that found nothing — fail to
@@ -451,7 +451,7 @@ pub fn resolve(
     // CR 115.1 + CR 608.2c: When more tracked-set library candidates exist
     // than the placement count allows, prompt before auto-picking the first.
     if collected_targets.len() > expected && expected > 0 {
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
             performed_by: None,
             player: ability.controller,
             cards: collected_targets,
@@ -514,7 +514,7 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
-        };
+        });
         return Ok(());
     }
 

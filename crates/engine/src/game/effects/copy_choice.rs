@@ -648,7 +648,7 @@ pub(crate) fn open_copy_retarget_walk(
     }
     match walk_step(state, &walk, Vec::new()) {
         Ok(Some(CopyWalkStep::Prompt(prompt))) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             true
         }
         _ => false,
@@ -734,7 +734,7 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
     let accepted = replay_decided_picks(state, &walk, &picks);
     match walk_step(state, &walk, accepted.clone()) {
         Ok(Some(CopyWalkStep::Prompt(prompt))) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             Ok(())
         }
         // CR 601.2c: no legal announcement exists for a fresh copy.

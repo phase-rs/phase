@@ -107,7 +107,7 @@ pub fn resolve(
         );
 
         state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-        state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             player: controller,
             cards: tied,
             count: 1,
@@ -115,7 +115,7 @@ pub fn resolve(
             constraint: None,
             source_id,
             reciprocal_role: None,
-        };
+        });
 
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Bolster,

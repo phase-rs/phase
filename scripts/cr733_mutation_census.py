@@ -58,6 +58,7 @@ Usage:
     scripts/cr733_mutation_census.py --list        # human summary + population
     scripts/cr733_mutation_census.py --json PATH    # full machine-readable JSON
     scripts/cr733_mutation_census.py --hash         # stable content hash + counts
+    scripts/cr733_mutation_census.py --prompt-exclusions  # non-live prompt-field write ids
 """
 
 from __future__ import annotations
@@ -755,6 +756,39 @@ def content_hash(census: dict) -> str:
     return hashlib.sha256(canonical_json(census).encode("utf-8")).hexdigest()
 
 
+# The prompt-transition fields' matrix rows exclude a write site by its receiver alone: a
+# receiver that is neither the live state nor a clone committed as the live state.
+PROMPT_FIELDS = (
+    "waiting_for",
+    "last_effect_amount",
+    "last_effect_excess_amount",
+    "player_actions_this_way",
+    "extra_phase_resume",
+)
+LIVE_RECEIVERS = frozenset({"state", "self"})
+COMMITTED_CLONES = frozenset(
+    {
+        ("crates/engine/src/game/payment_transaction.rs", "replay", "shadow"),
+        ("crates/engine/src/game/payment_transaction.rs", "settle_replay_outcome", "restored"),
+        ("crates/engine/src/game/payment_transaction.rs", "settle_replay_outcome", "projected"),
+        ("crates/engine/src/game/engine_casting.rs", "restore_legacy_cast_timing_routes", "next"),
+    }
+)
+
+
+def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
+    """`file:line:fn:receiver:pattern` ids of each prompt field's non-live write sites."""
+    out: dict[str, list[str]] = {field: [] for field in PROMPT_FIELDS}
+    for s in census["sites"]:
+        if s["family"] != "write" or s.get("field") not in out:
+            continue
+        receiver = s.get("receiver", "")
+        if receiver in LIVE_RECEIVERS or (s["file"], s["fn"], receiver) in COMMITTED_CLONES:
+            continue
+        out[s["field"]].append(f'{s["file"]}:{s["line"]}:{s["fn"]}:{receiver}:{s["pattern"]}')
+    return {field: sorted(ids) for field, ids in out.items()}
+
+
 # ---------------------------------------------------------------------------
 # CLI.
 # ---------------------------------------------------------------------------
@@ -793,6 +827,11 @@ def main() -> int:
     g.add_argument("--list", action="store_true", help="human summary + scanned population")
     g.add_argument("--json", metavar="PATH", help="write the full machine-readable census JSON to PATH")
     g.add_argument("--hash", action="store_true", help="print a stable content hash + per-family counts")
+    g.add_argument(
+        "--prompt-exclusions",
+        action="store_true",
+        help="print the prompt fields' excluded_non_gamestate_site_ids as JSON",
+    )
     args = ap.parse_args()
 
     try:
@@ -803,6 +842,10 @@ def main() -> int:
 
     if args.list:
         sys.stdout.write(render_list(census))
+        return 0
+
+    if args.prompt_exclusions:
+        print(json.dumps(prompt_field_exclusions(census), indent=1))
         return 0
 
     if args.json:

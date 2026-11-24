@@ -136,10 +136,10 @@ pub fn enqueue_offer_if_any(state: &mut GameState, player: PlayerId) -> bool {
     if offers.is_empty() {
         return false;
     }
-    state.waiting_for = WaitingFor::CastOffer {
+    state.set_waiting_for(WaitingFor::CastOffer {
         player,
         kind: CastOfferKind::Paradigm { offers },
-    };
+    });
     true
 }
 

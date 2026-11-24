@@ -15,6 +15,7 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolution::{
     DieRollContinuation, PendingDieRoll, PendingDieRollInstruction, ResolutionFrame,
 };
+use crate::types::resolved_commands::ResolvedFrameTransition;
 
 use super::{resolve_ability_chain_step, ResolutionProgress};
 use crate::game::ability_utils::{
@@ -152,9 +153,9 @@ pub(crate) fn propose_roll(
         ReplacementResult::NeedsChoice(choice_player) => {
             // CR 616.1: two or more applicable replacements — the affected
             // player orders them before the roll happens.
-            state.waiting_for = viewed_choice.unwrap_or_else(|| {
+            state.set_waiting_for(viewed_choice.unwrap_or_else(|| {
                 replacement::replacement_choice_waiting_for(choice_player, state)
-            });
+            }));
             RollProposal::Suspended
         }
     }
@@ -502,8 +503,9 @@ fn execute_roll(
         ignorable_indices: outcome.tied,
         ignore_count: picks,
     };
-    state.waiting_for = waiting;
-    state.push_die_roll_frame(pending);
+    state
+        .install_direct_choice_frame(ResolutionFrame::DieRoll(Box::new(pending)), waiting)
+        .map_err(|error| EffectError::InvalidParam(format!("die-roll keep park: {error}")))?;
     Ok(ResolutionProgress::Waiting)
 }
 
@@ -736,7 +738,7 @@ pub(crate) fn resume_after_ignore(
     // Clear any resolving keep choice so a re-suspension below is unambiguous
     // for `super::waits_for_resolution_choice`, mirroring `resume_after_keep`.
     if matches!(state.waiting_for, WaitingFor::DieKeepChoice { .. }) {
-        state.waiting_for = WaitingFor::Priority { player: controller };
+        state.set_waiting_for(WaitingFor::Priority { player: controller });
     }
 
     let mut total_actual = running_total;
@@ -847,74 +849,80 @@ pub(crate) fn resume_after_ignore(
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so
             // it acts for the object that ability captured.
             inherit_result_branch_source_identity(state, &mut sub);
-            let child_boundary = state.resolution_stack.capture_child_boundary();
-            let progress = resolve_ability_chain_step(state, &sub, events, 0)?;
+            // CR 706.3a + CR 608.2c: the advanced die owner is installed before the branch, so a
+            // branch that suspends leaves it beneath the branch's entire child stack.
+            let resumed = PendingDieRoll {
+                source_id,
+                controller,
+                roller,
+                quantity_controller,
+                scoped_player,
+                targets: targets.clone(),
+                sides,
+                results: results.clone(),
+                ignore_rules: ignore_rules.clone(),
+                results_table: results_table.clone(),
+                modifier: modifier.clone(),
+                die_result,
+                // Resume at the die AFTER the one whose branch runs now.
+                next_index: index + 1,
+                running_total: total_actual,
+                rolled_any,
+                // CR 706.6: carry the ALREADY-SETTLED ignore set forward
+                // verbatim. It was decided over the naturals before any die
+                // was emitted, and a tie the roller broke by hand is not
+                // re-derivable from the rules — recomputing it on resume
+                // could silently pick a different tied roll than the one the
+                // roller committed to.
+                forced_ignored: ignore_indices.clone(),
+                chain_root_targets: chain_root_targets.clone(),
+                trigger_context: trigger_context.clone(),
+                illegal_target_slots: illegal_target_slots.clone(),
+                chain_root_target_pins: chain_root_target_pins.clone(),
+                declared_capture: declared_capture.clone(),
+                local_target_pins: local_target_pins.clone(),
+                keyed_target_incarnations: keyed_target_incarnations.clone(),
+                declared_player,
+            };
+            state
+                .resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
+                    frame: ResolutionFrame::DieRoll(Box::new(resumed)),
+                })
+                .map_err(|error| {
+                    EffectError::InvalidParam(format!("die-roll frame pre-install: {error}"))
+                })?;
+            let progress = match resolve_ability_chain_step(state, &sub, events, 0) {
+                Ok(progress) => progress,
+                Err(error) => {
+                    // An erroring branch leaves no die owner behind it.
+                    if matches!(
+                        state.resolution_stack.last(),
+                        Some(ResolutionFrame::DieRoll(_))
+                    ) {
+                        state.take_active_die_roll_frame().map_err(|pop| {
+                            EffectError::InvalidParam(format!("die-roll frame pop: {pop}"))
+                        })?;
+                    }
+                    return Err(error);
+                }
+            };
 
             // CR 608.2c + CR 706.3a: a branch may itself have paused for a
             // player choice. The instruction is NOT finished — every die after
             // this one still owes its own branch, and CR 706.4's aggregate spans
-            // all of them — so re-park the frame with the cursor advanced past
-            // this die and the running aggregate carried, then suspend. The
-            // choice's own resume path re-enters here and continues the loop.
-            //
-            // Without the re-park this would abandon the remaining dice: their
-            // branches would never run and `die_result_this_resolution` would be
-            // left at this single die's value rather than the survivors' total.
+            // all of them — so the pre-installed frame stays parked with the
+            // cursor advanced past this die and the running aggregate carried.
+            // The choice's own resume path re-enters here and continues the loop.
             if matches!(
                 progress,
                 ResolutionProgress::Queued | ResolutionProgress::Waiting
             ) {
-                let resumed = PendingDieRoll {
-                    source_id,
-                    controller,
-                    roller,
-                    quantity_controller,
-                    scoped_player,
-                    targets: targets.clone(),
-                    sides,
-                    results: results.clone(),
-                    ignore_rules: ignore_rules.clone(),
-                    results_table: results_table.clone(),
-                    modifier: modifier.clone(),
-                    die_result,
-                    // Resume at the die AFTER the one whose branch suspended.
-                    next_index: index + 1,
-                    running_total: total_actual,
-                    rolled_any,
-                    // CR 706.6: carry the ALREADY-SETTLED ignore set forward
-                    // verbatim. It was decided over the naturals before any die
-                    // was emitted, and a tie the roller broke by hand is not
-                    // re-derivable from the rules — recomputing it on resume
-                    // could silently pick a different tied roll than the one the
-                    // roller committed to.
-                    forced_ignored: ignore_indices.clone(),
-                    chain_root_targets: chain_root_targets.clone(),
-                    trigger_context,
-                    illegal_target_slots: illegal_target_slots.clone(),
-                    chain_root_target_pins: chain_root_target_pins.clone(),
-                    declared_capture: declared_capture.clone(),
-                    local_target_pins: local_target_pins.clone(),
-                    keyed_target_incarnations: keyed_target_incarnations.clone(),
-                    declared_player,
-                };
-                // CR 706.3a + CR 608.2c: the die owner waits outside the
-                // branch's entire child stack, not merely its top frame.
-                if state.resolution_stack.capture_child_boundary() > child_boundary {
-                    state
-                        .resolution_stack
-                        .insert_parent_at_child_boundary(
-                            ResolutionFrame::DieRoll(Box::new(resumed)),
-                            child_boundary,
-                        )
-                        .map_err(|error| {
-                            EffectError::InvalidParam(format!("die-roll frame re-park: {error}"))
-                        })?;
-                } else {
-                    state.push_die_roll_frame(resumed);
-                }
                 hold_as_enters_rolls(state, &mut as_enters_rolls);
                 return Ok(progress);
             }
+            state.take_active_die_roll_frame().map_err(|error| {
+                EffectError::InvalidParam(format!("die-roll frame pop: {error}"))
+            })?;
         }
     }
 
@@ -1138,7 +1146,32 @@ mod tests {
         rest.replacement_auto_choice_tail = before.replacement_auto_choice_tail.clone();
         rest.loop_decision_tally = before.loop_decision_tally;
         rest.waiting_for = before.waiting_for.clone();
+        rest.resolved_rules_journal = before.resolved_rules_journal.clone();
+        rest.action_prompt_node = before.action_prompt_node;
         rest
+    }
+
+    /// The journal entries the proposal appended that carry a command: exactly its prompt write.
+    fn assert_journals_only_its_prompt(state: &GameState, before: &GameState) {
+        let commands: Vec<_> = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .skip(before.resolved_rules_journal.entries().len())
+            .filter_map(|entry| entry.command.as_ref())
+            .collect();
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [crate::types::resolved_commands::ResolvedRulesCommand::PromptTransition(command)]
+                    if command.transition
+                        == crate::types::resolved_commands::ResolvedPromptTransition::Prompt {
+                            expected_old: before.waiting_for.clone(),
+                            resulting: state.waiting_for.clone(),
+                        }
+            ),
+            "the proposal journals its prompt write and nothing else: {commands:?}"
+        );
     }
 
     /// U-V2. CR 603.6d + CR 614.12 + CR 616.1: an as-enters roll is proposed on
@@ -1169,6 +1202,7 @@ mod tests {
         let before = state.clone();
         let proposal = propose_roll(&mut state, P0, 1, 6, &mut events);
         assert!(matches!(proposal, RollProposal::Suspended));
+        assert_journals_only_its_prompt(&state, &before);
         let WaitingFor::ReplacementChoice { candidates, .. } = &state.waiting_for else {
             panic!("expected the ordering prompt, got {:?}", state.waiting_for);
         };

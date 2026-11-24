@@ -161,7 +161,7 @@ fn resolve_battlefield(
     let remaining_subjects: crate::im::Vector<(PlayerId, crate::im::Vector<ObjectId>)> =
         subject_pools.into_iter().collect();
 
-    state.waiting_for = WaitingFor::SeparatePilesPartition {
+    state.set_waiting_for(WaitingFor::SeparatePilesPartition {
         player: first_subject,
         eligible: first_pool,
         remaining_subjects,
@@ -171,7 +171,7 @@ fn resolve_battlefield(
         unchosen_pile_effect: unchosen_pile_effect.clone(),
         source_id: ability.source_id,
         pile_source: PileSource::Battlefield,
-    };
+    });
 
     Ok(())
 }
@@ -249,7 +249,7 @@ fn resolve_revealed_from_library_top(
     let ps = PileSource::RevealedFromLibraryTop { count };
     if candidates.len() >= 2 {
         // Multiplayer: surface a choice prompt for the controller.
-        state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
+        state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
             player: controller,
             candidates,
             eligible,
@@ -258,11 +258,11 @@ fn resolve_revealed_from_library_top(
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
             pile_source: ps,
-        };
+        });
     } else {
         // Two-player game: single opponent, no decision needed.
         let partitioner = candidates.into_iter().next().unwrap_or(controller);
-        state.waiting_for = WaitingFor::SeparatePilesPartition {
+        state.set_waiting_for(WaitingFor::SeparatePilesPartition {
             player: partitioner,
             eligible,
             remaining_subjects: crate::im::Vector::new(),
@@ -272,7 +272,7 @@ fn resolve_revealed_from_library_top(
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
             pile_source: ps,
-        };
+        });
     }
 
     Ok(())
@@ -324,7 +324,7 @@ fn resolve_exiled_this_way(
         .collect();
 
     if candidates.len() >= 2 {
-        state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
+        state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
             player: controller,
             candidates,
             eligible,
@@ -333,10 +333,10 @@ fn resolve_exiled_this_way(
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
             pile_source: PileSource::ExiledThisWay,
-        };
+        });
     } else {
         let partitioner = candidates.into_iter().next().unwrap_or(controller);
-        state.waiting_for = WaitingFor::SeparatePilesPartition {
+        state.set_waiting_for(WaitingFor::SeparatePilesPartition {
             player: partitioner,
             eligible,
             remaining_subjects: crate::im::Vector::new(),
@@ -346,7 +346,7 @@ fn resolve_exiled_this_way(
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
             pile_source: PileSource::ExiledThisWay,
-        };
+        });
     }
 
     Ok(())

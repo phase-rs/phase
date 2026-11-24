@@ -219,7 +219,7 @@ pub fn resolve(
         }
     };
 
-    state.waiting_for = WaitingFor::VoteChoice {
+    state.set_waiting_for(WaitingFor::VoteChoice {
         player: first_player,
         remaining_votes: first_votes,
         options,
@@ -243,7 +243,7 @@ pub fn resolve(
         // per-choice/outcome sub-effect still resolves against the live
         // chain-root target once the tally fans out.
         chain_root_targets: ability.context.chain_root_targets.clone(),
-    };
+    });
 
     // Stash the parent's sub_ability tail so it resumes after the tally fans
     // out. The Vote effect itself does NOT belong on the continuation — the

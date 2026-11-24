@@ -291,7 +291,7 @@ pub fn resolve(
         raw_keep_count
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         player: ability.controller,
         library_owner,
         selectable_cards,
@@ -306,7 +306,7 @@ pub fn resolve(
         source_id: Some(ability.source_id),
         enter_tapped,
         enters_attacking,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -384,11 +384,11 @@ fn resolve_from_prior_look(
             // player chooses "put on bottom in any order" as one of the options.
             if dest == Zone::Library && rest_order == DigRestOrder::PlayerChoice && cards.len() >= 2
             {
-                state.waiting_for = WaitingFor::DigBottomOrder {
+                state.set_waiting_for(WaitingFor::DigBottomOrder {
                     player: ability.controller,
                     source_id: ability.source_id,
                     cards: cards.clone(),
-                };
+                });
                 return Ok(());
             }
             match crate::game::engine_resolution_choices::route_rest_partition(
@@ -478,7 +478,7 @@ fn resolve_from_prior_look(
         raw_keep_num.min(selectable_cards.len())
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         player: ability.controller,
         library_owner,
         selectable_cards,
@@ -493,7 +493,7 @@ fn resolve_from_prior_look(
         source_id: Some(ability.source_id),
         enter_tapped,
         enters_attacking,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Dig,

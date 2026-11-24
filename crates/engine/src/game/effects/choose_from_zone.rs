@@ -171,12 +171,12 @@ pub fn resolve(
             })
             .collect();
         if candidates.len() >= 2 {
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
-            };
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
                 source_id: ability.source_id,
@@ -367,7 +367,7 @@ fn present_zone_choice(
             trigger_context.or_else(|| frame.pending.trigger_context.clone());
     }
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         player: choosing_player,
         cards,
         count: clamped_count,
@@ -375,7 +375,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseFromZone,
@@ -502,7 +502,7 @@ fn prompt_next_category_member(
         let count = 1usize;
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
-        state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             player: choosing_player,
             cards,
             count,
@@ -510,7 +510,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
-        };
+        });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
                 ability: Box::new(ability.clone()),
@@ -1153,12 +1153,12 @@ fn advance_per_player_iteration(
                         players::next_player_in_turn_order(state, order_maker)
                     };
                     capture_per_player_trigger_context(state);
-                    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                         player: maker,
                         candidates: eligible,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
-                    };
+                    });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
                             remaining,
@@ -1215,7 +1215,7 @@ fn advance_per_player_iteration(
     match maker {
         Some(maker) => {
             let cards = spec.pool(state, ability, owner, tracked_pool);
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 player: maker,
                 count: spec.count.min(cards.len()),
                 cards,
@@ -1223,7 +1223,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
         }
         None => {
             // CR 800.4g + CR 800.4h: the object requires this pick of a player
@@ -1236,12 +1236,12 @@ fn advance_per_player_iteration(
                 "admit_per_player_park admitted this iteration only with a resolution carrier installed (CR 608.2)",
             );
             let election = players::substitute_chooser_election(state, object);
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
-            };
+            });
         }
     }
     state.push_per_player_zone_choice(cursor.park(ability));
@@ -1508,7 +1508,7 @@ pub(crate) fn settle_finished_per_player_iteration(
     } else {
         players::next_player_in_turn_order(state, controller)
     };
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     crate::game::engine::resume_pending_continuation_if_priority(state, events)
 }
 

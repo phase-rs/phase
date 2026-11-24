@@ -63,7 +63,7 @@ pub fn resolve(
 
     if forced_to.is_none() {
         if let Some(prompt) = retarget_prompt(state, stack_entry_index, scope, ability.controller) {
-            state.waiting_for = prompt;
+            state.set_waiting_for(prompt);
         } else {
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),

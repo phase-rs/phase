@@ -876,7 +876,7 @@ pub fn resolve(
         state.active_library_searches.remove(&prepared.searcher);
         return Ok(());
     }
-    state.waiting_for = WaitingFor::SearchChoice {
+    state.set_waiting_for(WaitingFor::SearchChoice {
         player: prepared.searcher,
         library_owner: prepared.effective_library_owner,
         cards: prepared
@@ -891,7 +891,7 @@ pub fn resolve(
         constraint: prepared.constraint,
         ordering_hint: prepared.ordering_hint,
         split: prepared.split,
-    };
+    });
     state
         .active_search_decision_controls
         .insert(prepared.decision);

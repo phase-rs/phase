@@ -245,8 +245,9 @@ pub(crate) fn proliferate_through_replacement(
         ReplacementResult::Execute(_) => ProliferateThroughReplacementOutcome::Completed,
         ReplacementResult::Prevented => ProliferateThroughReplacementOutcome::Prevented,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             ProliferateThroughReplacementOutcome::PausedForChoice
         }
     }

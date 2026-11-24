@@ -103,7 +103,7 @@ pub fn resolve(
             // of the CURRENT iteration and must not re-enter the loop.
             resume.repeat_for = None;
             super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 player: ability.controller,
                 cards: source_ids,
                 count: choose,
@@ -111,7 +111,7 @@ pub fn resolve(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
             return Ok(());
         }
     }

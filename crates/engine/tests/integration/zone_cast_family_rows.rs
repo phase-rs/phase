@@ -1039,12 +1039,20 @@ fn a_copied_counter_keeper_keeps_its_counters_as_it_dies() {
 /// Phyrexian Altar recurring Gravecrawler beside Walking Corpse and `payoffs`, P1 at 200 life,
 /// driven to its offer.
 fn altar_offer(payoffs: &[&str]) -> GameState {
+    altar_offer_at(payoffs, None)
+}
+
+/// [`altar_offer`] with P0 set to `life` first, when given.
+fn altar_offer_at(payoffs: &[&str], life: Option<i32>) -> GameState {
     let db = shared_card_db().expect("the fixture holds the Altar boards");
     let (mut runner, altar, gravecrawler) = crate::play_trace::altar_board(None, db);
     for payoff in payoffs {
         crate::play_trace::place(runner.state_mut(), P0, payoff, db);
     }
     runner.state_mut().players[1].life = 200;
+    if let Some(life) = life {
+        runner.state_mut().players[0].life = life;
+    }
     let ids = [gravecrawler];
     let score = |action: &GameAction| {
         2 * crate::play_trace::names(&ids)(action)
@@ -1237,16 +1245,31 @@ fn assault_offer() -> GameState {
     panic!("the Assault period was never offered");
 }
 
-/// CR 701.21a + CR 732.2a: the Assault period's Treasure sacrifices leave no residual.
+/// CR 701.21a + CR 732.2a: the Assault period's Treasure sacrifices leave no residual; each
+/// repetition leaves one more pending additional phase (CR 500.8), so condition 1 refuses.
 #[test]
 fn the_assault_residual_holds_no_sacrifice() {
-    let residual = condition_two_residual(&performed_repetitions(&assault_offer(), 3));
+    let captures = performed_repetitions(&assault_offer(), 3);
+    let (s1, s2) = (&captures[0].start, &captures[0].end);
+    let residual: Vec<String> =
+        engine::analysis::repetition_delta::repetition_state_diff(&reapplied(s1, s2), s2)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     assert!(
         !residual
             .iter()
             .any(|field| field == "sacrificed_permanents_this_turn"),
         "{residual:?}"
     );
+    let probe = engine::analysis::repetition_delta::probe_certification_for_tests(
+        [&captures[0].start, &captures[1].start, &captures[2].start],
+        GameState::clone,
+        P0,
+        |_| {},
+    )
+    .expect("one shape");
+    assert!(!probe.condition_one);
 }
 
 /// The take of `count` from `offer`, batched and performed one by one, with the take's cost record.
@@ -1560,4 +1583,31 @@ fn an_entry_row_takes_its_entry_time_types_live_and_replayed() {
                 && row.resulting.core_types.contains(&CoreType::Creature)),
         "the rewrite is journaled once: {rewrites:?}"
     );
+}
+
+/// CR 119.3 + CR 614.1a + CR 608.2c: Zulaport Cutthroat ("Whenever this creature or another
+/// creature you control dies, each opponent loses 1 life and you gain 1 life.") beside Phial of
+/// Galadriel ("If you would gain life while you have 5 or less life, you gain twice that much life
+/// instead."): each sacrifice gains P0 1 life, doubled at 5 or less. A resolution's leftover "that
+/// much" is not a precondition of the next, so a take from 3 or 5 life applies as many repetitions
+/// as from above Phial's threshold.
+#[test]
+fn a_resolutions_leftover_amount_does_not_refuse_the_next_repetition() {
+    let payoffs = ["Zulaport Cutthroat", "Phial of Galadriel"];
+    for (life, applied, p1) in [(3, 12, Some(183)), (5, 12, None), (1, 9, None)] {
+        let offer = altar_offer_at(&payoffs, Some(life));
+        let (batched, performed, record) = take_both_ways(&offer, 15);
+        assert!(record.applied > 0, "reach: P0 at {life}");
+        assert_eq!(record.applied, applied, "P0 at {life}");
+        assert_eq!(
+            engine::analysis::repetition_delta::repetition_state_diff(&batched, &performed),
+            vec![],
+            "P0 at {life}"
+        );
+        if let Some(p1) = p1 {
+            assert_eq!(offer.players[0].life, 7, "the offer stands at 7");
+            assert_eq!(batched.players[0].life, 22);
+            assert_eq!(batched.players[1].life, p1);
+        }
+    }
 }

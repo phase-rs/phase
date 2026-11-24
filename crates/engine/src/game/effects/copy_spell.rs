@@ -421,7 +421,7 @@ fn drain_spell_copied_observer_triggers(
             events,
             crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
         ) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
     Ok(())

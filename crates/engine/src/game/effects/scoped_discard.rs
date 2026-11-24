@@ -149,7 +149,7 @@ fn set_scoped_discard_waiting_for(
     up_to: bool,
     cards: Vec<ObjectId>,
 ) {
-    state.waiting_for = WaitingFor::DiscardChoice {
+    state.set_waiting_for(WaitingFor::DiscardChoice {
         player,
         count,
         cards,
@@ -158,7 +158,7 @@ fn set_scoped_discard_waiting_for(
         up_to,
         unless_filter: None,
         discard_frame: None,
-    };
+    });
 }
 
 /// CR 400.7: pin a chosen card to the object it is now, with its chooser.
@@ -338,7 +338,7 @@ pub(crate) fn advance_pending_player_scope_discard_choice(
     let events_before = events.len();
     // Delivery reads `waiting_for` to tell a replacement pause from completion:
     // the answered prompt is gone, so priority is what stands until one parks.
-    state.waiting_for = WaitingFor::Priority { player: chooser };
+    state.set_waiting_for(WaitingFor::Priority { player: chooser });
     let progress = collect_scoped_discard_choices(
         state,
         &pending.ability,

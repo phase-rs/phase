@@ -552,11 +552,11 @@ pub fn resolve(
                         Box::new(ability.clone()),
                         state,
                     ));
-                    state.waiting_for = WaitingFor::DamageSourceChoice {
+                    state.set_waiting_for(WaitingFor::DamageSourceChoice {
                         player: ability.controller,
                         source_filter: prompt_filter,
                         options,
-                    };
+                    });
                     events.push(GameEvent::EffectResolved {
                         kind: EffectKind::PreventDamage,
                         source_id: ability.source_id,

@@ -814,8 +814,9 @@ fn drain_copy_token_resolution_on_board(
                 // creation, adopted from that creation when this owner resumes.
                 pending.offered_batch = OfferedBatchCustody::AtReplacementPrompt;
                 park_copy_token_after_current_batch(state, pending, stack_depth_before_batch);
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 // CR 603.6a + CR 603.3b: the new batch has no entries yet;
                 // collect the completed batches held by the re-parked owner.
                 let copy_owner = state.active_copy_token().cloned();
@@ -1497,8 +1498,9 @@ fn apply_copy_token_batch_on_board(
                     state.liminal_entries.remove(&token_id);
                 }
                 crate::game::replacement::ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     state.last_created_token_ids = created_ids.clone();
                     return CopyTokenApplyStatus {
                         created_ids,
@@ -1836,7 +1838,7 @@ fn apply_copy_token_batch_on_board(
                         }],
                     ),
                 );
-                state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                     player: chooser,
                     source_id,
                     returned_id: token_id,
@@ -1855,7 +1857,7 @@ fn apply_copy_token_batch_on_board(
                         source_id,
                         chooser,
                     )),
-                };
+                });
                 return CopyTokenApplyStatus {
                     created_ids,
                     completion: CopyTokenApplyCompletion::Paused,
@@ -1884,9 +1886,9 @@ fn apply_copy_token_batch_on_board(
         // set the created-token id ledger and emit the batch's final
         // EffectResolved through the pending drain, exactly as the former
         // continue_liminal_copy_token_batch None / remaining==0 arm did.
-        state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+        state.set_waiting_for(crate::types::game_state::WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
         super::token::record_copy_batch_ledger_on_active_copy_token(state);
         if state.active_copy_token().is_some() {
             drain_pending_copy_token_resolution(state, events);
@@ -2314,7 +2316,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             }],
                         ),
                     );
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: chooser,
                         source_id: tail_source_id,
                         returned_id: token_id,
@@ -2331,7 +2333,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             tail_source_id,
                             chooser,
                         )),
-                    };
+                    });
                     return false;
                 }
             }

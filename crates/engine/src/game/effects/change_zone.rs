@@ -1931,7 +1931,7 @@ pub fn resolve(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
             player: filter_controller,
             cards: eligible,
             count: choice_count,
@@ -1983,7 +1983,7 @@ pub fn resolve(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
-        };
+        });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
         return Ok(None);
@@ -3385,13 +3385,13 @@ pub(crate) fn open_owner_library_arrangement(
         return;
     }
     state.pending_mass_library_order_choice = has_queued_batches.then_some(pending);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         first,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
 }
 
 /// CR 101.1 + CR 800.4g: the arranger this batch's instruction named, when that
@@ -3430,12 +3430,12 @@ fn open_arranger_election(
         .clone();
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
-    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
         player: election.elector,
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
-    };
+    });
     state.pending_mass_library_order_choice = Some(pending);
     election.elector
 }
@@ -3482,13 +3482,13 @@ pub(crate) fn answer_substitute_arranger(
         .expect("the awaiting carrier holds its election batch");
     // CR 800.4g: the elected player makes that choice.
     batch.arranger = Some(elected);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = (!pending.remaining_batches.is_empty()
         || !pending.arranged_batches.is_empty())
     .then_some(pending);
@@ -3525,13 +3525,13 @@ fn open_next_owner_library_order(
         return open_arranger_election(state, batch, pending);
     }
     let chooser = batch.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = Some(pending);
     chooser
 }
@@ -3670,13 +3670,13 @@ pub(crate) fn reconcile_owner_library_arrangement(
         if live == current {
             return OwnerLibraryArrangementReconciliation::Unchanged;
         }
-        state.waiting_for = mass_library_order_effect_zone_choice(
+        state.set_waiting_for(mass_library_order_effect_zone_choice(
             live,
             source_id,
             library_position,
             track_exiled_by_source,
             duration,
-        );
+        ));
         return OwnerLibraryArrangementReconciliation::Prompted(chooser);
     }
 
@@ -3770,13 +3770,13 @@ fn reconcile_emptied_owner_batch(
                 .map(|member| member.identity.object_id)
                 .collect();
             state.pending_mass_library_order_choice = Some(pending);
-            state.waiting_for = mass_library_order_effect_zone_choice(
+            state.set_waiting_for(mass_library_order_effect_zone_choice(
                 last,
                 source_id,
                 library_position,
                 track_exiled_by_source,
                 duration,
-            );
+            ));
             return OwnerLibraryArrangementReconciliation::Settle { chooser, cards };
         }
     }
@@ -3787,13 +3787,13 @@ fn reconcile_emptied_owner_batch(
     // the resolution goes on to its remaining instructions before any player
     // receives priority (CR 117.2e).
     let chooser = live.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         live,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
     OwnerLibraryArrangementReconciliation::Settle {
         chooser,
         cards: Vec::new(),

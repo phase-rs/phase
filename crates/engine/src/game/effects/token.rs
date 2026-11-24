@@ -815,12 +815,12 @@ pub(crate) fn resolve_with_host_override(
             // proposed or mutated yet, so the resume path's re-entry is
             // side-effect-free up to this point.
             Some(candidates) if candidates.len() > 1 => {
-                state.waiting_for = WaitingFor::ChooseTokenHost {
+                state.set_waiting_for(WaitingFor::ChooseTokenHost {
                     player: ability.controller,
                     source_id: ability.source_id,
                     legal_targets: candidates,
                     pending_ability: Box::new(ability.clone()),
-                };
+                });
                 return Ok(());
             }
             // Zero or one legal entrant: `Unbound` (→ CR 303.4i denial for
@@ -905,8 +905,9 @@ pub(crate) fn resolve_with_host_override(
             state.last_created_token_ids = Vec::new();
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
     }
@@ -2750,9 +2751,9 @@ pub(crate) fn continue_liminal_copy_token_batch(
     continuation: Option<LiminalCopyTokenContinuation>,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     super::counters::retire_exhausted_counter_additions(state);
     record_copy_batch_ledger_on_active_copy_token(state);
     let Some(continuation) = continuation else {
@@ -3317,7 +3318,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                     post_actions,
                 ),
             );
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: chooser,
                         source_id: entry.source_id,
                         returned_id: entry_ref,
@@ -3334,7 +3335,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                             entry.source_id,
                             chooser,
                         )),
-                    };
+                    });
                     return false;
                 }
             }

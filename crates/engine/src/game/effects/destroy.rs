@@ -53,7 +53,9 @@ pub fn apply_destroy_after_replacement(
                 }
                 ReplacementResult::Prevented => {}
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return false;
                 }
             }
@@ -175,7 +177,7 @@ pub(crate) fn destroy_single_object(
         }
         ReplacementResult::Prevented => DestroyOutcome::Completed,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             DestroyOutcome::NeedsChoice
         }
     }
@@ -474,7 +476,7 @@ pub fn resolve_all(
             }
             ReplacementResult::Prevented => {} // Regenerated or other replacement
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 return Ok(());
             }
         }

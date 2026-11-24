@@ -107,8 +107,9 @@ fn exile_spell_from_stack(
     ) {
         ZoneMoveResult::Done => true,
         ZoneMoveResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             false
         }
         ZoneMoveResult::NeedsAuraAttachmentChoice => false,

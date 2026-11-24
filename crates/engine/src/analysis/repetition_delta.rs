@@ -7092,6 +7092,17 @@ pub fn predicted_slices_for_tests(
         .collect()
 }
 
+/// Condition 1's comparison of a predicted slice with the performed one: the performed slice's
+/// offered values taken, then position equality.
+#[cfg(feature = "test-support")]
+pub fn condition_one_equal_for_tests(
+    predicted: &RepetitionSlice,
+    performed: &RepetitionSlice,
+) -> bool {
+    let mut predicted = predicted.clone();
+    take_offered(&mut predicted, performed) && position_eq(&predicted, performed)
+}
+
 /// The linear trigger-quantity leaf's prediction for `expr` over `frames`.
 #[cfg(feature = "test-support")]
 pub fn linear_prediction_for_tests(

@@ -8706,14 +8706,11 @@ fn a_kraken_declined_is_offered_the_library_it_draws_through() {
     assert_eq!(schema.iteration_count, IterationCount::Fixed(88));
 }
 
-/// A repetition that crosses a prompt cannot be re-applied yet: its frame transitions are checked
-/// against `waiting_for`, which no command writes, and that is its only refusal.
-#[test]
-fn a_prompt_crossing_slice_is_refused_at_the_frame_precondition() {
-    use engine::types::resolved_commands::ResolvedRulesCommand;
+/// The repetitions a performed take of `count` from the offer captures.
+fn f4_performed_captures(count: u32) -> Vec<engine::game::perf_counters::RepetitionCapture> {
     let mut state = f4_at_offer();
     let (proposer, _, schema) = offer_parts(&state);
-    let template = f4_pin_template(schema, proposer, 1);
+    let template = f4_pin_template(schema, proposer, count);
     engine::game::perf_counters::take_repetition_captures();
     engine::game::perf_counters::arm_repetition_capture();
     let _every = engine::game::period_batch::PerformEveryRepetition::enter();
@@ -8721,13 +8718,25 @@ fn a_prompt_crossing_slice_is_refused_at_the_frame_precondition() {
         &mut state,
         proposer,
         GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(1),
+            count: IterationCount::Fixed(count),
             template: Some(template),
         },
     )
     .expect("the declaration is dispatched");
     accept_all_opponents(&mut state);
-    let captures = engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::take_repetition_captures()
+}
+
+/// A repetition that crosses Invisible Woman's and Mister Fantastic's "may" prompts re-applies
+/// command by command: the prompt writes and the answer are journaled, so each frame transition
+/// meets the prompt the live run had (CR 603.5).
+#[test]
+fn a_prompt_crossing_slice_re_applies_through_the_frame_precondition() {
+    use engine::types::resolution::FrameKind;
+    use engine::types::resolved_commands::{
+        ResolvedFrameTransition, ResolvedPromptTransition, ResolvedRulesCommand,
+    };
+    let captures = f4_performed_captures(1);
     let capture = captures.first().expect("the take performs a repetition");
     let slice: Vec<ResolvedRulesCommand> = capture
         .end
@@ -8736,25 +8745,88 @@ fn a_prompt_crossing_slice_is_refused_at_the_frame_precondition() {
         .iter()
         .filter_map(|entry| entry.command.clone())
         .collect();
-    assert!(slice
+    let transition = |command: &ResolvedRulesCommand| match command {
+        ResolvedRulesCommand::PromptTransition(command) => Some(command.transition.clone()),
+        _ => None,
+    };
+    let answer = slice
         .iter()
-        .any(|command| matches!(command, ResolvedRulesCommand::FrameTransition(_))));
-    let mut replay = capture.start.clone();
-    let refusals: Vec<(bool, String)> = slice
-        .iter()
-        .filter_map(|command| {
-            crate::support::try_apply_resolved_command(&mut replay, command)
-                .err()
-                .map(|error| {
-                    (
-                        matches!(command, ResolvedRulesCommand::FrameTransition(_)),
-                        error,
-                    )
+        .position(|command| {
+            matches!(
+                transition(command),
+                Some(ResolvedPromptTransition::Answer {
+                    answer: GameAction::DecideOptionalEffect { .. },
+                    ..
                 })
+            )
         })
-        .collect();
-    assert!(!refusals.is_empty(), "the slice is refused");
-    for (frame, error) in &refusals {
-        assert!(*frame && error.contains("PromptMismatch"), "{error}");
+        .expect("reach: the slice answers the optional effect");
+    let leaving = slice
+        .iter()
+        .position(|command| {
+            matches!(
+                transition(command),
+                Some(ResolvedPromptTransition::Prompt {
+                    expected_old: WaitingFor::OptionalEffectChoice { .. },
+                    ..
+                })
+            )
+        })
+        .expect("reach: the slice leaves the optional-effect prompt");
+    assert!(slice.iter().any(|command| matches!(
+        transition(command),
+        Some(ResolvedPromptTransition::Prompt {
+            resulting: WaitingFor::OptionalEffectChoice { .. },
+            ..
+        })
+    )));
+    assert!(slice.iter().any(|command| matches!(command,
+    ResolvedRulesCommand::FrameTransition(frame) if matches!(
+        frame.transition,
+        ResolvedFrameTransition::PopExpected { kind: FrameKind::OptionalEffect }
+    ))));
+    let (
+        Some(ResolvedPromptTransition::Answer { prompt, .. }),
+        Some(ResolvedPromptTransition::Prompt { expected_old, .. }),
+    ) = (transition(&slice[answer]), transition(&slice[leaving]))
+    else {
+        unreachable!("both positions hold their transitions");
+    };
+    assert!(
+        answer < leaving,
+        "the answer precedes the prompt it answers leaving"
+    );
+    assert_eq!(prompt, expected_old);
+
+    let mut replay = capture.start.clone();
+    for command in &slice {
+        crate::support::try_apply_resolved_command(&mut replay, command)
+            .unwrap_or_else(|error| panic!("{command:?} refused: {error}"));
     }
+    assert_eq!(replay.waiting_for, capture.end.waiting_for);
+    assert_eq!(
+        replay.resolution_stack.iter().collect::<Vec<_>>(),
+        capture.end.resolution_stack.iter().collect::<Vec<_>>()
+    );
+}
+
+/// Fantastic Four's repetitions certify: the first, advanced, is the second, and re-applied to the
+/// second's start it reaches the third's.
+#[test]
+fn the_fantastic_four_repetitions_certify() {
+    use engine::analysis::repetition_delta::{
+        condition_two_residual_for_tests, probe_certification_for_tests,
+    };
+    let captures = f4_performed_captures(3);
+    let frames = [&captures[0].start, &captures[1].start, &captures[2].start];
+    let probe = probe_certification_for_tests(frames, GameState::clone, PlayerId(0), |_| {})
+        .expect("one shape");
+    assert!(probe.condition_one);
+    let residual: Vec<String> =
+        condition_two_residual_for_tests(frames, GameState::clone, PlayerId(0))
+            .expect("the repetitions measure and re-apply")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    assert_eq!(residual, Vec::<String>::new());
 }

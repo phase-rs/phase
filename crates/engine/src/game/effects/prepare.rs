@@ -321,7 +321,7 @@ pub(crate) fn open_copy_target_selection(
     };
     match super::copy_choice::walk_step(state, &walk, Vec::new()).map_err(|e| format!("{e:?}"))? {
         Some(super::copy_choice::CopyWalkStep::Prompt(prompt)) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             Ok(true)
         }
         Some(super::copy_choice::CopyWalkStep::Complete(picks)) if picks.is_empty() => Ok(false),

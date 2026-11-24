@@ -379,28 +379,55 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
                 (file, function)
             })
             .collect();
-        let sites: Vec<(String, String)> = census["sites"]
+        // A row whose exclusions name receivers (`file:line:fn:receiver:pattern`) is checked at
+        // every census site, keyed by `(file, fn, receiver)`; the rest at reachable `(file, fn)`.
+        let receiver_excluded: BTreeSet<(String, String, String)> = entry
+            ["excluded_non_gamestate_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(5, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                let receiver = parts.next().unwrap_or_default().to_owned();
+                (file, function, receiver)
+            })
+            .collect();
+        let every_site = !receiver_excluded.is_empty();
+        let sites: Vec<(String, String, String, bool)> = census["sites"]
             .as_array()
             .expect("fresh CR733 census must contain a sites array")
             .iter()
             .filter(|site| {
                 site["family"].as_str() == Some("write")
                     && site["field"].as_str() == Some(field)
-                    && site["reachable"].as_bool() == Some(true)
+                    && (every_site || site["reachable"].as_bool() == Some(true))
             })
             .map(|site| {
                 (
                     site["file"].as_str().unwrap_or_default().to_owned(),
                     site["fn"].as_str().unwrap_or_default().to_owned(),
+                    site["receiver"].as_str().unwrap_or_default().to_owned(),
+                    site["reachable"].as_bool() == Some(true),
                 )
             })
             .collect();
         let stray: Vec<_> = sites
             .iter()
-            .filter(|(file, function)| {
+            .filter(|(file, function, receiver, _)| {
                 !authority.contains(function)
-                    && !excluded.contains(&(file.clone(), function.clone()))
+                    && if every_site {
+                        !receiver_excluded.contains(&(
+                            file.clone(),
+                            function.clone(),
+                            receiver.clone(),
+                        ))
+                    } else {
+                        !excluded.contains(&(file.clone(), function.clone()))
+                    }
             })
+            .map(|(file, function, receiver, _)| (file, function, receiver))
             .collect();
         assert!(
             stray.is_empty(),
@@ -409,7 +436,7 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
         assert!(
             sites
                 .iter()
-                .any(|(_, function)| authority.contains(function)),
+                .any(|(_, function, _, reachable)| *reachable && authority.contains(function)),
             "landed field {field:?} has no reachable write inside its authority {authority:?}"
         );
     }

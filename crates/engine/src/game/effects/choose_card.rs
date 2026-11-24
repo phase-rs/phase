@@ -77,7 +77,7 @@ pub fn resolve(
 
     let keep_count = change_num.min(cards.len());
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         player: ability.controller,
         library_owner: ability.controller,
         selectable_cards: cards.clone(),
@@ -98,7 +98,7 @@ pub fn resolve(
         source_id: Some(ability.source_id),
         enter_tapped: false,
         enters_attacking: false,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

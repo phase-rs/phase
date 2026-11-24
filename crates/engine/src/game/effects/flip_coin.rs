@@ -125,8 +125,10 @@ fn flip_through_replacement(
             // context parked OUTSIDE the resolution stack (the
             // `pending_die_roll_instruction` precedent in `roll_die::resolve_step`) plus a
             // delivery in `engine_replacement`, not this arm.
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
             return CoinFlipOutcome::Suspended;
         }
     };
@@ -169,11 +171,11 @@ fn flip_through_replacement(
         // CR 614.1a + CR 705.1: Krark's Thumb — keep one, ignore the rest. The
         // kept flip's `CoinFlipped` is emitted in `resume_after_keep` so the
         // ignored flips never "happen".
-        state.waiting_for = WaitingFor::CoinFlipKeepChoice {
+        state.set_waiting_for(WaitingFor::CoinFlipKeepChoice {
             player,
             results,
             keep_count: 1,
-        };
+        });
         CoinFlipOutcome::Suspended
     }
 }
@@ -712,7 +714,7 @@ pub fn resume_after_keep(
     state.players_who_flipped_coins_this_turn.insert(flipper);
 
     // Clear the resolving keep choice so a re-suspension is unambiguous.
-    state.waiting_for = WaitingFor::Priority { player: controller };
+    state.set_waiting_for(WaitingFor::Priority { player: controller });
 
     let run = FlipRun {
         source_id,

@@ -366,6 +366,20 @@ fn niv_take_batched_reaches_the_performed_take() {
         (0, 40)
     );
     let frames = repetition_frames(&captured_take(&mut offer.clone(), 40));
+    assert!(
+        engine::analysis::repetition_delta::slice_between(&frames[0], &frames[1])
+            .expect("one turn")
+            .entries
+            .iter()
+            .any(|entry| matches!(&entry.command,
+            Some(engine::types::resolved_commands::ResolvedRulesCommand::PromptTransition(command))
+                if matches!(&command.transition,
+                    engine::types::resolved_commands::ResolvedPromptTransition::Prompt {
+                        resulting: WaitingFor::TriggerTargetSelection { .. },
+                        ..
+                    }))),
+        "reach: a repetition journals its trigger target prompt"
+    );
     let certified = frames
         .windows(3)
         .filter(|window| {
@@ -1081,7 +1095,16 @@ fn magda_repetition_delta_reaches_the_performed_repetitions() {
     }
     let mut applied = s[2].clone();
     assert_eq!(apply(&mut applied, &delta, 3), Ok(()));
-    assert_eq!(differing(&applied, &s[5]), names(&[]));
+    let outside_the_journal: Vec<_> =
+        engine::analysis::repetition_delta::repetition_state_diff(&applied, &s[5])
+            .into_iter()
+            .filter(|field| field.field != "resolved_rules_journal")
+            .collect();
+    assert_eq!(outside_the_journal, []);
+    assert_eq!(
+        crate::support::state_modulo_journal_ordinals(&applied)["resolved_rules_journal"],
+        crate::support::state_modulo_journal_ordinals(&s[5])["resolved_rules_journal"]
+    );
     assert_eq!(treasures(&applied, P0) - treasures(&s[2], P0), 3 * tokens);
     let reloaded: ResolvedRulesJournal = serde_json::from_value(
         serde_json::to_value(&applied.resolved_rules_journal).expect("serializes"),
@@ -1176,7 +1199,23 @@ fn condition_one_refuses_an_off_stride_operand_an_unpredicted_amount_and_a_shape
             _ => false,
         }))
     };
-    let removed = |slice: &mut Slice| assert!(slice.entries.pop_back().is_some());
+    let removed_prompt = |slice: &mut Slice| {
+        let last = slice.entries.pop_back().expect("an entry");
+        assert!(matches!(last.command, Some(C::PromptTransition(_))));
+    };
+    let removed = |slice: &mut Slice| {
+        let last = slice
+            .entries
+            .iter()
+            .rposition(|entry| {
+                entry
+                    .command
+                    .as_ref()
+                    .is_some_and(|command| !matches!(command, C::PromptTransition(_)))
+            })
+            .expect("a slotted entry");
+        slice.entries.remove(last);
+    };
     let counted = |slice: &mut Slice| {
         assert!(edit_first(slice, |command| match command {
             C::LedgerEdit(edit) => match &mut edit.edit {
@@ -1203,6 +1242,8 @@ fn condition_one_refuses_an_off_stride_operand_an_unpredicted_amount_and_a_shape
         assert!(!edited.condition_one && !edited.certified, "{name}");
     }
     assert_eq!(probe(&removed), None, "a removed entry changes the shape");
+    let edited = probe(&removed_prompt).expect("a prompt entry holds no slot");
+    assert!(!edited.condition_one && !edited.certified);
     let edited = probe(&counted).expect("one shape");
     assert!(edited.condition_one && !edited.certified);
     let mut slice = slice_between(&s[1], &s[2]).expect("one turn");

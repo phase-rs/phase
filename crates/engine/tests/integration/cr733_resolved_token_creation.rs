@@ -155,6 +155,13 @@ fn token_birth_then_same_turn_zone_change_replays_in_index_lockstep() {
                 engine::game::triggers::apply_resolved_trigger_collection(&mut replay, command)
                     .expect("the recorded trigger collection replays");
             }
+            ResolvedRulesCommand::PromptTransition(command) => {
+                engine::game::effects::apply_resolution_prompt_transition(
+                    &mut replay,
+                    &command.transition,
+                )
+                .expect("the recorded prompt transition replays");
+            }
             other => panic!(
                 "fixture drift: this resolution journaled an unexpected family {other:?}; the \
                  replay above must cover every command in the window, not a filtered subset"

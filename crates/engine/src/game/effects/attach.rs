@@ -415,7 +415,7 @@ fn resolve_bound_attachment_operation(
                             child_stack_start,
                         );
                     }
-                    state.waiting_for = waiting_for;
+                    state.set_waiting_for(waiting_for);
                     return Ok(AttachResolutionOutcome::Paused);
                 }
             }
@@ -1218,7 +1218,7 @@ fn park_resolution_attachment_choice(
                     },
                 )
                 .expect("attachment choice child frame must re-park atomically");
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return;
         }
     }
@@ -1254,7 +1254,7 @@ fn park_resolution_attachment_choice(
             },
         )
         .expect("attachment choice child frame must push atomically");
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
 }
 
 fn attachment_choice_bounds(

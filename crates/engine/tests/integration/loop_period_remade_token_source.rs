@@ -406,8 +406,8 @@ pub(crate) fn differing_fields(taken: &GameState, reference: &GameState) -> BTre
     let fields = |state: &GameState| {
         let mut state = state.clone();
         state.resolved_rules_journal.retire_action_scoped_since(0);
-        match serde_json::to_value(&state) {
-            Ok(serde_json::Value::Object(fields)) => fields,
+        match crate::support::state_modulo_journal_ordinals(&state) {
+            serde_json::Value::Object(fields) => fields,
             other => panic!("a state serialized to {other:?}"),
         }
     };
