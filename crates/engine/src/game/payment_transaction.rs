@@ -214,7 +214,9 @@ fn replay(
     // its open cursor on the departure-adjusted base. Replaying the root from
     // the canonical base again would re-execute work the player already
     // completed, so the checkpoint is the authority while it exists.
-    let (mut shadow, mut buffered_events, mut buffered_log_entries, consumed) =
+    // `journaled` counts the transcript entries whose answers the shadow's journal already holds:
+    // a live clone holds every one, and a checkpoint those below its `consumed`.
+    let (mut shadow, mut buffered_events, mut buffered_log_entries, consumed, journaled) =
         if let Some(checkpoint) = transaction.recovered.as_deref() {
             if checkpoint.consumed > transaction.transcript.len() {
                 return Err(EngineError::InvalidAction(
@@ -224,11 +226,13 @@ fn replay(
             let mut shadow = hydrated_checkpoint(state, checkpoint);
             shadow.payment_transaction_replay = true;
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
+            let consumed = checkpoint.consumed.min(transaction.transcript.len());
             (
                 shadow,
                 checkpoint.events.clone(),
                 checkpoint.log_entries.clone(),
-                checkpoint.consumed.min(transaction.transcript.len()),
+                consumed,
+                consumed,
             )
         } else {
             let mut shadow = state.clone();
@@ -273,7 +277,13 @@ fn replay(
                 // claims end here.
                 shadow.consumed_before_priority_trigger_events.clear();
             }
-            (shadow, buffered, Vec::new(), 0usize)
+            (
+                shadow,
+                buffered,
+                Vec::new(),
+                0usize,
+                transaction.transcript.len(),
+            )
         };
     shadow.payment_transaction_replay = true;
     // Each transcript answer runs in an action boundary of its own, whose
@@ -281,13 +291,19 @@ fn replay(
     // prefix recorded is carried past them.
     let prefix_failure = recorded_failure(&shadow);
 
-    for entry in transaction.transcript.iter().skip(consumed) {
+    for (position, entry) in transaction.transcript.iter().enumerate().skip(consumed) {
         restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
+        let answer = if position < journaled {
+            engine::AnswerJournal::AlreadyJournaled
+        } else {
+            engine::AnswerJournal::Record
+        };
         let result = engine::apply_admitted_recorded_action(
             &mut shadow,
             entry.authenticated_actor,
             entry.semantic_owner,
             entry.action.clone(),
+            answer,
         )?;
         buffered_events.extend(result.events);
         buffered_log_entries.extend(result.log_entries);
@@ -799,8 +815,14 @@ pub(crate) fn mirror_outside_action(state: &mut GameState, actor: PlayerId, acti
             }
         }
         shadow.players[actor.0 as usize].hand = merged.into_iter().collect();
-    } else if engine::apply_admitted_recorded_action(&mut shadow, actor, actor, action.clone())
-        .is_err()
+    } else if engine::apply_admitted_recorded_action(
+        &mut shadow,
+        actor,
+        actor,
+        action.clone(),
+        engine::AnswerJournal::Record,
+    )
+    .is_err()
     {
         return;
     }
@@ -960,6 +982,7 @@ fn resettle_parked_replacement_after_departure(
         actor,
         actor,
         GameAction::ChooseReplacement { index: 0 },
+        engine::AnswerJournal::Record,
     )?;
     events.extend(result.events);
     log_entries.extend(result.log_entries);

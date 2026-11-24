@@ -744,6 +744,7 @@ pub(super) fn preserve_independent_cast_action(
         authenticated_actor,
         semantic_owner,
         action,
+        super::engine::AnswerJournal::Record,
     )?;
     // The rebased descriptor keeps the form of the descriptor being rebased.
     let retained_values = CastUndoValues::capture(&retained, identity)?;
@@ -1777,10 +1778,11 @@ pub(crate) fn restore_legacy_cast_timing_routes(
         None if proposal_open && !timing_open_without_flash => {
             // CR 601.3 + CR 733.1: nothing allows this cast to begin now, so the incomplete
             // proposal is reversed.
-            state.waiting_for = cancel_pending_cast(state, player, &pending, &mut Vec::new())
-                .map_err(|error| {
+            let next =
+                cancel_pending_cast(state, player, &pending, &mut Vec::new()).map_err(|error| {
                     PersistedRestoreError::LegacyPendingCastNotRestorable(error.to_string())
                 })?;
+            state.set_waiting_for(next);
             if !state.live_pending_cast_owners().is_empty() {
                 return Err(PersistedRestoreError::LegacyPendingCastNotRestorable(
                     "a pending cast owner survived the reversal".to_string(),
@@ -1817,7 +1819,7 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                     .expect("the legacy cast's owner is live");
                 let mut next = state.clone();
                 let mut events = Vec::new();
-                next.waiting_for = casting_costs::finish_pending_cost_or_cast(
+                let waiting = casting_costs::finish_pending_cost_or_cast(
                     &mut next,
                     player,
                     accepted.clone(),
@@ -1826,16 +1828,17 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                 .map_err(|error| {
                     PersistedRestoreError::LegacyPendingCastNotRestorable(error.to_string())
                 })?;
+                next.set_waiting_for(waiting);
                 if events.is_empty() {
                     *state = next;
                 } else {
                     // CR 601.2g: a cast whose next step acts waits at its mana-payment window, so
                     // that step runs as the player's next action.
                     state.pending_cast = Some(Box::new(accepted));
-                    state.waiting_for = WaitingFor::ManaPayment {
+                    state.set_waiting_for(WaitingFor::ManaPayment {
                         player,
                         convoke_mode: None,
-                    };
+                    });
                 }
             }
         }
@@ -1896,13 +1899,15 @@ pub(crate) fn restore_legacy_pitch_cost_resume(state: &mut GameState) {
         return;
     };
     let spell = spell.clone();
-    if let WaitingFor::PayCost { resume, .. } = &mut state.waiting_for {
-        *resume = CostResume::SpellCost {
-            spell,
-            cost: Box::new(leg),
-            source: SpellCostSource::Other,
-        };
-    }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::PayCost { resume, .. } = waiting {
+            *resume = CostResume::SpellCost {
+                spell,
+                cost: Box::new(leg),
+                source: SpellCostSource::Other,
+            };
+        }
+    });
 }
 
 /// Whether the caster lost energy to a cost of `pending` within its reversal window.

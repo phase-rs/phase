@@ -784,7 +784,7 @@ fn run_post_action_pipeline_core(
             batch.extend(state_triggers);
         }
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 
@@ -833,7 +833,7 @@ fn run_post_action_pipeline_core(
             state.consumed_before_priority_trigger_events.clear();
             // CR 603.3c + CR 603.3d: a trigger this pass placed still announces its choices.
             if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
-                state.waiting_for = waiting_for;
+                state.set_waiting_for(waiting_for);
                 persist_carried_recipient_across_prompt(
                     state,
                     carried_priority_recipient,
@@ -875,7 +875,7 @@ fn run_post_action_pipeline_core(
     }
 
     if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         persist_carried_recipient_across_prompt(
             state,
             carried_priority_recipient,

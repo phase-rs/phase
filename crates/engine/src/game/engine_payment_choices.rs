@@ -53,7 +53,7 @@ pub(super) fn handle_optional_effect_choice(
         // This arm falls through to the reducer's ordinary epilogue, which owns
         // release for the resumed frame; no settled-Priority convergence here.
         let wait = *wait;
-        state.waiting_for = wait.clone();
+        state.set_waiting_for(wait.clone());
         return Ok(wait);
     }
     Ok(produced)
@@ -116,14 +116,14 @@ pub(super) fn handle_resolution_optional_payment_choice(
             granting_object,
             &cost.target,
         );
-        state.waiting_for = WaitingFor::PayCost {
+        state.set_waiting_for(WaitingFor::PayCost {
             player: live_player,
             kind: crate::types::game_state::PayCostKind::Sacrifice,
             choices,
             count,
             min_count: count,
             resume: crate::types::game_state::CostResume::Resolution,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     handle_optional_effect_choice(state, true, events)
@@ -250,8 +250,8 @@ fn handle_optional_effect_choice_inner(
             // finisher returns `produced` byte-for-byte, preserving baseline's
             // `Priority { player: state.active_player }` fallback exactly — the
             // active player, not the trigger controller.
-            state.waiting_for =
-                super::triggers::finish_trigger_construction_action(state, events, produced);
+            let next = super::triggers::finish_trigger_construction_action(state, events, produced);
+            state.set_waiting_for(next);
         }
     }
 
@@ -363,7 +363,7 @@ pub(super) fn handle_opponent_may_choice(
         } else {
             wait
         };
-        state.waiting_for = wait.clone();
+        state.set_waiting_for(wait.clone());
         return Ok(action_result(events, wait));
     }
     Ok(action_result(events, produced))
@@ -435,9 +435,9 @@ fn handle_opponent_may_choice_inner(
                     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
                     .expect("cloned optional-effect frame remains active until target selection");
                 ability.context.optional_effect_performed = true;
-                state
-                    .player_actions_this_way
-                    .insert((promptee, PlayerActionKind::AcceptedOptionalEffect));
+                crate::game::effects::edit_player_actions_this_way(state, |set| {
+                    set.insert((promptee, PlayerActionKind::AcceptedOptionalEffect))
+                });
                 if let Some(mut sub) = ability.sub_ability.take() {
                     // CR 608.2c + CR 608.2d: the "If a player does, …"
                     // consequence runs because the player accepted. Carry the
@@ -462,13 +462,13 @@ fn handle_opponent_may_choice_inner(
                     };
                     state.park_ability_continuation(pending);
                 }
-                state.waiting_for = WaitingFor::MultiTargetSelection {
+                state.set_waiting_for(WaitingFor::MultiTargetSelection {
                     player: promptee,
                     legal_targets: legal,
                     min_targets: required,
                     max_targets: required,
                     pending_ability: ability,
-                };
+                });
                 return Ok(state.waiting_for.clone());
             }
 
@@ -477,9 +477,9 @@ fn handle_opponent_may_choice_inner(
                 .map_err(|error| EngineError::InvalidAction(error.to_string()))?
                 .expect("cloned optional-effect frame remains active until final decision");
             ability.context.optional_effect_performed = true;
-            state
-                .player_actions_this_way
-                .insert((promptee, PlayerActionKind::AcceptedOptionalEffect));
+            crate::game::effects::edit_player_actions_this_way(state, |set| {
+                set.insert((promptee, PlayerActionKind::AcceptedOptionalEffect))
+            });
             if matches!(ability.effect, Effect::DealDamage { .. }) {
                 ability.set_unpinned_targets(vec![TargetRef::Player(promptee)]);
             }
@@ -622,13 +622,13 @@ fn advance_opponent_may_offer(
             .map(|(&next, rest)| (next, rest.to_vec())),
     };
     if let Some((next, rest)) = next {
-        state.waiting_for = WaitingFor::OpponentMayChoice {
+        state.set_waiting_for(WaitingFor::OpponentMayChoice {
             player: next,
             decision_subject_id,
             source_id,
             description,
             remaining: rest,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
 
@@ -724,13 +724,13 @@ pub(crate) fn arm_parked_opponent_may_poll(
     if let Some(frame) = state.active_optional_effect_frame_mut() {
         frame.parked_poll = None;
     }
-    state.waiting_for = WaitingFor::OpponentMayChoice {
+    state.set_waiting_for(WaitingFor::OpponentMayChoice {
         player: next,
         decision_subject_id: poll.decision_subject_id,
         source_id: poll.source_id,
         description: poll.description,
         remaining: rest,
-    };
+    });
     Ok(())
 }
 
@@ -937,7 +937,7 @@ pub(super) fn handle_unless_payment_choose_cost(
             chosen.push(picked);
             if !remaining_choices.is_empty() {
                 let next_costs = remaining_choices.remove(0);
-                state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
+                state.set_waiting_for(WaitingFor::UnlessPaymentChooseCost {
                     player,
                     costs: next_costs,
                     pending_effect,
@@ -946,7 +946,7 @@ pub(super) fn handle_unless_payment_choose_cost(
                     remaining_choices,
                     chosen,
                     affected_object,
-                };
+                });
                 return Ok(action_result(events, state.waiting_for.clone()));
             }
             // All choices made — collapse into a single cost and re-enter
@@ -1163,7 +1163,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
         .pending_player_scope_unless_payment
         .as_ref()
         .expect("player-scope unless prompt requires aggregate state");
-    state.waiting_for = WaitingFor::UnlessPayment {
+    state.set_waiting_for(WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
         pending_effect: pending.pending_effect.clone(),
@@ -1172,7 +1172,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
         remaining: Vec::new(),
         affected_object: None,
         repeat: None,
-    };
+    });
 }
 
 fn advance_player_scope_token_unless_payment(
@@ -1332,14 +1332,14 @@ fn handle_player_scope_token_unless_payment(
     if eligible.is_empty() {
         return finish_player_scope_token_unless_payment(state, player, false, events);
     }
-    state.waiting_for = WaitingFor::WardSacrificeChoice {
+    state.set_waiting_for(WaitingFor::WardSacrificeChoice {
         player,
         permanents: eligible,
         pending_effect,
         remaining: 1,
         min_total_power: None,
         trigger_event,
-    };
+    });
     Ok(action_result(events, state.waiting_for.clone()))
 }
 
@@ -1637,7 +1637,7 @@ pub(super) fn handle_unless_payment(
                     trigger_event.as_ref(),
                 )? {
                     UnlessSelectionPrep::Prompt(wf) => {
-                        state.waiting_for = *wf;
+                        state.set_waiting_for(*wf);
                         return Ok(action_result(events, state.waiting_for.clone()));
                     }
                     UnlessSelectionPrep::ZeroDiscard => {}
@@ -1716,7 +1716,7 @@ pub(super) fn handle_unless_payment(
                     trigger_event.as_ref(),
                 )? {
                     UnlessSelectionPrep::Prompt(wf) => {
-                        state.waiting_for = *wf;
+                        state.set_waiting_for(*wf);
                         return Ok(action_result(events, state.waiting_for.clone()));
                     }
                     UnlessSelectionPrep::Unpayable => payment_failed = true,
@@ -1810,12 +1810,12 @@ pub(super) fn handle_unless_payment(
                 if eligible.len() < count as usize {
                     payment_failed = true;
                 } else {
-                    state.waiting_for = WaitingFor::UnlessBounceChoice {
+                    state.set_waiting_for(WaitingFor::UnlessBounceChoice {
                         player,
                         permanents: eligible,
                         pending_effect: pending_effect.clone(),
                         remaining: count,
-                    };
+                    });
                     return Ok(action_result(events, state.waiting_for.clone()));
                 }
             }
@@ -2225,7 +2225,7 @@ fn finish_unless_payment(
             })
             .and_then(|head| remaining[head..].split_first())
         {
-            state.waiting_for = WaitingFor::UnlessPayment {
+            state.set_waiting_for(WaitingFor::UnlessPayment {
                 player: next,
                 cost: poll_cost,
                 pending_effect: pending_effect.clone(),
@@ -2234,7 +2234,7 @@ fn finish_unless_payment(
                 remaining: rest.to_vec(),
                 affected_object,
                 repeat: None,
-            };
+            });
             return Ok(action_result(events, state.waiting_for.clone()));
         }
 
@@ -2270,7 +2270,7 @@ fn finish_unless_payment(
             false,
             false,
         )?;
-        state.waiting_for = wf;
+        state.set_waiting_for(wf);
     }
     Ok(action_result(events, state.waiting_for.clone()))
 }
@@ -2382,7 +2382,7 @@ fn pay_repeated_draw_unless_cost(
             park_owed_instructions(state, payment, owed, payment_event_start, events);
             let prompt = payment_continuation_prompt(state)
                 .expect("the owed instructions were just parked under their owner");
-            state.waiting_for = prompt.clone();
+            state.set_waiting_for(prompt.clone());
             return Ok(prompt);
         }
         quiet_before = quiet.then(|| state.clone());
@@ -2808,7 +2808,7 @@ pub(crate) fn finish_successful_unless_payment(
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
             let default_wf = state.waiting_for.clone();
-            state.waiting_for = engine_priority::run_post_action_pipeline_from(
+            let next = engine_priority::run_post_action_pipeline_from(
                 state,
                 events,
                 post_action_event_start.expect("paid child event range"),
@@ -2816,6 +2816,7 @@ pub(crate) fn finish_successful_unless_payment(
                 false,
                 false,
             )?;
+            state.set_waiting_for(next);
             return Ok(state.waiting_for.clone());
         }
     }
@@ -2823,7 +2824,7 @@ pub(crate) fn finish_successful_unless_payment(
     resume_pending_continuation_if_priority(state, events)?;
     if let Some(event_start) = post_action_event_start {
         let default_wf = state.waiting_for.clone();
-        state.waiting_for = engine_priority::run_post_action_pipeline_from(
+        let next = engine_priority::run_post_action_pipeline_from(
             state,
             events,
             event_start,
@@ -2831,10 +2832,11 @@ pub(crate) fn finish_successful_unless_payment(
             false,
             false,
         )?;
+        state.set_waiting_for(next);
     } else if let Some(payment_start) = payment_event_start {
         if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             let default_wf = state.waiting_for.clone();
-            state.waiting_for = engine_priority::run_post_action_pipeline_from(
+            let next = engine_priority::run_post_action_pipeline_from(
                 state,
                 events,
                 payment_start,
@@ -2842,6 +2844,7 @@ pub(crate) fn finish_successful_unless_payment(
                 false,
                 false,
             )?;
+            state.set_waiting_for(next);
         }
     }
     Ok(state.waiting_for.clone())
@@ -3224,8 +3227,10 @@ pub(super) fn handle_ward_discard_choice(
             events,
         )
     {
-        state.waiting_for =
-            crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+        state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+            choice_player,
+            state,
+        ));
         return Ok(state.waiting_for.clone());
     }
 
@@ -3240,13 +3245,13 @@ pub(super) fn handle_ward_discard_choice(
             pending_effect.context.granting_object,
             filter.as_ref(),
         );
-        state.waiting_for = WaitingFor::WardDiscardChoice {
+        state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player,
             cards: hand_cards,
             pending_effect,
             remaining: remaining - 1,
             filter,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
 
@@ -3595,7 +3600,7 @@ fn settle_ward_sacrifice_payment_unpaid(
     resume_pending_continuation_if_priority(state, events)?;
     if let Some(event_start) = event_start {
         let default_wf = state.waiting_for.clone();
-        state.waiting_for = engine_priority::run_post_action_pipeline_from(
+        let next = engine_priority::run_post_action_pipeline_from(
             state,
             events,
             event_start,
@@ -3603,6 +3608,7 @@ fn settle_ward_sacrifice_payment_unpaid(
             false,
             false,
         )?;
+        state.set_waiting_for(next);
     }
     Ok(state.waiting_for.clone())
 }
@@ -3722,14 +3728,14 @@ pub(super) fn resume_ward_sacrifice_payment(
                         events,
                     );
                 }
-                state.waiting_for = WaitingFor::WardSacrificeChoice {
+                state.set_waiting_for(WaitingFor::WardSacrificeChoice {
                     player,
                     permanents: eligible,
                     pending_effect,
                     remaining: remaining - 1,
                     min_total_power: None,
                     trigger_event,
-                };
+                });
                 Ok(state.waiting_for.clone())
             } else {
                 finish_ward_sacrifice_payment(state, *pending_effect, events)
@@ -4326,14 +4332,14 @@ pub(super) fn handle_ward_sacrifice_choice(
                     events,
                 );
             }
-            state.waiting_for = WaitingFor::WardSacrificeChoice {
+            state.set_waiting_for(WaitingFor::WardSacrificeChoice {
                 player,
                 permanents: eligible,
                 pending_effect,
                 remaining: remaining - 1,
                 min_total_power: None,
                 trigger_event,
-            };
+            });
             return Ok(state.waiting_for.clone());
         }
     }
@@ -4413,12 +4419,12 @@ fn finish_unless_bounce_payment(
             .into_iter()
             .filter(|&id| id != moved && state.objects.contains_key(&id))
             .collect();
-        state.waiting_for = WaitingFor::UnlessBounceChoice {
+        state.set_waiting_for(WaitingFor::UnlessBounceChoice {
             player,
             permanents: eligible,
             pending_effect,
             remaining: remaining - 1,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
 
@@ -4468,7 +4474,7 @@ pub(super) fn resume_unless_bounce_cost_move(
 /// instead, and `priority_player` names the same seat.
 pub(crate) fn set_active_priority(state: &mut GameState) {
     let player = living_priority_seat(state);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
 }
 
@@ -4560,7 +4566,7 @@ fn settle_simultaneous_unless(
             false,
             false,
         )?;
-        state.waiting_for = wf;
+        state.set_waiting_for(wf);
     }
     Ok(state.waiting_for.clone())
 }

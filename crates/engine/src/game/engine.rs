@@ -1249,6 +1249,7 @@ pub(crate) fn apply_interaction_for_prospective_simulation(
         action,
         None,
         true,
+        AnswerJournal::Record,
     )?;
     let (action, lifecycle_facts) = finish_action_boundary_with_lifecycle(
         state,
@@ -1278,6 +1279,7 @@ pub(crate) fn apply_interaction_pre_reconciliation_for_life_safety(
         action,
         None,
         true,
+        AnswerJournal::Record,
     )?;
     let RawActionApplication {
         result, lifecycle, ..
@@ -1343,6 +1345,7 @@ pub(super) fn apply_action_boundary_with_stack_limit(
         action,
         stack_resolution_limit,
         true,
+        AnswerJournal::Record,
     )
     .and_then(|raw| {
         // CR 104.4b: recorded before this action's own auto-pass drive samples the loop.
@@ -1441,7 +1444,12 @@ fn apply_action_boundary_core(
     action: GameAction,
     stack_resolution_limit: Option<u32>,
     authorize_actor: bool,
+    answer: AnswerJournal,
 ) -> Result<RawActionApplication, EngineError> {
+    // One prompt node per action; a payment shadow's re-entry continues the live action's node.
+    if !state.payment_transaction_replay {
+        state.action_prompt_node = None;
+    }
     // CR 117.5: any action but a pass at a priority wait may change what the last settle found.
     if !(matches!(action, GameAction::PassPriority)
         && matches!(state.waiting_for, WaitingFor::Priority { .. }))
@@ -1613,6 +1621,11 @@ fn apply_action_boundary_core(
     // snapshot above still holds it on its `PendingCast`, so every restore path
     // below returns it there.
     super::announcement_triggers::begin_action(state);
+    if matches!(answer, AnswerJournal::Record)
+        && super::play_trace::answered_choice(&action, &state.waiting_for).is_some()
+    {
+        super::effects::record_prompt_answer(state, &action);
+    }
     // CR 104.3a + CR 118.12: a submitter-scoped action admitted outside the
     // parked payment must stay authoritative in the recovery checkpoint too.
     let mirror_source = (state
@@ -1698,7 +1711,7 @@ fn apply_action_boundary_core(
                     }));
                 }
             };
-            state.waiting_for = waiting.clone();
+            state.set_waiting_for(waiting.clone());
             super::play_trace::casting_procedure_reversed(state);
             ActionResult::applied(events, waiting)
         }
@@ -1728,7 +1741,7 @@ fn apply_action_boundary_core(
         }
         let reversal = result.waiting_for.clone();
         *state = boundary_snapshot.as_ref().clone();
-        state.waiting_for = reversal;
+        state.set_waiting_for(reversal);
         return Ok(RawActionApplication {
             result,
             journal_start,
@@ -1898,10 +1911,7 @@ fn apply_action_boundary_core(
             // prompt carrying the announcement without having written it to the state
             // yet, so the result's wait is the one the custody authority inspects; the
             // state's own wait is left exactly as the reducer left it.
-            let reducer_wait =
-                std::mem::replace(&mut state.waiting_for, result.waiting_for.clone());
-            super::announcement_triggers::end_action(state, &result.events);
-            result.waiting_for = std::mem::replace(&mut state.waiting_for, reducer_wait);
+            end_action_on_result_wait(state, &mut result);
             if let Some(player) = boundary_life_change_failure(state) {
                 let error = EngineError::LifeChangeUnrepresentable { player };
                 if committed_departure.is_some() {
@@ -2091,7 +2101,7 @@ fn resume_parked_combat_damage_at_action_boundary(
     } else {
         resumed
     };
-    state.waiting_for = resumed.clone();
+    state.set_waiting_for(resumed.clone());
     Ok(Some(resumed))
 }
 
@@ -2147,7 +2157,7 @@ fn reconcile_parked_unless_payment_after_departure(
             // `continue_replacement`).
             result.waiting_for =
                 engine_replacement::handle_replacement_choice(state, 0, &mut result.events)?;
-            state.waiting_for = result.waiting_for.clone();
+            state.set_waiting_for(result.waiting_for.clone());
         }
         Some(ParkedPaymentRepair::LostPrompt) => {
             sync_waiting_for(state, &result.waiting_for);
@@ -2241,7 +2251,7 @@ fn run_boundary_convergence_pipeline(
     // `result.waiting_for` INTO the state at `sync_waiting_for`, and
     // `apply_interaction_pre_reconciliation_for_life_safety` returns `raw.result` without ever
     // calling `finish_action_boundary`.
-    state.waiting_for = wf.clone();
+    state.set_waiting_for(wf.clone());
     result.waiting_for = wf;
     Ok(())
 }
@@ -2581,7 +2591,7 @@ fn restore_engine_derived_retarget_prompts(
         if let Some(prompt) =
             effects::change_targets::retarget_prompt(state, stack_entry_index, &scope, player)
         {
-            state.waiting_for = prompt;
+            state.set_waiting_for(prompt);
         } else {
             let mut events = Vec::new();
             let waiting_for = complete_retarget(state, &mut events, player, stack_entry_index)
@@ -2597,7 +2607,7 @@ fn restore_engine_derived_retarget_prompts(
             // As in persisted terminal-rest settlement, a serialized
             // construction recipient is not authority for exceptional priority.
             state.pending_trigger_construction_priority_recipient = None;
-            state.waiting_for = engine_priority::run_post_action_pipeline_from(
+            let next = engine_priority::run_post_action_pipeline_from(
                 state,
                 &mut events,
                 0,
@@ -2606,6 +2616,7 @@ fn restore_engine_derived_retarget_prompts(
                 false,
             )
             .map_err(|error| PersistedRestoreError::PrioritySettlementFailed(error.to_string()))?;
+            state.set_waiting_for(next);
         }
     }
     Ok(())
@@ -2646,7 +2657,7 @@ fn settle_deferred_triggers_after_persisted_restore(
         false,
     )
     .map_err(|error| PersistedRestoreError::PrioritySettlementFailed(error.to_string()))?;
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
 
     if matches!(state.waiting_for, WaitingFor::Priority { .. })
         && !state.deferred_triggers.is_empty()
@@ -2728,9 +2739,7 @@ fn reject_or_publish_departure(
     // The committed state was taken inside the core's ingress window and
     // announcement scope; close both as the core does.
     state.ingress_life_window = None;
-    let reducer_wait = std::mem::replace(&mut state.waiting_for, result.waiting_for.clone());
-    super::announcement_triggers::end_action(state, &result.events);
-    result.waiting_for = std::mem::replace(&mut state.waiting_for, reducer_wait);
+    end_action_on_result_wait(state, &mut result);
     // CR 733.1: the departure is recorded over a live cast's undo descriptor,
     // as on the ordinary path; one that cannot be rebased is retired rather
     // than left able to restore pre-departure values.
@@ -3329,7 +3338,7 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
             let WaitingFor::Priority { player: proposer } = state.waiting_for else {
                 unreachable!("guarded by matches!(Priority) above")
             };
-            state.waiting_for = WaitingFor::LoopShortcut {
+            state.set_waiting_for(WaitingFor::LoopShortcut {
                 proposer,
                 // CR 104.2a: the winner the published declaration's performance crowned.
                 predicted_winner: parts.predicted_winner,
@@ -3338,7 +3347,7 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
                 declaration: parts.declaration,
                 counted_take: crate::analysis::loop_check::CountedTake::Performs,
                 period,
-            };
+            });
             result.waiting_for = state.waiting_for.clone();
         }
     }
@@ -3499,7 +3508,7 @@ fn offer_draw_without_end(
     let WaitingFor::Priority { player: proposer } = state.waiting_for else {
         unreachable!("the recorded block only runs during priority")
     };
-    state.waiting_for = WaitingFor::LoopShortcut {
+    state.set_waiting_for(WaitingFor::LoopShortcut {
         proposer,
         predicted_winner: None,
         certificate: crate::analysis::loop_check::LoopCertificate {
@@ -3519,7 +3528,7 @@ fn offer_draw_without_end(
         declaration: None,
         counted_take,
         period,
-    };
+    });
     result.waiting_for = state.waiting_for.clone();
 }
 
@@ -5670,7 +5679,7 @@ fn end_shortcut_at_priority(
     if reached_named_place && proposal.shortened_by == Some(seat) {
         state.precast_shortcut_runtime.must_diverge = Some(seat);
     }
-    state.waiting_for = WaitingFor::Priority { player: seat };
+    state.set_waiting_for(WaitingFor::Priority { player: seat });
     result.waiting_for = state.waiting_for.clone();
 }
 
@@ -7375,9 +7384,9 @@ fn materialize_object_growth_shortcut(
     }
     state.play_trace = None;
     priority::reset_priority(state);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: living_priority_seat(state),
-    };
+    });
     result.waiting_for = state.waiting_for.clone();
 }
 
@@ -7566,7 +7575,7 @@ pub(crate) fn drive_persistent_axis_collapse(
 pub(crate) fn reseed_take(state: &mut GameState, controller: PlayerId) {
     priority::reset_priority(state);
     state.priority_player = controller;
-    state.waiting_for = WaitingFor::Priority { player: controller };
+    state.set_waiting_for(WaitingFor::Priority { player: controller });
 }
 
 /// Appends `<thread name> delivered=<d> digest=<hex>` to the file `PHASE_TAKE_END_DIGEST_FILE`
@@ -7700,7 +7709,7 @@ fn hand_back_shortcut(state: &mut GameState, result: &mut ActionResult, proposer
     } else {
         crate::game::players::next_player_in_turn_order(state, proposer)
     };
-    state.waiting_for = WaitingFor::Priority { player: seat };
+    state.set_waiting_for(WaitingFor::Priority { player: seat });
     result.waiting_for = state.waiting_for.clone();
 }
 
@@ -7808,9 +7817,11 @@ pub(crate) fn record_answer_receipt(state: &mut GameState, action: &GameAction) 
                 declared,
                 *n,
             );
-            if let Some(receipts) = answer_receipts(&mut state.waiting_for) {
-                receipts.record_declared(revision, record);
-            }
+            state.edit_waiting_for(|waiting| {
+                if let Some(receipts) = answer_receipts(waiting) {
+                    receipts.record_declared(revision, record);
+                }
+            });
         }
         (
             GameAction::RespondToShortcut {
@@ -7824,9 +7835,11 @@ pub(crate) fn record_answer_receipt(state: &mut GameState, action: &GameAction) 
             },
         ) => {
             let run = shorten_run_to(state, proposal, *player, *place);
-            if let Some(receipts) = answer_receipts(&mut state.waiting_for) {
-                receipts.record_shorten_run(revision, run);
-            }
+            state.edit_waiting_for(|waiting| {
+                if let Some(receipts) = answer_receipts(waiting) {
+                    receipts.record_shorten_run(revision, run);
+                }
+            });
         }
         _ => {}
     }
@@ -7870,16 +7883,29 @@ pub(crate) fn answer_receipts(
     }
 }
 
+/// The receipts of the loop-shortcut window `waiting_for` holds open, if any, to read.
+fn held_answer_receipts(
+    waiting_for: &WaitingFor,
+) -> Option<&super::period_confirm::AnswerReceipts> {
+    match waiting_for {
+        WaitingFor::LoopShortcut { period, .. } => Some(&period.receipts),
+        WaitingFor::RespondToShortcut { proposal, .. } => Some(&proposal.period.receipts),
+        _ => None,
+    }
+}
+
 /// CR 732.2b: a take's verdict is a fact of the position it was taken on, so the receipts taken
 /// at `before` carry to `state` when the action between them left that position unchanged.
 fn carry_answer_receipts(before: &GameState, state: &mut GameState) {
     let (from, to) = (before.state_revision, state.state_revision);
-    if answer_receipts(&mut state.waiting_for).is_some_and(|receipts| receipts.held_at(from))
+    if held_answer_receipts(&state.waiting_for).is_some_and(|receipts| receipts.held_at(from))
         && same_position(before, state)
     {
-        if let Some(receipts) = answer_receipts(&mut state.waiting_for) {
-            receipts.carry(from, to);
-        }
+        state.edit_waiting_for(|waiting| {
+            if let Some(receipts) = answer_receipts(waiting) {
+                receipts.carry(from, to);
+            }
+        });
     }
 }
 
@@ -8244,11 +8270,11 @@ fn advance_shortcut(
     match step {
         ShortcutStep::HandsBack => hand_back_shortcut(state, result, proposal.proposer),
         ShortcutStep::Polls { next, rest } => {
-            state.waiting_for = WaitingFor::RespondToShortcut {
+            state.set_waiting_for(WaitingFor::RespondToShortcut {
                 player: next,
                 remaining_players: rest,
                 proposal,
-            };
+            });
             result.waiting_for = state.waiting_for.clone();
         }
         ShortcutStep::Takes => apply_confirmed_shortcut(state, result, &proposal)?,
@@ -8731,6 +8757,15 @@ pub(crate) fn apply_recorded_action(
     )
 }
 
+/// Whether an action boundary journals the answer it applies. A payment shadow whose journal is
+/// committed already holds the answers of the transcript entries it replays below its journaled
+/// prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnswerJournal {
+    Record,
+    AlreadyJournaled,
+}
+
 /// Replays an action that already crossed the authenticated interaction
 /// boundary. The transcript supplies both halves of that boundary, so replay
 /// must not re-authorize the historical submitter against a later topology
@@ -8741,6 +8776,7 @@ pub(crate) fn apply_admitted_recorded_action(
     authenticated_actor: PlayerId,
     semantic_owner: PlayerId,
     action: GameAction,
+    answer: AnswerJournal,
 ) -> Result<ActionResult, EngineError> {
     let raw = apply_action_boundary_core(
         state,
@@ -8749,6 +8785,7 @@ pub(crate) fn apply_admitted_recorded_action(
         action,
         None,
         false,
+        answer,
     )?;
     finish_action_boundary(state, raw, PublicFinalizeMode::Immediate)
 }
@@ -9016,7 +9053,7 @@ pub(crate) fn drain_pending_cost_move_resume(
     } else {
         unreachable!("eligible cost-move root must remain parked")
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     Ok(Some(waiting_for))
 }
 
@@ -9122,8 +9159,9 @@ pub(super) fn resume_pending_continuation_if_priority(
                 && draw_cost_activation
                 && super::engine_replacement::resume_active_draw_sequences(state, events).is_none()
             {
-                state.waiting_for =
+                let next =
                     super::casting_costs::resume_interrupted_cost_payment(state, events, None)?;
+                state.set_waiting_for(next);
             }
             return Ok(());
         }
@@ -9191,7 +9229,7 @@ fn resume_pending_continuation_pass(
         {
             super::life_safety::observe_boundary_carrier(state);
             let waiting_for = drain_pending_deferred_life_cost_resume(state, events)?;
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             drained_deferred_life = true;
         }
         if matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -9224,7 +9262,7 @@ fn resume_pending_continuation_pass(
             if let Some(waiting_for) =
                 super::engine_replacement::resume_pending_liminal_token_entry(state, events)
             {
-                state.waiting_for = waiting_for;
+                state.set_waiting_for(waiting_for);
             }
         }
         // CR 614.6 + CR 500.5: An interactive cross-event substitute may be
@@ -9254,7 +9292,7 @@ fn resume_pending_continuation_pass(
         // that debt, and it is inert unless one is recorded.
         if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             if let Some(resumed) = turns::resume_deferred_step_triggers(state, events) {
-                state.waiting_for = resumed;
+                state.set_waiting_for(resumed);
             }
         }
     }
@@ -9358,6 +9396,27 @@ fn grant_completed_resolution_priority(state: &mut GameState) {
             player: living_priority_seat(state),
         },
     );
+}
+
+/// Runs the announcement custody's `end_action` on the reducer's returned wait, which becomes the
+/// result's wait, and leaves the state's own prompt as the reducer left it. Equal waits need no
+/// swap, so the setters record a write only when the two differ.
+fn end_action_on_result_wait(state: &mut GameState, result: &mut ActionResult) {
+    use crate::analysis::repetition_delta::position_eq;
+    if position_eq(&state.waiting_for, &result.waiting_for) {
+        super::announcement_triggers::end_action(state, &result.events);
+        if !position_eq(&state.waiting_for, &result.waiting_for) {
+            let edited = state.waiting_for.clone();
+            let reducer_wait = std::mem::replace(&mut result.waiting_for, edited);
+            state.set_waiting_for(reducer_wait);
+        }
+        return;
+    }
+    let reducer_wait = state.waiting_for.clone();
+    state.set_waiting_for(result.waiting_for.clone());
+    super::announcement_triggers::end_action(state, &result.events);
+    result.waiting_for = state.waiting_for.clone();
+    state.set_waiting_for(reducer_wait);
 }
 
 /// CR 117.3b + CR 117.3c + CR 608.2n: retire, without a priority grant, a
@@ -10924,7 +10983,7 @@ fn emit_resolution_halt(state: &mut GameState, result: &mut ActionResult) {
     let wf = WaitingFor::Priority {
         player: state.active_player,
     };
-    state.waiting_for = wf.clone();
+    state.set_waiting_for(wf.clone());
     result.waiting_for = wf;
 }
 
@@ -10938,7 +10997,7 @@ pub(crate) fn advance_copy_walk(
 ) -> Result<(), EngineError> {
     match effects::copy_choice::walk_step(state, walk, picks)? {
         Some(effects::copy_choice::CopyWalkStep::Prompt(prompt)) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             Ok(())
         }
         Some(effects::copy_choice::CopyWalkStep::Complete(picks)) => {
@@ -11076,16 +11135,16 @@ fn complete_copy_walk_effect(
         if let Some(remaining) = paradigm_remaining_offers.filter(|offers| !offers.is_empty()) {
             effects::paradigm::stash_pending_remaining_offers(state, player, remaining);
         }
-        state.waiting_for = wf;
+        state.set_waiting_for(wf);
         state.priority_player = player;
         resume_pending_continuation_if_priority(state, events)?;
         return Ok(());
     }
-    state.waiting_for = if let Some(remaining) = paradigm_remaining_offers {
+    state.set_waiting_for(if let Some(remaining) = paradigm_remaining_offers {
         effects::paradigm::waiting_after_remaining_offers(player, remaining)
     } else {
         WaitingFor::Priority { player }
-    };
+    });
     state.priority_player = player;
     resume_pending_continuation_if_priority(state, events)?;
     Ok(())
@@ -13857,7 +13916,7 @@ fn apply_non_priority_pass_action(
                         );
                     }
                     if matches!(state.waiting_for, WaitingFor::PayCost { .. }) {
-                        state.waiting_for = WaitingFor::Priority { player: *player };
+                        state.set_waiting_for(WaitingFor::Priority { player: *player });
                     }
                     effects::drain_pending_continuation(state, &mut events);
                     state.waiting_for.clone()
@@ -13948,7 +14007,7 @@ fn apply_non_priority_pass_action(
             },
             GameAction::CancelCast,
         ) => {
-            state.waiting_for = WaitingFor::Priority { player: *player };
+            state.set_waiting_for(WaitingFor::Priority { player: *player });
             state.waiting_for.clone()
         }
         // CR 118.3: Player selected permanents to sacrifice as cost.
@@ -14157,7 +14216,7 @@ fn apply_non_priority_pass_action(
                         } else {
                             wait
                         };
-                        state.waiting_for = wait.clone();
+                        state.set_waiting_for(wait.clone());
                         return Ok(ActionResult::applied(events, wait));
                     }
                     wf
@@ -14333,7 +14392,7 @@ fn apply_non_priority_pass_action(
                 source_id: *source_id,
                 subject: None,
             });
-            state.waiting_for = WaitingFor::Priority { player: *player };
+            state.set_waiting_for(WaitingFor::Priority { player: *player });
             state.priority_player = *player;
             resume_pending_continuation_if_priority(state, &mut events)?;
             state.waiting_for.clone()
@@ -15823,9 +15882,9 @@ fn apply_non_priority_pass_action(
                             subject: None,
                         });
                     }
-                    state.waiting_for = WaitingFor::Priority {
+                    state.set_waiting_for(WaitingFor::Priority {
                         player: active_player,
-                    };
+                    });
                     state.priority_player = active_player;
                     // CR 603.10a + CR 616.1: an aura-attachment pause can carry a
                     // deferred batch completion (a reveal-until / dig kept Aura
@@ -15873,9 +15932,9 @@ fn apply_non_priority_pass_action(
             // After resolving the attach, return control to standard priority
             // flow under the picker's controller, then resume any chain that was
             // paused behind the picker.
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: active_player,
-            };
+            });
             state.priority_player = active_player;
             // CR 603.10a + CR 616.1: drain a deferred batch completion parked
             // behind this aura-attachment pause (see the sibling path above).
@@ -15971,9 +16030,9 @@ fn apply_non_priority_pass_action(
             // truly returned to Priority.
             let pending = pending_ability.clone();
             let active_player = *player;
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: active_player,
-            };
+            });
             super::effects::token::resolve_with_host_override(
                 state,
                 &pending,
@@ -16318,7 +16377,7 @@ fn apply_non_priority_pass_action(
             super::triggers::push_pending_trigger_to_stack(state, trigger, &mut events);
 
             // Return to priority so the trigger can be responded to.
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
                 &mut events,
@@ -16338,7 +16397,7 @@ fn apply_non_priority_pass_action(
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
             let p = *player;
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
                 &mut events,
@@ -16392,7 +16451,7 @@ fn apply_non_priority_pass_action(
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
             let p = *player;
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
                 &mut events,
@@ -16456,7 +16515,7 @@ fn apply_non_priority_pass_action(
                 &mut events,
             ) {
                 super::zone_pipeline::ZoneMoveResult::Done => {
-                    state.waiting_for = WaitingFor::Priority { player: p };
+                    state.set_waiting_for(WaitingFor::Priority { player: p });
                     super::engine_priority::run_post_action_pipeline(
                         state,
                         &mut events,
@@ -16507,7 +16566,7 @@ fn apply_non_priority_pass_action(
                         // An answer that already collected its slice and drained it to a
                         // trigger prompt (a pending trigger, or an ordering choice) has had
                         // it checked, and the queued-context witnesses are gone by now.
-                        state.waiting_for = waiting_for.clone();
+                        state.set_waiting_for(waiting_for.clone());
                         triggers::park_entry_observer_triggers_if_paused(
                             state,
                             &mut events,
@@ -16801,7 +16860,7 @@ fn apply_non_priority_pass_action(
             if !effects::proliferate::continue_proliferate_actions(state, pending, &mut events) {
                 return Ok(ActionResult::applied(events, state.waiting_for.clone()));
             }
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             state.priority_player = p;
             resume_pending_continuation_if_priority(state, &mut events)?;
             state.waiting_for.clone()
@@ -16838,11 +16897,11 @@ fn apply_non_priority_pass_action(
                     .filter(|t| !targets.contains(t))
                     .collect();
                 if !add_eligible.is_empty() {
-                    state.waiting_for = WaitingFor::TimeTravelChoice {
+                    state.set_waiting_for(WaitingFor::TimeTravelChoice {
                         player: p,
                         eligible: add_eligible,
                         phase: crate::types::game_state::TimeTravelPhase::Add,
-                    };
+                    });
                     state.waiting_for.clone()
                 } else {
                     events.push(GameEvent::EffectResolved {
@@ -16850,7 +16909,7 @@ fn apply_non_priority_pass_action(
                         source_id: ObjectId(0),
                         subject: None,
                     });
-                    state.waiting_for = WaitingFor::Priority { player: p };
+                    state.set_waiting_for(WaitingFor::Priority { player: p });
                     state.priority_player = p;
                     resume_pending_continuation_if_priority(state, &mut events)?;
                     state.waiting_for.clone()
@@ -16861,7 +16920,7 @@ fn apply_non_priority_pass_action(
                     source_id: ObjectId(0),
                     subject: None,
                 });
-                state.waiting_for = WaitingFor::Priority { player: p };
+                state.set_waiting_for(WaitingFor::Priority { player: p });
                 state.priority_player = p;
                 resume_pending_continuation_if_priority(state, &mut events)?;
                 state.waiting_for.clone()
@@ -17096,7 +17155,7 @@ fn apply_non_priority_pass_action(
                     // receives priority once the ability finishes resolving — not the
                     // chooser, who may be any player (the target's controller).
                     let active = state.active_player;
-                    state.waiting_for = WaitingFor::Priority { player: active };
+                    state.set_waiting_for(WaitingFor::Priority { player: active });
                     state.priority_player = active;
                     match unit {
                         DistributionUnit::Damage => {
@@ -17288,7 +17347,7 @@ fn apply_non_priority_pass_action(
                 pending_effect,
             )
             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             state.priority_player = p;
             effects::counters::drain_pending_counter_moves(state, &mut events);
             resume_pending_continuation_if_priority(state, &mut events)?;
@@ -17319,7 +17378,7 @@ fn apply_non_priority_pass_action(
                 pending_effect,
             )
             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
-            state.waiting_for = WaitingFor::Priority { player: p };
+            state.set_waiting_for(WaitingFor::Priority { player: p });
             state.priority_player = p;
             effects::counters::drain_pending_counter_removals(state, &mut events);
             resume_pending_continuation_if_priority(state, &mut events)?;
@@ -17411,7 +17470,7 @@ fn apply_non_priority_pass_action(
         && state.resolving_stack_entry.is_some()
         && state.stack_resolution_session.is_none()
     {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
         resume_pending_continuation_if_priority(state, &mut events)?;
         state.waiting_for.clone()
     } else {
@@ -17463,7 +17522,7 @@ fn apply_non_priority_pass_action(
         // Sync state.waiting_for before the pipeline so SBA/trigger checks see
         // the action's result, not the pre-action state (fixes stale TargetSelection
         // after CancelCast).
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         // CR 704.3 + CR 704.5f: a token battlefield entry postponed by an as-enters choice is
         // realized HERE, before the pipeline below, so the CR 400.7 row is written ahead of that
         // pipeline's SBA pass and survives a copy that enters with 0 toughness. It also puts the
@@ -17508,7 +17567,7 @@ fn apply_non_priority_pass_action(
             &waiting_for,
         )?
     {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         return Ok(ActionResult::applied(events, waiting_for));
     }
 
@@ -17522,7 +17581,7 @@ fn apply_non_priority_pass_action(
         return Ok(ActionResult::applied(events, wf));
     }
 
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
 
     // CR 603.2c + CR 603.7b: inside a staged payment, an answer that opens a
     // further prompt becomes processed replay history, which no later collector
@@ -17740,7 +17799,7 @@ fn complete_retarget(
             .unwrap_or(ObjectId(0)),
         subject: None,
     });
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
@@ -17848,7 +17907,7 @@ fn apply_choose_objects_selection(
             subject: None,
         });
     }
-    state.waiting_for = WaitingFor::Priority { player: p };
+    state.set_waiting_for(WaitingFor::Priority { player: p });
     state.priority_player = p;
     // CR 608.2: restore the triggering event so the stashed
     // `PayCost { ScaledMana, payer: TriggeringPlayer }` continuation
@@ -20776,7 +20835,7 @@ pub fn start_game(state: &mut GameState) -> ActionResult {
         player: super::topology::normalize_shared_turn_recipient(state, winner),
         candidates: super::topology::turn_representatives(state),
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     bump_state_revision(state);
     mark_public_state_all_dirty(state);
     finalize_public_state(state);
@@ -20899,7 +20958,7 @@ pub fn start_game_with_starting_player(
         turns::auto_advance(state, &mut events)
     };
 
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     bump_state_revision(state);
     mark_public_state_all_dirty(state);
     finalize_public_state(state);
@@ -20937,7 +20996,7 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
 
     crate::game::planechase::reveal_starting_plane(state);
     let waiting_for = turns::auto_advance(state, &mut events);
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     bump_state_revision(state);
     mark_public_state_all_dirty(state);
     finalize_public_state(state);

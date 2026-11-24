@@ -613,9 +613,11 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
             return Ok(DepartureSettlement::NotSettled);
         }
         if current.len() >= 2 {
-            if let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut state.waiting_for {
-                *cards = current;
-            }
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ChooseFromZoneChoice { cards, .. } = waiting {
+                    *cards = current;
+                }
+            });
             return Ok(DepartureSettlement::NotSettled);
         }
         set_priority(state, chooser);
@@ -692,9 +694,11 @@ pub(crate) fn settle_player_choice_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     }
     if !eligible.is_empty() {
-        if let WaitingFor::NamedChoice { options, .. } = &mut state.waiting_for {
-            *options = eligible;
-        }
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::NamedChoice { options, .. } = waiting {
+                *options = eligible;
+            }
+        });
         return Ok(DepartureSettlement::NotSettled);
     }
     // CR 609.3: an impossible choice does nothing; dependents of its missing
@@ -823,12 +827,12 @@ fn adopt_departure_choice_outcome(
         // post-action pipeline not to rescan; a departure runs no pipeline.
         ResolutionChoiceOutcome::WaitingFor(waiting_for)
         | ResolutionChoiceOutcome::WaitingForWithInlineTriggers(waiting_for) => {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
         }
         // `ActionResult::applied(std::mem::take(events), ..)` took the whole
         // buffer; hand it back with the wait the action ended on.
         ResolutionChoiceOutcome::ActionResult(result) => {
-            state.waiting_for = result.waiting_for;
+            state.set_waiting_for(result.waiting_for);
             events.extend(result.events);
         }
     }
@@ -986,7 +990,7 @@ fn process_search_found_batch(
                 batch.current = Some(identity);
                 state.pending_search_found_batch = Some(batch);
                 let waiting = super::replacement::replacement_choice_waiting_for(player, state);
-                state.waiting_for = waiting.clone();
+                state.set_waiting_for(waiting.clone());
                 return Err(Box::new(waiting));
             }
             super::replacement::ReplacementResult::Prevented => {}
@@ -1299,7 +1303,7 @@ fn finish_search_found_batch(
                 .unwrap_or(ObjectId(0));
             if survivors.len() > split.primary_count as usize {
                 set_priority(state, player);
-                state.waiting_for = WaitingFor::SearchPartitionChoice {
+                state.set_waiting_for(WaitingFor::SearchPartitionChoice {
                     player,
                     cards: survivors,
                     primary_destination: split.primary_destination,
@@ -1307,7 +1311,7 @@ fn finish_search_found_batch(
                     primary_enter_tapped: split.primary_enter_tapped,
                     rest_destination: split.rest_destination,
                     source_id,
-                };
+                });
                 return Ok(state.waiting_for.clone());
             }
             match apply_search_partition(state, &survivors, &[], &split, source_id, player, events)?
@@ -1372,7 +1376,7 @@ pub(super) fn park_cast_during_resolution_cast_observers(
     // `run_post_action_pipeline_from` recognizes the non-Priority resolution
     // choice and parks the suffix's observers in `deferred_triggers`; it does
     // not drain them while the parent continuation is still active.
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     let settled = super::engine_priority::run_post_action_pipeline_from(
         state,
         events,
@@ -1937,7 +1941,7 @@ fn split_rest_pile_or_park(
     } else {
         DigRestSplitScope::PartitionOnly
     };
-    state.waiting_for = WaitingFor::new_dig_rest_split(
+    state.set_waiting_for(WaitingFor::new_dig_rest_split(
         player,
         library_owner,
         pile.to_vec(),
@@ -1945,7 +1949,7 @@ fn split_rest_pile_or_park(
         scope,
         source_id,
         Some(Box::new(completion)),
-    );
+    ));
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
 
@@ -2423,7 +2427,7 @@ fn append_vote_ballot_and_advance(
 
     if remaining_votes > 1 {
         // CR 701.38d: Same player still has votes to cast.
-        state.waiting_for = WaitingFor::VoteChoice {
+        state.set_waiting_for(WaitingFor::VoteChoice {
             player,
             remaining_votes: remaining_votes - 1,
             options,
@@ -2440,11 +2444,11 @@ fn append_vote_ballot_and_advance(
             outcome_template,
             visibility,
             chain_root_targets,
-        };
+        });
         ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
     } else if let Some(((next_player, next_votes), rest)) = remaining_voters.split_first() {
         // CR 101.4: Advance to the next voter in turn order.
-        state.waiting_for = WaitingFor::VoteChoice {
+        state.set_waiting_for(WaitingFor::VoteChoice {
             player: *next_player,
             remaining_votes: *next_votes,
             options,
@@ -2461,7 +2465,7 @@ fn append_vote_ballot_and_advance(
             outcome_template,
             visibility,
             chain_root_targets,
-        };
+        });
         ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
     } else {
         // CR 701.38: All votes cast — emit the final tally (the reveal step for
@@ -2700,7 +2704,7 @@ pub(super) fn handle_resolution_choice(
                         "meld selection is not one of the offered pairs".to_string(),
                     )
                 })?;
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             crate::game::meld::begin_selected_meld(state, context, events);
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
@@ -2720,7 +2724,7 @@ pub(super) fn handle_resolution_choice(
                     "entry attack target is not one of the offered destinations".to_string(),
                 ));
             }
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             crate::game::meld::finish_meld_attack_choice(state, context, target, events);
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
@@ -2740,7 +2744,7 @@ pub(super) fn handle_resolution_choice(
                     "entry attack target is not one of the offered destinations".to_string(),
                 ));
             }
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             if let Some(defending_player) =
                 crate::game::combat::entry_attack_target_defender(state, player, target)
             {
@@ -3276,7 +3280,7 @@ pub(super) fn handle_resolution_choice(
                         )?));
                     }
                 };
-                state.waiting_for = result;
+                state.set_waiting_for(result);
                 // CR 608.2g + CR 701.57c: casting the discovered card happens
                 // DURING this discover's resolution and no player gets priority
                 // for it yet, so the discover spell must FINISH resolving now —
@@ -3509,14 +3513,14 @@ pub(super) fn handle_resolution_choice(
                 && rest_order == DigRestOrder::PlayerChoice
                 && misses.len() >= 2
             {
-                state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+                state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
                     player,
                     source_id,
                     cards: misses,
                     clear_markers,
                     emit_reveal_until_resolved: None,
                     reveal_until_hit_snapshot: None,
-                };
+                });
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     state.waiting_for.clone(),
                 ));
@@ -4099,10 +4103,10 @@ pub(super) fn handle_resolution_choice(
                             source_id: ObjectId(0),
                             subject: None,
                         });
-                        state.waiting_for = super::replacement::replacement_choice_waiting_for(
+                        state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
                             choice_player,
                             state,
-                        );
+                        ));
                         return Ok(action_result_outcome(events, state.waiting_for.clone()));
                     }
                     let draw_ability = ResolvedAbility::new(
@@ -4960,12 +4964,12 @@ pub(super) fn handle_resolution_choice(
                 bottom_cards.push(card);
             }
             if let Some(((next_player, next_card), rest)) = remaining.split_first() {
-                state.waiting_for = WaitingFor::ClashCardPlacement {
+                state.set_waiting_for(WaitingFor::ClashCardPlacement {
                     player: *next_player,
                     card: *next_card,
                     remaining: rest.to_vec(),
                     bottom_cards,
-                };
+                });
                 ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
             } else {
                 // CR 701.30c: all placements happen together after the last choice;
@@ -5122,7 +5126,7 @@ pub(super) fn handle_resolution_choice(
                     "Chosen pile opponent {opponent:?} is not a legal opponent"
                 )));
             }
-            state.waiting_for = WaitingFor::SeparatePilesPartition {
+            state.set_waiting_for(WaitingFor::SeparatePilesPartition {
                 player: opponent,
                 eligible,
                 remaining_subjects: crate::im::Vector::new(),
@@ -5132,7 +5136,7 @@ pub(super) fn handle_resolution_choice(
                 unchosen_pile_effect,
                 source_id,
                 pile_source,
-            };
+            });
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
         // CR 700.3 + CR 700.3a + CR 101.4: Subject submits their partition;
@@ -5186,7 +5190,7 @@ pub(super) fn handle_resolution_choice(
                 pile_b: pile_b_vec,
             });
             if let Some((next_pid, next_pool)) = remaining_subjects.pop_front() {
-                state.waiting_for = WaitingFor::SeparatePilesPartition {
+                state.set_waiting_for(WaitingFor::SeparatePilesPartition {
                     player: next_pid,
                     eligible: next_pool,
                     remaining_subjects,
@@ -5196,12 +5200,12 @@ pub(super) fn handle_resolution_choice(
                     unchosen_pile_effect: unchosen_pile_effect.clone(),
                     source_id,
                     pile_source,
-                };
+                });
                 ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
             } else {
                 // All subjects partitioned. Transition to chooser phase.
                 let (current, pending) = pop_first_pile_result(completed);
-                state.waiting_for = WaitingFor::SeparatePilesChoice {
+                state.set_waiting_for(WaitingFor::SeparatePilesChoice {
                     player: chooser,
                     pending,
                     current,
@@ -5209,7 +5213,7 @@ pub(super) fn handle_resolution_choice(
                     unchosen_pile_effect,
                     source_id,
                     pile_source,
-                };
+                });
                 ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
             }
         }
@@ -5258,7 +5262,7 @@ pub(super) fn handle_resolution_choice(
                 })?;
             }
             if let Some(next) = pending.pop_front() {
-                state.waiting_for = WaitingFor::SeparatePilesChoice {
+                state.set_waiting_for(WaitingFor::SeparatePilesChoice {
                     player,
                     pending,
                     current: next,
@@ -5266,7 +5270,7 @@ pub(super) fn handle_resolution_choice(
                     unchosen_pile_effect,
                     source_id,
                     pile_source,
-                };
+                });
                 ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
             } else {
                 ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
@@ -5353,7 +5357,7 @@ pub(super) fn handle_resolution_choice(
                     split_player, library_owner,
                     "PartitionOnly is only parked when the chooser is not the owner"
                 );
-                state.waiting_for = WaitingFor::new_dig_rest_split(
+                state.set_waiting_for(WaitingFor::new_dig_rest_split(
                     split_player,
                     library_owner,
                     arrangement,
@@ -5361,7 +5365,7 @@ pub(super) fn handle_resolution_choice(
                     DigRestSplitScope::OrderOnly,
                     split_source_id,
                     Some(completion),
-                );
+                ));
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     state.waiting_for.clone(),
                 ));
@@ -6108,7 +6112,7 @@ pub(super) fn handle_resolution_choice(
                     // CR 608.2d: Genuine choice — the searcher picks which
                     // primary_count cards go to the primary destination.
                     set_priority(state, player);
-                    state.waiting_for = WaitingFor::SearchPartitionChoice {
+                    state.set_waiting_for(WaitingFor::SearchPartitionChoice {
                         player,
                         cards: chosen.clone(),
                         primary_destination: split.primary_destination,
@@ -6116,7 +6120,7 @@ pub(super) fn handle_resolution_choice(
                         primary_enter_tapped: split.primary_enter_tapped,
                         rest_destination: split.rest_destination,
                         source_id,
-                    };
+                    });
                     return Ok(ResolutionChoiceOutcome::WaitingFor(
                         state.waiting_for.clone(),
                     ));
@@ -6194,7 +6198,7 @@ pub(super) fn handle_resolution_choice(
                 primary_enter_tapped,
                 rest_destination,
             };
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             let events_before_partition = events.len();
             match apply_search_partition(
                 state,
@@ -6413,11 +6417,12 @@ pub(super) fn handle_resolution_choice(
                                 chosen_ids.push(object_id);
                             }
                             effects::change_zone::ZoneMoveResult::NeedsChoice(choice_player) => {
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     super::replacement::replacement_choice_waiting_for(
                                         choice_player,
                                         state,
-                                    );
+                                    ),
+                                );
                                 return Ok(action_result_outcome(
                                     events,
                                     state.waiting_for.clone(),
@@ -7169,8 +7174,10 @@ pub(super) fn handle_resolution_choice(
                         events,
                     )
                 {
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(choice_player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        choice_player,
+                        state,
+                    ));
                     state.pending_discard_batch = Some(Box::new(
                         crate::types::game_state::PendingDiscardBatch {
                             player,
@@ -8510,11 +8517,11 @@ pub(super) fn handle_resolution_choice(
                                     || (state.pending_die_roll_instruction.is_some()
                                         && matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }));
                                 if !roll_owns_wait {
-                                    state.waiting_for =
+                                    state.set_waiting_for(
                                         super::replacement::replacement_choice_waiting_for(
                                             choice_player,
                                             state,
-                                        );
+                                        ));
                                 }
                                 return Ok(action_result_outcome(
                                     events,
@@ -8550,11 +8557,12 @@ pub(super) fn handle_resolution_choice(
                         {
                             Ok(effects::tap_untap::TapUntapOutcome::Complete) => {}
                             Ok(effects::tap_untap::TapUntapOutcome::NeedsChoice(choice_player)) => {
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     super::replacement::replacement_choice_waiting_for(
                                         choice_player,
                                         state,
-                                    );
+                                    ),
+                                );
                                 return Ok(action_result_outcome(
                                     events,
                                     state.waiting_for.clone(),
@@ -8571,11 +8579,12 @@ pub(super) fn handle_resolution_choice(
                         match effects::tap_untap::process_one_untap(state, card_id, events) {
                             Ok(effects::tap_untap::TapUntapOutcome::Complete) => {}
                             Ok(effects::tap_untap::TapUntapOutcome::NeedsChoice(choice_player)) => {
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     super::replacement::replacement_choice_waiting_for(
                                         choice_player,
                                         state,
-                                    );
+                                    ),
+                                );
                                 return Ok(action_result_outcome(
                                     events,
                                     state.waiting_for.clone(),
@@ -8623,7 +8632,7 @@ pub(super) fn handle_resolution_choice(
                     // before the pipeline may park a CR 616.1 prompt; otherwise
                     // `park_waiting_for` intentionally preserves the stale
                     // choice for Devour's nested-choice path.
-                    state.waiting_for = WaitingFor::Priority { player };
+                    state.set_waiting_for(WaitingFor::Priority { player });
                     // CR 401.4 + CR 701.20b + CR 701.20d: the owner's arrangement is
                     // ONE batch through the delivery pipeline. Selected cards already
                     // sitting in the library are reordered within the library through
@@ -8964,10 +8973,10 @@ pub(super) fn handle_resolution_choice(
                                         effect_kind,
                                     },
                                 );
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     super::replacement::replacement_choice_waiting_for(
                                         player, state,
-                                    );
+                                    ));
                                 return Ok(action_result_outcome(
                                     events,
                                     state.waiting_for.clone(),
@@ -9015,11 +9024,11 @@ pub(super) fn handle_resolution_choice(
                                     },
                                     stack_depth_before_zone_move,
                                 );
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     super::replacement::replacement_choice_waiting_for(
                                         choice_player,
                                         state,
-                                    );
+                                    ));
                                 return Ok(action_result_outcome(
                                     events,
                                     state.waiting_for.clone(),
@@ -9408,10 +9417,10 @@ pub(super) fn handle_resolution_choice(
             }
             if let Some(pending) = state.pending_cast.take() {
                 if pending.activation_ability_index.is_some() {
-                    state.waiting_for =
-                        casting_costs::finish_activated_ability_at_payment_boundary(
-                            state, player, *pending, events,
-                        )?;
+                    let next = casting_costs::finish_activated_ability_at_payment_boundary(
+                        state, player, *pending, events,
+                    )?;
+                    state.set_waiting_for(next);
                 } else {
                     // CR 601.2c + CR 601.2f (mirrors the identical fix for
                     // GameAction::DistributeAmong in engine.rs): a NamedChoice
@@ -9431,7 +9440,7 @@ pub(super) fn handle_resolution_choice(
                     let pending_for_restore = pending.clone();
                     let ability = pending.ability.clone();
                     let cost = pending.cost.clone();
-                    state.waiting_for = match casting_costs::finish_pending_cast_cost_or_pay(
+                    let next = match casting_costs::finish_pending_cast_cost_or_pay(
                         state, player, *pending, *ability, cost, events,
                     ) {
                         Ok(waiting_for) => waiting_for,
@@ -9440,6 +9449,7 @@ pub(super) fn handle_resolution_choice(
                             return Err(err);
                         }
                     };
+                    state.set_waiting_for(next);
                 }
             } else if let Some(source) = source
                 .as_ref()
@@ -9703,7 +9713,7 @@ pub(super) fn handle_resolution_choice(
             effects::venture::handle_choose_dungeon(state, player, dungeon, events);
             if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
             {
-                state.waiting_for = waiting_for.clone();
+                state.set_waiting_for(waiting_for.clone());
             }
             // CR 603.2 + CR 309.4c: RoomEntered from the chosen dungeon must dispatch
             // card triggers such as "Whenever you venture into the dungeon" (issue #1297).
@@ -9742,7 +9752,7 @@ pub(super) fn handle_resolution_choice(
             effects::venture::handle_choose_room(state, player, dungeon, room_index, events);
             if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
             {
-                state.waiting_for = waiting_for.clone();
+                state.set_waiting_for(waiting_for.clone());
             }
             if let Some(outcome) = batch_or_drain_observer_triggers(
                 state,
@@ -10559,7 +10569,7 @@ fn publish_effect_zone_choice_tracked_set(
 }
 
 fn set_priority(state: &mut GameState, player: crate::types::player::PlayerId) {
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
 }
 
@@ -10948,7 +10958,7 @@ pub(crate) fn abort_resolution_cast(
             };
             match window.reoffer(state) {
                 Some(offer) => {
-                    state.waiting_for = offer;
+                    state.set_waiting_for(offer);
                     Ok(state.waiting_for.clone())
                 }
                 None => Ok(finish_with_continuation(state, controller, events)),
@@ -11072,7 +11082,7 @@ pub(crate) fn complete_resolution_land_face_choice(
     }
     match commit {
         Some(super::engine::LandPlayCommit::AwaitingEntryChoice(waiting_for)) => {
-            state.waiting_for = *waiting_for;
+            state.set_waiting_for(*waiting_for);
             Ok(state.waiting_for.clone())
         }
         None
@@ -11381,14 +11391,14 @@ fn resume_free_cast_window_after_land_play(
     match commit {
         Some(super::engine::LandPlayCommit::AwaitingEntryChoice(waiting_for)) => {
             effects::prepend_to_pending_continuation(state, window.as_resolving_instruction());
-            state.waiting_for = *waiting_for;
+            state.set_waiting_for(*waiting_for);
             state.waiting_for.clone()
         }
         None
         | Some(super::engine::LandPlayCommit::Entered)
         | Some(super::engine::LandPlayCommit::Prevented) => match window.reoffer(state) {
             Some(offer) => {
-                state.waiting_for = offer;
+                state.set_waiting_for(offer);
                 state.waiting_for.clone()
             }
             None => finish_with_continuation(state, controller, events),
@@ -11494,7 +11504,7 @@ pub(crate) fn finish_pay_amount_choice(
         // the outer total must not leak into its accumulator.
         if !super::replacement::pending_entry_payment_is_live(state) {
             *next_accumulated = total;
-            state.waiting_for = waiting_for.clone();
+            state.set_waiting_for(waiting_for.clone());
         }
     }
     waiting_for
@@ -11661,7 +11671,7 @@ pub(crate) fn run_batch_completion(
                 // post-action pipeline owns collecting and ordering the parked
                 // cast observers; it will keep the marker through any final-cast
                 // announcement or replacement tail.
-                state.waiting_for = WaitingFor::Priority { player };
+                state.set_waiting_for(WaitingFor::Priority { player });
             }
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
@@ -11742,7 +11752,7 @@ pub(crate) fn run_batch_completion(
                 subject: None,
             });
             crate::game::priority::clear_priority_passes(state);
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
         BatchCompletion::PutOnTopComplete {
@@ -12009,14 +12019,14 @@ pub(crate) fn run_batch_completion(
                     && rest_order == DigRestOrder::PlayerChoice
                     && rest_cards.len() >= 2
                 {
-                    state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+                    state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
                         player,
                         source_id: source_id.unwrap_or(ObjectId(0)),
                         cards: rest_cards,
                         clear_markers,
                         emit_reveal_until_resolved,
                         reveal_until_hit_snapshot,
-                    };
+                    });
                     return zone_pipeline::BatchMoveResult::NeedsChoice;
                 }
                 // CR 701.20a + CR 616.1: Reveal-until rest piles are fully

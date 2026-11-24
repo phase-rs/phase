@@ -708,6 +708,7 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
     let bear = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     let journal_start = runner.state().resolved_rules_journal.entries().len();
+    let pre_cast = runner.state().clone();
 
     cast_at_p1(&mut runner, spell, CastPaymentMode::Auto);
     arrange_sacrifices(&mut runner, None);
@@ -739,6 +740,14 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
         0,
         "no prompt of the abandoned payment survives the rewind"
     );
+    let slice = engine::analysis::repetition_delta::slice_between(&pre_cast, runner.state())
+        .expect("the cancelled cast's journal extends the pre-cast journal");
+    let mut replayed = pre_cast.clone();
+    assert_eq!(
+        engine::game::period_batch::apply_slice(&mut replayed, &slice),
+        Ok(())
+    );
+    assert_eq!(replayed.waiting_for, runner.state().waiting_for);
 
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
