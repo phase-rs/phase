@@ -10332,7 +10332,7 @@ pub(crate) enum ReadScope {
     EachPlayer,
 }
 
-/// A frame binds what a delayed trigger's fire-time check binds: no resolving ability, so no
+/// Like a delayed trigger's fire-time check, a frame has no resolving ability, so it binds no
 /// targets, cost referent or resolution-published ledger.
 const FRAME_READER: BindingReader = BindingReader::DelayedTriggerFireTime;
 
