@@ -9,9 +9,9 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastTimingRoute, CollectEvidenceResume, GameState, PendingCast, PendingCastStage,
-    PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal, SpellCastUndo,
-    WaitingFor,
+    ActivationReversal, CastTimingRoute, CollectEvidenceResume, GameState, PendingCast,
+    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal,
+    SpellCastUndo, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -467,17 +467,17 @@ pub(super) fn restore_spell_cast_before_cancel(
         ));
     }
     super::play_trace::cast_mana_abilities_reversed(state);
-    restore_sparse_cast_fields(state, &reversal)
+    restore_sparse_cast_fields(state, &reversal.undo)
 }
 
-fn restore_sparse_cast_fields(
+pub(super) fn restore_sparse_cast_fields(
     state: &mut GameState,
-    reversal: &crate::types::game_state::SpellCastReversal,
+    undo: &[SpellCastUndo],
 ) -> Result<(), EngineError> {
     // CR 733.1: cancellation applies the restoration list only.
     let mut value = cast_undo_value(state, CastUndoForm::Exact)?;
     let mut changed = std::collections::BTreeSet::new();
-    for edit in reversal.undo.iter().rev() {
+    for edit in undo.iter().rev() {
         let Some(field) = edit.path().first() else {
             return Err(EngineError::InvalidAction("Empty cast undo path".into()));
         };
@@ -533,7 +533,8 @@ fn restore_sparse_cast_fields(
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
     state.restore_cast_fields(restored, &changed);
-    state.layers_dirty.mark_full();
+    // Restored members are decoded content, whose first derivation records no settle point.
+    state.layers_dirty.mark_restored();
     Ok(())
 }
 
@@ -685,6 +686,29 @@ pub(super) fn record_spell_cast_undo(
     Ok(())
 }
 
+/// CR 602.2b + CR 733.1: fold one admitted action into the inverse back to an open
+/// activation's proposal start, or drop the inverse once the activation is not `open`.
+pub(super) fn settle_activation_reversal(
+    state: &mut GameState,
+    before: &GameState,
+    open: bool,
+) -> Result<(), EngineError> {
+    if !open {
+        state.activation_reversal = None;
+        return Ok(());
+    }
+    let folded = before
+        .activation_reversal
+        .as_deref()
+        .map_or(&[][..], |reversal| reversal.undo.as_slice());
+    let members = CastUndoMembers::changed(before, state, folded);
+    let undo = cast_undo_edits(before, state, folded, |side| {
+        cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+    })?;
+    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
+    Ok(())
+}
+
 /// CR 733.1: the inverse edits that turn `after` back into `before` once the
 /// `folded` inverse of earlier steps is replayed onto `before`. `build` makes
 /// both values; the fold and the diff are the same whichever builder is used.
@@ -736,15 +760,12 @@ pub(super) fn preserve_independent_cast_action(
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);
-    let mut retained = before.clone();
-    retained.spell_cast_reversal = None;
-    restore_sparse_cast_fields(&mut retained, root)?;
-    super::engine::apply_admitted_recorded_action(
-        &mut retained,
+    let retained = independent_action_on_inverse_base(
+        before,
+        &root.undo,
         authenticated_actor,
         semantic_owner,
         action,
-        super::engine::AnswerJournal::Record,
     )?;
     // The rebased descriptor keeps the form of the descriptor being rebased.
     let retained_values = CastUndoValues::capture(&retained, identity)?;
@@ -754,6 +775,61 @@ pub(super) fn preserve_independent_cast_action(
     current.journal_start = retained.resolved_rules_journal.entries().len();
     lists.install(current);
     Ok(())
+}
+
+/// CR 733.1 + CR 800.4a: a concession is independent of an open activation. Rebase its inverse
+/// through the ordinary reducer, so reversing the activation can never restore a departed
+/// player or remove the departure's journal entries.
+pub(super) fn preserve_independent_activation_action(
+    state: &mut GameState,
+    before: &GameState,
+    open: bool,
+    authenticated_actor: PlayerId,
+    semantic_owner: PlayerId,
+    action: crate::types::actions::GameAction,
+) -> Result<(), EngineError> {
+    if !open {
+        state.activation_reversal = None;
+        return Ok(());
+    }
+    let Some(root) = before.activation_reversal.as_deref() else {
+        return Ok(());
+    };
+    let retained = independent_action_on_inverse_base(
+        before,
+        &root.undo,
+        authenticated_actor,
+        semantic_owner,
+        action,
+    )?;
+    let undo = cast_undo_edits(&retained, state, &[], |side| {
+        cast_undo_value(side, CastUndoForm::Exact)
+    })?;
+    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
+    Ok(())
+}
+
+/// `before` returned to an inverse's base by `undo`, with an independent action re-applied
+/// there. The result is local to its caller, never part of a descriptor.
+fn independent_action_on_inverse_base(
+    before: &GameState,
+    undo: &[SpellCastUndo],
+    authenticated_actor: PlayerId,
+    semantic_owner: PlayerId,
+    action: crate::types::actions::GameAction,
+) -> Result<GameState, EngineError> {
+    let mut retained = before.clone();
+    retained.spell_cast_reversal = None;
+    retained.activation_reversal = None;
+    restore_sparse_cast_fields(&mut retained, undo)?;
+    super::engine::apply_admitted_recorded_action(
+        &mut retained,
+        authenticated_actor,
+        semantic_owner,
+        action,
+        super::engine::AnswerJournal::Record,
+    )?;
+    Ok(retained)
 }
 
 fn cast_undo_value(
@@ -766,10 +842,11 @@ fn cast_undo_value(
     // fragments are already-erased JSON that a rules projection cannot see a
     // printing inside. No extra GameState clone is needed for this
     // serialization boundary.
-    value
+    let members = value
         .as_object_mut()
-        .expect("GameState serializes as an object")
-        .remove(REVERSAL_KEY);
+        .expect("GameState serializes as an object");
+    members.remove(REVERSAL_KEY);
+    members.remove(ACTIVATION_REVERSAL_KEY);
     carry_object_rules(state, &mut value, form)?;
     Ok(value)
 }
@@ -781,6 +858,8 @@ const DECK_POOLS_KEY: &str = "deck_pools";
 /// Serialized `GameState` key of the reversal descriptor, never part of a
 /// cast-undo value.
 const REVERSAL_KEY: &str = "spell_cast_reversal";
+/// Serialized `GameState` key of the open activation's inverse, never part of a cast-undo value.
+const ACTIVATION_REVERSAL_KEY: &str = "activation_reversal";
 
 fn cannot_record_cast_undo(error: serde_json::Error) -> EngineError {
     EngineError::InvalidAction(format!("Cannot record cast undo: {error}"))
@@ -862,7 +941,7 @@ impl CastUndoMembers {
     /// Whether the top-level serialized entry `key` belongs to the value.
     fn fate(&self, key: &str) -> EntryFate {
         match key {
-            REVERSAL_KEY => EntryFate::Omitted,
+            REVERSAL_KEY | ACTIVATION_REVERSAL_KEY => EntryFate::Omitted,
             OBJECTS_KEY => match self.objects {
                 CastUndoObjects::All => EntryFate::Kept,
                 CastUndoObjects::Only(_) => EntryFate::Omitted,

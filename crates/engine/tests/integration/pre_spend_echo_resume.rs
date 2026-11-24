@@ -29,7 +29,9 @@ use engine::types::game_state::{
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
+use engine::types::resolved_commands::{
+    ResolvedPromptTransition, ResolvedRulesCommand, RulesExecutionNodeRef,
+};
 use engine::types::zones::Zone;
 
 const SELESNYA_ORACLE: &str = "If an effect would create one or more tokens, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent, it puts twice that many of those counters on that permanent instead.\nWhenever chaos ensues, until end of turn, whenever you tap a land for mana, add one mana of any type that land produced.";
@@ -146,8 +148,8 @@ fn install_active_plane(runner: &mut GameRunner) {
     state.planar_controller = Some(P0);
 }
 
-/// The committed journal since `start` holds exactly one `Answer`, at `prompt`, and every prompt
-/// command after it records under that answer's node.
+/// The committed journal since `start` holds exactly one `Answer`, at `prompt`, and no prompt
+/// command after it is caused by a `Proposal` node other than the answer's.
 fn assert_answered_once_under_its_cause(runner: &GameRunner, start: usize, prompt: &WaitingFor) {
     let prompt_commands: Vec<_> = runner
         .state()
@@ -173,7 +175,11 @@ fn assert_answered_once_under_its_cause(runner: &GameRunner, start: usize, promp
         "the answer names the echo prompt: {answer:?}"
     );
     for later in &prompt_commands[at + 1..] {
-        assert_eq!(later.cause, answer.cause, "{later:?}");
+        assert!(
+            !matches!(later.cause, RulesExecutionNodeRef::Proposal(_))
+                || later.cause == answer.cause,
+            "{later:?}"
+        );
     }
 }
 

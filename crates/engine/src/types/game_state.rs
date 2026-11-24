@@ -12573,6 +12573,13 @@ impl PartialEq for SpellCastReversal {
 
 impl Eq for SpellCastReversal {}
 
+/// CR 602.2b + CR 733.1: the restoration list back to an open activation's proposal start,
+/// folded at each action until its cost locks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ActivationReversal {
+    pub undo: Vec<SpellCastUndo>,
+}
+
 /// CR 733.1: inverse edits captured at the existing action boundary. Paths
 /// address serialized state fields; applying them restores values, never
 /// re-evaluates an Oracle instruction or pays an alternative cost.
@@ -15746,6 +15753,15 @@ impl LayersDirty {
 
     pub fn mark_full(&mut self) {
         *self = Self::Full;
+    }
+
+    /// Restored members are decoded content: underived content stays underived, and a pending
+    /// write keeps its full re-evaluation.
+    pub fn mark_restored(&mut self) {
+        *self = match self {
+            Self::Clean | Self::Underived => Self::Underived,
+            Self::EnteredObjects(_) | Self::Full => Self::Full,
+        };
     }
 
     pub fn mark_entered(&mut self, id: ObjectId) {
@@ -31379,6 +31395,10 @@ declare_game_state! {
     /// Shared across action snapshots; viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spell_cast_reversal: Option<std::sync::Arc<SpellCastReversal>>,
+    /// CR 602.2b + CR 733.1: the proposal start of an activation whose cost has not locked.
+    /// Viewer projections must redact it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) activation_reversal: Option<std::sync::Arc<ActivationReversal>>,
     #[serde(skip)]
     pub payment_transaction_replay: bool,
     #[serde(skip)]
@@ -41729,6 +41749,7 @@ impl GameState {
             resolution_stack: Box::default(),
             payment_transaction: None,
             spell_cast_reversal: None,
+            activation_reversal: None,
             payment_transaction_replay: false,
             payment_transaction_just_handled: false,
             resolving_continuation_attach_host: None,
@@ -45685,6 +45706,7 @@ impl GameState {
             product_knowledge_state: _,
             payment_transaction: _,
             spell_cast_reversal: _,
+            activation_reversal: _,
             payment_transaction_replay: _,
             payment_transaction_just_handled: _,
             resolving_continuation_attach_host: _,
@@ -47339,6 +47361,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolution_stack: _,
         payment_transaction: _,
         spell_cast_reversal: _,
+        activation_reversal: _,
         payment_transaction_replay: _,
         payment_transaction_just_handled: _,
         resolving_continuation_attach_host: _,
@@ -48066,6 +48089,7 @@ impl PartialEq for GameState {
             && self.resolution_stack.game_state_eq(&other.resolution_stack)
             && self.payment_transaction == other.payment_transaction
             && self.spell_cast_reversal == other.spell_cast_reversal
+            && self.activation_reversal == other.activation_reversal
             && self.pending_resolution_completion == other.pending_resolution_completion
             && self.resolving_spell_final_part == other.resolving_spell_final_part
             && self.resolution_coin_flip == other.resolution_coin_flip

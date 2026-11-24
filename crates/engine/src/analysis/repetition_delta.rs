@@ -695,6 +695,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolution_stack,
         payment_transaction,
         spell_cast_reversal,
+        activation_reversal,
         payment_transaction_replay,
         payment_transaction_just_handled,
         resolving_continuation_attach_host,
@@ -989,7 +990,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
         precast_shortcut_runtime, life_safety_probe, card_db, clause_minimum_snapshot,
         liminal_entries, active_library_searches, active_search_decision_controls,
-        interaction_session_id, payment_transaction, spell_cast_reversal,
+        interaction_session_id, payment_transaction, spell_cast_reversal, activation_reversal,
     );
     diff.objects(objects, &b.objects);
     diff.players(players, &b.players);

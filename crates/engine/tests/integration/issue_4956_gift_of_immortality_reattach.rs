@@ -1920,8 +1920,15 @@ fn stormkeld_curator_public_first_scope_redacts_private_eligibility() {
         *privacy_zones = None;
         let legacy_saved = serde_json::to_string(&PersistedGameState::capture(legacy))
             .expect("the predecessor-wire prompt saves");
+        // A legacy journal held no prompt commands, so the check reads the save without it.
+        let mut carriers: serde_json::Value =
+            serde_json::from_str(&legacy_saved).expect("the predecessor-wire save is JSON");
+        carriers["state"]
+            .as_object_mut()
+            .expect("a trusted save holds its state")
+            .remove("resolved_rules_journal");
         assert!(
-            !legacy_saved.contains("privacy_zones"),
+            !carriers.to_string().contains("privacy_zones"),
             "{label}: the missing-field fixture must omit the prompt scope"
         );
         let restored = serde_json::from_str::<PersistedGameState>(&legacy_saved)

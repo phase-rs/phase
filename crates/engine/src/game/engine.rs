@@ -1741,7 +1741,19 @@ fn apply_action_boundary_core(
         }
         let reversal = result.waiting_for.clone();
         *state = boundary_snapshot.as_ref().clone();
-        state.set_waiting_for(reversal);
+        // CR 733.1: an activation spanning earlier actions returns to its proposal start.
+        match state.activation_reversal.take() {
+            Some(open) => {
+                if let Err(error) =
+                    super::engine_casting::restore_sparse_cast_fields(state, &open.undo)
+                {
+                    lifecycle.discard();
+                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    return Err(error);
+                }
+            }
+            None => state.set_waiting_for(reversal),
+        }
         return Ok(RawActionApplication {
             result,
             journal_start,
@@ -2740,9 +2752,22 @@ fn reject_or_publish_departure(
     // announcement scope; close both as the core does.
     state.ingress_life_window = None;
     end_action_on_result_wait(state, &mut result);
-    // CR 733.1: the departure is recorded over a live cast's undo descriptor,
-    // as on the ordinary path; one that cannot be rebased is retired rather
-    // than left able to restore pre-departure values.
+    // CR 733.1: the departure is recorded over a live cast's or open activation's
+    // undo descriptor, as on the ordinary path; one that cannot be rebased is
+    // retired rather than left able to restore pre-departure values.
+    let activation_open = activation_cost_still_open(state, &state.waiting_for);
+    if super::engine_casting::preserve_independent_activation_action(
+        state,
+        &snapshot,
+        activation_open,
+        actor,
+        owner,
+        action.clone(),
+    )
+    .is_err()
+    {
+        state.activation_reversal = None;
+    }
     if super::engine_casting::preserve_independent_cast_action(
         state, &snapshot, actor, owner, action,
     )
@@ -3032,7 +3057,16 @@ fn finish_action_boundary_with_lifecycle(
     // CR 733.1: capture after information/interaction settlement too, so a
     // library reveal cannot evade its exception merely by journaling late.
     let recording = (|| {
+        let activation_open = activation_cost_still_open(state, &state.waiting_for);
         if let Some((actor, owner, action)) = independent_cast_action {
+            super::engine_casting::preserve_independent_activation_action(
+                state,
+                &boundary_snapshot,
+                activation_open,
+                actor,
+                owner,
+                action.clone(),
+            )?;
             super::engine_casting::preserve_independent_cast_action(
                 state,
                 &boundary_snapshot,
@@ -3053,6 +3087,11 @@ fn finish_action_boundary_with_lifecycle(
                 boundary_snapshot.resolved_rules_journal.entries().len(),
                 cast_start,
                 role,
+            )?;
+            super::engine_casting::settle_activation_reversal(
+                state,
+                &boundary_snapshot,
+                activation_open,
             )?;
         }
         Ok::<_, EngineError>(())
