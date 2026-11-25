@@ -15,7 +15,7 @@ pub fn resolve(
     if let Effect::AddRestriction { restriction } = &ability.effect {
         for mut restriction in expand_per_opponent_next_turn(state, restriction.clone(), ability) {
             fill_runtime_fields(state, &mut restriction, ability);
-            state.restrictions.push(restriction);
+            state.append_restriction(restriction);
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::AddRestriction,

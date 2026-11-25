@@ -31,9 +31,9 @@ use crate::game::triggers::{
 use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
     Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
-    KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility,
-    ResolvedCoinBranches, SpellContext, TargetFilter, TargetRef, ThisWayCause,
-    TriggerDefinitionRef,
+    GameRestriction, KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext,
+    TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
@@ -53,7 +53,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
-    ObjectIncarnationRef, TriggerFiring,
+    ObjectIncarnationRef, TrackedSetId, TriggerFiring,
 };
 use crate::types::mana::{ManaPipId, ManaSourceSelection, ManaUnit, TapsForManaSelection};
 use crate::types::object_map::ObjectMap;
@@ -62,26 +62,27 @@ use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{OptionalEffectFrame, ParkedOpponentMayPoll, ResolutionFrame};
 use crate::types::resolved_commands::{
     CastStamp, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit, PositionalWithdrawal,
-    ProducedManaUnit, ResolvedAttachmentCommand, ResolvedCombatMembershipCommand,
-    ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry, ResolvedCommandOrdinal,
-    ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
+    ProducedManaUnit, ResolvedAttachmentCommand, ResolvedCausedEdit,
+    ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry,
+    ResolvedCommandOrdinal, ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
     ResolvedContinuousEffectRetirementCommand, ResolvedControllerOverrideCommand,
     ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand, ResolvedFrameTransition,
     ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
-    ResolvedLedgerEdit, ResolvedLedgerEditCommand, ResolvedLibraryArrangementCommand,
-    ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand, ResolvedManaPoolEditCommand,
-    ResolvedManaSpendCommand, ResolvedManaSpentUnit, ResolvedObjectCeaseCommand,
-    ResolvedObjectCounterCommand, ResolvedObjectCounterEdit, ResolvedObjectEdit,
-    ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand, ResolvedObjectTransformCommand,
-    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand,
-    ResolvedPoolUnitEdit, ResolvedPromptTransition, ResolvedPromptTransitionCommand,
-    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditCommand,
-    ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand, ResolvedStackRemovalCommand,
-    ResolvedTokenCreationCommand, ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
-    ResolvedTriggerLedgerEdit, ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand,
-    ResolvedZoneChangeCommand, ResolvedZoneRecordCommand, ResolvedZoneRecordEdit,
-    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
-    SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
+    ResolvedKeyEdit, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
+    ResolvedLibraryArrangementCommand, ResolvedLibraryShuffleCommand, ResolvedManaInsertCommand,
+    ResolvedManaPoolEditCommand, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
+    ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
+    ResolvedObjectEdit, ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand,
+    ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
+    ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedPromptTransition,
+    ResolvedPromptTransitionCommand, ResolvedRowEdit, ResolvedRowRewrite, ResolvedRulesCommand,
+    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
+    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
+    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
+    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
+    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
+    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
+    SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
 
@@ -301,6 +302,8 @@ impl PositionEq for BattlefieldEntryRecord {}
 impl PositionEq for GameObject {}
 impl PositionEq for Player {}
 impl PositionEq for WaitingFor {}
+impl PositionEq for GameRestriction {}
+impl PositionEq for ReplacementDefinition {}
 
 /// Whether `a` and `b` render equal, decided by `PartialEq` under `RenderingStrict`.
 pub fn position_eq<T: PositionEq + ?Sized>(a: &T, b: &T) -> bool {
@@ -776,8 +779,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         epic_effects,
         replacement_continuations,
         restrictions,
-        // Compared below through `pending_shields_loop_eq` (CR 615.3 + CR 614.3: spent shields are not position).
-        pending_damage_replacements: _,
+        pending_damage_replacements,
         pending_step_end_mana_handlers,
         pending_phase_transition_progress,
         deferred_step_trigger_resume,
@@ -929,7 +931,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
         exiled_from_hand_this_resolution, monarch, epic_effects, replacement_continuations,
-        restrictions, pending_step_end_mana_handlers, pending_phase_transition_progress,
+        restrictions, pending_damage_replacements, pending_step_end_mana_handlers,
+        pending_phase_transition_progress,
         deferred_step_trigger_resume, step_entry_resume, pending_team_draw_step,
         pending_untap_declines, current_trigger_event, current_trigger_match_count,
         resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
@@ -1000,9 +1003,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         &(rng.get_word_pos(), rng.outcome_draws()),
         &(b.rng.get_word_pos(), b.rng.outcome_draws()),
     );
-    if !diff.decided() && !crate::types::game_state::pending_shields_loop_eq(&a, &b) {
-        diff.push("pending_damage_replacements", None);
-    }
     diff.fields
 }
 
@@ -1191,6 +1191,10 @@ pub(crate) enum Allocator {
     Object,
     /// CR 613.7: a fresh timestamp orders the new object or effect after every earlier one.
     Timestamp,
+    /// The handle a resolution-created effect is addressed by.
+    ContinuousEffect,
+    /// CR 116.2c: the group naming every effect one resolution installed.
+    EndEffectGroup,
     Pip,
     DelayedTriggerToken,
     DelayedTriggerInstance,
@@ -1215,6 +1219,8 @@ impl Allocator {
             }
             Self::Object => state.next_object_id,
             Self::Timestamp => state.next_timestamp,
+            Self::ContinuousEffect => state.next_continuous_effect_id,
+            Self::EndEffectGroup => state.next_end_effect_group_id,
             Self::Pip => state.next_pip_id,
             Self::DelayedTriggerToken => state.next_delayed_trigger_token,
             Self::DelayedTriggerInstance => state.next_delayed_trigger_instance,
@@ -1234,6 +1240,8 @@ impl Allocator {
             Self::CommandOrdinal | Self::NodeOrdinal => {}
             Self::Object => state.next_object_id = value,
             Self::Timestamp => state.next_timestamp = value,
+            Self::ContinuousEffect => state.next_continuous_effect_id = value,
+            Self::EndEffectGroup => state.next_end_effect_group_id = value,
             Self::Pip => state.next_pip_id = value,
             Self::DelayedTriggerToken => state.next_delayed_trigger_token = value,
             Self::DelayedTriggerInstance => state.next_delayed_trigger_instance = value,
@@ -3399,7 +3407,7 @@ impl AdvanceOperands for ResolvedDelayedTriggerCommand {
 impl AdvanceOperands for TransientContinuousEffect {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
-            id: _,
+            id,
             source_id,
             controller: _,
             timestamp,
@@ -3410,17 +3418,148 @@ impl AdvanceOperands for TransientContinuousEffect {
             condition: _,
             duration_subject,
             duration_event_source,
-            end_permission: _,
+            end_permission,
             granting_object,
             source_name: _,
             bound_actor: _,
         } = self;
+        f(Operand::Id(Allocator::ContinuousEffect, id));
         source_id.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));
         affected_recipient.operands(f);
         duration_subject.operands(f);
         duration_event_source.operands(f);
+        if let Some(permission) = end_permission {
+            f(Operand::Id(
+                Allocator::EndEffectGroup,
+                &mut permission.group.0,
+            ));
+        }
         granting_object.operands(f);
+    }
+}
+
+impl AdvanceOperands for RestrictionScope {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::SourcesControlledBy(_) => {}
+            Self::SpecificSource(object) | Self::DamageToTarget(object) => object.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for GameRestriction {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::DamagePreventionDisabled {
+                source,
+                expiry: _,
+                scope,
+            } => {
+                source.operands(f);
+                scope.operands(f);
+            }
+            Self::ProhibitActivity {
+                source,
+                affected_players: _,
+                expiry: _,
+                activity: _,
+            }
+            | Self::CantEnterBattlefieldFrom {
+                source,
+                expiry: _,
+                filter: _,
+            } => source.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for ReplacementDefinition {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            event: _,
+            execute: _,
+            runtime_execute: _,
+            mode: _,
+            choice_authority: _,
+            valid_card: _,
+            triggering_spell,
+            description: _,
+            condition: _,
+            destination_zone: _,
+            active_zones: _,
+            damage_modification: _,
+            damage_source_filter: _,
+            damage_target_filter: _,
+            target_recipient_incarnation: _,
+            combat_scope: _,
+            draw_scope: _,
+            die_ignore_rule: _,
+            planeswalk_scope: _,
+            shield_kind: _,
+            quantity_modification: _,
+            token_owner_scope: _,
+            token_owner_redirect: _,
+            valid_player: _,
+            consume_on_apply: _,
+            is_consumed: _,
+            expiry: _,
+            redirect_target: _,
+            mana_modification: _,
+            mana_replacement_scope: _,
+            additional_token_spec: _,
+            ensure_token_specs: _,
+            counter_match: _,
+            enters_under: _,
+            source_controller: _,
+            source_object,
+            origin: _,
+            counter_replacement_subject: _,
+            granting_object,
+            entry_payment_max: _,
+        } = self;
+        triggering_spell.operands(f);
+        source_object.operands(f);
+        granting_object.operands(f);
+    }
+}
+
+impl<T: AdvanceOperands> AdvanceOperands for ResolvedRowEdit<T> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Append { expected_len, row } => {
+                reading(f, ReadingRef::Usize(expected_len));
+                row.operands(f);
+            }
+            Self::Withdraw(withdrawal) => withdrawal.operands(f),
+            Self::Rewrite(rewrite) => rewrite.operands(f),
+        }
+    }
+}
+
+impl AdvanceOperands for TrackedSetId {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        // `TrackedSetId(0)` is the parse-time placeholder, never allocated.
+        if self.0 != 0 {
+            f(Operand::Id(Allocator::TrackedSet, &mut self.0));
+        }
+    }
+}
+
+impl<K: AdvanceOperands> AdvanceOperands for ResolvedKeyEdit<K> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Consume(key) => key.operands(f),
+            Self::Release(keys) => keys.operands(f),
+        }
+    }
+}
+
+impl<E: AdvanceOperands> AdvanceOperands for ResolvedCausedEdit<E> {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { edit, cause } = self;
+        edit.operands(f);
+        cause.operands(f);
     }
 }
 
@@ -3430,13 +3569,21 @@ impl AdvanceOperands for ResolvedContinuousEffectEdit {
             Self::Install(ResolvedContinuousEffectCommand {
                 effect,
                 expected_installed_count,
-                resulting_next_continuous_effect_id: _,
-                resulting_next_end_effect_group_id: _,
+                resulting_next_continuous_effect_id,
+                resulting_next_end_effect_group_id,
                 resulting_next_timestamp,
                 cause,
             }) => {
                 effect.operands(f);
                 reading(f, ReadingRef::Usize(expected_installed_count));
+                f(Operand::Id(
+                    Allocator::ContinuousEffect,
+                    resulting_next_continuous_effect_id,
+                ));
+                f(Operand::Id(
+                    Allocator::EndEffectGroup,
+                    resulting_next_end_effect_group_id,
+                ));
                 f(Operand::Id(Allocator::Timestamp, resulting_next_timestamp));
                 cause.operands(f);
             }
@@ -3444,6 +3591,10 @@ impl AdvanceOperands for ResolvedContinuousEffectEdit {
                 effects.operands(f);
                 cause.operands(f);
             }
+            Self::Rewrite(edit) => edit.operands(f),
+            Self::Restriction(edit) => edit.operands(f),
+            Self::Shield(edit) => edit.operands(f),
+            Self::SingleUsePlay(edit) => edit.operands(f),
         }
     }
 }
@@ -7597,6 +7748,104 @@ mod tests {
             advanced((tap(41, 10), counter(5, 2))),
             (tap(45, 14), counter(5, 2)),
             "an off-stride minted id"
+        );
+    }
+
+    /// An effect a repetition installs advances its id and its termination group by their
+    /// strides, while an older effect the repetition ends keeps its id.
+    #[test]
+    fn a_minted_continuous_effect_advances_and_an_older_retired_one_stays() {
+        use crate::types::ability::{Duration, TargetFilter};
+        use crate::types::game_state::EndEffectPermission;
+        use crate::types::mana::ManaCost;
+        let mut s1 = GameState::new_two_player(7);
+        let older = s1
+            .add_transient_continuous_effect(
+                ObjectId(1),
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: ObjectId(1) },
+                vec![],
+                None,
+            )
+            .expect("an untimed effect begins");
+        s1.next_continuous_effect_id += 10;
+        s1.next_timestamp += 10;
+        s1.next_end_effect_group_id = 5;
+        let mut s2 = s1.clone();
+        let group = s2.next_end_effect_group();
+        let minted = s2
+            .add_transient_continuous_effect_with_end_permission(
+                ObjectId(1),
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: ObjectId(1) },
+                vec![],
+                None,
+                EndEffectPermission {
+                    group,
+                    cost: ManaCost::zero(),
+                },
+            )
+            .expect("an untimed effect begins");
+        assert!(s2.retire_and_journal_continuous_effects(|_, effect| effect.id == older));
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+        let start = Marks::of(&s1);
+        let mut slice = slice_between(&s1, &s2).expect("one turn");
+        slice.operands(&mut |operand| match operand {
+            Operand::Id(allocator, value) => {
+                start.advance_minted(&strides, allocator, value).unwrap()
+            }
+            Operand::Object(id) => start
+                .advance_minted(&strides, Allocator::Object, &mut id.0)
+                .unwrap(),
+            Operand::Incarnation(..)
+            | Operand::Reading(..)
+            | Operand::Amount(..)
+            | Operand::CardSnapshot(_)
+            | Operand::CardSnapshotEnd(_)
+            | Operand::IdSorted(_)
+            | Operand::Offered(_) => {}
+        });
+        let edits: Vec<ResolvedContinuousEffectEdit> = slice
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::ContinuousEffect(edit)) => Some(edit.as_ref().clone()),
+                _ => None,
+            })
+            .collect();
+        let [ResolvedContinuousEffectEdit::Install(install), ResolvedContinuousEffectEdit::Retire(retire)] =
+            edits.as_slice()
+        else {
+            panic!("reach: the slice installs one effect and retires one, found {edits:?}");
+        };
+        assert_eq!(install.effect.id, minted + 1);
+        assert_eq!(
+            install
+                .effect
+                .end_permission
+                .as_ref()
+                .map(|permission| permission.group),
+            Some(crate::types::game_state::EndEffectGroupId(group.0 + 1))
+        );
+        assert_eq!(
+            (
+                install.resulting_next_continuous_effect_id,
+                install.resulting_next_end_effect_group_id
+            ),
+            (
+                s2.next_continuous_effect_id + 1,
+                s2.next_end_effect_group_id + 1
+            )
+        );
+        assert_eq!(
+            retire
+                .effects
+                .iter()
+                .map(|effect| effect.id)
+                .collect::<Vec<_>>(),
+            vec![older]
         );
     }
 

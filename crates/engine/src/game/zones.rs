@@ -446,20 +446,24 @@ pub(crate) fn apply_zone_exit_cleanup(
         // `move_to_library_at_index`) have already synced this list
         // (`sync_trigger_source_exiled_cards`), so their readers keep it.
         state.cards_exiled_with_source_this_turn.remove(&object_id);
-        // CR 400.7: a permission source's "once each turn" belongs to the
-        // departed object; a later object under the same id has its own.
-        state.graveyard_cast_permissions_used.remove(&object_id);
-        state
-            .graveyard_cast_permissions_used_per_type
-            .retain(|(source, _)| *source != object_id);
-        state.hand_cast_free_permissions_used.remove(&object_id);
-        state.alt_cost_grant_permissions_used.remove(&object_id);
-        state.exile_play_permissions_used.remove(&object_id);
-        state.exile_cast_permissions_used.remove(&object_id);
-        state
-            .top_of_library_cast_permissions_used
-            .remove(&object_id);
+        release_once_per_turn_permissions(state, object_id);
     }
+}
+
+/// CR 400.7: a permission source's "once each turn" belongs to the departed
+/// object; a later object under the same id has its own.
+pub(crate) fn release_once_per_turn_permissions(state: &mut GameState, object_id: ObjectId) {
+    state.graveyard_cast_permissions_used.remove(&object_id);
+    state
+        .graveyard_cast_permissions_used_per_type
+        .retain(|(source, _)| *source != object_id);
+    state.hand_cast_free_permissions_used.remove(&object_id);
+    state.alt_cost_grant_permissions_used.remove(&object_id);
+    state.exile_play_permissions_used.remove(&object_id);
+    state.exile_cast_permissions_used.remove(&object_id);
+    state
+        .top_of_library_cast_permissions_used
+        .remove(&object_id);
 }
 
 /// CR 400.7: the departing object's own reset, then, on a battlefield exit, the
@@ -1586,6 +1590,9 @@ pub fn apply_resolved_zone_change(
     // CR 400.7: the same object-bound grant lifetime as the live cleanup
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
+    if command.from == Zone::Battlefield {
+        release_once_per_turn_permissions(state, command.object.object_id);
+    }
     let object = state
         .objects
         .get_mut(&command.object.object_id)

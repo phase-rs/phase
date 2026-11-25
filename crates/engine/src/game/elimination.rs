@@ -1777,7 +1777,7 @@ fn end_control_effects_for_leaving_players(
     // over the FULL leaving_set (symmetric with the sweep below), so a
     // co-leaver's steal of a survivor's object reverts rather than being
     // over-exiled.
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // Plain steal: the recipient IS the installer, so a leaver-controlled
         // ChangeController TCE ends with its controller.
         let plain_steal_gives_leaver_control = leaving_set.contains(&e.controller)
@@ -1802,7 +1802,7 @@ fn end_control_effects_for_leaving_players(
             }
             _ => false,
         });
-        !(plain_steal_gives_leaver_control || designation_gives_leaver_control)
+        plain_steal_gives_leaver_control || designation_gives_leaver_control
     });
 
     // CR 611.2c + CR 614.1a: a resolved token-controller redirect ("each token

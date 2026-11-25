@@ -85,18 +85,18 @@ use super::resolution::{
     ResolutionStateWire,
 };
 use super::resolved_commands::{
-    ManaPaymentRecipient, PoolUnitEdit, ResolvedContinuousEffectCommand,
+    ManaPaymentRecipient, PoolUnitEdit, ResolvedCausedEdit, ResolvedContinuousEffectCommand,
     ResolvedContinuousEffectEdit, ResolvedContinuousEffectEditReplayInvariantError,
     ResolvedContinuousEffectReplayInvariantError, ResolvedContinuousEffectRetirementCommand,
     ResolvedContinuousEffectRetirementInvariantError, ResolvedFrameTransition,
     ResolvedFrameTransitionCommand, ResolvedFrameTransitionReplayInvariantError,
     ResolvedInformationAudience, ResolvedInformationCommand, ResolvedInformationEdit,
-    ResolvedInformationLifetime, ResolvedInformationReplayInvariantError,
+    ResolvedInformationLifetime, ResolvedInformationReplayInvariantError, ResolvedKeyEdit,
     ResolvedLoopDecisionCounter, ResolvedManaInsertCommand, ResolvedManaPoolEditCommand,
     ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedPlayerEdit,
     ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit,
-    ResolvedRngReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
-    RulesExecutionNodeRef,
+    ResolvedRngReplayInvariantError, ResolvedRowEdit, ResolvedRowEditInvariantError,
+    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, RulesExecutionNodeRef,
 };
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
@@ -3299,7 +3299,7 @@ impl DeferredTriggerQueue {
             crate::game::triggers::DeferredTrigger,
         >,
     ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
-        withdrawal.apply_to(&mut self.0)
+        withdrawal.apply_to(&mut self.0).map_err(Into::into)
     }
 
     pub(crate) fn apply_rewrite(
@@ -3308,7 +3308,33 @@ impl DeferredTriggerQueue {
             crate::game::triggers::DeferredTrigger,
         >],
     ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
-        super::resolved_commands::apply_row_rewrites(&mut self.0, rewrites)
+        super::resolved_commands::apply_row_rewrites(&mut self.0, rewrites).map_err(Into::into)
+    }
+}
+
+/// A resolution-created registry the continuous-effect family edits by position.
+trait ResolvedRegistryRow: crate::analysis::repetition_delta::PositionEq + Clone {
+    fn rows(state: &GameState) -> &[Self];
+    fn wrap(edit: ResolvedCausedEdit<ResolvedRowEdit<Self>>) -> ResolvedContinuousEffectEdit;
+}
+
+impl ResolvedRegistryRow for GameRestriction {
+    fn rows(state: &GameState) -> &[Self] {
+        &state.restrictions
+    }
+
+    fn wrap(edit: ResolvedCausedEdit<ResolvedRowEdit<Self>>) -> ResolvedContinuousEffectEdit {
+        ResolvedContinuousEffectEdit::Restriction(edit)
+    }
+}
+
+impl ResolvedRegistryRow for crate::types::ability::ReplacementDefinition {
+    fn rows(state: &GameState) -> &[Self] {
+        &state.pending_damage_replacements
+    }
+
+    fn wrap(edit: ResolvedCausedEdit<ResolvedRowEdit<Self>>) -> ResolvedContinuousEffectEdit {
+        ResolvedContinuousEffectEdit::Shield(edit)
     }
 }
 
@@ -41128,6 +41154,27 @@ impl GameState {
         }
     }
 
+    /// Resets every "once each turn" permission use as a new turn begins.
+    pub(crate) fn reset_once_per_turn_permissions(&mut self) {
+        // CR 601.2a: Reset per-turn graveyard-cast permission source usage.
+        self.graveyard_cast_permissions_used.clear();
+        // CR 110.4 + CR 601.2a: Reset per-turn-per-permanent-type tracking (Muldrotha).
+        self.graveyard_cast_permissions_used_per_type.clear();
+        // CR 601.2b: Reset per-turn CastFromHandFree once-per-turn tracking (Zaffai).
+        self.hand_cast_free_permissions_used.clear();
+        // CR 118.9 + CR 601.2b + CR 400.7: Reset per-turn once-per-turn
+        // CastWithAlternativeCost grant tracking (As Foretold).
+        self.alt_cost_grant_permissions_used.clear();
+        // CR 601.2a: Reset per-turn PlayFromExile source usage (Evelyn-style permissions).
+        self.exile_play_permissions_used.clear();
+        // CR 601.2a + CR 113.6b: Reset per-turn ExileCastPermission once-per-turn
+        // tracking (Maralen, Fae Ascendant).
+        self.exile_cast_permissions_used.clear();
+        // CR 601.2a + CR 401.5: Reset per-turn TopOfLibraryCastPermission
+        // once-per-turn tracking (Assemble the Players, Johann, Apprentice Sorcerer).
+        self.top_of_library_cast_permissions_used.clear();
+    }
+
     /// CR 732.1b: retires the action-scoped journal entries a taken shortcut recorded from
     /// journal position `start` on.
     ///
@@ -42480,21 +42527,13 @@ impl GameState {
     /// Returns whether anything was removed.
     ///
     /// Characteristics restore themselves — they are derived from this list by
-    /// `evaluate_layers`, so removal IS the restoration (CR 613.1). Mirrors the
-    /// `layers.rs` prunes: `retain` + `layers_dirty.mark_full()`, unjournaled,
-    /// because replay re-executes the deterministic sweep.
+    /// `evaluate_layers`, so removal IS the restoration (CR 613.1).
     pub fn end_continuous_effect(&mut self, group: EndEffectGroupId) -> bool {
-        let before = self.transient_continuous_effects.len();
-        self.transient_continuous_effects.retain(|tce| {
-            !tce.end_permission
+        self.retire_and_journal_continuous_effects(|_, tce| {
+            tce.end_permission
                 .as_ref()
                 .is_some_and(|p| p.group == group)
-        });
-        let removed = self.transient_continuous_effects.len() != before;
-        if removed {
-            self.layers_dirty.mark_full();
-        }
-        removed
+        })
     }
 
     /// Register a transient continuous effect and mark layers dirty.
@@ -42830,13 +42869,198 @@ impl GameState {
             "the freshly drawn effect id and install position must satisfy their own preconditions",
         );
         self.resolved_rules_journal
-            .record_continuous_effect_install(command)
+            .record_continuous_effect_edit(ResolvedContinuousEffectEdit::Install(command))
             .expect("resolved continuous-effect install must have a live journal cause");
         id
     }
 
+    /// Applies one live continuous-effect-family edit through the applier and journals it.
+    fn record_and_apply_continuous_effect_edit(&mut self, edit: ResolvedContinuousEffectEdit) {
+        self.apply_resolved_continuous_effect_edit(&edit)
+            .expect("a live continuous-effect edit must match the state it was read from");
+        self.resolved_rules_journal
+            .record_continuous_effect_edit(edit)
+            .expect("a continuous-effect edit must have a live journal cause");
+    }
+
+    /// Ends every installed effect `ended` selects, in stored order, journaling the exact
+    /// records as one `Retire`; selects nothing, records nothing. Returns whether any ended.
+    pub(crate) fn retire_and_journal_continuous_effects(
+        &mut self,
+        ended: impl Fn(&GameState, &TransientContinuousEffect) -> bool,
+    ) -> bool {
+        let effects: Vec<_> = self
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| ended(self, effect))
+            .cloned()
+            .collect();
+        if effects.is_empty() {
+            return false;
+        }
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(ResolvedContinuousEffectEdit::Retire(
+            ResolvedContinuousEffectRetirementCommand { effects, cause },
+        ));
+        true
+    }
+
+    /// Edits each installed effect in place with `edit`, journaling one `Rewrite` per effect it
+    /// changes.
+    pub(crate) fn rewrite_continuous_effects(
+        &mut self,
+        mut edit: impl FnMut(&mut TransientContinuousEffect),
+    ) {
+        for index in 0..self.transient_continuous_effects.len() {
+            let expected_old = self.transient_continuous_effects[index].clone();
+            let mut resulting = expected_old.clone();
+            edit(&mut resulting);
+            if resulting != expected_old {
+                let cause = self.current_or_begin_rules_execution_node();
+                self.record_and_apply_continuous_effect_edit(
+                    ResolvedContinuousEffectEdit::Rewrite(ResolvedCausedEdit {
+                        edit: ResolvedRowRewrite {
+                            index,
+                            expected_old,
+                            resulting,
+                        },
+                        cause,
+                    }),
+                );
+            }
+        }
+    }
+
+    /// Pushes one row onto a registry and journals it.
+    fn append_registry_row<T: ResolvedRegistryRow>(&mut self, row: T) {
+        let edit = ResolvedRowEdit::Append {
+            expected_len: T::rows(self).len(),
+            row,
+        };
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(T::wrap(ResolvedCausedEdit { edit, cause }));
+    }
+
+    /// Removes every registry row `withdrawn` selects as one journaled withdrawal.
+    fn withdraw_registry_rows<T: ResolvedRegistryRow>(&mut self, withdrawn: impl Fn(&T) -> bool) {
+        let (positions, removed): (Vec<usize>, Vec<T>) = T::rows(self)
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| withdrawn(row))
+            .map(|(position, row)| (position, row.clone()))
+            .unzip();
+        if positions.is_empty() {
+            return;
+        }
+        let edit = ResolvedRowEdit::Withdraw(super::resolved_commands::PositionalWithdrawal {
+            positions,
+            removed,
+        });
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(T::wrap(ResolvedCausedEdit { edit, cause }));
+    }
+
+    /// Edits the registry row at `index` in place, journaling the rewrite when it changes.
+    fn rewrite_registry_row<T: ResolvedRegistryRow>(
+        &mut self,
+        index: usize,
+        edit: impl FnOnce(&mut T),
+    ) {
+        let Some(expected_old) = T::rows(self).get(index).cloned() else {
+            return;
+        };
+        let mut resulting = expected_old.clone();
+        edit(&mut resulting);
+        if resulting == expected_old {
+            return;
+        }
+        let edit = ResolvedRowEdit::Rewrite(ResolvedRowRewrite {
+            index,
+            expected_old,
+            resulting,
+        });
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(T::wrap(ResolvedCausedEdit { edit, cause }));
+    }
+
+    /// CR 611.2a: adds one restriction a resolution created.
+    pub(crate) fn append_restriction(&mut self, restriction: GameRestriction) {
+        self.append_registry_row(restriction);
+    }
+
+    /// CR 611.2a: ends every restriction `ended` selects.
+    pub(crate) fn withdraw_restrictions(&mut self, ended: impl Fn(&GameRestriction) -> bool) {
+        self.withdraw_registry_rows(ended);
+    }
+
+    /// Edits each restriction in place with `edit`, journaling one rewrite per restriction it
+    /// changes.
+    pub(crate) fn rewrite_restrictions(&mut self, mut edit: impl FnMut(&mut GameRestriction)) {
+        for index in 0..self.restrictions.len() {
+            self.rewrite_registry_row(index, &mut edit);
+        }
+    }
+
+    /// CR 615.1 + CR 614.3: adds one prevention or replacement shield to the game-state registry.
+    pub(crate) fn append_shield(&mut self, shield: crate::types::ability::ReplacementDefinition) {
+        self.append_registry_row(shield);
+    }
+
+    /// Ends every registry shield `ended` selects.
+    pub(crate) fn withdraw_shields(
+        &mut self,
+        ended: impl Fn(&crate::types::ability::ReplacementDefinition) -> bool,
+    ) {
+        self.withdraw_registry_rows(ended);
+    }
+
+    /// CR 615.7: edits the registry shield at `index` in place as it is used up.
+    pub(crate) fn rewrite_shield(
+        &mut self,
+        index: usize,
+        edit: impl FnOnce(&mut crate::types::ability::ReplacementDefinition),
+    ) {
+        self.rewrite_registry_row(index, edit);
+    }
+
+    /// Records that the single-use play grants of `group` are used up; a group already used up
+    /// records nothing.
+    pub(crate) fn consume_single_use_play(&mut self, group: TrackedSetId) {
+        if self.exile_play_single_use_consumed.contains(&group) {
+            return;
+        }
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(ResolvedContinuousEffectEdit::SingleUsePlay(
+            ResolvedCausedEdit {
+                edit: ResolvedKeyEdit::Consume(group),
+                cause,
+            },
+        ));
+    }
+
+    /// Releases every used-up single-use play group `released` selects, ascending.
+    pub(crate) fn release_single_use_plays(&mut self, released: impl Fn(&TrackedSetId) -> bool) {
+        let mut groups: Vec<TrackedSetId> = self
+            .exile_play_single_use_consumed
+            .iter()
+            .copied()
+            .filter(|group| released(group))
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        groups.sort_unstable();
+        let cause = self.current_or_begin_rules_execution_node();
+        self.record_and_apply_continuous_effect_edit(ResolvedContinuousEffectEdit::SingleUsePlay(
+            ResolvedCausedEdit {
+                edit: ResolvedKeyEdit::Release(groups),
+                cause,
+            },
+        ));
+    }
+
     /// Applies one already-resolved continuous-effect storage operation.
-    /// Neither arm derives characteristics or appends a journal entry.
+    /// No arm derives characteristics or appends a journal entry.
     pub fn apply_resolved_continuous_effect_edit(
         &mut self,
         edit: &ResolvedContinuousEffectEdit,
@@ -42847,6 +43071,89 @@ impl GameState {
             }
             ResolvedContinuousEffectEdit::Retire(command) => {
                 self.retire_exact_continuous_effects(&command.effects)?;
+            }
+            ResolvedContinuousEffectEdit::Rewrite(ResolvedCausedEdit { edit: rewrite, .. }) => {
+                if self.transient_continuous_effects.get(rewrite.index)
+                    != Some(&rewrite.expected_old)
+                {
+                    return Err(ResolvedRowEditInvariantError::RewriteMismatch {
+                        index: rewrite.index,
+                    }
+                    .into());
+                }
+                self.transient_continuous_effects
+                    .set(rewrite.index, rewrite.resulting.clone());
+                self.layers_dirty.mark_full();
+            }
+            ResolvedContinuousEffectEdit::Restriction(ResolvedCausedEdit { edit, .. }) => {
+                Self::apply_row_edit(&mut self.restrictions, edit)?;
+            }
+            ResolvedContinuousEffectEdit::Shield(ResolvedCausedEdit { edit, .. }) => {
+                Self::apply_row_edit(&mut self.pending_damage_replacements, edit)?;
+            }
+            ResolvedContinuousEffectEdit::SingleUsePlay(ResolvedCausedEdit { edit, .. }) => {
+                self.apply_single_use_play_edit(edit)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies one positional registry edit after checking its precondition, so a refused edit
+    /// leaves the registry unchanged.
+    fn apply_row_edit<T: crate::analysis::repetition_delta::PositionEq + Clone>(
+        rows: &mut Vec<T>,
+        edit: &ResolvedRowEdit<T>,
+    ) -> Result<(), ResolvedContinuousEffectEditReplayInvariantError> {
+        match edit {
+            ResolvedRowEdit::Append { expected_len, row } => {
+                if rows.len() != *expected_len {
+                    return Err(
+                        ResolvedContinuousEffectEditReplayInvariantError::AppendLengthMismatch {
+                            expected: *expected_len,
+                            found: rows.len(),
+                        },
+                    );
+                }
+                rows.push(row.clone());
+            }
+            ResolvedRowEdit::Withdraw(withdrawal) => withdrawal.apply_to(rows)?,
+            ResolvedRowEdit::Rewrite(rewrite) => {
+                super::resolved_commands::apply_row_rewrites(rows, std::slice::from_ref(rewrite))?
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies one single-use play edit; a consume of a used-up group or a release naming a
+    /// group not used up is refused before anything changes.
+    fn apply_single_use_play_edit(
+        &mut self,
+        edit: &ResolvedKeyEdit<TrackedSetId>,
+    ) -> Result<(), ResolvedContinuousEffectEditReplayInvariantError> {
+        match edit {
+            ResolvedKeyEdit::Consume(group) => {
+                if !self.exile_play_single_use_consumed.insert(*group) {
+                    return Err(
+                        ResolvedContinuousEffectEditReplayInvariantError::SingleUsePlayConsumed(
+                            *group,
+                        ),
+                    );
+                }
+            }
+            ResolvedKeyEdit::Release(groups) => {
+                if let Some(group) = groups
+                    .iter()
+                    .find(|group| !self.exile_play_single_use_consumed.contains(group))
+                {
+                    return Err(
+                        ResolvedContinuousEffectEditReplayInvariantError::SingleUsePlayNotConsumed(
+                            *group,
+                        ),
+                    );
+                }
+                for group in groups {
+                    self.exile_play_single_use_consumed.remove(group);
+                }
             }
         }
         Ok(())

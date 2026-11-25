@@ -650,14 +650,9 @@ pub(crate) fn record_exiling_player(state: &mut GameState, exiled_id: ObjectId, 
 fn expire_until_source_exiles_another_card_durations(state: &mut GameState, source_id: ObjectId) {
     expire_source_exile_linked_casting_permissions(state, source_id);
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|effect| {
-        !(effect.duration == Duration::UntilSourceExilesAnotherCard
-            && effect.source_id == source_id)
+    state.retire_and_journal_continuous_effects(|_, effect| {
+        effect.duration == Duration::UntilSourceExilesAnotherCard && effect.source_id == source_id
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// Removes every casting permission whose duration lasts until `source_id`

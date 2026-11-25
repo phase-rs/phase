@@ -654,21 +654,19 @@ fn complete_end_combat_teardown(state: &mut GameState) {
     expire_live_replacement_definitions(state, |r| {
         matches!(r.expiry, Some(RestrictionExpiry::EndOfCombat))
     });
-    state
-        .pending_damage_replacements
-        .retain(|r| !matches!(r.expiry, Some(RestrictionExpiry::EndOfCombat)));
+    state.withdraw_shields(|r| matches!(r.expiry, Some(RestrictionExpiry::EndOfCombat)));
     // CR 511.2: "this combat" game restrictions expire with every other
     // combat-scoped effect (unit 3b: Champions of Minas Tirith's decline
     // restriction is the first producer). One line covers both end-of-combat
     // callers (the EndCombat step arm and `end_combat_phase_to_postcombat`)
     // through this single teardown authority.
-    state.restrictions.retain(|r| {
+    state.withdraw_restrictions(|r| {
         use crate::types::ability::{GameRestriction, RestrictionExpiry};
         match r {
             GameRestriction::DamagePreventionDisabled { expiry, .. }
             | GameRestriction::ProhibitActivity { expiry, .. }
             | GameRestriction::CantEnterBattlefieldFrom { expiry, .. } => {
-                !matches!(expiry, RestrictionExpiry::EndOfCombat)
+                matches!(expiry, RestrictionExpiry::EndOfCombat)
             }
         }
     });
@@ -2131,9 +2129,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 603.4 + CR 607.1c: "added mana with this ability this turn" is a
     // per-turn record; it resets with the other "this turn" trackers.
     state.triggered_abilities_added_mana_this_turn.clear();
-    state.graveyard_cast_permissions_used.clear();
-    // CR 110.4 + CR 601.2a: Reset per-turn-per-permanent-type tracking (Muldrotha).
-    state.graveyard_cast_permissions_used_per_type.clear();
+    state.reset_once_per_turn_permissions();
     // P1 retention policy (not a CR rule): the resolved-rules provenance
     // journal only has consumers within a payment/announcement window, and a
     // turn transition cannot begin with a payment in flight (the stack is
@@ -2141,26 +2137,13 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 106.4). Truncating here bounds journal growth to one turn until the
     // CR 733 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
-    // CR 601.2b: Reset per-turn CastFromHandFree once-per-turn tracking (Zaffai).
-    state.hand_cast_free_permissions_used.clear();
-    // CR 118.9 + CR 601.2b + CR 400.7: Reset per-turn once-per-turn
-    // CastWithAlternativeCost grant tracking (As Foretold).
-    state.alt_cost_grant_permissions_used.clear();
     // CR 602.2: Reset the per-turn activated-ability journal ("the first
     // activated ability you activate each turn", Professor Hojo).
     state.abilities_activated_this_turn_by_player.clear();
-    // CR 601.2a: Reset per-turn PlayFromExile source usage (Evelyn-style permissions).
-    state.exile_play_permissions_used.clear();
-    // CR 601.2a + CR 113.6b: Reset per-turn ExileCastPermission once-per-turn
-    // tracking (Maralen, Fae Ascendant) and the rolling list of cards exiled
-    // with each tracked source this turn. Both are turn-scoped slices; the
-    // persistent `exile_links` pool is untouched and continues to back the
-    // open-ended "cards exiled with ~" filter for sources without a per-turn
-    // cap.
-    state.exile_cast_permissions_used.clear();
-    // CR 601.2a + CR 401.5: Reset per-turn TopOfLibraryCastPermission
-    // once-per-turn tracking (Assemble the Players, Johann, Apprentice Sorcerer).
-    state.top_of_library_cast_permissions_used.clear();
+    // CR 601.2a + CR 113.6b: Reset the rolling list of cards exiled with each
+    // tracked source this turn. It is a turn-scoped slice; the persistent
+    // `exile_links` pool is untouched and continues to back the open-ended
+    // "cards exiled with ~" filter for sources without a per-turn cap.
     state.cards_exiled_with_source_this_turn.clear();
     // CR 608.2e: a paused fan-out's control-change capture outlives its link
     // only until its resolution ends, and no resolution spans a turn boundary.
@@ -2842,8 +2825,8 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
         state,
         |r| matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active),
     );
-    state.pending_damage_replacements.retain(|r| {
-        !matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
+    state.withdraw_shields(|r| {
+        matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
     });
     // CR 514.2 + CR 500.7: Arm "until the end of the player's next turn"
     // restrictions (Kang's power-up prohibition) when that player's next turn
@@ -2853,22 +2836,22 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     // turn is SKIPPED/PREVENTED before its untap step, this conversion never runs
     // and the restriction is never armed/pruned — a documented narrow edge shared
     // with the analogous `Duration::UntilEndOfNextTurnOf` arming.
-    for restriction in state.restrictions.iter_mut() {
+    state.rewrite_restrictions(|restriction| {
         if let GameRestriction::ProhibitActivity { expiry, .. } = restriction {
             if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { player } if *player == active)
             {
                 *expiry = RestrictionExpiry::EndOfTurn;
             }
         }
-    }
-    state.restrictions.retain(|restriction| match restriction {
+    });
+    state.withdraw_restrictions(|restriction| match restriction {
         GameRestriction::ProhibitActivity { expiry, .. } => {
-            !matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { player } if *player == active)
+            matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { player } if *player == active)
         }
         // Not untap-anchored — CantEnterBattlefieldFrom expires at cleanup
-        // (CR 514.2), handled in the end-of-turn retain below.
+        // (CR 514.2), withdrawn by `execute_cleanup`.
         GameRestriction::DamagePreventionDisabled { .. }
-        | GameRestriction::CantEnterBattlefieldFrom { .. } => true,
+        | GameRestriction::CantEnterBattlefieldFrom { .. } => false,
     });
 }
 
@@ -3382,9 +3365,7 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
         )
     };
     expire_end_of_turn_replacement_definitions(state, expires_at_eot);
-    state
-        .pending_damage_replacements
-        .retain(|r| !expires_at_eot(r));
+    state.withdraw_shields(expires_at_eot);
 
     // CR 514.2 + CR 613.1b: control-changing "until end of turn" effects end
     // here. Snapshot the objects whose controller is about to revert so the
@@ -3524,13 +3505,13 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
     super::layers::prune_end_of_turn_casting_permissions(state);
 
     // CR 514.2: Remove end-of-turn game restrictions (e.g., "this turn" damage prevention disabled).
-    state.restrictions.retain(|r| {
+    state.withdraw_restrictions(|r| {
         use crate::types::ability::{GameRestriction, RestrictionExpiry};
         match r {
             GameRestriction::DamagePreventionDisabled { expiry, .. }
             | GameRestriction::ProhibitActivity { expiry, .. }
             | GameRestriction::CantEnterBattlefieldFrom { expiry, .. } => {
-                !matches!(expiry, RestrictionExpiry::EndOfTurn)
+                matches!(expiry, RestrictionExpiry::EndOfTurn)
             }
         }
     });

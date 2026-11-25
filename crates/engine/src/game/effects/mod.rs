@@ -5399,7 +5399,7 @@ pub(crate) fn install_floating_damage_replacement(
     {
         shield.source_object = Some(source_id);
     }
-    state.pending_damage_replacements.push(shield);
+    state.append_shield(shield);
 }
 
 enum OneSidedFightSubject {

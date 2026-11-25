@@ -17,8 +17,8 @@ use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContex
 
 use super::ability::{
     AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, KickerVariant, ResolvedAbility,
-    ThisWayCause, TriggerDefinitionRef,
+    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, GameRestriction, KickerVariant,
+    ReplacementDefinition, ResolvedAbility, ThisWayCause, TriggerDefinitionRef,
 };
 use super::actions::GameAction;
 use super::card::TokenImageRef;
@@ -469,8 +469,37 @@ pub struct ResolvedContinuousEffectRetirementCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Installation and irreversible retirement of resolution-created effects
-/// (CR 611.2a / CR 611.2b), owned by the continuous-effect storage authority.
+/// One continuous-effect-family edit under its causal rules-execution node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedCausedEdit<E> {
+    pub edit: E,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// One edit of an ordered registry, bound by position and the exact rows it reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedRowEdit<T> {
+    /// `row` is pushed onto a registry of length `expected_len`.
+    Append {
+        expected_len: usize,
+        row: T,
+    },
+    Withdraw(PositionalWithdrawal<T>),
+    Rewrite(ResolvedRowRewrite<T>),
+}
+
+/// One edit of a keyed set: a key is consumed, or the listed keys, ascending, are released.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedKeyEdit<K> {
+    Consume(K),
+    Release(Vec<K>),
+}
+
+/// Installation, rewriting and retirement of resolution-created effects
+/// (CR 611.2a / CR 611.2b), of the restrictions and prevention or replacement
+/// shields a resolution creates (CR 615.1 / CR 614.3), and of the single-use
+/// play grants a play uses up, owned by the continuous-effect storage authority.
 // clippy::large_enum_variant: `Install` dwarfs `Retire`, but this enum is only
 // ever stored behind the `Box` in `ResolvedRulesCommand::ContinuousEffect`;
 // elsewhere it is a borrowed replay operand. Boxing `Install` as well would add
@@ -480,6 +509,27 @@ pub struct ResolvedContinuousEffectRetirementCommand {
 pub enum ResolvedContinuousEffectEdit {
     Install(ResolvedContinuousEffectCommand),
     Retire(ResolvedContinuousEffectRetirementCommand),
+    /// CR 611.2a: an installed effect changes in place, keeping its id and timestamp.
+    Rewrite(ResolvedCausedEdit<ResolvedRowRewrite<TransientContinuousEffect>>),
+    Restriction(ResolvedCausedEdit<ResolvedRowEdit<GameRestriction>>),
+    /// CR 615.7: a shield in the game-state registry, added, used up in place, or ended.
+    Shield(ResolvedCausedEdit<ResolvedRowEdit<ReplacementDefinition>>),
+    /// The single-use play groups a play has used up, and their release once no grant remains.
+    SingleUsePlay(ResolvedCausedEdit<ResolvedKeyEdit<TrackedSetId>>),
+}
+
+impl ResolvedContinuousEffectEdit {
+    /// The rules-execution node the edit was recorded under.
+    pub fn cause(&self) -> RulesExecutionNodeRef {
+        match self {
+            Self::Install(command) => command.cause,
+            Self::Retire(command) => command.cause,
+            Self::Rewrite(edit) => edit.cause,
+            Self::Restriction(edit) => edit.cause,
+            Self::Shield(edit) => edit.cause,
+            Self::SingleUsePlay(edit) => edit.cause,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
@@ -489,7 +539,7 @@ impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
             type Value = ResolvedContinuousEffectEdit;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("one Install/Retire operation or a legacy bare install")
+                formatter.write_str("one tagged operation or a legacy bare install")
             }
 
             fn visit_map<M: serde::de::MapAccess<'de>>(
@@ -503,6 +553,14 @@ impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
                 let tagged = match first.as_str() {
                     "Install" => Some(ResolvedContinuousEffectEdit::Install(map.next_value()?)),
                     "Retire" => Some(ResolvedContinuousEffectEdit::Retire(map.next_value()?)),
+                    "Rewrite" => Some(ResolvedContinuousEffectEdit::Rewrite(map.next_value()?)),
+                    "Restriction" => {
+                        Some(ResolvedContinuousEffectEdit::Restriction(map.next_value()?))
+                    }
+                    "Shield" => Some(ResolvedContinuousEffectEdit::Shield(map.next_value()?)),
+                    "SingleUsePlay" => Some(ResolvedContinuousEffectEdit::SingleUsePlay(
+                        map.next_value()?,
+                    )),
                     _ => None,
                 };
                 if let Some(edit) = tagged {
@@ -541,12 +599,6 @@ pub enum ResolvedContinuousEffectRetirementInvariantError {
     EmptyBatch,
     #[error("continuous-effect retirement repeats operand id {0}")]
     DuplicateOperandId(u64),
-    /// CR 611.2b: only a state duration, or a used single-cast grant,
-    /// ends outside its stated duration.
-    #[error(
-        "continuous-effect retirement operand {0} is neither a state duration nor a single-cast grant"
-    )]
-    NotRetirable(u64),
     #[error("continuous-effect retirement operand {0} is not installed")]
     MissingEffect(u64),
     #[error("continuous-effect retirement id {0} has multiple installed records")]
@@ -570,33 +622,9 @@ impl ResolvedContinuousEffectRetirementCommand {
                     ResolvedContinuousEffectRetirementInvariantError::DuplicateOperandId(effect.id),
                 );
             }
-            if !effect.duration.is_for_as_long_as() && !grants_single_cast(effect) {
-                return Err(
-                    ResolvedContinuousEffectRetirementInvariantError::NotRetirable(effect.id),
-                );
-            }
         }
         Ok(())
     }
-}
-
-/// An effect whose Oracle wording grants ONE cast ("you may cast a creature
-/// spell from your graveyard this turn") ends with the cast it authorized,
-/// before its stated duration runs out.
-fn grants_single_cast(effect: &TransientContinuousEffect) -> bool {
-    effect.modifications.iter().any(|modification| {
-        matches!(
-            modification,
-            ContinuousModification::GrantStaticAbility { definition }
-                if matches!(
-                    definition.mode,
-                    super::statics::StaticMode::GraveyardCastPermission {
-                        cast_limit: super::statics::PermissionCastLimit::Single,
-                        ..
-                    }
-                )
-        )
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -605,6 +633,39 @@ pub enum ResolvedContinuousEffectEditReplayInvariantError {
     Install(#[from] ResolvedContinuousEffectReplayInvariantError),
     #[error(transparent)]
     Retire(#[from] ResolvedContinuousEffectRetirementInvariantError),
+    #[error(transparent)]
+    Row(#[from] ResolvedRowEditInvariantError),
+    #[error("registry append precondition mismatch: expected length {expected}, found {found}")]
+    AppendLengthMismatch { expected: usize, found: usize },
+    #[error("single-use play group {0:?} is already consumed")]
+    SingleUsePlayConsumed(TrackedSetId),
+    #[error("single-use play group {0:?} is not consumed")]
+    SingleUsePlayNotConsumed(TrackedSetId),
+}
+
+/// Typed failure of a positional row edit, shared by every ordered-row family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedRowEditInvariantError {
+    #[error("row withdrawal positions are not strictly increasing or not one per row")]
+    MalformedWithdrawal,
+    #[error("row withdrawal precondition mismatch at position {position}")]
+    WithdrawMismatch { position: usize },
+    #[error("row rewrite precondition mismatch at index {index}")]
+    RewriteMismatch { index: usize },
+}
+
+impl From<ResolvedRowEditInvariantError> for ResolvedTriggerCollectionReplayInvariantError {
+    fn from(error: ResolvedRowEditInvariantError) -> Self {
+        match error {
+            ResolvedRowEditInvariantError::MalformedWithdrawal => Self::MalformedWithdrawal,
+            ResolvedRowEditInvariantError::WithdrawMismatch { position } => {
+                Self::WithdrawMismatch { position }
+            }
+            ResolvedRowEditInvariantError::RewriteMismatch { index } => {
+                Self::RewriteMismatch { index }
+            }
+        }
+    }
 }
 
 /// Typed failure while applying one already-resolved continuous-effect install.
@@ -1902,14 +1963,11 @@ pub struct PositionalWithdrawal<T> {
 impl<T: PositionEq> PositionalWithdrawal<T> {
     /// Removes the recorded elements from `queue` after checking every position holds its
     /// element, so a refused withdrawal leaves the queue unchanged.
-    pub(crate) fn apply_to(
-        &self,
-        queue: &mut Vec<T>,
-    ) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
+    pub(crate) fn apply_to(&self, queue: &mut Vec<T>) -> Result<(), ResolvedRowEditInvariantError> {
         if self.positions.len() != self.removed.len()
             || self.positions.windows(2).any(|pair| pair[0] >= pair[1])
         {
-            return Err(ResolvedTriggerCollectionReplayInvariantError::MalformedWithdrawal);
+            return Err(ResolvedRowEditInvariantError::MalformedWithdrawal);
         }
         if let Some((&position, _)) =
             self.positions
@@ -1921,9 +1979,7 @@ impl<T: PositionEq> PositionalWithdrawal<T> {
                         .is_some_and(|queued| position_eq(queued, *element))
                 })
         {
-            return Err(
-                ResolvedTriggerCollectionReplayInvariantError::WithdrawMismatch { position },
-            );
+            return Err(ResolvedRowEditInvariantError::WithdrawMismatch { position });
         }
         for &position in self.positions.iter().rev() {
             queue.remove(position);
@@ -1937,17 +1993,15 @@ impl<T: PositionEq> PositionalWithdrawal<T> {
 pub(crate) fn apply_row_rewrites<T: PositionEq + Clone>(
     rows: &mut [T],
     rewrites: &[ResolvedRowRewrite<T>],
-) -> Result<(), ResolvedTriggerCollectionReplayInvariantError> {
+) -> Result<(), ResolvedRowEditInvariantError> {
     if let Some(rewrite) = rewrites.iter().find(|rewrite| {
         !rows
             .get(rewrite.index)
             .is_some_and(|row| position_eq(row, &rewrite.expected_old))
     }) {
-        return Err(
-            ResolvedTriggerCollectionReplayInvariantError::RewriteMismatch {
-                index: rewrite.index,
-            },
-        );
+        return Err(ResolvedRowEditInvariantError::RewriteMismatch {
+            index: rewrite.index,
+        });
     }
     for rewrite in rewrites {
         rows[rewrite.index] = rewrite.resulting.clone();
@@ -3869,28 +3923,14 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// Records one exact CR 611.2a continuous-effect install under its causal node.
-    pub fn record_continuous_effect_install(
+    /// Records one exact continuous-effect-family edit under its causal node.
+    pub fn record_continuous_effect_edit(
         &mut self,
-        command: ResolvedContinuousEffectCommand,
+        edit: ResolvedContinuousEffectEdit,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
         self.append_command(
-            command.cause,
-            ResolvedRulesCommand::ContinuousEffect(Box::new(
-                ResolvedContinuousEffectEdit::Install(command),
-            )),
-        )
-    }
-    /// Records one exact settled CR 611.2b retirement under its causal node.
-    pub fn record_continuous_effect_retirement(
-        &mut self,
-        command: ResolvedContinuousEffectRetirementCommand,
-    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.append_command(
-            command.cause,
-            ResolvedRulesCommand::ContinuousEffect(Box::new(ResolvedContinuousEffectEdit::Retire(
-                command,
-            ))),
+            edit.cause(),
+            ResolvedRulesCommand::ContinuousEffect(Box::new(edit)),
         )
     }
 
@@ -4720,45 +4760,92 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
-                ResolvedContinuousEffectEdit::Install(command) => {
-                    // CR 613.7b: the effect's timestamp was drawn when it was
-                    // created, so it — the effect id drawn alongside it, and any CR
-                    // 116.2c termination-group identity — must lie strictly below
-                    // the high-water the draw left behind, or the receipt describes
-                    // an allocation that never happened.
-                    let end_group_above_high_water = command
-                        .effect
-                        .end_permission
-                        .as_ref()
-                        .is_some_and(|permission| {
-                            permission.group.0 >= command.resulting_next_end_effect_group_id
-                        });
-                    if entry.node != command.cause
-                        || command.effect.id >= command.resulting_next_continuous_effect_id
-                        || command.effect.timestamp >= command.resulting_next_timestamp
-                        || end_group_above_high_water
-                    {
-                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "continuous-effect install command has an impossible allocator receipt, \
-                         or an unrelated cause"
-                            .to_string(),
+            ResolvedRulesCommand::ContinuousEffect(edit) => {
+                if entry.node != edit.cause() {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "continuous-effect command has an unrelated cause".to_string(),
                     ));
-                    }
                 }
-                ResolvedContinuousEffectEdit::Retire(command) => {
-                    if entry.node != command.cause {
-                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                            "continuous-effect retirement command has an unrelated cause"
+                match edit.as_ref() {
+                    ResolvedContinuousEffectEdit::Install(command) => {
+                        // CR 613.7b: the effect's timestamp was drawn when it was
+                        // created, so it — the effect id drawn alongside it, and any CR
+                        // 116.2c termination-group identity — must lie strictly below
+                        // the high-water the draw left behind, or the receipt describes
+                        // an allocation that never happened.
+                        let end_group_above_high_water = command
+                            .effect
+                            .end_permission
+                            .as_ref()
+                            .is_some_and(|permission| {
+                                permission.group.0 >= command.resulting_next_end_effect_group_id
+                            });
+                        if command.effect.id >= command.resulting_next_continuous_effect_id
+                            || command.effect.timestamp >= command.resulting_next_timestamp
+                            || end_group_above_high_water
+                        {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "continuous-effect install command has an impossible allocator receipt"
                                 .to_string(),
                         ));
+                        }
                     }
-                    ResolvedContinuousEffectRetirementCommand::validate_effects(&command.effects)
+                    ResolvedContinuousEffectEdit::Retire(command) => {
+                        ResolvedContinuousEffectRetirementCommand::validate_effects(
+                            &command.effects,
+                        )
                         .map_err(|error| {
-                        ResolvedRulesJournalError::InvalidSerializedAuthority(error.to_string())
-                    })?;
+                            ResolvedRulesJournalError::InvalidSerializedAuthority(error.to_string())
+                        })?;
+                    }
+                    // CR 613.7b: a rewrite keeps the effect's identity and the timestamp it was
+                    // created with.
+                    ResolvedContinuousEffectEdit::Rewrite(ResolvedCausedEdit {
+                        edit: rewrite,
+                        ..
+                    }) => {
+                        if rewrite.expected_old.id != rewrite.resulting.id
+                            || rewrite.expected_old.timestamp != rewrite.resulting.timestamp
+                        {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "continuous-effect rewrite changes the effect's id or timestamp"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::Restriction(ResolvedCausedEdit {
+                        edit, ..
+                    }) => {
+                        if row_edit_is_invalid(edit) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "restriction edit withdraws no row or is malformed".to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::Shield(ResolvedCausedEdit { edit, .. }) => {
+                        if row_edit_is_invalid(edit) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "shield edit withdraws no row or is malformed".to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::SingleUsePlay(ResolvedCausedEdit {
+                        edit: ResolvedKeyEdit::Release(groups),
+                        ..
+                    }) => {
+                        if groups.is_empty() || groups.windows(2).any(|pair| pair[0] >= pair[1]) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "single-use play release is empty or not strictly ascending"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::SingleUsePlay(ResolvedCausedEdit {
+                        edit: ResolvedKeyEdit::Consume(_),
+                        ..
+                    }) => {}
                 }
-            },
+            }
             ResolvedRulesCommand::CombatMembership(command) => {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
@@ -5105,6 +5192,20 @@ fn identity_matches_kind(identity: RulesExecutionNodeRef, kind: &RulesExecutionN
             RulesExecutionNodeKind::PlayerLeave
         )
     )
+}
+
+fn row_edit_is_invalid<T>(edit: &ResolvedRowEdit<T>) -> bool {
+    match edit {
+        ResolvedRowEdit::Withdraw(withdrawal) => {
+            withdrawal.positions.is_empty()
+                || withdrawal.positions.len() != withdrawal.removed.len()
+                || withdrawal
+                    .positions
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+        }
+        ResolvedRowEdit::Append { .. } | ResolvedRowEdit::Rewrite(_) => false,
+    }
 }
 
 fn has_duplicate_values<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
@@ -6810,7 +6911,7 @@ mod tests {
         );
         assert_eq!(
             withdrawal(&stale).apply_to(&mut state.deferred_triggers.to_vec()),
-            Err(ResolvedTriggerCollectionReplayInvariantError::WithdrawMismatch { position: 0 })
+            Err(ResolvedRowEditInvariantError::WithdrawMismatch { position: 0 })
         );
         let rewrite = |expected_old: &PendingTriggerContext| ResolvedRowRewrite {
             index: 0,
@@ -6823,7 +6924,7 @@ mod tests {
         );
         assert_eq!(
             apply_row_rewrites(&mut state.deferred_triggers.to_vec(), &[rewrite(&stale)]),
-            Err(ResolvedTriggerCollectionReplayInvariantError::RewriteMismatch { index: 0 })
+            Err(ResolvedRowEditInvariantError::RewriteMismatch { index: 0 })
         );
 
         let is_rewrite = |command: &ResolvedRulesCommand| {

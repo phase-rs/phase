@@ -23,7 +23,7 @@ use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;
 use crate::types::resolved_commands::{
     ResolvedAttachmentReplayInvariantError, ResolvedCombatMembershipReplayInvariantError,
-    ResolvedCommandJournalEntry, ResolvedCommandOrdinal, ResolvedContinuousEffectEdit,
+    ResolvedCommandJournalEntry, ResolvedCommandOrdinal,
     ResolvedContinuousEffectEditReplayInvariantError,
     ResolvedControllerOverrideReplayInvariantError, ResolvedCopyCreationReplayInvariantError,
     ResolvedDelayedTriggerReplayInvariantError, ResolvedFrameTransitionReplayInvariantError,
@@ -241,14 +241,9 @@ fn rerecord(
         C::DelayedTriggerInstall(command) => journal
             .record_delayed_trigger_install(command.as_ref().clone())
             .map(drop),
-        C::ContinuousEffect(edit) => match edit.as_ref() {
-            ResolvedContinuousEffectEdit::Install(command) => journal
-                .record_continuous_effect_install(command.clone())
-                .map(drop),
-            ResolvedContinuousEffectEdit::Retire(command) => journal
-                .record_continuous_effect_retirement(command.clone())
-                .map(drop),
-        },
+        C::ContinuousEffect(edit) => journal
+            .record_continuous_effect_edit(edit.as_ref().clone())
+            .map(drop),
         C::CombatMembership(command) => journal.record_combat_membership(command.clone()).map(drop),
         C::ControllerOverride(command) => journal
             .record_controller_override(command.clone())

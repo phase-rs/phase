@@ -26,7 +26,11 @@ fn recorded_installs_since(
         .filter_map(|command| match command {
             ResolvedRulesCommand::ContinuousEffect(command) => match command.as_ref() {
                 ResolvedContinuousEffectEdit::Install(install) => Some(install.clone()),
-                ResolvedContinuousEffectEdit::Retire(_) => None,
+                ResolvedContinuousEffectEdit::Retire(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
             },
             _ => None,
         })

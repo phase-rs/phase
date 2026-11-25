@@ -230,13 +230,7 @@ fn end_until_event_durations_on_cast(
         })
         .map(|effect| effect.id)
         .collect();
-    if ended.is_empty() {
-        return;
-    }
-    state
-        .transient_continuous_effects
-        .retain(|effect| !ended.contains(&effect.id));
-    state.layers_dirty.mark_full();
+    state.retire_and_journal_continuous_effects(|_, effect| ended.contains(&effect.id));
 }
 
 pub(crate) fn validate_cast_occurrence_stack_spell_carrier(

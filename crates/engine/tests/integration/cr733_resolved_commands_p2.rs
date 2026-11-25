@@ -707,7 +707,11 @@ fn retirement_batches(
         .filter_map(|entry| match entry.command.as_ref()? {
             ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
                 ResolvedContinuousEffectEdit::Retire(command) => Some(command.clone()),
-                ResolvedContinuousEffectEdit::Install(_) => None,
+                ResolvedContinuousEffectEdit::Install(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
             },
             _ => None,
         })
@@ -731,7 +735,11 @@ fn growth_install(
                     Some(command.clone())
                 }
                 ResolvedContinuousEffectEdit::Install(_)
-                | ResolvedContinuousEffectEdit::Retire(_) => None,
+                | ResolvedContinuousEffectEdit::Retire(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
             },
             _ => None,
         })
@@ -807,7 +815,11 @@ fn rootwater_aura_exit_replays_before_later_growth_install() {
         .filter(|command| match command {
             ResolvedRulesCommand::ZoneChange(command) => command.object.object_id == aura,
             ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
-                ResolvedContinuousEffectEdit::Retire(_) => true,
+                ResolvedContinuousEffectEdit::Retire(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => true,
                 ResolvedContinuousEffectEdit::Install(command) => {
                     command.effect.source_name == "Giant Growth"
                 }

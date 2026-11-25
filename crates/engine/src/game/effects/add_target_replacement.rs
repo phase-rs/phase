@@ -810,7 +810,7 @@ pub fn resolve(
                                 source_scope: SourceExclusion::Include,
                             });
                     }
-                    state.pending_damage_replacements.push(replacement);
+                    state.append_shield(replacement);
                     attached += 1;
                 }
             }

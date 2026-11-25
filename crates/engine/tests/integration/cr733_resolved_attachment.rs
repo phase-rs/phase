@@ -425,7 +425,11 @@ fn recorded_growth(
                     Some(command.clone())
                 }
                 ResolvedContinuousEffectEdit::Install(_)
-                | ResolvedContinuousEffectEdit::Retire(_) => None,
+                | ResolvedContinuousEffectEdit::Retire(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
             },
             _ => None,
         })

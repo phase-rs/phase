@@ -388,9 +388,7 @@ pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: Object
     let Some(effect_id) = effect_id else {
         return;
     };
-    state
-        .transient_continuous_effects
-        .retain(|effect| effect.id != effect_id);
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
     if let Some(obj) = state.objects.get_mut(&target_id) {
         obj.merge_layer_effect_id = None;
     }

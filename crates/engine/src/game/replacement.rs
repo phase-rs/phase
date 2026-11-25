@@ -4665,46 +4665,44 @@ fn record_damage_batch_application(
     }
 }
 
+/// Edits the replacement `rid` names in place: an object's definition, or a shield in the
+/// game-state registry, whose edit is journaled.
+fn edit_replacement(
+    state: &mut GameState,
+    rid: ReplacementId,
+    edit: impl FnOnce(&mut ReplacementDefinition),
+) {
+    if rid.source == ObjectId(0) {
+        if let Some(index) = rid.index_as_usize() {
+            state.rewrite_shield(index, edit);
+        }
+    } else if let Some(repl) = state
+        .objects
+        .get_mut(&rid.source)
+        .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
+    {
+        edit(repl);
+    }
+}
+
 /// CR 614.5: Mark a one-shot replacement as consumed after it successfully applies.
 fn mark_replacement_consumed(state: &mut GameState, rid: ReplacementId) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-    if let Some(repl) = repl {
-        repl.is_consumed = true;
-    }
+    edit_replacement(state, rid, |repl| repl.is_consumed = true);
 }
 
 /// Consume or update a prevention shield on either an object or the game-state registry.
 /// If `new_amount` is `None`, marks the shield as consumed.
 /// If `new_amount` is `Some(amount)`, updates the remaining shield capacity.
+/// CR 615.7: a shield is used up as it prevents.
 fn consume_prevention_shield(
     state: &mut GameState,
     rid: ReplacementId,
     new_amount: Option<PreventionAmount>,
 ) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-
-    if let Some(repl) = repl {
-        match new_amount {
-            None => repl.is_consumed = true,
-            Some(amt) => repl.shield_kind = ShieldKind::Prevention { amount: amt },
-        }
-    }
+    edit_replacement(state, rid, |repl| match new_amount {
+        None => repl.is_consumed = true,
+        Some(amt) => repl.shield_kind = ShieldKind::Prevention { amount: amt },
+    });
 }
 
 /// CR 615.7: Deplete a `Next(n)` redirection shield's remaining amount in place.
@@ -4718,23 +4716,13 @@ fn update_redirection_shield(
     amount: PreventionAmount,
     lifetime: RedirectionLifetime,
 ) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-
-    if let Some(repl) = repl {
+    edit_replacement(state, rid, |repl| {
         repl.shield_kind = ShieldKind::Redirection {
             recipient,
             amount,
             lifetime,
         };
-    }
+    });
 }
 
 // --- 3. Destroy ---

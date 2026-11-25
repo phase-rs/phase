@@ -12452,3 +12452,125 @@ fn frames_at_an_offering_prompt_are_not_certified() {
     }
     assert_eq!(probe(&offered), None);
 }
+
+/// The continuous-effect commands a repetition's journal slice records.
+fn continuous_effect_commands(
+    slice: &engine::analysis::repetition_delta::RepetitionSlice,
+) -> Vec<engine::types::resolved_commands::ResolvedContinuousEffectEdit> {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ContinuousEffect(edit)) => Some(edit.as_ref().clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 611.2a + CR 613.7b: each Dockside cycle installs continuous effects whose ids and end-group
+/// ids the repetition draws, so a later repetition's installs are predicted with the ids that
+/// repetition draws.
+#[test]
+fn a_dockside_repetition_predicts_its_continuous_effect_installs() {
+    use engine::types::resolved_commands::ResolvedContinuousEffectEdit;
+    let db = shared_card_db().expect("card db");
+    let mut runner = dockside_offered(db);
+    let frames = captured_frames(&mut runner, 4);
+    for (predicted, performed) in predicted_and_performed(&frames) {
+        let performed = continuous_effect_commands(&performed);
+        assert!(
+            performed
+                .iter()
+                .any(|edit| matches!(edit, ResolvedContinuousEffectEdit::Install(_))),
+            "reach: the repetition installs an effect"
+        );
+        assert_eq!(continuous_effect_commands(&predicted), performed);
+    }
+}
+
+/// Isochron Scepter imprinting Dramatic Reversal ("Untap all nonland permanents you control.")
+/// beside two Sol Rings and Monastery Swiftspear, driven toward the Scepter's offer for up to eight
+/// cycles: with `tap_rings`, both Sol Rings are tapped for mana each cycle before the Scepter is
+/// activated; without, only the Scepter is activated and its cost auto-paid.
+fn isochron_drive(tap_rings: bool, db: &CardDatabase) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    let rings = [
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
+    ];
+    let swiftspear = scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let score = |action: &GameAction| {
+        2 * names(&[reversal])(action)
+            + i32::from(matches!(
+                action,
+                GameAction::DecideOptionalEffect { accept: true }
+            ))
+    };
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &score);
+    assert_eq!(
+        runner.state().objects[&reversal].zone,
+        Zone::Exile,
+        "reach: the Scepter imprinted Dramatic Reversal"
+    );
+    for _ in 0..8 {
+        if tap_rings {
+            for ring in rings {
+                if !runner.state().objects[&ring].tapped && !is_offer(runner.state()) {
+                    let index = ability(runner.state(), ring, true);
+                    activate(&mut runner, ring, index);
+                    settle(&mut runner, &score);
+                }
+            }
+        }
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), scepter, false);
+        activate(&mut runner, scepter, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    (runner, swiftspear)
+}
+
+/// CR 702.108a: each Scepter cycle casts a copy of Dramatic Reversal, so Swiftspear's prowess
+/// triggers once, and the untapped Sol Rings add four mana while the Scepter costs two. Taking 5
+/// from the offer gives Swiftspear five more +1/+1 and the pool ten more mana; a drive that never
+/// taps the Sol Rings nets no mana and is never offered.
+#[test]
+fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, swiftspear) = isochron_drive(true, db);
+    let offered = runner.state();
+    assert!(is_offer(offered), "{:?}", latest_verdict(offered));
+    let power = offered.objects[&swiftspear].power.expect("a creature");
+    let toughness = offered.objects[&swiftspear].toughness.expect("a creature");
+    let pool = offered.players[0].mana_pool.total();
+    take(&mut runner, 5);
+    let state = runner.state();
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(
+        (
+            state.objects[&swiftspear].power,
+            state.objects[&swiftspear].toughness
+        ),
+        (Some(power + 5), Some(toughness + 5))
+    );
+    assert_eq!(state.players[0].mana_pool.total(), pool + 10);
+    let (auto, _) = isochron_drive(false, db);
+    assert!(!is_offer(auto.state()));
+}
