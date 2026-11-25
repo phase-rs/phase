@@ -210,7 +210,9 @@ export function useResumables(): Resumables {
       // AI seat → +1 for the human). Older saves fall back to the 2-player default.
       const seatCount = meta.aiSeats?.length;
       const playersParam = seatCount && seatCount > 1 ? `&players=${seatCount + 1}` : "";
-      navigate(`/game/${meta.id}?mode=${meta.mode}&difficulty=${meta.difficulty}${playersParam}`);
+      const firstParam = meta.first ? `&first=${meta.first}` : "";
+      const pileParam = meta.pile ? `&pile=${encodeURIComponent(meta.pile)}` : "";
+      navigate(`/game/${meta.id}?mode=${meta.mode}&difficulty=${meta.difficulty}${playersParam}${firstParam}${pileParam}`);
     }
   };
 

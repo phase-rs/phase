@@ -1613,7 +1613,7 @@ describe("GameProvider native AI routing", () => {
     nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
 
     render(
-      <GameProvider gameId="native-parity" mode="ai">
+      <GameProvider gameId="native-parity" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1626,7 +1626,7 @@ describe("GameProvider native AI routing", () => {
     });
     expect(ensureNativeEngine).toHaveBeenCalledWith({ release: { version: "0.0.0-test" } });
     expect(saveActiveGame).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "native-parity", mode: "ai" }),
+      expect.objectContaining({ id: "native-parity", mode: "ai", pile: "Pile A" }),
     );
     expect(wasmAdapters).toHaveLength(1);
     // The fallback is otherwise silent, and a version mismatch is a different
@@ -1648,7 +1648,7 @@ describe("GameProvider native AI routing", () => {
     nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
 
     render(
-      <GameProvider gameId="native-fallback-seats" mode="ai">
+      <GameProvider gameId="native-fallback-seats" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1664,13 +1664,14 @@ describe("GameProvider native AI routing", () => {
         id: "native-fallback-seats",
         difficulty: "VeryHard",
         aiSeats: hostSeats,
+        pile: "Pile A",
       }),
     );
   });
 
   it("writes a native resume pointer and suspends (no concede) on exit", async () => {
     const view = render(
-      <GameProvider gameId="native-resume-write" mode="ai">
+      <GameProvider gameId="native-resume-write" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1693,6 +1694,7 @@ describe("GameProvider native AI routing", () => {
         expect.objectContaining({
           id: "native-resume-write",
           mode: "ai",
+          pile: "Pile A",
           nativeSession: expect.objectContaining({
             gameCode: "NATIVE-SESSION",
             playerToken: "native-token",

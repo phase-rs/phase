@@ -275,16 +275,25 @@ export function GameSetupPage() {
     const headDifficulty = aiSeats[0]?.difficulty ?? "Medium";
     // The native server owns a fresh AI session and v1 deliberately has no
     // resume contract. Preserve the existing pointer only for the WASM route.
-    if (!canAttemptNativeEngine(prefs.nativeEngineEnabled) || firstPlayer !== "random") {
-      saveActiveGame({ id: gameId, mode: "ai", difficulty: headDifficulty, aiSeats, formatConfig });
+    const first = firstPlayer === "random" ? undefined : firstPlayer;
+    const pileName = pileSourceParam(pile.source);
+    if (!canAttemptNativeEngine(prefs.nativeEngineEnabled) || first) {
+      saveActiveGame({
+        id: gameId,
+        mode: "ai",
+        difficulty: headDifficulty,
+        aiSeats,
+        formatConfig,
+        pile: pileName ?? undefined,
+        first,
+      });
     }
     useGameStore.setState({ gameId });
-    const firstParam = firstPlayer !== "random" ? `&first=${firstPlayer}` : "";
+    const firstParam = first ? `&first=${first}` : "";
     // CR 732.2a: carry the creation-time combo-detector opt-in into the game URL;
     // GamePage projects it onto the local MatchConfig. Omitted = Off (engine default).
     const loopMode = loopDetectionModeToQuery(loopDetection);
     const loopParam = loopMode ? `&loop=${loopMode}` : "";
-    const pileName = pileSourceParam(pile.source);
     // Horde: carry the picked challenge deck in the URL so it survives reload and
     // lands in the saved game record. GamePage applies it to the FormatConfig via
     // `withChallengeDeck` (which applies that deck's whole engine-resolved

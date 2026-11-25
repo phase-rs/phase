@@ -448,6 +448,7 @@ function saveWasmAiResumePointer(
   fallbackDifficulty: string | undefined,
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
+  pile: string | undefined,
 ): void {
   // A start flow that already wrote this game's seat snapshot (Host Game's
   // all-AI path) owns the per-seat difficulty and deck: keep it rather than
@@ -460,6 +461,7 @@ function saveWasmAiResumePointer(
       difficulty: existing.aiSeats[0].difficulty,
       aiSeats: existing.aiSeats,
       formatConfig: existing.formatConfig ?? formatConfig,
+      pile,
     });
     return;
   }
@@ -478,6 +480,7 @@ function saveWasmAiResumePointer(
     difficulty: seats[0]?.difficulty ?? fallbackDifficulty ?? "Medium",
     aiSeats: seats,
     formatConfig,
+    pile,
   });
 }
 
@@ -2433,6 +2436,7 @@ export function GameProvider({
                         }))
                       : undefined,
                     formatConfig,
+                    pile,
                     nativeSession: session,
                   },
             );
@@ -2473,7 +2477,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
           await setupLocal(deckList);
         }
       };
