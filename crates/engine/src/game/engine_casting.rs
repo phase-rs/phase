@@ -3102,6 +3102,81 @@ mod tests {
         }
     }
 
+    /// CR 733.1: a journal item changed below both states' lengths starts its
+    /// list's window, so the windowed edits equal the complete ones.
+    #[test]
+    fn changed_members_window_the_journal_at_an_item_changed_in_place() {
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::resolved_commands::{
+            ResolvedLedgerEdit, ResolvedLedgerEditCommand, TrackedSetRow,
+        };
+
+        let mut before = GameState::new_two_player(1);
+        let nodes: Vec<_> = (0..4)
+            .map(|_| before.resolved_rules_journal.begin_proposal().unwrap())
+            .collect();
+        // An action-retained command under `cause`.
+        let tracked_set = |cause| ResolvedLedgerEditCommand {
+            edit: ResolvedLedgerEdit::TrackedSet {
+                set: TrackedSetId(1),
+                expected_old: Box::default(),
+                resulting: Box::new(TrackedSetRow {
+                    members: Some(Vec::new()),
+                    ..TrackedSetRow::default()
+                }),
+            },
+            cause,
+        };
+
+        // (a) A command recorded under node 1 grows that node in place.
+        let mut grown = before.clone();
+        grown
+            .resolved_rules_journal
+            .record_ledger_edit(tracked_set(nodes[1]))
+            .unwrap();
+
+        // (b) Retiring the command at entry 4 moves the proposal after it down
+        // to index 4, below both lengths.
+        let mut recorded = before.clone();
+        recorded
+            .resolved_rules_journal
+            .record_ledger_edit(tracked_set(nodes[3]))
+            .unwrap();
+        recorded.resolved_rules_journal.begin_proposal().unwrap();
+        let mut retired = recorded.clone();
+        retired.resolved_rules_journal.retire_action_scoped_since(4);
+        assert_eq!(
+            (
+                recorded.resolved_rules_journal.entries().len(),
+                retired.resolved_rules_journal.entries().len()
+            ),
+            (6, 5),
+            "reach: the retirement drops one entry and keeps the one after it"
+        );
+
+        for (leg, before, after, bounds) in [
+            ("node grown in place", &before, &grown, (4, 1)),
+            ("entries moved down", &recorded, &retired, (4, 3)),
+        ] {
+            let members = CastUndoMembers::changed(before, after, &[]);
+            let windowed = cast_undo_edits(before, after, &[], |side| {
+                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+            })
+            .expect("the windowed edits build");
+            let complete = cast_undo_edits(before, after, &[], |side| {
+                cast_undo_value(side, CastUndoForm::Exact)
+            })
+            .expect("the complete edits build");
+            assert_eq!(windowed, complete, "{leg}");
+            assert_eq!(members.fate(JOURNAL_KEY), EntryFate::Omitted);
+            assert_eq!(
+                (members.journal_entries_from, members.journal_nodes_from),
+                bounds,
+                "{leg}"
+            );
+        }
+    }
+
     /// The window at zero mirrors the journal's serialized wire in both forms.
     #[test]
     fn journal_window_at_zero_serializes_as_the_journal() {
