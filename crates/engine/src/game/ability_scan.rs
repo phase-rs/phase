@@ -10738,6 +10738,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::CastVariantPaid { .. }
         | TriggerCondition::CastVariantPaidPersistent { .. }
         | TriggerCondition::ActivatedAbilityIsNonMana
+        | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
         | TriggerCondition::DealtDamageBySourceThisTurn
         | TriggerCondition::DealtDamageThisTurnBySource { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
@@ -11074,6 +11075,7 @@ fn parsed_condition_comparators(
         | ParsedCondition::HasMaxSpeed
         | ParsedCondition::IsYourTurn
         | ParsedCondition::IsOpponentsTurn
+        | ParsedCondition::IsMonarch
         | ParsedCondition::CurrentPhaseIs { .. }
         | ParsedCondition::SpellTargetsFilter { .. }
         | ParsedCondition::ControlsCommander { .. } => out.push(ComparatorRead::Unstated),
@@ -16737,6 +16739,30 @@ mod comparator_query_tests {
             assert_eq!(stated_reads(&reads).len(), 1, "{name}: {reads:?}");
             assert_eq!(reads.len(), 1, "{name}: {reads:?}");
         }
+    }
+
+    /// CR 603.4 + CR 606.4: Way of the Mind Sculptor's "if you removed two or more loyalty
+    /// counters to activate it" reads the triggering activation, an event-relative read.
+    #[test]
+    fn a_triggering_activations_loyalty_count_pushes_no_read() {
+        let oracle = "When Way of the Mind Sculptor enters, empower Jace 5. (Put five loyalty counters on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")\nWhenever you activate a loyalty ability, if you removed two or more loyalty counters to activate it, draw a card.";
+        let parsed = crate::parser::parse_oracle_text(
+            oracle,
+            "Way of the Mind Sculptor",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        let trigger = parsed
+            .triggers
+            .iter()
+            .find(|t| {
+                t.condition == Some(TriggerCondition::LoyaltyCountersRemovedAtLeast { minimum: 2 })
+            })
+            .unwrap_or_else(|| panic!("{:?}", parsed.triggers));
+        let mut reads = Vec::new();
+        trigger_definition_comparators(trigger, &mut reads);
+        assert_eq!(reads, Vec::new());
     }
 }
 

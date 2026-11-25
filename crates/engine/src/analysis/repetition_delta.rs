@@ -3029,6 +3029,7 @@ impl AdvanceOperands for SpellContext {
             duration_events: _,
             pay_cost_paid_life_amount: _,
             cost_removed_counter_amount: _,
+            loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
             parent_target_iteration_members,
@@ -5046,6 +5047,7 @@ impl AdvanceOperands for GameEvent {
                 trigger_state: _,
                 stack_entry,
                 activation_cost: _,
+                loyalty_counters_removed: _,
             } => {
                 source_id.operands(f);
                 if let Some(lki) = departed_source_lki {
