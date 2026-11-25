@@ -287,9 +287,10 @@ impl Drive {
 fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
     let windows = match board {
         Board::A | Board::B => 0,
-        // Animate Dead's leaves trigger, and Felidar Guardian blinking Soul's Attendant for
-        // Preston to copy, each happen once before the period first recurs.
-        Board::BAttendant => 4,
+        // CR 405.5: Animate Dead's leaves trigger and Felidar Guardian blinking Soul's Attendant
+        // each happen once before the period first recurs, and the first frame with Preston's
+        // trigger on top names no span because its last resolution sat deeper than that frame.
+        Board::BAttendant => 3,
     };
     let mut drive = start(board)?;
     let mut applies = drive.drive_to_window();

@@ -4859,11 +4859,28 @@ pub(crate) fn certify_instructed_library_departure(
     }) {
         return None;
     }
+    // CR 401.2: a hidden card is assumed to fire the observer; a known one fires it only if it
+    // matches.
+    let fires = |source: &GameObject, def: &crate::types::ability::TriggerDefinition, id| {
+        !crate::game::visibility::interaction_object_identity_is_visible(current, id)
+            || def.valid_card.as_ref().is_none_or(|filter| {
+                crate::game::filter::matches_target_filter(
+                    current,
+                    id,
+                    filter,
+                    &crate::game::filter::FilterContext::from_source(current, source.id),
+                )
+            })
+    };
     let mut relieved_life: BTreeMap<PlayerId, i64> = BTreeMap::new();
     for (source, def) in functioning_board_triggers(current) {
         if let Some(gain) = crate::game::triggers::milled_observer_life_gain(def) {
+            let fired = departed
+                .iter()
+                .filter(|&&id| fires(source, def, id))
+                .count();
             // CR 603.3a: the trigger's controller, who gains the life, is its source's.
-            *relieved_life.entry(source.controller).or_insert(0) += gain * departed.len() as i64;
+            *relieved_life.entry(source.controller).or_insert(0) += gain * fired as i64;
         }
     }
     // CR 401.2: which hidden cards a take mills decides how often these fire, so nothing may

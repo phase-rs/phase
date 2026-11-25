@@ -874,6 +874,12 @@ const JOURNAL_KEY: &str = "resolved_rules_journal";
 #[derive(Debug, PartialEq, Eq)]
 struct CastUndoMembers {
     objects: CastUndoObjects,
+    /// The journal entries below this index are the same allocations in both
+    /// states and are named by no folded edit.
+    journal_entries_from: usize,
+    /// The journal's settlement nodes below this index are equal in both
+    /// states and are named by no folded edit.
+    journal_nodes_from: usize,
     /// Top-level members, by serialized key, both states hold in the same
     /// storage and no folded edit addresses.
     shared: BTreeSet<&'static str>,
@@ -921,11 +927,33 @@ impl CastUndoMembers {
         after: &GameState,
         folded: impl IntoIterator<Item = &'a SpellCastUndo>,
     ) -> Self {
+        let (before_journal, after_journal) = (
+            &before.resolved_rules_journal,
+            &after.resolved_rules_journal,
+        );
         let mut members = Self {
             objects: CastUndoObjects::Only(before.objects.unshared_ids(&after.objects)),
+            journal_entries_from: before_journal
+                .entries()
+                .iter()
+                .zip(after_journal.entries())
+                .take_while(|(before, after)| std::sync::Arc::ptr_eq(before, after))
+                .count(),
+            journal_nodes_from: before_journal
+                .nodes()
+                .iter()
+                .zip(after_journal.nodes())
+                .take_while(|(before, after)| before == after)
+                .count(),
             shared: storage_shared_members(before, after),
         };
         for edit in folded {
+            if let Some(bound) = journal_window_bound(edit, "entries") {
+                members.journal_entries_from = members.journal_entries_from.min(bound);
+            }
+            if let Some(bound) = journal_window_bound(edit, "nodes") {
+                members.journal_nodes_from = members.journal_nodes_from.min(bound);
+            }
             if let Some(member) = edit.path().first() {
                 members.shared.remove(member.as_str());
             }
@@ -947,8 +975,88 @@ impl CastUndoMembers {
                 CastUndoObjects::Only(_) => EntryFate::Omitted,
             },
             key if self.shared.contains(key) => EntryFate::Omitted,
+            JOURNAL_KEY if self.journal_entries_from > 0 || self.journal_nodes_from > 0 => {
+                EntryFate::Omitted
+            }
             _ => EntryFate::Kept,
         }
+    }
+}
+
+/// The least index of the journal's `list` that `edit` addresses: the splice's
+/// index, the item a path runs through, or 0 for the journal or the list whole.
+fn journal_window_bound(edit: &SpellCastUndo, list: &str) -> Option<usize> {
+    match (edit, edit.path()) {
+        (SpellCastUndo::Splice { index, .. }, [member, field])
+            if member == JOURNAL_KEY && field == list =>
+        {
+            Some(*index)
+        }
+        (_, [member, field, item, ..]) if member == JOURNAL_KEY && field == list => {
+            Some(item.parse().unwrap_or(0))
+        }
+        (_, [member]) if member == JOURNAL_KEY => Some(0),
+        (_, [member, field]) if member == JOURNAL_KEY && field == list => Some(0),
+        _ => None,
+    }
+}
+
+/// The resolved-rules journal in its serialized shape, with each entry below
+/// `entries_from` and each node below `nodes_from` written `null`.
+struct JournalWindow<'a> {
+    journal: &'a crate::types::resolved_commands::ResolvedRulesJournal,
+    entries_from: usize,
+    nodes_from: usize,
+}
+
+/// A list with each item below `from` written `null`.
+struct ItemsFrom<'a, T> {
+    items: &'a im::Vector<T>,
+    from: usize,
+}
+
+impl<T: Serialize + Clone> Serialize for ItemsFrom<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (index >= self.from).then_some(item)),
+        )
+    }
+}
+
+impl Serialize for JournalWindow<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let journal = self.journal;
+        let settles = !journal.settles().is_empty();
+        let mut wire =
+            serializer.serialize_struct("ResolvedRulesJournalWire", 6 + usize::from(settles))?;
+        wire.serialize_field("next_command_ordinal", &journal.next_command_ordinal())?;
+        wire.serialize_field(
+            "next_settlement_node_ordinal",
+            &journal.next_settlement_node_ordinal(),
+        )?;
+        wire.serialize_field(
+            "entries",
+            &ItemsFrom {
+                items: journal.entries(),
+                from: self.entries_from,
+            },
+        )?;
+        wire.serialize_field(
+            "nodes",
+            &ItemsFrom {
+                items: journal.nodes(),
+                from: self.nodes_from,
+            },
+        )?;
+        wire.serialize_field("produced_mana", journal.produced_mana())?;
+        wire.serialize_field("spent_mana", journal.spent_mana())?;
+        if settles {
+            wire.serialize_field("settles", journal.settles())?;
+        }
+        wire.end()
     }
 }
 
@@ -1054,6 +1162,24 @@ fn cast_undo_projected_value(
                 .insert(OBJECTS_KEY.into(), objects);
         }
     }
+    if (members.journal_entries_from > 0 || members.journal_nodes_from > 0)
+        && !members.shared.contains(JOURNAL_KEY)
+    {
+        // CR 733.1: items both states hold unchanged produce no edit, and `collect_cast_undo`
+        // never splices inside a common prefix, so writing them null in both values keeps every
+        // edit.
+        let journal = form
+            .to_value(&JournalWindow {
+                journal: &state.resolved_rules_journal,
+                entries_from: members.journal_entries_from,
+                nodes_from: members.journal_nodes_from,
+            })
+            .map_err(cannot_record_cast_undo)?;
+        value
+            .as_object_mut()
+            .expect("GameState serializes as an object")
+            .insert(JOURNAL_KEY.into(), journal);
+    }
     carry_object_rules(state, &mut value, form)?;
     Ok(value)
 }
@@ -1070,6 +1196,13 @@ fn count_cast_undo_value(value: &serde_json::Value) {
             .get(DECK_POOLS_KEY)
             .and_then(serde_json::Value::as_array)
             .map_or(0, Vec::len),
+        value
+            .get(JOURNAL_KEY)
+            .and_then(|journal| journal.get("entries"))
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, |entries| {
+                entries.iter().filter(|entry| !entry.is_null()).count()
+            }),
     );
 }
 
@@ -2919,6 +3052,77 @@ mod tests {
         assert_eq!(members.fate("players"), EntryFate::Kept);
     }
 
+    /// CR 733.1: a folded edit that addresses a journal item lowers that list's
+    /// window to it, so the windowed edits equal the complete ones.
+    #[test]
+    fn changed_members_window_the_journal_below_a_folded_edit() {
+        let mut before = GameState::new_two_player(1);
+        for _ in 0..4 {
+            before.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let mut after = before.clone();
+        after.resolved_rules_journal.begin_proposal().unwrap();
+        let entries = before.resolved_rules_journal.entries().len();
+        let nodes = before.resolved_rules_journal.nodes().len();
+        let inserted = serde_json::to_value(&before.resolved_rules_journal.entries()[0])
+            .expect("an entry serializes");
+        let splice = SpellCastUndo::Splice {
+            path: vec![JOURNAL_KEY.into(), "entries".into()],
+            index: 2,
+            remove: 0,
+            insert: vec![inserted],
+        };
+        let node_write = SpellCastUndo::Value {
+            path: vec![
+                JOURNAL_KEY.into(),
+                "nodes".into(),
+                "1".into(),
+                "journal_ordinals".into(),
+            ],
+            before: Some(serde_json::json!([])),
+        };
+
+        for (folded, bounds) in [(splice, (2, nodes)), (node_write, (entries, 1))] {
+            let folded = [folded];
+            let members = CastUndoMembers::changed(&before, &after, &folded);
+            let windowed = cast_undo_edits(&before, &after, &folded, |side| {
+                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+            })
+            .expect("the windowed edits build");
+            let complete = cast_undo_edits(&before, &after, &folded, |side| {
+                cast_undo_value(side, CastUndoForm::Exact)
+            })
+            .expect("the complete edits build");
+            assert_eq!(windowed, complete);
+            assert_eq!(members.fate(JOURNAL_KEY), EntryFate::Omitted);
+            assert_eq!(
+                (members.journal_entries_from, members.journal_nodes_from),
+                bounds
+            );
+        }
+    }
+
+    /// The window at zero mirrors the journal's serialized wire in both forms.
+    #[test]
+    fn journal_window_at_zero_serializes_as_the_journal() {
+        let mut state = GameState::new_two_player(1);
+        for _ in 0..2 {
+            state.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let journal = &state.resolved_rules_journal;
+        let window = JournalWindow {
+            journal,
+            entries_from: 0,
+            nodes_from: 0,
+        };
+        for form in [CastUndoForm::Exact, CastUndoForm::Rules] {
+            assert_eq!(
+                form.to_value(&window).expect("the window serializes"),
+                form.to_value(journal).expect("the journal serializes")
+            );
+        }
+    }
+
     /// A folded edit that addresses the whole store, or a key that names no
     /// object, makes every object part of the value.
     #[test]
@@ -3087,6 +3291,8 @@ mod tests {
 
         let every_member = CastUndoMembers {
             objects: CastUndoObjects::All,
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
             shared: BTreeSet::new(),
         };
         assert_eq!(
@@ -3098,6 +3304,8 @@ mod tests {
         let kept = ids[1].0.to_string();
         let changed_members = CastUndoMembers {
             objects: CastUndoObjects::Only(BTreeSet::from([ids[1]])),
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
             shared: BTreeSet::from([DECK_POOLS_KEY]),
         };
         let mut expected = complete.clone();
@@ -3158,6 +3366,8 @@ mod tests {
 
         let identity_only = CastUndoMembers {
             objects: CastUndoObjects::Only(boundary.objects.unshared_ids(&after.objects)),
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
             shared: storage_shared_members(&boundary, &after),
         };
         let without_fold = cast_undo_edits(&boundary, &after, &folded, |side| {

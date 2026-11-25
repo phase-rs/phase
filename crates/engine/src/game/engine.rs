@@ -3527,11 +3527,12 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
     {
         // CR 732.2a: the mandatory spans the mandatory pass found breakable are asked after the
         // offerable ones, newest first.
-        let out = crate::types::game_state::PriorityOut::at(state);
+        let out = std::cell::OnceCell::new();
         let asked: Vec<super::play_trace::NamedSpan> = offerable
             .iter()
             .copied()
             .chain(mandatory.iter().rev().copied().filter(|span| {
+                let out = *out.get_or_init(|| crate::types::game_state::PriorityOut::at(state));
                 super::play_trace::witnessed(state, span.start, out)
                     == Some(super::play_trace::Witnessed::Breakable)
             }))
@@ -3646,7 +3647,7 @@ fn decide_mandatory_span(
             })
             .1
     };
-    if !has_no_loss_axis(&reading.delta) {
+    if !has_no_loss_axis(&reading.loss) {
         // A choice named before the every-option proof stays named after it, so the proof is
         // asked only when none is.
         let profile = if CountedTake::Performs
@@ -7373,6 +7374,34 @@ pub(crate) enum PeriodSign {
     Spend,
 }
 
+/// A period's delta relieved of the life its certified instructed mill's observers gained, and
+/// the loss delta: the relieved delta with the certified departure added back.
+pub(crate) fn relieved_period_delta(
+    s_n1: &GameState,
+    s_n2: &GameState,
+    mut delta: crate::analysis::resource::ResourceVector,
+) -> (
+    crate::analysis::resource::ResourceVector,
+    crate::analysis::resource::ResourceVector,
+    Option<crate::analysis::resource::CertifiedInstructedDeparture>,
+) {
+    // CR 701.17b: an instructed, choiceless top-of-library departure is an advantage axis, not a
+    // loss one — CR 121.4 / CR 104.3c / CR 704.5b lose a player for drawing from an empty
+    // library, never for milling one.
+    let certified_departure =
+        crate::analysis::resource::certify_instructed_library_departure(s_n1, s_n2, [s_n1, s_n2]);
+    // CR 401.2 + CR 732.2a: the relieved observers' gain rests on hidden cards, so no axis,
+    // progress included, reads it.
+    if let Some(certified) = &certified_departure {
+        delta = delta.without_relieved_life(&certified.relieved_life);
+    }
+    let loss = match &certified_departure {
+        Some(certified) => delta.without_certified_departure(&certified.per_victim),
+        None => delta.clone(),
+    };
+    (delta, loss, certified_departure)
+}
+
 /// The sign check on a period's frame pair: progress for the caster, or no axis; then whether
 /// something of the caster's own falls, whether anyone has a loss axis, or neither.
 /// `library_cost` is a play of the period whose cost moves a library card.
@@ -7400,26 +7429,12 @@ pub(crate) fn period_sign_check(
     if minted_growth > 0 {
         delta.tokens_created += minted_growth;
     }
-    // CR 701.17b: an instructed, choiceless top-of-library departure is an ADVANTAGE axis, not a
-    // loss one — CR 121.4 / CR 104.3c / CR 704.5b lose a player for DRAWING from an empty
-    // library, never for milling one. `has_no_loss_axis` is therefore
-    // asked about the delta with the certified departure added back, and ONLY it:
-    // `progress_for`, `life_falls_for` and `driving_resources_non_decreasing` keep the delta
-    // without it added back, and
-    // `has_no_loss_axis` itself is not edited — its other call sites are the CR 732.4
-    // mandatory-draw arms, where relieving this would turn an unbreakable mandatory mill loop
-    // into a draw (CR 104.4b needs the game state to REPEAT, and a shrinking library does not).
-    let certified_departure =
-        crate::analysis::resource::certify_instructed_library_departure(s_n1, s_n2, [s_n1, s_n2]);
-    // CR 401.2 + CR 732.2a: the relieved observers' gain rests on hidden cards, so no axis,
-    // progress included, reads it.
-    if let Some(certified) = &certified_departure {
-        delta = delta.without_relieved_life(&certified.relieved_life);
-    }
-    let sign_check_delta = match &certified_departure {
-        Some(certified) => delta.without_certified_departure(&certified.per_victim),
-        None => delta.clone(),
-    };
+    // `has_no_loss_axis` is asked about the loss delta only: `progress_for`, `life_falls_for`
+    // and `driving_resources_non_decreasing` keep the relieved delta without the departure
+    // added back. The CR 732.4 mandatory arms read the same relief, since a mandatory loop
+    // whose library decline is an instructed mill loses no player and repeats once the library
+    // is empty (CR 701.17b, CR 121.4, CR 704.5b, CR 104.4b).
+    let (delta, sign_check_delta, certified_departure) = relieved_period_delta(s_n1, s_n2, delta);
     if !delta.progress_for(caster) {
         return Err(OfferRefusal::NoAxis);
     }

@@ -7,6 +7,7 @@
 //! (`engine::reconcile_loop_shortcut`), where the producer asks the confirmer about each span.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use crate::analysis::ability_graph::{candidate_cycles_from_sources, AbilitySlot, AbilitySource};
 use crate::analysis::resource::ResourceAxis;
@@ -490,8 +491,7 @@ pub(crate) struct PlayTrace {
     named: im::Vector<NamedSpan>,
     /// The first named span no window has read.
     unread: usize,
-    /// The span the latest offer was made for, with the window's entry count when it was made.
-    offered: Option<(NamedSpan, usize)>,
+    marks: WindowMarks,
     undo: im::Vector<UndoPoint>,
     /// CR 733.1: the mana abilities the engine reversed inside the action in progress.
     reversed: Vec<(ObjectId, usize)>,
@@ -520,6 +520,47 @@ pub(crate) struct PlayTrace {
     beneath: im::HashMap<usize, Option<crate::game::period_confirm::TopOfStack>>,
 }
 
+/// What a rebuild of the window's trace carries instead of re-recording; each index in it counts
+/// entries.
+#[derive(Clone, Debug, Default)]
+struct WindowMarks {
+    /// The span the latest offer was made for, with the window's entry count when it was made.
+    offered: Option<(NamedSpan, usize)>,
+    /// CR 800.4a: the seats living when the trace last looked.
+    living: BTreeSet<PlayerId>,
+    /// The entry count when the trace last found one of `living` gone.
+    departed_at: Option<usize>,
+}
+
+impl WindowMarks {
+    fn look(&mut self, living: BTreeSet<PlayerId>, end: usize) {
+        if !self.living.is_subset(&living) {
+            self.departed_at = Some(end);
+        }
+        self.living = living;
+    }
+
+    /// The marks of a trace rebuilt from the entries at `kept_at`.
+    fn kept(&self, kept_at: &[usize]) -> Self {
+        let Self {
+            offered,
+            living,
+            departed_at,
+        } = self;
+        let remap = |index: usize| kept_at.iter().filter(|&&at| at < index).count();
+        Self {
+            // CR 732.2a: a declined window period stays offered until it recurs past the kept
+            // entries it was offered over. An offered carried span is not carried: the discard
+            // drops every named carried span, so nothing left in the window is the span it named.
+            offered: offered
+                .filter(|(span, _)| span.source == SpanSource::Window)
+                .map(|(span, prefix)| (span, remap(prefix))),
+            living: living.clone(),
+            departed_at: departed_at.map(remap),
+        }
+    }
+}
+
 impl PlayTrace {
     fn new(window: WindowKey) -> Self {
         Self {
@@ -536,7 +577,7 @@ impl PlayTrace {
             pending_reads: im::Vector::new(),
             named: im::Vector::new(),
             unread: 0,
-            offered: None,
+            marks: WindowMarks::default(),
             undo: im::Vector::new(),
             reversed: Vec::new(),
             process_reversed: false,
@@ -549,6 +590,13 @@ impl PlayTrace {
             held: None,
             beneath: im::HashMap::new(),
         }
+    }
+
+    /// A new window's trace, which starts with the seats living at its first entry.
+    fn for_window(state: &GameState) -> Self {
+        let mut trace = Self::new(WindowKey::of(state));
+        trace.marks.living = crate::game::period_confirm::seats(state);
+        trace
     }
 
     fn intern(&mut self, key: NodeKey) -> usize {
@@ -721,10 +769,10 @@ impl PlayTrace {
 
 fn trace_mut(state: &mut GameState) -> &mut PlayTrace {
     roll(state);
-    let window = WindowKey::of(state);
-    state
-        .play_trace
-        .get_or_insert_with(|| Box::new(PlayTrace::new(window)))
+    if state.play_trace.is_none() {
+        state.play_trace = Some(Box::new(PlayTrace::for_window(state)));
+    }
+    state.play_trace.as_deref_mut().expect("installed above")
 }
 
 /// CR 500.2: the first touch of a new window ends the old one's trace. Each node of the old
@@ -740,7 +788,7 @@ fn roll(state: &mut GameState) {
     else {
         return;
     };
-    let mut next = PlayTrace::new(window);
+    let mut next = PlayTrace::for_window(state);
     next.carrying = old.carrying.clone();
     let mut seats: Vec<PlayerId> = old
         .last
@@ -1907,7 +1955,7 @@ fn trigger_top_cause(
 }
 
 /// The latest resolution of the triggered `node` after `floor` that starts the period ending at a
-/// frame with `node` on top of `stack`.
+/// frame with `node` on top of `stack`; none deeper than the frame unless a seat has left since.
 fn period_start(
     trace: &PlayTrace,
     node: usize,
@@ -1928,6 +1976,15 @@ fn period_start(
             let entry = &trace.entries[at];
             matches!(entry.kind, EntryKind::Resolution { node: resolved } if resolved == node)
                 && (entry.depth != depth || trace.beneath.get(&at) == Some(&beneath))
+        })
+        // CR 405.5: no span starts deeper than the frame; a recurring trigger cannot resolve
+        // deeper at every one of its frames around a cycle, so it is named where its last
+        // resolution is not deeper.
+        .filter(|&at| {
+            trace.entries[at].depth <= depth
+                // CR 800.4a: a start before a seat left keeps its name, since that seat's entries
+                // left the stack with it (`FrameEnd::gone_beneath`).
+                || trace.marks.departed_at.is_some_and(|left| at < left)
         })
 }
 
@@ -2066,6 +2123,9 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
         }
         trace.pending_reads = kept;
         let end = trace.entries.len();
+        trace
+            .marks
+            .look(crate::game::period_confirm::seats(state), end);
         if let Some(top) = state.stack.back() {
             // A play is named only with the stack empty; a trigger is named as its next instance
             // comes to the top, so the span closes a recurrence the trace has already seen.
@@ -2218,7 +2278,7 @@ pub(crate) fn note_offered(state: &mut GameState, span: NamedSpan) {
         .as_deref_mut()
         .filter(|trace| trace.window == window)
     {
-        trace.offered = Some((span, trace.entries.len()));
+        trace.marks.offered = Some((span, trace.entries.len()));
     }
 }
 
@@ -2227,7 +2287,7 @@ pub(crate) fn note_offered(state: &mut GameState, span: NamedSpan) {
 /// declaration leaves the plays standing, so this is what keeps the window from offering it again.
 pub(crate) fn offer_latched(state: &GameState, span: NamedSpan) -> bool {
     current(state)
-        .and_then(|trace| trace.offered)
+        .and_then(|trace| trace.marks.offered)
         .is_some_and(|(offered, prefix)| match span.source {
             SpanSource::Window => span.end <= prefix,
             SpanSource::Carried(_) => span == offered,
@@ -2284,13 +2344,7 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
             kept_at.push(at);
         }
     }
-    // CR 732.2a: a declined window period stays offered until it recurs past the kept entries it
-    // was offered over. An offered carried span is not carried: the discard drops every named
-    // carried span, so nothing left in the window is the span it named.
-    kept.offered = trace
-        .offered
-        .filter(|(span, _)| span.source == SpanSource::Window)
-        .map(|(span, prefix)| (span, kept_at.iter().filter(|&&at| at < prefix).count()));
+    kept.marks = trace.marks.kept(&kept_at);
     kept.carried = trace
         .carried
         .iter()
@@ -2413,7 +2467,7 @@ pub fn play_trace_view(state: &GameState) -> Option<PlayTraceView> {
         entries: trace.entries.iter().cloned().collect(),
         named: trace.named.iter().copied().collect(),
         node_count: trace.nodes.len(),
-        offered: trace.offered.map(|(span, _)| span),
+        offered: trace.marks.offered.map(|(span, _)| span),
         carried: trace
             .carried
             .iter()
@@ -2460,6 +2514,22 @@ mod tests {
             keep_is_distinct: Vec::new(),
             legal_new_targets: vec![],
         }
+    }
+
+    /// CR 800.4a: the seats a window starts with are its first look, and a rebuild keeps both
+    /// marks with the departure's index remapped to the kept entries.
+    #[test]
+    fn window_marks_note_a_departure_from_the_first_entry_and_survive_a_rebuild() {
+        let mut state = GameState::new_two_player(1);
+        let mut trace = PlayTrace::for_window(&state);
+        state.players[1].is_eliminated = true;
+        trace
+            .marks
+            .look(crate::game::period_confirm::seats(&state), 4);
+        assert_eq!(trace.marks.departed_at, Some(4));
+        let kept = trace.marks.kept(&[0, 2, 5]);
+        assert_eq!(kept.departed_at, Some(2));
+        assert_eq!(kept.living, BTreeSet::from([PlayerId(0)]));
     }
 
     #[test]

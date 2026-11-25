@@ -50,6 +50,7 @@ mod demon_of_fates_design;
 mod departed_active_player_priority;
 mod departed_recipient_control_exchange;
 mod departure_pin_narrowed;
+mod derived_display_sharing;
 mod descendants_path_shared_creature_type_gate;
 mod desperate_futurescribe_instead;
 mod destroy_and_change_zone_batch;

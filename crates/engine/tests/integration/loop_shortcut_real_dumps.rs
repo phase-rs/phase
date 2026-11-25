@@ -1,13 +1,13 @@
-//! CR 732.2a: the Niv-Mizzet turn-44, Magda turn-21 and Sprout Swarm turn-20 boards, restored
-//! from their dumps, mint a loop shortcut at a P0 priority frame through `apply()`, and the take
-//! delivers it.
+//! CR 732.2a: the Niv-Mizzet turn-44, Magda turn-21, Sprout Swarm turn-20 and Altar of the Brood
+//! mill boards, restored from their dumps, mint a loop shortcut at a P0 priority frame through
+//! `apply()`, and the take delivers it.
 //!
 //! The Niv and Magda fixtures are `scripts/migrate-dump-fixture.sh` output from
 //! `NivComboCuriosity.zip` and `Magdacombo.zip` (`--effect-kind DealDamage --deck-size
 //! Exactly:100`, Magda also with `--additional-phase` set to the Seize the Day value
 //! [`seize_the_day_phase`] parses); regenerating either means re-running that script, which gzips
-//! its output. The Sprout Swarm fixture is a current authoritative game-state export wrapped and
-//! gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`.
+//! its output. The Sprout Swarm and mill fixtures are current authoritative game-state exports
+//! wrapped and gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,7 @@ use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::repetition_delta::repetition_state_diff;
 use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
+use engine::game::perf_counters::play_trace_counters;
 use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -1698,4 +1699,300 @@ fn sprout_swarm_in_another_players_upkeep_takes_five() {
 #[test]
 fn sprout_swarm_in_another_players_upkeep_takes_the_offered_count() {
     assert_sprout_upkeep_take(MAX_SHORTCUT_CYCLES_MIRROR);
+}
+
+/// Sprout Swarm in P0's hand on the mill dump.
+const MILL_SPROUT: ObjectId = ObjectId(70);
+
+/// P0's main phase: Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card."), Witherbloom, the Balancer, Throne of the God-Pharaoh ("At the
+/// beginning of your end step, each opponent loses life equal to the number of tapped creatures
+/// you control."), two Saprolings and Sprout Swarm in hand; P3, the only opponent left, at 10.
+fn mill_dump() -> GameState {
+    restore_committed(&fixture("mill_loop_sprout_altar_4p.json.gz")).expect("restore the mill dump")
+}
+
+/// CR 702.27a + CR 702.51a: P0 casts Sprout Swarm with buyback, convoking its newest untapped
+/// Saproling for the {G} Witherbloom's affinity leaves, and it resolves.
+fn cast_sprout(state: GameState) -> GameState {
+    let fodder = saprolings(&state, P0)
+        .into_iter()
+        .filter(|id| !state.objects[id].tapped)
+        .max_by_key(|id| id.0)
+        .expect("an untapped Saproling to convoke");
+    GameRunner::from_state(state)
+        .cast(MILL_SPROUT)
+        .accept_optional()
+        .convoke_with(&[fodder])
+        .commit()
+        .resolve()
+        .state()
+        .clone()
+}
+
+/// CR 732.2a: P0 casts Sprout Swarm until the loop is offered.
+fn mill_offer(mut state: GameState) -> GameState {
+    for _ in 0..8 {
+        state = cast_sprout(state);
+        if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+            return state;
+        }
+    }
+    panic!("no offer at {:?}", state.waiting_for);
+}
+
+/// One action after the take: every priority passes, the CR 732.2a boundary-collapse prompt is
+/// answered `collapse`, and P0 declares no attackers.
+fn mill_step(state: &mut GameState, collapse: u32) {
+    let who = state.waiting_for.acting_player().expect("an acting player");
+    let action = match &state.waiting_for {
+        WaitingFor::Priority { .. } => GameAction::PassPriority,
+        WaitingFor::PayAmountChoice { .. } => GameAction::SubmitPayAmount { amount: collapse },
+        WaitingFor::DeclareAttackers { .. } => engine::ai_support::legal_actions_for_viewer(state, who)
+            .0
+            .into_iter()
+            .find(|action| matches!(action, GameAction::DeclareAttackers { attacks, .. } if attacks.is_empty()))
+            .expect("no attackers is legal"),
+        other => panic!("unexpected prompt {other:?}"),
+    };
+    let actor = engine::game::turn_control::authorized_submitter_for_player(state, who);
+    apply(state, actor, action).expect("the step applies");
+}
+
+/// Plays on with [`mill_step`] until the game ends.
+fn mill_play_out(state: &mut GameState, collapse: u32) {
+    for _ in 0..10_000 {
+        if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+            return;
+        }
+        mill_step(state, collapse);
+    }
+    panic!("the game did not end: {:?}", state.waiting_for);
+}
+
+/// The mill dump after P0's take of 1000 from the offer.
+fn mill_taken() -> GameState {
+    let mut state = mill_offer(mill_dump());
+    take(&mut state, P0, 1000);
+    state
+}
+
+/// After the take, plays on to the collapse prompt and answers it `collapse`; the board and the
+/// stack the answer leaves.
+fn mill_collapsed(collapse: u32) -> GameState {
+    let mut state = mill_taken();
+    while !matches!(state.waiting_for, WaitingFor::PayAmountChoice { .. }) {
+        mill_step(&mut state, collapse);
+    }
+    mill_step(&mut state, collapse);
+    state
+}
+
+/// P3's life.
+fn p3_life(state: &GameState) -> i32 {
+    state.players[3].life
+}
+
+/// CR 701.17a + CR 701.17b + CR 704.5a + CR 732.2a: each Sprout Swarm makes one Saproling, whose
+/// entry makes Altar mill P3 a card, so P0 is offered 1000 repetitions growing its tokens and
+/// shrinking P3's library. Taken, the 1000 Saprolings mill P3's 77 cards and no more; answered 0
+/// at the collapse, Throne makes P3 lose a life for each of P0's 1003 tapped creatures at P0's end
+/// step, so P0 wins with P3 at −993.
+#[test]
+fn mill_dump_take_batches_and_p0_wins_at_its_end_step() {
+    let mut state = mill_offer(mill_dump());
+    let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        unreachable!("mill_offer returns at an offer")
+    };
+    assert_eq!(*proposer, P0);
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(1000));
+    assert!(
+        certificate
+            .unbounded
+            .contains(&ResourceAxis::LibraryDelta(P3))
+            && certificate.unbounded.contains(&ResourceAxis::TokensCreated),
+        "{:?}",
+        certificate.unbounded
+    );
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut state, P0, 1000);
+    let record = engine::game::perf_counters::take_cost_records()
+        .pop()
+        .expect("the take is recorded");
+    assert!(record.applied > 0, "{record:?}");
+    assert_eq!(
+        (
+            saprolings(&state, P0).len(),
+            state.library_of(P3).len(),
+            state.players[3].graveyard.len(),
+            p3_life(&state)
+        ),
+        (1003, 0, 83, 10)
+    );
+    mill_play_out(&mut state, 0);
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(p3_life(&state), -993);
+}
+
+/// The collapse-of-three drain's release wall time, measured: regenerate with `cargo test
+/// --profile server-release -p phase-engine --features test-support --test integration -- --exact
+/// loop_shortcut_real_dumps::mill_dump_collapse_of_three_drains_without_a_reading_per_frame
+/// --nocapture`.
+const DRAIN_OF_THREE_RELEASE_SECS: f64 = 0.031;
+
+/// CR 405.5 + CR 608.1 + CR 117.4: answered 3 at the collapse, three Altar triggers drain
+/// through real passes, each resolving its entry, so no frame of the drain names a period to read
+/// or asks the out verdict; the three Saprolings make Throne read 1006 tapped creatures.
+#[test]
+fn mill_dump_collapse_of_three_drains_without_a_reading_per_frame() {
+    let mut state = mill_dump();
+    let before = play_trace_counters();
+    engine::analysis::resource::reset_loop_detect_cost();
+    state = mill_offer(state);
+    assert!(
+        play_trace_counters().since(before).confirm_drives > 0
+            && engine::analysis::resource::loop_detect_cost().object_growth_calls > 0,
+        "positive control: the meters run over the cast that reaches the offer"
+    );
+    take(&mut state, P0, 1000);
+    while !matches!(state.waiting_for, WaitingFor::PayAmountChoice { .. }) {
+        mill_step(&mut state, 3);
+    }
+    mill_step(&mut state, 3);
+    assert_eq!(
+        state.stack.len(),
+        3,
+        "reach: the collapse put three triggers on the stack"
+    );
+
+    let before = play_trace_counters();
+    engine::analysis::resource::reset_loop_detect_cost();
+    let started = std::time::Instant::now();
+    while !state.stack.is_empty() {
+        mill_step(&mut state, 3);
+    }
+    let drained = started.elapsed().as_secs_f64();
+    assert_eq!(play_trace_counters().since(before).confirm_drives, 0);
+    assert_eq!(
+        engine::analysis::resource::loop_detect_cost().mandatory_calls,
+        0
+    );
+    let scale = if cfg!(debug_assertions) { 5.2 } else { 1.0 };
+    assert!(
+        drained <= 10.0 * DRAIN_OF_THREE_RELEASE_SECS * scale,
+        "the drain took {drained:.3} s"
+    );
+    mill_play_out(&mut state, 3);
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(p3_life(&state), -996);
+}
+
+/// CR 405.5 + CR 117.4: answered 1000 at the collapse, 1000 Altar triggers drain through real
+/// passes on a board of 2003 Saprolings in at most 60 s, reading no period on any frame, and
+/// P0's pass on the emptied stack takes at most 20 ms; Throne then reads 2003 tapped creatures.
+/// A `server-release` measurement (the debug drain takes minutes); regenerate with `cargo test
+/// --profile server-release -p phase-engine --features test-support --test integration --
+/// --ignored --exact loop_shortcut_real_dumps::mill_dump_collapse_of_1000_drains_in_release_budget
+/// --nocapture`.
+#[test]
+#[ignore = "a server-release measurement; see the doc comment"]
+fn mill_dump_collapse_of_1000_drains_in_release_budget() {
+    let mut state = mill_collapsed(1000);
+    assert_eq!(
+        state.stack.len(),
+        1000,
+        "reach: the collapse put 1000 triggers on the stack"
+    );
+    let before = play_trace_counters();
+    let started = std::time::Instant::now();
+    while !state.stack.is_empty() {
+        mill_step(&mut state, 1000);
+    }
+    let drained = started.elapsed().as_secs_f64();
+    assert_eq!(play_trace_counters().since(before).confirm_drives, 0);
+    while !matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0) {
+        mill_step(&mut state, 1000);
+    }
+    let started = std::time::Instant::now();
+    mill_step(&mut state, 1000);
+    let passed = started.elapsed().as_secs_f64();
+    println!("drain_secs={drained:.3} empty_stack_pass_secs={passed:.4}");
+    assert!(drained <= 60.0, "the drain took {drained:.3} s");
+    assert!(passed <= 0.020, "the pass took {passed:.4} s");
+    mill_play_out(&mut state, 1000);
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(p3_life(&state), -1993);
+}
+
+/// CR 732.5: after the take, P0's pass on the empty stack of the 1003-Saproling board names no
+/// mandatory span, so it asks no out verdict.
+#[test]
+fn mill_dump_pass_on_an_empty_stack_asks_no_out() {
+    let mut state = mill_dump();
+    engine::analysis::resource::reset_loop_detect_cost();
+    state = mill_offer(state);
+    assert!(
+        engine::analysis::resource::loop_detect_cost().object_growth_calls > 0,
+        "positive control: the meter runs over the cast that reaches the offer"
+    );
+    take(&mut state, P0, 1000);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(state.stack.is_empty());
+    assert_eq!(saprolings(&state, P0).len(), 1003);
+    engine::analysis::resource::reset_loop_detect_cost();
+    mill_step(&mut state, 0);
+    assert_eq!(
+        engine::analysis::resource::loop_detect_cost().mandatory_calls,
+        0
+    );
+}
+
+/// CR 733.1: each cast's undo is recorded from the journal entries the cast appends, and equals
+/// the record over the complete states.
+#[test]
+fn a_cast_records_its_undo_from_the_journal_items_it_appends() {
+    let state = mill_dump();
+    let journal = state.resolved_rules_journal.entries().len() as u64;
+    let _reference = engine::game::CastUndoReferenceCheck::enable();
+    let before = engine::game::perf_counters::cast_undo_record_snapshot();
+    let state = mill_offer(state);
+    let recorded = engine::game::perf_counters::cast_undo_record_snapshot().since(before);
+    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
+    assert!(
+        recorded.reference_checks > 0 && recorded.values > 0,
+        "reach: {recorded:?}"
+    );
+    assert!(
+        recorded.journal_entries < recorded.values * journal,
+        "{recorded:?} against {journal} entries"
+    );
+}
+
+/// CR 733.1: on the 1003-Saproling board, P0's next Sprout Swarm records its undo from the
+/// objects the cast changes (the spell and its convoked Saproling), not from the objects the
+/// display derivation reads, and equals the record over the complete states.
+#[test]
+fn a_cast_on_the_large_board_serializes_only_the_objects_it_changes() {
+    let state = mill_taken();
+    assert!(saprolings(&state, P0).len() >= 1003);
+    let _reference = engine::game::CastUndoReferenceCheck::enable();
+    let before = engine::game::perf_counters::cast_undo_record_snapshot();
+    let state = cast_sprout(state);
+    let recorded = engine::game::perf_counters::cast_undo_record_snapshot().since(before);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the cast re-offers the loop, at {:?}",
+        state.waiting_for
+    );
+    assert!(
+        recorded.reference_checks > 0 && recorded.values > 0,
+        "reach: {recorded:?}"
+    );
+    assert!(recorded.objects <= 2 * recorded.values, "{recorded:?}");
 }

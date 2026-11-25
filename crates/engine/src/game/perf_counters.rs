@@ -487,6 +487,8 @@ pub struct CastUndoRecordCounters {
     pub objects: u64,
     /// Deck-pool entries serialized into those values.
     pub deck_pool_entries: u64,
+    /// Resolved-rules journal entries serialized into those values.
+    pub journal_entries: u64,
     /// Recorded steps also computed over the complete states and compared (`CastUndoReferenceCheck`).
     pub reference_checks: u64,
     /// Of those, steps that folded a cast-start boundary rather than the prior reversal.
@@ -507,6 +509,7 @@ impl CastUndoRecordCounters {
             values: self.values - earlier.values,
             objects: self.objects - earlier.objects,
             deck_pool_entries: self.deck_pool_entries - earlier.deck_pool_entries,
+            journal_entries: self.journal_entries - earlier.journal_entries,
             reference_checks: self.reference_checks - earlier.reference_checks,
             cast_start_reference_checks: self.cast_start_reference_checks
                 - earlier.cast_start_reference_checks,
@@ -856,6 +859,7 @@ thread_local! {
             values: 0,
             objects: 0,
             deck_pool_entries: 0,
+            journal_entries: 0,
             reference_checks: 0,
             cast_start_reference_checks: 0,
             cast_start_boundaries: 0,
@@ -1929,14 +1933,15 @@ fn with_cast_undo_record(f: impl FnOnce(&mut CastUndoRecordCounters)) {
     });
 }
 
-/// CR 733.1: one changed-member cast-undo value holding `objects` game objects
-/// and `deck_pool_entries` deck pools.
+/// CR 733.1: one changed-member cast-undo value holding `objects` game objects,
+/// `deck_pool_entries` deck pools and `journal_entries` journal entries.
 #[cfg(feature = "test-support")]
-pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize) {
+pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize, journal_entries: usize) {
     with_cast_undo_record(|c| {
         c.values += 1;
         c.objects += objects as u64;
         c.deck_pool_entries += deck_pool_entries as u64;
+        c.journal_entries += journal_entries as u64;
     });
 }
 

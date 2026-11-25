@@ -4986,14 +4986,19 @@ pub(crate) fn two_targets_without_end_window() -> Option<GameState> {
     )
 }
 
-/// Three players in P0's main phase, P0 at `p0_life` casting Animate Dead on its Worldgorger
-/// Dragon, P1 controlling Poison-Tip Archer: each Dragon death drains P0 and P2 by 1.
+/// `seats` players in P0's main phase, P0 at `p0_life` casting Animate Dead on its Worldgorger
+/// Dragon, P1 controlling Poison-Tip Archer: each Dragon death drains every opponent of P1 by 1.
+/// With `beneath`, P2 is at its life and first casts its instant with one blue mana, every other
+/// seat passing until P0 holds priority, and P0 casts Animate Dead over it through Leyline of
+/// Anticipation ("You may cast spells as though they had flash.").
 fn archer_drain(
     db: &'static engine::database::card_db::CardDatabase,
     p0_life: i32,
+    seats: u8,
+    beneath: Option<(i32, &str)>,
 ) -> (GameRunner, ObjectId) {
     let p2 = PlayerId(2);
-    let mut scenario = GameScenario::new_n_player(3, 7);
+    let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P0, p0_life);
     let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
@@ -5005,13 +5010,40 @@ fn archer_drain(
             .collect(),
     );
     scenario.add_real_card(P1, "Poison-Tip Archer", Zone::Battlefield, db);
-    for seat in [P0, P1, p2] {
+    let instant = beneath.map(|(life, instant)| {
+        scenario.with_life(p2, life);
+        scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+        scenario.with_mana_pool(
+            p2,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        scenario.add_real_card(p2, instant, Zone::Hand, db)
+    });
+    for seat in (0..seats).map(PlayerId) {
         for _ in 0..10 {
             scenario.add_real_card(seat, "Swamp", Zone::Library, db);
         }
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    if let Some(instant) = instant {
+        while runner.state().waiting_for != (WaitingFor::Priority { player: p2 }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the seat passes");
+        }
+        drop(runner.cast(instant).commit());
+        while runner.state().waiting_for != (WaitingFor::Priority { player: P0 }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the seat passes");
+        }
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach: the instant is beneath"
+        );
+    }
     drop(runner.cast(animate).target_object(dragon).commit());
     (runner, animate)
 }
@@ -5076,7 +5108,7 @@ fn archer_take(state: &GameState, proposer: PlayerId, count: u32) -> GameState {
 #[test]
 fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, animate) = archer_drain(db, 6);
+    let (mut runner, animate) = archer_drain(db, 6, 3, None);
     let mut offers = Vec::new();
     let mut p1_offer = None;
     for beat in 0..600 {
@@ -5145,7 +5177,7 @@ fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
 #[test]
 fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, animate) = archer_drain(db, 3);
+    let (mut runner, animate) = archer_drain(db, 3, 3, None);
     let mut taken = None;
     for beat in 0..600 {
         let state = runner.state().clone();
@@ -5191,6 +5223,98 @@ fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
         runner.state().waiting_for,
         WaitingFor::GameOver { .. }
     ));
+}
+
+/// Whether P2 has left the game and no spell, Opt included, is on the stack (Animate Dead resolved
+/// before any drain).
+fn opt_left_with_p2(state: &GameState) -> bool {
+    state.players[2].is_eliminated
+        && !state
+            .stack
+            .iter()
+            .any(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+}
+
+/// CR 704.5a + CR 800.4a: P2, at 1 life, cast Opt ("Scry 1. (Look at the top card of your
+/// library. You may put that card on the bottom.) / Draw a card.") before Animate Dead, so Opt
+/// sits beneath the loop. Poison-Tip Archer's first drain takes P2 out of
+/// the game and Opt leaves the stack with it; from then on each repetition drains only P0, so the
+/// mandatory loop is won by P1 when it is first named after the departure, with P0 at 19.
+#[test]
+fn a_seat_leaving_beneath_a_drain_keeps_its_period_named() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, animate) = archer_drain(db, 20, 3, Some((1, "Opt")));
+    let mut departed = false;
+    for beat in 0..600 {
+        let state = runner.state().clone();
+        departed |= opt_left_with_p2(&state);
+        if let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for {
+            let mut declined = state.clone();
+            apply(&mut declined, proposer, GameAction::DeclineShortcut).expect("decline");
+            *runner.state_mut() = declined;
+            continue;
+        }
+        let Some(action) = archer_beat(&state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("the drain plays on");
+    }
+    assert!(departed, "reach: P2 left and Opt is gone from the stack");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    );
+    assert_eq!(
+        archer_lives(runner.state()),
+        [(19, false), (20, false), (0, true)]
+    );
+}
+
+/// CR 800.4a + CR 732.2a: the board above with a fourth seat at 20 and P0 at 6, every offer
+/// declined by its proposer. A decline drops the proposer's plays from the window's trace, and
+/// the period started before P2 left stays named across it, so the offers run as at the first.
+#[test]
+fn a_declined_offer_after_a_seat_left_keeps_its_period_named() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, animate) = archer_drain(db, 6, 4, Some((1, "Opt")));
+    let mut offers = Vec::new();
+    for beat in 0..600 {
+        let state = runner.state().clone();
+        if let WaitingFor::LoopShortcut {
+            proposer, schema, ..
+        } = &state.waiting_for
+        {
+            if offers.is_empty() {
+                assert!(
+                    opt_left_with_p2(&state),
+                    "reach: P2 left and Opt is gone before the first offer"
+                );
+            }
+            offers.push((
+                *proposer,
+                schema.iteration_count.clone(),
+                state.players[0].life,
+            ));
+            let mut declined = state.clone();
+            apply(&mut declined, *proposer, GameAction::DeclineShortcut).expect("decline");
+            *runner.state_mut() = declined;
+            continue;
+        }
+        let Some(action) = archer_beat(&state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("the drain plays on");
+    }
+    assert_eq!(
+        offers.get(..3),
+        Some(
+            &[
+                (P0, IterationCount::Fixed(4), 5),
+                (P0, IterationCount::Fixed(4), 5),
+                (P1, IterationCount::Fixed(5), 5),
+            ][..]
+        )
+    );
 }
 
 /// The offer's count, deliverable capacity and measured repetition bound.
@@ -5239,21 +5363,6 @@ const ALTAR_MILL: Board = Board {
     ..PLAIN
 };
 
-/// The offer at `state`: its count, its unbounded axes, and P1's library at the ask.
-fn mill_offer(state: &GameState) -> (IterationCount, Vec<ResourceAxis>, usize) {
-    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
-        panic!(
-            "expected a loop-shortcut offer, got {:?}",
-            state.waiting_for
-        );
-    };
-    (
-        offer_schema(state).0,
-        certificate.unbounded.clone(),
-        state.library_of(P1).len(),
-    )
-}
-
 /// The life one repetition of the offer at `state` moves, by seat.
 fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
@@ -5297,73 +5406,58 @@ fn assert_mill_loop_refused(board: Board, leg: &str) {
     );
 }
 
-/// CR 701.17a + CR 603.2 + CR 401.2 + CR 732.2a: Altar of the Brood mills P1 two cards each
-/// repetition, and Glowing One ("Deathtouch / Whenever this creature deals combat damage to a
-/// player, they get four rad counters. / Whenever a player mills a nonland card, you gain 1
-/// life.") under P1 gains P1 1 life for each nonland card among them. Which cards those are is
-/// hidden and nothing reads P1's life, so the loop against P1's `library` is offered as it is
-/// without Glowing One, and P0's take of `take` repetitions empties P1's library and leaves P1 at
-/// `life_after`.
-fn assert_offered_as_without_glowing_one(
-    library: (usize, &'static [&'static str]),
-    take: u32,
-    life_after: i32,
-) {
-    let leg = format!("{library:?}");
-    let without = Board {
-        p1_library: library,
-        ..ALTAR_MILL
-    };
-    let with = Board {
-        p1_cards: &["Glowing One"],
-        ..without
-    };
-    let (Some(offered), Some(control)) = (
-        run(with, LoopDetectionMode::Interactive, Drive::Pass, 120),
-        run(without, LoopDetectionMode::Interactive, Drive::Pass, 120),
-    ) else {
-        return;
-    };
-    assert_eq!(
-        offered.terminal,
-        Terminal::Offer {
-            predicted_winner: None,
-            mandatory: false
-        },
-        "{leg}"
-    );
-    assert_eq!(
-        mill_offer(offered.state()),
-        (
-            IterationCount::Fixed(1000),
-            vec![ResourceAxis::LibraryDelta(P1)],
-            58
-        ),
-        "{leg}"
-    );
-    assert_eq!(
-        mill_offer(offered.state()),
-        mill_offer(control.state()),
-        "{leg}"
-    );
-    let (taken, _) = accepted_take(offered.state(), take, &leg);
-    assert_eq!(
-        (taken.library_of(P1).len(), taken.players[1].life),
-        (0, life_after),
-        "{leg}"
-    );
+/// CR 701.17a + CR 701.17b + CR 104.4b: Altar of the Brood mills P1 two cards each repetition
+/// (the Dragon and Animate Dead enter), and nothing on the board makes a player lose. Milling an
+/// empty library does nothing and loses no one, so once P1's library is empty the loop repeats
+/// with nothing changing: the mandatory loop is a draw on either library.
+#[test]
+fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
+    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+        let leg = format!("{library:?}");
+        let board = Board {
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+            return;
+        };
+        assert!(
+            played.state().library_of(P1).len() < 60,
+            "{leg}: reach: Altar milled P1"
+        );
+        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+    }
 }
 
-/// After the offered 1000 repetitions P1 has milled its 30 Bolts and gained 1 life for each.
+/// CR 701.17a + CR 603.2 + CR 401.2 + CR 104.4b: Glowing One ("Deathtouch / Whenever this
+/// creature deals combat damage to a player, they get four rad counters. / Whenever a player mills
+/// a nonland card, you gain 1 life.") under P1 gains P1 1 life for each nonland card Altar of the
+/// Brood mills. That gain moves no player toward losing, so the mandatory mill loop is a draw on
+/// either library, as it is without Glowing One.
 #[test]
-fn a_mill_observer_that_only_gains_its_controller_life_is_offered_as_without_it() {
-    assert_offered_as_without_glowing_one(BOLTS_AND_SWAMPS, 1000, 50);
-}
-
-/// Swamps are land cards, so the 29 repetitions that mill P1's last 58 cards gain P1 nothing.
-#[test]
-fn a_mill_observer_of_only_land_cards_is_offered_as_without_it() {
-    assert_offered_as_without_glowing_one(SIXTY_SWAMPS, 29, 20);
+fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
+    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+        let leg = format!("{library:?}");
+        let board = Board {
+            p1_cards: &["Glowing One"],
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+            return;
+        };
+        assert!(
+            played.state().library_of(P1).len() < 60,
+            "{leg}: reach: Altar milled P1"
+        );
+        if library == BOLTS_AND_SWAMPS {
+            assert!(
+                played.state().players[1].life > 20,
+                "{leg}: reach: Glowing One gained P1 life for a milled Bolt"
+            );
+        }
+        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+    }
 }
 
 /// CR 120.3a + CR 401.2 + CR 732.2a: with Impact Tremors ("Whenever a creature you control

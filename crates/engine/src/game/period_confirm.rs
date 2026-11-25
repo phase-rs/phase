@@ -26,7 +26,8 @@ use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
     clear_frame_bookkeeping, counted_offer, has_no_loss_axis, minted_battlefield_ids,
     object_decision_source, period_sign_check, pinnable_mana_color, pinned_decisions_to_points,
-    proliferate_pins, replay_bounded_offer, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
+    proliferate_pins, relieved_period_delta, replay_bounded_offer, PeriodSign, PublicFinalizeMode,
+    SimulationProbeGuard,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
@@ -3227,10 +3228,11 @@ pub(crate) fn mandatory_period_holds(
         return None;
     }
     let delta = period_delta(&s_n1, &s_n2);
+    let (relieved, loss, _) = relieved_period_delta(&s_n1, &s_n2, delta.clone());
     // CR 104.4b + CR 405.5: entries the period buries are its unbounded axis.
     let buried_rises = buried_growth && floors[2] > floors[1];
     // CR 104.4b: a period that recurs exactly is a sequence of events with no way to stop.
-    let holds = (period_recurs_without_end(&delta, buried_rises)
+    let holds = (period_recurs_without_end(&relieved, &loss, buried_rises)
         || delta.axis_components().is_empty())
         && living
             .iter()
@@ -3258,6 +3260,8 @@ pub(crate) fn mandatory_period_holds(
 pub(crate) struct MandatoryReading {
     pub(crate) profile: crate::types::game_state::LoopDecisionProfile,
     pub(crate) delta: ResourceVector,
+    /// The delta the loss test reads: relieved of a certified instructed mill.
+    pub(crate) loss: ResourceVector,
     /// The board one cycle moves; empty when the replay kept a random outcome (CR 705.1, CR 706.1)
     /// no certificate covers.
     pub(crate) residual: crate::analysis::resource::BoardDelta,
@@ -3331,6 +3335,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         profile.members.remove(&LoopDecision::Random);
     }
     let delta = period_delta(&s1, &s2);
+    let loss = relieved_period_delta(&s1, &s2, delta.clone()).1;
     let fallers: Vec<PlayerId> = seats(&s2)
         .into_iter()
         .filter(|seat| delta.life.get(seat).copied().unwrap_or(0) < 0)
@@ -3356,6 +3361,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         profile,
         residual,
         delta,
+        loss,
         winner,
         certificate,
     })
@@ -3411,9 +3417,13 @@ pub(crate) fn period_delta(before: &GameState, after: &GameState) -> ResourceVec
 }
 
 /// CR 104.4b + CR 704.5a + CR 704.5b + CR 704.5c: a period recurs without end only with net
-/// progress or buried entries, and no loss axis.
-pub(crate) fn period_recurs_without_end(delta: &ResourceVector, buried_rises: bool) -> bool {
-    (delta.is_net_progress() || buried_rises) && has_no_loss_axis(delta)
+/// progress or buried entries in its relieved delta, and no loss axis in its loss delta.
+pub(crate) fn period_recurs_without_end(
+    relieved: &ResourceVector,
+    loss: &ResourceVector,
+    buried_rises: bool,
+) -> bool {
+    (relieved.is_net_progress() || buried_rises) && has_no_loss_axis(loss)
 }
 
 /// CR 603.3b: what the every-option proof found of a period's decision points.
