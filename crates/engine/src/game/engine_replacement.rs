@@ -1840,6 +1840,45 @@ fn validate_token_substitute_answer(
     Ok(())
 }
 
+/// CR 602.2b + CR 606.4: consume the concrete result of a marked parked root
+/// exactly once into the already-known activation tally. Unknown legacy
+/// contexts remain unknown.
+fn credit_parked_loyalty_cost_receipt(state: &mut GameState, removed: u32) {
+    match state.pending_cost_move_resume.as_mut() {
+        Some(PendingCostMoveResume::CounterCostRemovalPayment {
+            pending: Some(pending),
+            ..
+        }) => {
+            if let Some(tally) = pending.ability.context.loyalty_counters_removed.as_mut() {
+                *tally = tally.saturating_add(removed);
+            }
+        }
+        Some(PendingCostMoveResume::LoyaltyActivation { resolved, .. }) => {
+            if let Some(tally) = resolved.context.loyalty_counters_removed.as_mut() {
+                *tally = tally.saturating_add(removed);
+            }
+        }
+        None
+        | Some(
+            PendingCostMoveResume::Cast { .. }
+            | PendingCostMoveResume::SacrificeForCost { .. }
+            | PendingCostMoveResume::WardSacrificePayment { .. }
+            | PendingCostMoveResume::ReplacementMayCost { .. }
+            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
+            | PendingCostMoveResume::Foretell { .. }
+            | PendingCostMoveResume::CollectEvidencePayment { .. }
+            | PendingCostMoveResume::UnlessBouncePayment { .. }
+            | PendingCostMoveResume::ManaAbilityPayment { .. }
+            | PendingCostMoveResume::ActivationMillPayment { .. }
+            | PendingCostMoveResume::CounterCostRemovalPayment { pending: None, .. }
+            | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
+            | PendingCostMoveResume::TurnFaceUpCostMove { .. }
+            | PendingCostMoveResume::PlayerScopeUnlessSettlement(_),
+        ) => {}
+    }
+}
+
 fn handle_replacement_choice_inner(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -2483,15 +2522,23 @@ fn handle_replacement_choice_inner(
                     object_id,
                     counter_type,
                     count,
+                    loyalty_cost_root,
                     ..
                 } => {
-                    effects::counters::apply_counter_removal(
+                    let removed = effects::counters::apply_counter_removal(
                         state,
                         object_id,
                         counter_type,
                         count,
                         events,
                     );
+                    // CR 602.2b + CR 606.4: the marker belongs only to the
+                    // parked root proposal. Latch its actual delivered result
+                    // into the owning activation before the proposal is
+                    // consumed; identical replacement children remain inert.
+                    if loyalty_cost_root.is_some() {
+                        credit_parked_loyalty_cost_receipt(state, removed);
+                    }
                 }
                 move_counter @ ProposedEvent::MoveCounter { .. } => {
                     if !effects::counters::apply_move_counter_after_replacement(
@@ -7798,13 +7845,22 @@ pub(super) fn apply_post_replacement_effect(
     //
     // Gated on `event == ReplacementEvent::Moved` so the suppression scopes to
     // ETB-style replacements (the Devour shape). Damage riders with the same shape
-    // take `damage_rider_population` below.
+    // take `rider_population` below.
     let sacrifice_typed_scope = is_as_enters_sacrifice_scope_replacement(event, &real_work.effect);
     // CR 614.6 + CR 615.5 + CR 608.2d: a damage rider that picks from a population ("sacrifice that
     // many permanents", "exile that many cards from your graveyard", "sacrifice an
     // Equipment attached to Outfitted Jouster") names no pre-selected object; the injected
     // host would be acted on instead. `event_source` is populated only for damage riders.
-    let damage_rider_population = state.post_replacement_event_source().is_some()
+    // CR 614.6 + CR 608.2d: the same holds for a substitute of an event that affected a
+    // player rather than an object (a replaced draw — Out of the Tombs' "instead return a
+    // creature card from your graveyard to the battlefield"): with no affected object, the
+    // drain's subject is the replacing permanent itself, which the pick must not be bound to.
+    let replaced_player_event = matches!(
+        state.post_replacement_event_target(),
+        Some(TargetRef::Player(_))
+    );
+    let rider_population = (state.post_replacement_event_source().is_some()
+        || replaced_player_event)
         && matches!(
             &*effect_def.effect,
             Effect::Sacrifice {
@@ -7815,7 +7871,7 @@ pub(super) fn apply_post_replacement_effect(
                 ..
             }
         );
-    let targets = if sacrifice_typed_scope || damage_rider_population {
+    let targets = if sacrifice_typed_scope || rider_population {
         Vec::new()
     } else {
         object_id
