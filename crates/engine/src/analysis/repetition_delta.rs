@@ -6034,7 +6034,7 @@ fn pool_successors(
 }
 
 /// Each template unit's producer node ordinal to its successor's. One activation mints several
-/// units, so a producer names an activation, not a unit: refused unless one-to-one.
+/// units, so a producer names a settlement node, not a unit: refused unless one-to-one.
 fn producer_map(
     pairs: &[(PoolPositional, PoolPositional)],
 ) -> Result<BTreeMap<u64, u64>, BatchRefusal> {
