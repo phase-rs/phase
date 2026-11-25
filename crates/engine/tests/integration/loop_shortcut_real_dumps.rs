@@ -1,18 +1,22 @@
-//! CR 732.2a: the Niv-Mizzet turn-44 and Magda turn-21 boards, restored from their
-//! forward-migrated dumps, mint a loop shortcut at a P0 priority frame through `apply()`, and
-//! the take delivers it.
+//! CR 732.2a: the Niv-Mizzet turn-44, Magda turn-21 and Sprout Swarm turn-20 boards, restored
+//! from their dumps, mint a loop shortcut at a P0 priority frame through `apply()`, and the take
+//! delivers it.
 //!
-//! The fixtures are `scripts/migrate-dump-fixture.sh` output from `NivComboCuriosity.zip` and
-//! `Magdacombo.zip` (`--effect-kind DealDamage --deck-size Exactly:100`, Magda also with
-//! `--additional-phase` set to the Seize the Day value [`seize_the_day_phase`] parses);
-//! regenerating either means re-running that script, which gzips its output.
+//! The Niv and Magda fixtures are `scripts/migrate-dump-fixture.sh` output from
+//! `NivComboCuriosity.zip` and `Magdacombo.zip` (`--effect-kind DealDamage --deck-size
+//! Exactly:100`, Magda also with `--additional-phase` set to the Seize the Day value
+//! [`seize_the_day_phase`] parses); regenerating either means re-running that script, which gzips
+//! its output. The Sprout Swarm fixture is a current authoritative game-state export wrapped and
+//! gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`.
 
 use std::path::{Path, PathBuf};
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::repetition_delta::repetition_state_diff;
+use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
+use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -29,6 +33,8 @@ use crate::loop_shortcut_drain_boards::{committed_document, drive_one_beat};
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Beats either board is driven before its offer must have appeared.
 const BEAT_BUDGET: u32 = 80;
@@ -1562,4 +1568,110 @@ fn the_slice_checks_decide_on_what_a_slice_renders() {
     assert!(slice_between(&plain, &plain.clone()).is_some());
     assert!(slice_between(&with_key, &plain).is_none());
     assert!(slice_between(&plain, &with_key).is_none());
+}
+
+fn sprout_upkeep() -> GameState {
+    restore_committed(&fixture("sprout_swarm_upkeep_turn20_4p.json.gz"))
+        .expect("restore Sprout Swarm")
+}
+
+fn saprolings(state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.name == "Saproling" && object.controller == controller)
+        })
+        .collect()
+}
+
+fn sprout_swarm_in_hand(state: &GameState, owner: PlayerId) -> Option<ObjectId> {
+    state
+        .objects
+        .values()
+        .find(|object| {
+            object.name == "Sprout Swarm" && object.zone == Zone::Hand && object.owner == owner
+        })
+        .map(|object| object.id)
+}
+
+/// CR 117.1a + CR 117.3b + CR 732.2a: in P2's upkeep P0 casts Sprout Swarm with buyback,
+/// convoking a Saproling for {G} (Witherbloom's affinity takes the generic to {0}); after it
+/// resolves P2 and P3 pass, and P0 is offered the loop with six Saprolings.
+fn sprout_upkeep_offer() -> GameState {
+    let state = sprout_upkeep();
+    assert_eq!(state.active_player, P2);
+    assert_eq!(state.phase, Phase::Upkeep);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(saprolings(&state, P0).len(), 5);
+    let fodder = saprolings(&state, P0)
+        .into_iter()
+        .filter(|id| !state.objects[id].tapped)
+        .min_by_key(|id| id.0)
+        .expect("an untapped Saproling to convoke");
+    let sprout = sprout_swarm_in_hand(&state, P0).expect("Sprout Swarm is in P0's hand");
+    let mut state = GameRunner::from_state(state)
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder])
+        .commit()
+        .resolve()
+        .state()
+        .clone();
+    for seat in [P2, P3] {
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: seat });
+        assert!(state.stack.is_empty());
+        apply(&mut state, seat, GameAction::PassPriority).expect("the pass applies");
+    }
+    let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("no offer at {:?}", state.waiting_for)
+    };
+    assert_eq!(*proposer, P0);
+    assert_eq!(
+        schema.iteration_count,
+        IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR)
+    );
+    assert_eq!(certificate.unbounded, vec![ResourceAxis::TokensCreated]);
+    assert_eq!(saprolings(&state, P0).len(), 6);
+    state
+}
+
+/// CR 732.2c + CR 117.3b + CR 702.27a: a take of `count` from the offer makes `count` more
+/// Saprolings, returns Sprout Swarm to P0's hand each time, and ends where the active player,
+/// P2, has priority in P2's upkeep.
+fn assert_sprout_upkeep_take(count: u32) {
+    let mut state = sprout_upkeep_offer();
+    take(&mut state, P0, count);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P2 });
+    assert!(state.stack.is_empty());
+    assert_eq!(state.phase, Phase::Upkeep);
+    assert_eq!(saprolings(&state, P0).len(), 6 + count as usize);
+    assert!(sprout_swarm_in_hand(&state, P0).is_some());
+    assert_eq!(
+        state
+            .spells_cast_this_turn_by_player
+            .get(&P0)
+            .map_or(0, |spells| spells.len()),
+        1 + count as usize
+    );
+}
+
+#[test]
+fn sprout_swarm_in_another_players_upkeep_takes_five() {
+    assert_sprout_upkeep_take(5);
+}
+
+#[test]
+fn sprout_swarm_in_another_players_upkeep_takes_the_offered_count() {
+    assert_sprout_upkeep_take(MAX_SHORTCUT_CYCLES_MIRROR);
 }
