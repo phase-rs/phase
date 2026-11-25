@@ -5917,7 +5917,10 @@ fn pool_positional(slice: &RepetitionSlice, start: &GameState) -> Vec<PoolPositi
                     return Vec::new();
                 };
                 for (within, spent) in command.units.iter().enumerate() {
-                    if !inserted.contains(&spent.unit.pip_id) && one_class(pool, &spent.unit) {
+                    if !inserted.contains(&spent.unit.pip_id)
+                        && producer_ordinal(&spent.producer).is_some()
+                        && one_class(pool, &spent.unit)
+                    {
                         let Some(slot) = pool
                             .units()
                             .position(|unit| unit.pip_id == spent.unit.pip_id)
@@ -6030,41 +6033,39 @@ fn pool_successors(
     Ok(pairs)
 }
 
-/// Each template unit's producer, by the allocator of its ordinal, to its successor's ordinal. One
-/// activation or resolution can add several units, so a producer names it, not a unit: refused
-/// unless one-to-one.
+/// Each template unit's producer node ordinal to its successor's. One activation mints several
+/// units, so a producer names an activation, not a unit: refused unless one-to-one.
 fn producer_map(
     pairs: &[(PoolPositional, PoolPositional)],
-) -> Result<BTreeMap<(Allocator, u64), u64>, BatchRefusal> {
+) -> Result<BTreeMap<u64, u64>, BatchRefusal> {
     let mut map = BTreeMap::new();
     for (template, successor) in pairs {
-        let (from, (allocator, to)) = (
+        let (Some(from), Some(to)) = (
             producer_ordinal(&template.producer),
             producer_ordinal(&successor.producer),
-        );
-        if from.0 != allocator || *map.entry(from).or_insert(to) != to {
+        ) else {
+            return Err(BatchRefusal::Unrepresentable);
+        };
+        if *map.entry(from).or_insert(to) != to {
             return Err(BatchRefusal::Unrepresentable);
         }
     }
     let mut seen = BTreeSet::new();
-    if map
-        .iter()
-        .all(|(&(allocator, _), &to)| seen.insert((allocator, to)))
-    {
+    if map.values().all(|&to| seen.insert(to)) {
         Ok(map)
     } else {
         Err(BatchRefusal::Unrepresentable)
     }
 }
 
-fn producer_ordinal(node: &RulesExecutionNodeRef) -> (Allocator, u64) {
+/// A unit's producer as a settlement node ordinal; a command-produced unit has none, so it is not
+/// pool-positional.
+fn producer_ordinal(node: &RulesExecutionNodeRef) -> Option<u64> {
     match node {
         RulesExecutionNodeRef::ActivatedMana(ordinal)
         | RulesExecutionNodeRef::TriggeredMana(ordinal)
-        | RulesExecutionNodeRef::Payment(ordinal) => (Allocator::NodeOrdinal, ordinal.0),
-        RulesExecutionNodeRef::Proposal(ordinal) | RulesExecutionNodeRef::PlayerLeave(ordinal) => {
-            (Allocator::CommandOrdinal, ordinal.0)
-        }
+        | RulesExecutionNodeRef::Payment(ordinal) => Some(ordinal.0),
+        RulesExecutionNodeRef::Proposal(_) | RulesExecutionNodeRef::PlayerLeave(_) => None,
     }
 }
 
@@ -6294,16 +6295,15 @@ fn advance_identities(
             // object or the producer.
             let substituted = match allocator {
                 Allocator::Pip => unit_successor(*value).map(|next| next.unit.pip_id.0),
-                Allocator::NodeOrdinal | Allocator::CommandOrdinal => {
-                    producers.get(&(allocator, *value)).copied()
-                }
+                Allocator::NodeOrdinal => producers.get(value).copied(),
                 Allocator::Timestamp => moved
                     .iter()
                     .find(|(card, _)| {
                         card.order == PositionOrder::ManaSources && card.timestamp == *value
                     })
                     .map(|(_, next)| next.timestamp),
-                Allocator::Object
+                Allocator::CommandOrdinal
+                | Allocator::Object
                 | Allocator::ContinuousEffect
                 | Allocator::EndEffectGroup
                 | Allocator::DelayedTriggerToken
@@ -9830,10 +9830,7 @@ mod tests {
         };
         assert_eq!(
             producer_map(&pairs(&[(1, 10), (2, 11)])),
-            Ok(BTreeMap::from([
-                ((Allocator::NodeOrdinal, 1), 10),
-                ((Allocator::NodeOrdinal, 2), 11)
-            ]))
+            Ok(BTreeMap::from([(1, 10), (2, 11)]))
         );
         assert_eq!(
             producer_map(&pairs(&[(1, 10), (1, 11)])),
@@ -9841,21 +9838,6 @@ mod tests {
         );
         assert_eq!(
             producer_map(&pairs(&[(1, 10), (2, 10)])),
-            Err(BatchRefusal::Unrepresentable)
-        );
-        let proposal = |ordinal| RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(ordinal));
-        assert_eq!(
-            producer_map(&[
-                (positional(proposal(1)), positional(proposal(10))),
-                (positional(activation(1)), positional(activation(10)))
-            ]),
-            Ok(BTreeMap::from([
-                ((Allocator::CommandOrdinal, 1), 10),
-                ((Allocator::NodeOrdinal, 1), 10)
-            ]))
-        );
-        assert_eq!(
-            producer_map(&[(positional(proposal(1)), positional(activation(10)))]),
             Err(BatchRefusal::Unrepresentable)
         );
     }
