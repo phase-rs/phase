@@ -1651,7 +1651,31 @@ fn sprout_upkeep_offer() -> GameState {
 /// P2, has priority in P2's upkeep.
 fn assert_sprout_upkeep_take(count: u32) {
     let mut state = sprout_upkeep_offer();
-    take(&mut state, P0, count);
+    apply(
+        &mut state,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            template: None,
+        },
+    )
+    .expect("the declaration is accepted");
+    // CR 732.2b: responders go in turn order after the proposer, not after the active player.
+    for seat in [P1, P2, P3] {
+        assert!(
+            matches!(state.waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == seat),
+            "{seat:?} responds next, got {:?}",
+            state.waiting_for
+        );
+        apply(
+            &mut state,
+            seat,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("the response is accepted");
+    }
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P2 });
     assert!(state.stack.is_empty());
     assert_eq!(state.phase, Phase::Upkeep);
