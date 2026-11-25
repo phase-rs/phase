@@ -789,6 +789,29 @@ fn continuous_effect_wire_reads_strict_legacy_and_tagged_operations() {
     // CR 800.4a: an effect with no stated duration ends when the player it gives control
     // leaves the game, so its retirement is lawful.
     assert!(serde_json::from_value::<ResolvedRulesJournal>(wrong_duration).is_ok());
+    type Holds = fn(&ResolvedContinuousEffectEdit) -> bool;
+    let boards: [(engine::types::game_state::GameState, Holds); 4] = [
+        (echoing_echo_board().0.state().clone(), |edit| {
+            matches!(edit, ResolvedContinuousEffectEdit::Rewrite(_))
+        }),
+        (skullcrack_board().1.state().clone(), |edit| {
+            matches!(edit, ResolvedContinuousEffectEdit::Restriction(_))
+        }),
+        (healing_salve_board().1.state().clone(), |edit| {
+            matches!(edit, ResolvedContinuousEffectEdit::Shield(_))
+        }),
+        (unlucky_witness_board().1.state().clone(), |edit| {
+            matches!(edit, ResolvedContinuousEffectEdit::SingleUsePlay(_))
+        }),
+    ];
+    for (board, holds) in boards {
+        assert!(continuous_effect_edits(&board, 0).iter().any(holds));
+        let wire = serde_json::to_value(&board.resolved_rules_journal).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ResolvedRulesJournal>(wire).unwrap(),
+            board.resolved_rules_journal
+        );
+    }
 }
 
 #[test]
@@ -1213,14 +1236,12 @@ fn a_concession_during_a_cancelled_cast_keeps_its_retirement() {
     assert_eq!(retired_since(live, 0), vec![control]);
 }
 
-/// CR 611.2a + CR 514.2: Skullcrack's "Damage can't be prevented this turn" is a restriction its
-/// resolution appends and cleanup withdraws; both are journaled and replay to the live registry.
-#[test]
-fn a_restriction_is_journaled_when_it_begins_and_when_cleanup_ends_it() {
+/// Skullcrack cast at P1 and resolved in P0's end step: the state before the cast, and the runner.
+fn skullcrack_board() -> (
+    engine::types::game_state::GameState,
+    engine::game::scenario::GameRunner,
+) {
     use engine::game::scenario::P1;
-    use engine::game::turns::execute_cleanup;
-    use engine::types::ability::GameRestriction;
-    use engine::types::resolved_commands::{ResolvedCausedEdit, ResolvedRowEdit};
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::End);
     let spell = scenario
@@ -1230,6 +1251,18 @@ fn a_restriction_is_journaled_when_it_begins_and_when_cleanup_ends_it() {
     let mut runner = scenario.build();
     let before = runner.state().clone();
     runner.cast(spell).target_player(P1).resolve();
+    (before, runner)
+}
+
+/// CR 611.2a + CR 514.2: Skullcrack's "Damage can't be prevented this turn" is a restriction its
+/// resolution appends and cleanup withdraws; both are journaled and replay to the live registry.
+#[test]
+fn a_restriction_is_journaled_when_it_begins_and_when_cleanup_ends_it() {
+    use engine::game::scenario::P1;
+    use engine::game::turns::execute_cleanup;
+    use engine::types::ability::GameRestriction;
+    use engine::types::resolved_commands::{ResolvedCausedEdit, ResolvedRowEdit};
+    let (before, mut runner) = skullcrack_board();
     let cracked = runner.state().clone();
     assert_eq!(runner.life(P1), 17, "reach: Skullcrack resolved");
     let appended: Vec<_> = continuous_effect_edits(&cracked, journal_len(&before))
@@ -1352,13 +1385,9 @@ fn a_next_turn_restriction_is_rewritten_at_that_turn_and_withdrawn_at_its_cleanu
     assert!(runner.state().restrictions.is_empty());
 }
 
-/// Healing Salve's prevention shield, journaled as it is added, as it is used up in place
-/// (CR 615.7: two of its three prevented, one left), and as cleanup ends it (CR 514.2).
-#[test]
-fn a_prevention_shield_is_journaled_when_added_used_and_ended() {
-    use engine::game::turns::execute_cleanup;
-    use engine::types::ability::{PreventionAmount, ShieldKind};
-    use engine::types::resolved_commands::{ResolvedCausedEdit, ResolvedRowEdit};
+/// Healing Salve's shield on P0, then Shock at P0: the journal length before the Salve, and the
+/// runner.
+fn healing_salve_board() -> (usize, engine::game::scenario::GameRunner) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::End);
     let salve = scenario
@@ -1373,6 +1402,17 @@ fn a_prevention_shield_is_journaled_when_added_used_and_ended() {
     let start = journal_len(runner.state());
     runner.cast(salve).modes(&[1]).target_player(P0).resolve();
     runner.cast(shock).target_player(P0).resolve();
+    (start, runner)
+}
+
+/// Healing Salve's prevention shield, journaled as it is added, as it is used up in place
+/// (CR 615.7: two of its three prevented, one left), and as cleanup ends it (CR 514.2).
+#[test]
+fn a_prevention_shield_is_journaled_when_added_used_and_ended() {
+    use engine::game::turns::execute_cleanup;
+    use engine::types::ability::{PreventionAmount, ShieldKind};
+    use engine::types::resolved_commands::{ResolvedCausedEdit, ResolvedRowEdit};
+    let (start, mut runner) = healing_salve_board();
     assert_eq!(runner.life(P0), 20, "reach: the shield prevented Shock's 2");
     let shielded = runner.state().clone();
     let shield_edits = |state: &engine::types::game_state::GameState, start: usize| {
@@ -1524,18 +1564,15 @@ fn a_departing_permission_source_releases_its_uses_on_replay() {
     }
 }
 
-/// Unlucky Witness: "When this creature dies, exile the top two cards of your library. Until your
-/// next end step, you may play one of those cards." Playing one uses the grant up, journaled as a
-/// consume a second consume of the same group is refused by; once the grant has ended, cleanup
-/// releases the group.
-#[test]
-fn a_single_use_play_is_journaled_when_used_and_when_released() {
+/// Unlucky Witness Shocked, then P0 plays one of the two Forests it exiled: the journal length
+/// before the Shock, the runner, and the played Forest.
+fn unlucky_witness_board() -> (
+    usize,
+    engine::game::scenario::GameRunner,
+    engine::types::identifiers::ObjectId,
+) {
     use engine::game::scenario_db::GameScenarioDbExt;
-    use engine::game::turns::execute_cleanup;
     use engine::types::actions::GameAction;
-    use engine::types::resolved_commands::{
-        ResolvedCausedEdit, ResolvedContinuousEffectEditReplayInvariantError, ResolvedKeyEdit,
-    };
     use engine::types::zones::Zone;
     let db = crate::support::shared_card_db().expect("card db");
     let mut scenario = GameScenario::new();
@@ -1566,7 +1603,22 @@ fn a_single_use_play_is_journaled_when_used_and_when_released() {
             card_id,
         })
         .expect("P0 plays an exiled Forest");
-    assert_eq!(runner.state().objects[&exiled[0]].zone, Zone::Battlefield);
+    (start, runner, exiled[0])
+}
+
+/// Unlucky Witness: "When this creature dies, exile the top two cards of your library. Until your
+/// next end step, you may play one of those cards." Playing one uses the grant up, journaled as a
+/// consume a second consume of the same group is refused by; once the grant has ended, cleanup
+/// releases the group.
+#[test]
+fn a_single_use_play_is_journaled_when_used_and_when_released() {
+    use engine::game::turns::execute_cleanup;
+    use engine::types::resolved_commands::{
+        ResolvedCausedEdit, ResolvedContinuousEffectEditReplayInvariantError, ResolvedKeyEdit,
+    };
+    use engine::types::zones::Zone;
+    let (start, mut runner, played) = unlucky_witness_board();
+    assert_eq!(runner.state().objects[&played].zone, Zone::Battlefield);
     let consumed: Vec<_> = continuous_effect_edits(runner.state(), start)
         .into_iter()
         .filter(|edit| {
@@ -1611,12 +1663,13 @@ fn a_single_use_play_is_journaled_when_used_and_when_released() {
     assert!(runner.state().exile_play_single_use_consumed.is_empty());
 }
 
-/// CR 611.2a + CR 613.7b: Echoing Echo's "until the end of your next turn" effect is rewritten
-/// in place to end that turn when its controller's next turn begins, keeping its id and timestamp.
-#[test]
-fn an_until_end_of_next_turn_effect_is_rewritten_at_that_turn() {
+/// Echoing Echo cast on a P0 creature, then advanced to P0's next upkeep: the runner, and the
+/// effects the Echo installed.
+fn echoing_echo_board() -> (
+    engine::game::scenario::GameRunner,
+    Vec<engine::types::game_state::TransientContinuousEffect>,
+) {
     use engine::types::ability::{Duration, PlayerScope};
-    use engine::types::resolved_commands::ResolvedCausedEdit;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
     stock_libraries(&mut scenario);
@@ -1652,6 +1705,16 @@ fn an_until_end_of_next_turn_effect_is_rewritten_at_that_turn() {
         ),
         (turn + 2, P0, Phase::Upkeep)
     );
+    (runner, installed)
+}
+
+/// CR 611.2a + CR 613.7b: Echoing Echo's "until the end of your next turn" effect is rewritten
+/// in place to end that turn when its controller's next turn begins, keeping its id and timestamp.
+#[test]
+fn an_until_end_of_next_turn_effect_is_rewritten_at_that_turn() {
+    use engine::types::ability::Duration;
+    use engine::types::resolved_commands::ResolvedCausedEdit;
+    let (runner, installed) = echoing_echo_board();
     let rewrites: Vec<_> = continuous_effect_edits(runner.state(), 0)
         .into_iter()
         .filter_map(|edit| match edit {

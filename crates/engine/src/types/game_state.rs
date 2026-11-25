@@ -43014,7 +43014,7 @@ impl GameState {
         self.withdraw_registry_rows(ended);
     }
 
-    /// CR 615.7: edits the registry shield at `index` in place as it is used up.
+    /// CR 614.3 + CR 615.7: edits the registry shield at `index` in place as it is used up.
     pub(crate) fn rewrite_shield(
         &mut self,
         index: usize,

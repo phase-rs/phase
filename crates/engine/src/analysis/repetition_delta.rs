@@ -2529,11 +2529,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 expected_old,
                 resulting,
             } => {
-                // `TrackedSetId(0)` is the parse-time placeholder, never allocated (the allocator
-                // starts at 1), so it names the same set in every repetition.
-                if set.0 != 0 {
-                    f(Operand::Id(Allocator::TrackedSet, &mut set.0));
-                }
+                set.operands(f);
                 expected_old.operands(f);
                 resulting.operands(f);
             }

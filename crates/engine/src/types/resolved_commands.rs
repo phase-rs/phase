@@ -509,10 +509,10 @@ pub enum ResolvedKeyEdit<K> {
 pub enum ResolvedContinuousEffectEdit {
     Install(ResolvedContinuousEffectCommand),
     Retire(ResolvedContinuousEffectRetirementCommand),
-    /// CR 611.2a: an installed effect changes in place, keeping its id and timestamp.
+    /// CR 611.2a + CR 613.7b: an installed effect's duration changes in place; it keeps its id and the timestamp it was created with.
     Rewrite(ResolvedCausedEdit<ResolvedRowRewrite<TransientContinuousEffect>>),
     Restriction(ResolvedCausedEdit<ResolvedRowEdit<GameRestriction>>),
-    /// CR 615.7: a shield in the game-state registry, added, used up in place, or ended.
+    /// CR 614.3 + CR 615.7: a replacement or prevention shield in the game-state registry, added, used up in place, or ended.
     Shield(ResolvedCausedEdit<ResolvedRowEdit<ReplacementDefinition>>),
     /// The single-use play groups a play has used up, and their release once no grant remains.
     SingleUsePlay(ResolvedCausedEdit<ResolvedKeyEdit<TrackedSetId>>),
