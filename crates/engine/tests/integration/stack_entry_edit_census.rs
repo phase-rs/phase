@@ -45,11 +45,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "game/casting_costs.rs",
         "finalize_cast_with_phyrexian_choices_inner",
     ),
-    // The cast family's occurrence stamp, journaled with the cast family.
-    (
-        "game/casting_costs.rs",
-        "stamp_cast_occurrence_on_stack_spell",
-    ),
     // Filtered copies for a viewer.
     ("game/visibility.rs", "redact_activation_records"),
     ("game/visibility.rs", "filter_state_for_scope"),

@@ -1028,10 +1028,7 @@ fn niv_repetition_delta_reaches_the_performed_repetitions() {
     );
     let mut short = s[2].clone();
     short.players[0].library.clear();
-    assert_eq!(
-        apply(&mut short, &delta, 1),
-        Err(BatchRefusal::LibraryPosition)
-    );
+    assert_eq!(apply(&mut short, &delta, 1), Err(BatchRefusal::Position));
 }
 
 fn magda_frames(count: u32) -> Vec<GameState> {

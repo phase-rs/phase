@@ -8047,26 +8047,7 @@ type FloorOffers = (
 /// first offer taken: each offer's life total, bounded capacity and count, and the take records.
 fn floor_offers(db: &CardDatabase, take_first: bool) -> FloorOffers {
     let from = engine::game::perf_counters::take_cost_records().len();
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_life(P0, 5);
-    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
-    let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
-    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
-    for seat in [P0, P1] {
-        for _ in 0..10 {
-            scenario.add_real_card(seat, "Wastes", Zone::Library, db);
-        }
-    }
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    let power = place(runner.state_mut(), P0, "Power Artifact", db);
-    attach_to(runner.state_mut(), power, basalt);
-    cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
-    settle(&mut runner, &|_| 0);
-    let mana = ability(runner.state(), basalt, true);
-    let untap = ability(runner.state(), basalt, false);
+    let (mut runner, basalt, mana, untap) = basalt_board(db);
     let mut offers = Vec::new();
     for _ in 0..4 {
         for index in [mana, untap] {
@@ -8095,6 +8076,32 @@ fn floor_offers(db: &CardDatabase, take_first: bool) -> FloorOffers {
         offers,
         engine::game::perf_counters::take_cost_records().split_off(from),
     )
+}
+
+/// The Basalt Monolith + Power Artifact board of [`floor_offers`] with Angel's Grace resolved;
+/// the Monolith and its mana and untap abilities.
+fn basalt_board(db: &CardDatabase) -> (GameRunner, ObjectId, usize, usize) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 5);
+    let basalt = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let grace = scenario.add_real_card(P0, "Angel's Grace", Zone::Hand, db);
+    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Wastes", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let power = place(runner.state_mut(), P0, "Power Artifact", db);
+    attach_to(runner.state_mut(), power, basalt);
+    cast(&mut runner, grace, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|_| 0);
+    let mana = ability(runner.state(), basalt, true);
+    let untap = ability(runner.state(), basalt, false);
+    (runner, basalt, mana, untap)
 }
 
 /// CR 119.4 + CR 732.2a: Aggravated Assault paid by hand through Treasonous Ogre ("Pay 3 life:
@@ -8784,7 +8791,10 @@ fn a_period_whose_cost_mills_is_counted_to_the_library() {
         "{:?}",
         certificate.unbounded
     );
+    let counted = engine::game::perf_counters::period_batch_counters();
     take(&mut runner, library as u32);
+    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
+    assert!(counted.applied > 0, "{counted:?}");
     let state = runner.state();
     assert_eq!(state.players[0].library.len(), 0);
     assert!(
@@ -8815,16 +8825,18 @@ fn dockside_and_sabertooth_are_offered() {
 }
 
 /// CR 111.10a + CR 608.2d: each Dockside cycle nets two Treasures (six made, four spent), so a
-/// take of n from the offer's six leaves 6 + 2n.
+/// take of n from the offer's six leaves 6 + 2n. CR 601.2h + CR 732.2a: which Treasures a payment
+/// sacrifices is the payer's order on each repetition's frame, so the take batches and reaches
+/// what performing every repetition reaches.
 #[test]
 fn a_dockside_take_nets_two_treasures_a_cycle() {
     let db = shared_card_db().expect("card db");
+    let runner = dockside_offered(db);
+    assert_eq!(treasures(runner.state()), 6, "reach: the offer's Treasures");
     for (count, left) in [(5, 16), (12, 30)] {
-        let mut runner = dockside_offered(db);
-        assert_eq!(treasures(runner.state()), 6, "reach: the offer's Treasures");
-        take(&mut runner, count);
-        let state = runner.state();
-        assert_eq!(treasures(state), left, "n={count}");
+        let (state, counted) = take_both_ways(runner.state(), count);
+        assert!(counted.applied > 0, "n={count}: {counted:?}");
+        assert_eq!(treasures(&state), left, "n={count}");
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { .. }),
             "n={count}: {}",
@@ -8836,6 +8848,11 @@ fn a_dockside_take_nets_two_treasures_a_cycle() {
 /// Temur Sabertooth, Dockside Extortionist and four lands against six Ornithopters, driven until
 /// the Dockside period is offered.
 fn dockside_offered(db: &CardDatabase) -> GameRunner {
+    dockside_offered_with(&[], db).0
+}
+
+/// [`dockside_offered`] with each of `extra` on P0's battlefield, tapped as given; the extras.
+fn dockside_offered_with(extra: &[(&str, bool)], db: &CardDatabase) -> (GameRunner, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let sabertooth = scenario.add_real_card(P0, "Temur Sabertooth", Zone::Battlefield, db);
@@ -8843,6 +8860,10 @@ fn dockside_offered(db: &CardDatabase) -> GameRunner {
     for land in ["Forest", "Forest", "Mountain", "Mountain"] {
         scenario.add_real_card(P0, land, Zone::Battlefield, db);
     }
+    let extras: Vec<ObjectId> = extra
+        .iter()
+        .map(|(name, _)| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
     for _ in 0..6 {
         scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
     }
@@ -8853,6 +8874,14 @@ fn dockside_offered(db: &CardDatabase) -> GameRunner {
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for (id, (_, tapped)) in extras.iter().zip(extra) {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(id)
+            .expect("an extra")
+            .tapped = *tapped;
+    }
     let score = |action: &GameAction| {
         2 * names(&[dockside])(action)
             + i32::from(matches!(
@@ -8874,7 +8903,7 @@ fn dockside_offered(db: &CardDatabase) -> GameRunner {
             }
         }
     }
-    runner
+    (runner, extras)
 }
 
 /// Magda, Brazen Outlaw ("Other Dwarves you control get +1/+0. / Whenever a Dwarf you control
@@ -12549,19 +12578,20 @@ fn isochron_drive(tap_rings: bool, db: &CardDatabase) -> (GameRunner, ObjectId) 
 
 /// CR 702.108a: each Scepter cycle casts a copy of Dramatic Reversal, so Swiftspear's prowess
 /// triggers once, and the untapped Sol Rings add four mana while the Scepter costs two. Taking 5
-/// from the offer gives Swiftspear five more +1/+1 and the pool ten more mana; a drive that never
-/// taps the Sol Rings nets no mana and is never offered.
+/// from the offer gives Swiftspear five more +1/+1 and the pool ten more mana, batched, as
+/// performing every repetition does; a drive that never taps the Sol Rings nets no mana and is
+/// never offered.
 #[test]
 fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     let db = shared_card_db().expect("card db");
-    let (mut runner, swiftspear) = isochron_drive(true, db);
+    let (runner, swiftspear) = isochron_drive(true, db);
     let offered = runner.state();
     assert!(is_offer(offered), "{:?}", latest_verdict(offered));
     let power = offered.objects[&swiftspear].power.expect("a creature");
     let toughness = offered.objects[&swiftspear].toughness.expect("a creature");
     let pool = offered.players[0].mana_pool.total();
-    take(&mut runner, 5);
-    let state = runner.state();
+    let (state, counted) = take_both_ways(offered, 5);
+    assert!(counted.applied > 0, "{counted:?}");
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(
         (
@@ -12573,4 +12603,274 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     assert_eq!(state.players[0].mana_pool.total(), pool + 10);
     let (auto, _) = isochron_drive(false, db);
     assert!(!is_offer(auto.state()));
+}
+
+/// The objects `slice` moves from `from` to `to`, in record order.
+fn moved_between(
+    slice: &engine::analysis::repetition_delta::RepetitionSlice,
+    from: Zone,
+    to: Zone,
+) -> Vec<ObjectId> {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ZoneChange(command))
+                if command.from == from && command.to == to =>
+            {
+                Some(command.object.object_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the delta measured over `window`'s three starts predicts the repetition from `start`.
+fn predicts(window: &[GameState], start: &GameState) -> bool {
+    engine::analysis::repetition_delta::predicted_slices_for_tests(
+        [&window[0], &window[1], &window[2]],
+        GameState::clone,
+        P0,
+        &[start],
+    )
+    .is_some()
+}
+
+/// The untapped Treasures on `state`'s battlefield.
+fn untapped_treasures(state: &GameState) -> Vec<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].name == "Treasure" && !state.objects[id].tapped)
+        .collect()
+}
+
+/// CR 601.2h + CR 732.2a: each later Dockside repetition sacrifices the Treasures at the
+/// positions of the payer's order the measured one did, so every predicted slice is the performed
+/// one.
+#[test]
+fn a_dockside_repetition_predicts_its_payment() {
+    use engine::analysis::repetition_delta::condition_one_equal_for_tests;
+    let db = shared_card_db().expect("card db");
+    let mut runner = dockside_offered(db);
+    let frames = captured_frames(&mut runner, 6);
+    let rows = predicted_and_performed(&frames[1..]);
+    assert_eq!(rows.len(), 3);
+    for (predicted, performed) in rows {
+        assert_eq!(
+            moved_between(&performed, Zone::Battlefield, Zone::Graveyard).len(),
+            4,
+            "reach: the repetition sacrifices four Treasures"
+        );
+        assert!(condition_one_equal_for_tests(&predicted, &performed));
+    }
+}
+
+/// CR 106.4 + CR 118.3a: each later Isochron repetition pays the Scepter's {2} from the floating
+/// units at the ranks the measured one spent, so every predicted slice is the performed one; the
+/// Sol Rings it taps are named by identity.
+#[test]
+fn an_isochron_repetition_predicts_its_pool_spend() {
+    use engine::analysis::repetition_delta::condition_one_equal_for_tests;
+    use engine::types::resolved_commands::{ResolvedRulesCommand, RulesExecutionNodeKind};
+    let db = shared_card_db().expect("card db");
+    let (mut runner, _) = isochron_drive(true, db);
+    assert!(is_offer(runner.state()), "reach: the Scepter is offered");
+    let frames = captured_frames(&mut runner, 5);
+    let rings: BTreeSet<ObjectId> = frames[0]
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| frames[0].objects[id].name == "Sol Ring")
+        .collect();
+    assert_eq!(rings.len(), 2);
+    for (predicted, performed) in predicted_and_performed(&frames) {
+        let commands = || {
+            performed
+                .entries
+                .iter()
+                .filter_map(|entry| entry.command.as_ref())
+        };
+        let inserted: BTreeSet<_> = commands()
+            .filter_map(|command| match command {
+                ResolvedRulesCommand::ManaInsert(insert) => Some(insert.unit.pip_id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            commands().any(
+                |command| matches!(command, ResolvedRulesCommand::ManaSpend(spend)
+                if spend.units.iter().any(|spent| !inserted.contains(&spent.unit.pip_id)))
+            ),
+            "reach: a spend takes a unit the repetition did not add"
+        );
+        let sources: BTreeSet<ObjectId> = performed
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.kind {
+                RulesExecutionNodeKind::ActivatedMana { source } => Some(source.object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, rings);
+        assert!(condition_one_equal_for_tests(&predicted, &performed));
+    }
+}
+
+/// CR 601.2h: a start whose payer's order lacks a position the measured payment took from
+/// refuses the prediction.
+#[test]
+fn a_payment_position_the_frame_lacks_refuses() {
+    let db = shared_card_db().expect("card db");
+    let mut runner = dockside_offered(db);
+    let frames = captured_frames(&mut runner, 5);
+    let window = &frames[1..4];
+    assert!(predicts(window, &window[2]), "reach: the start predicts");
+    let mut start = window[2].clone();
+    for id in untapped_treasures(&start).into_iter().skip(3) {
+        start.objects.get_mut(&id).expect("a Treasure").tapped = true;
+    }
+    assert_eq!(untapped_treasures(&start).len(), 3);
+    assert!(!predicts(window, &start));
+}
+
+/// CR 601.2h: Lotus Petal ("{T}, Sacrifice this artifact: Add one mana of any color."), tapped
+/// through the drive and untapped at a start, holds the order position a Treasure held with the
+/// same rows; it is another card, so the prediction refuses.
+#[test]
+fn a_payment_source_with_another_card_refuses() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, extra) = dockside_offered_with(&[("Lotus Petal", true)], db);
+    assert!(
+        is_offer(runner.state()),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let frames = captured_frames(&mut runner, 5);
+    let window = &frames[1..4];
+    assert!(predicts(window, &window[2]), "reach: the start predicts");
+    let mut start = window[2].clone();
+    start
+        .objects
+        .get_mut(&extra[0])
+        .expect("Lotus Petal")
+        .tapped = false;
+    assert!(!predicts(window, &start));
+}
+
+/// CR 106.6 + CR 601.2h: Mishra's Workshop ("{T}: Add {C}{C}{C}. Spend this mana only to cast
+/// artifact spells.") stays untapped before the Treasures in the payer's order, a position no
+/// payment takes from; a start holding an untapped Mountain ("({T}: Add {R}.)") there instead
+/// would be paid differently, so the prediction refuses.
+#[test]
+fn a_payment_source_before_the_positions_differs_refuses() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, extra) = dockside_offered_with(&[("Mishra's Workshop", false)], db);
+    assert!(
+        is_offer(runner.state()),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let frames = captured_frames(&mut runner, 5);
+    let window = &frames[1..4];
+    assert!(
+        window.iter().all(|frame| !frame.objects[&extra[0]].tapped),
+        "reach: no payment taps the Workshop"
+    );
+    assert!(predicts(window, &window[2]), "reach: the start predicts");
+    let mut start = window[2].clone();
+    let mountain = battlefield_id(&start, "Mountain");
+    start.objects.get_mut(&extra[0]).expect("Workshop").tapped = true;
+    start.objects.get_mut(&mountain).expect("Mountain").tapped = false;
+    assert!(!predicts(window, &start));
+}
+
+/// CR 601.2i + CR 707.12: a cast copy's stack entry takes its cast occurrence through a recorded
+/// edit, so each performed Isochron repetition's slice re-applies onto its own start.
+#[test]
+fn an_isochron_copy_cast_slice_reapplies() {
+    use engine::analysis::repetition_delta::{repetition_state_diff, slice_between};
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = isochron_drive(true, db);
+    assert!(is_offer(runner.state()), "reach: the Scepter is offered");
+    let mut state = runner.state().clone();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take_recorded(&mut state, 3);
+    }
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 3);
+    for capture in &captures {
+        let slice = slice_between(&capture.start, &capture.end).expect("one turn");
+        let mut applied = capture.start.clone();
+        assert_eq!(
+            engine::game::period_batch::apply_slice(&mut applied, &slice),
+            Ok(())
+        );
+        assert!(
+            slice.entries.iter().any(|entry| matches!(&entry.command,
+                Some(ResolvedRulesCommand::StackEntryEdit(edit))
+                    if edit.resulting.ability().is_some_and(|a| a.cast_occurrence.is_some()))),
+            "reach: the copy's entry takes its occurrence by a recorded edit"
+        );
+        let differing: BTreeSet<String> = repetition_state_diff(&applied, &capture.end)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        // Allocator marks are set by the caller that measured their strides.
+        assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
+    }
+}
+
+/// CR 704.3 + CR 704.5d: the Treasures a Dockside repetition sacrifices cease in one sweep each,
+/// in the order they reached the graveyard.
+#[test]
+fn a_token_sweep_ceases_in_zone_order() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    let db = shared_card_db().expect("card db");
+    let mut runner = dockside_offered(db);
+    let frames = captured_frames(&mut runner, 1);
+    let slice = slice_between(&frames[0], &frames[1]).expect("one turn");
+    let ceased: Vec<ObjectId> = slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ObjectCease(command)) => Some(command.object.object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ceased.len(), 4, "reach: four Treasures cease");
+    assert_eq!(
+        ceased,
+        moved_between(&slice, Zone::Battlefield, Zone::Graveyard)
+    );
+}
+
+/// CR 601.2h + CR 732.2a: the Basalt Monolith + Power Artifact take pays each untap's {1} from a
+/// pool of colorless units at the rank the measured repetition spent, so it batches and reaches
+/// what performing every repetition reaches.
+#[test]
+fn a_basalt_take_matches_performing_every_repetition() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, basalt, mana, untap) = basalt_board(db);
+    'offer: for _ in 0..4 {
+        for index in [mana, untap] {
+            activate(&mut runner, basalt, index);
+            settle(&mut runner, &|_| 0);
+            if is_offer(runner.state()) {
+                break 'offer;
+            }
+        }
+    }
+    assert!(is_offer(runner.state()), "reach: the period is offered");
+    for n in [5, 12] {
+        let (_, counted) = take_both_ways(runner.state(), n);
+        assert!(counted.applied > 0, "take of {n}: {counted:?}");
+    }
 }

@@ -1303,6 +1303,11 @@ impl From<&ManaShape> for PaymentClass {
     }
 }
 
+/// Whether the pool payment searches cannot tell units of these shapes apart.
+pub(crate) fn interchangeable(a: &ManaShape, b: &ManaShape) -> bool {
+    PaymentClass::from(a) == PaymentClass::from(b)
+}
+
 #[derive(Default)]
 struct PaymentClasses(Vec<PaymentClass>);
 

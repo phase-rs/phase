@@ -2576,7 +2576,7 @@ fn check_counter_cancellation(
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
-    let tokens_to_remove: Vec<(
+    let mut tokens_to_remove: Vec<(
         crate::types::identifiers::ObjectId,
         Zone,
         crate::types::player::PlayerId,
@@ -2598,6 +2598,18 @@ fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
         })
         .map(|(id, obj)| (*id, obj.zone, obj.owner))
         .collect();
+    // CR 704.3: the sweep is one simultaneous event, so its order carries no rule; zone order
+    // makes the recorded ceases a function of the board rather than of the object map's hashing.
+    if tokens_to_remove.len() > 1 {
+        let zones: BTreeSet<Zone> = tokens_to_remove.iter().map(|(_, zone, _)| *zone).collect();
+        let position: BTreeMap<ObjectId, usize> = zones
+            .into_iter()
+            .flat_map(|zone| super::targeting::zone_object_ids(state, zone))
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        tokens_to_remove.sort_by_key(|(id, _, _)| (position.get(id).copied(), *id));
+    }
 
     for (obj_id, zone, owner) in tokens_to_remove {
         // CR 704.5d: Token ceases to exist — not a zone change, no event emitted.

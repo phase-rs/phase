@@ -140,13 +140,21 @@ pub(crate) fn commit_copy_cast(
     .map_err(finalized_spell_cast_ledger_error)?;
     // CR 707.12: a cast copy is a new object created for this cast, not the
     // card, so no effect's latched source can be the cast's predecessor.
-    stamp_cast_occurrence_on_stack_spell(state, copy_id, occurrence, None)
+    stamp_cast_occurrence_on_stack_spell(state, copy_id, occurrence, None)?;
+    // CR 601.2i: the copy's stack entry carries the occurrence too, recorded as
+    // an edit so a replayed removal sees the entry this cast left.
+    stack::edit_stack_entry(state, copy_id, |entry| {
+        if let Some(ability) = entry.ability_mut() {
+            ability.set_cast_occurrence_recursive(Some(occurrence));
+        }
+    });
+    Ok(())
 }
 
-/// CR 601.2i: Attach the ledger-minted identity to the finalized stack spell
-/// and every complete resolved-ability graph it carries. `cast_card` is the
-/// card as it was before this cast moved it to the stack (CR 601.2a); `None`
-/// for a cast copy (CR 707.12).
+/// CR 601.2i: Attach the ledger-minted identity to the finalized stack spell.
+/// The caller stamps the resolved-ability graph its stack entry carries.
+/// `cast_card` is the card as it was before this cast moved it to the stack
+/// (CR 601.2a); `None` for a cast copy (CR 707.12).
 pub(crate) fn stamp_cast_occurrence_on_stack_spell(
     state: &mut GameState,
     object_id: ObjectId,
@@ -158,14 +166,6 @@ pub(crate) fn stamp_cast_occurrence_on_stack_spell(
     crate::game::zones::stamp_cast(state, object_id, |stamp| {
         stamp.cast_occurrence = Some(occurrence);
     });
-    if let Some(ability) = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == object_id)
-        .and_then(StackEntry::ability_mut)
-    {
-        ability.set_cast_occurrence_recursive(Some(occurrence));
-    }
     end_until_event_durations_on_cast(state, object_id, cast_card);
     Ok(())
 }
@@ -16303,6 +16303,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     )
     .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    // CR 601.2i: the entry's ability graph carries the occurrence; the
+    // finalization below records it in `resulting_kind`.
+    if let Some(ability) = state
+        .stack
+        .get_mut(entry_position)
+        .and_then(StackEntry::ability_mut)
+    {
+        ability.set_cast_occurrence_recursive(Some(occurrence));
+    }
     // The stamp journals its own provenance edit, so the finalization's
     // precondition is the occurrence that edit left.
     let expected_old_cast_occurrence = state
@@ -17688,6 +17697,23 @@ fn collect_sorted_auto_tap_source_options(
     available.sort_by_key(source_sort_key);
 
     available
+}
+
+/// CR 601.2g + CR 605.3a: the sources an automatic payment chooses among, in
+/// its order, each with its rows.
+pub(crate) fn auto_tap_source_rows(
+    state: &GameState,
+    player: PlayerId,
+) -> Vec<(ObjectId, Vec<ManaSourceOption>)> {
+    let mut grouped: Vec<(ObjectId, Vec<ManaSourceOption>)> = Vec::new();
+    for option in collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None)
+    {
+        match grouped.iter_mut().find(|(id, _)| *id == option.object_id) {
+            Some((_, rows)) => rows.push(option),
+            None => grouped.push((option.object_id, vec![option])),
+        }
+    }
+    grouped
 }
 
 fn cached_auto_tap_sources<'a>(

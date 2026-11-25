@@ -22,6 +22,7 @@ use crate::game::combat::{
     DamageTarget,
 };
 use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::mana_sources::ManaSourceOption;
 use crate::game::period_batch::{
     apply_slice_observing, apply_slice_settling, BatchRefusal, Settles,
 };
@@ -55,7 +56,9 @@ use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
     ObjectIncarnationRef, TrackedSetId, TriggerFiring,
 };
-use crate::types::mana::{ManaPipId, ManaSourceSelection, ManaUnit, TapsForManaSelection};
+use crate::types::mana::{
+    ManaPipId, ManaPool, ManaSourceSelection, ManaUnit, TapsForManaSelection,
+};
 use crate::types::object_map::ObjectMap;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
@@ -1419,7 +1422,7 @@ impl AmountSubject {
 pub(crate) enum Operand<'a> {
     /// Drawn from an allocator: minted in the repetition when at or above its mark.
     Id(Allocator, &'a mut u64),
-    Object(&'a mut ObjectId),
+    Object(&'a mut ObjectId, Holder),
     /// The incarnation of the named object, as recorded before the object's id is visited.
     Incarnation(ObjectId, &'a mut u64),
     /// A count or magnitude read off the state, with the balance it reads when it reads one.
@@ -1436,6 +1439,15 @@ pub(crate) enum Operand<'a> {
     /// What a prompt offers, derived from the state when it asks: condition 1 compares the
     /// choices made (CR 732.2a), not these, and takes the second repetition's.
     Offered(&'a mut dyn OfferedValue),
+}
+
+/// Who scopes an object operand's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// The record that carries it.
+    Record,
+    /// The mana unit with this pip, whose source it is.
+    Unit(ManaPipId),
 }
 
 /// A prompt's offered choice set or snapshot, of any type.
@@ -1549,7 +1561,7 @@ impl<T: AdvanceOperands> AdvanceOperands for Box<T> {
 
 impl AdvanceOperands for ObjectId {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
-        f(Operand::Object(self));
+        f(Operand::Object(self, Holder::Record));
     }
 }
 
@@ -1560,7 +1572,7 @@ impl AdvanceOperands for ObjectIncarnationRef {
             incarnation,
         } = self;
         f(Operand::Incarnation(*object_id, incarnation));
-        f(Operand::Object(object_id));
+        f(Operand::Object(object_id, Holder::Record));
     }
 }
 
@@ -1670,7 +1682,7 @@ impl AdvanceOperands for ManaUnit {
             grants: _,
             expiry: _,
         } = self;
-        source_id.operands(f);
+        f(Operand::Object(source_id, Holder::Unit(*pip_id)));
         pip_id.operands(f);
     }
 }
@@ -2608,7 +2620,7 @@ impl AdvanceOperands for ResolvedCopyCreationCommand {
         } = self;
         // Every other body field is compared whole.
         f(Operand::Incarnation(body.id, &mut body.incarnation));
-        f(Operand::Object(&mut body.id));
+        f(Operand::Object(&mut body.id, Holder::Record));
         body.prepared_copy_source.operands(f);
         body.spell_announcement.operands(f);
         body.cast_occurrence.operands(f);
@@ -5567,21 +5579,37 @@ impl ReadingRef<'_> {
     }
 }
 
-/// A card a repetition moved out of its owner's library, by its position there at the
-/// repetition's start (CR 121.1, CR 701.17a: draws and mills take the top cards): the next
-/// repetition moves whatever card holds that position then.
+/// A resource a repetition took by its position in an order read on its start frame: the next
+/// repetition takes whatever holds that position on its own start frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Positional {
+    /// The player whose order it is: the library's owner, or the payer.
     owner: PlayerId,
+    order: PositionOrder,
     index: usize,
     id: ObjectId,
     incarnation: u64,
+    timestamp: u64,
     /// The zone the repetition moves the card to.
     landing: Zone,
 }
 
-/// The pre-existing cards `slice` moves out of a library, each at its position in `start`.
-fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> Vec<Positional> {
+/// The order a positional resource's index is read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositionOrder {
+    /// CR 121.1 + CR 701.17a: draws and mills take the top cards of the owner's library.
+    Library,
+    /// CR 601.2g + CR 601.2h + CR 732.2a: which source a payment sacrifices is the payer's choice,
+    /// which no rule orders, so the next repetition's is the payer's own auto-tap order read on
+    /// its frame.
+    ManaSources,
+}
+
+/// The pre-existing resources `slice` takes by position, each at its position in `start`: the
+/// cards it moves out of a library, and the sources whose mana ability it activates and which it
+/// moves off the battlefield (the sacrifice the ability's cost makes); with `start`'s source rows
+/// for those sources' payers.
+fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> (Vec<Positional>, SourceRows) {
     let moved = slice
         .entries
         .iter()
@@ -5613,43 +5641,439 @@ fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> Vec<Positiona
         if let (Some(index), Some(object)) = (index, start.objects.get(&id)) {
             cards.push(Positional {
                 owner,
+                order: PositionOrder::Library,
                 index,
                 id,
                 incarnation: object.incarnation,
+                timestamp: object.timestamp,
                 landing,
             });
         }
     }
-    cards
+    let mut sources: Vec<(ObjectId, Zone)> = Vec::new();
+    for node in slice.nodes.iter() {
+        let RulesExecutionNodeKind::ActivatedMana { source } = &node.kind else {
+            continue;
+        };
+        let id = source.object_id;
+        if id.0 >= start.next_object_id || sources.iter().any(|(seen, _)| *seen == id) {
+            continue;
+        }
+        let landing = slice.entries.iter().find_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ZoneChange(command))
+                if command.object.object_id == id && command.from == Zone::Battlefield =>
+            {
+                Some(command.to)
+            }
+            _ => None,
+        });
+        if let Some(landing) = landing {
+            sources.push((id, landing));
+        }
+    }
+    let rows = source_rows(
+        start,
+        sources
+            .iter()
+            .filter_map(|(id, _)| start.objects.get(id).map(|object| object.controller)),
+    );
+    for (id, landing) in sources {
+        let Some(object) = start.objects.get(&id) else {
+            continue;
+        };
+        let index = rows
+            .get(&object.controller)
+            .and_then(|order| order.iter().position(|(source, _)| *source == id));
+        if let Some(index) = index {
+            cards.push(Positional {
+                owner: object.controller,
+                order: PositionOrder::ManaSources,
+                index,
+                id,
+                incarnation: object.incarnation,
+                timestamp: object.timestamp,
+                landing,
+            });
+        }
+    }
+    (cards, rows)
 }
 
-/// Each positional card paired with the card at its position in `frame`'s library.
+/// Each positional card paired with what holds its position on `frame`, whose source rows are
+/// `rows`.
 fn successors(
     cards: &[Positional],
     frame: &GameState,
+    rows: &SourceRows,
 ) -> Result<Vec<(Positional, Positional)>, BatchRefusal> {
     cards
         .iter()
         .map(|card| {
-            let id = frame
-                .players
-                .iter()
-                .find(|player| player.id == card.owner)
-                .and_then(|player| player.library.get(card.index).copied())
-                .ok_or(BatchRefusal::LibraryPosition)?;
-            let object = frame
-                .objects
-                .get(&id)
-                .ok_or(BatchRefusal::LibraryPosition)?;
+            let id = match card.order {
+                PositionOrder::Library => frame
+                    .players
+                    .iter()
+                    .find(|player| player.id == card.owner)
+                    .and_then(|player| player.library.get(card.index).copied()),
+                PositionOrder::ManaSources => rows
+                    .get(&card.owner)
+                    .and_then(|order| order.get(card.index))
+                    .map(|(id, _)| *id),
+            }
+            .ok_or(BatchRefusal::Position)?;
+            let object = frame.objects.get(&id).ok_or(BatchRefusal::Position)?;
             Ok((
                 *card,
                 Positional {
                     id,
                     incarnation: object.incarnation,
+                    timestamp: object.timestamp,
                     ..*card
                 },
             ))
         })
+        .collect()
+}
+
+/// Each payer's sources on one frame in the order an automatic payment chooses among them, with
+/// their rows.
+type SourceRows = BTreeMap<PlayerId, Vec<(ObjectId, Vec<ManaSourceOption>)>>;
+
+fn source_rows(frame: &GameState, payers: impl IntoIterator<Item = PlayerId>) -> SourceRows {
+    payers
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|payer| {
+            let rows = crate::game::casting_costs::auto_tap_source_rows(frame, payer);
+            (payer, rows)
+        })
+        .collect()
+}
+
+fn source_payers(cards: &[Positional]) -> impl Iterator<Item = PlayerId> + '_ {
+    cards
+        .iter()
+        .filter(|card| card.order == PositionOrder::ManaSources)
+        .map(|card| card.owner)
+}
+
+/// Per payer, the rows at each order position up to its last positional source's, without their
+/// object ids: what the payment chooses among there.
+type SourcePrefix = Vec<(PlayerId, Vec<Vec<ManaSourceOption>>)>;
+
+fn source_prefix(rows: &SourceRows, cards: &[Positional]) -> SourcePrefix {
+    let mut last: BTreeMap<PlayerId, usize> = BTreeMap::new();
+    for card in cards
+        .iter()
+        .filter(|card| card.order == PositionOrder::ManaSources)
+    {
+        let at = last.entry(card.owner).or_insert(card.index);
+        *at = (*at).max(card.index);
+    }
+    last.into_iter()
+        .map(|(payer, last)| {
+            let prefix = rows
+                .get(&payer)
+                .into_iter()
+                .flatten()
+                .take(last + 1)
+                .map(|(_, options)| {
+                    options
+                        .iter()
+                        .map(|option| ManaSourceOption {
+                            object_id: ObjectId(0),
+                            ..option.clone()
+                        })
+                        .collect()
+                })
+                .collect();
+            (payer, prefix)
+        })
+        .collect()
+}
+
+type Resolved = (Vec<(Positional, Positional)>, SourceRows, SourcePrefix);
+
+/// `cards` re-resolved on `frame`, with the frame's source rows and their prefix; refused where
+/// the frame lacks a position or its prefix differs from `prefix`, the one the template paid from.
+fn resolve_positions(
+    cards: &[Positional],
+    prefix: &SourcePrefix,
+    frame: &GameState,
+) -> Result<Resolved, BatchRefusal> {
+    let rows = source_rows(frame, source_payers(cards));
+    let moved = successors(cards, frame, &rows)?;
+    let frame_prefix = source_prefix(&rows, cards);
+    if frame_prefix != *prefix {
+        return Err(BatchRefusal::Position);
+    }
+    Ok((moved, rows, frame_prefix))
+}
+
+/// CR 601.2h: a positional source's successor is interchangeable with the source the template
+/// took only if each zone-change record of it in the advanced slice is its own. A `{T}` cost taps
+/// the source before it moves, so for such a source the record's `tapped` stands.
+fn card_fields_hold(
+    slice: &RepetitionSlice,
+    moved: &[(Positional, Positional)],
+    frame: &GameState,
+    rows: &SourceRows,
+) -> Result<(), BatchRefusal> {
+    for (_, next) in moved
+        .iter()
+        .filter(|(_, next)| next.order == PositionOrder::ManaSources)
+    {
+        let object = frame.objects.get(&next.id).ok_or(BatchRefusal::Position)?;
+        // CR 305.6: a row without an ability index is a basic land's intrinsic `{T}` ability.
+        let taps = rows
+            .get(&next.owner)
+            .and_then(|order| order.get(next.index))
+            .is_some_and(|(_, options)| {
+                options.iter().all(|option| {
+                    option.ability_index.is_none_or(|index| {
+                        object.abilities.get(index).is_some_and(|ability| {
+                            crate::game::mana_sources::has_tap_component(&ability.cost)
+                        })
+                    })
+                })
+            });
+        for entry in slice.entries.iter() {
+            let Some(ResolvedRulesCommand::ZoneChange(command)) = &entry.command else {
+                continue;
+            };
+            if command.object.object_id != next.id {
+                continue;
+            }
+            let record = &command.zone_change_record;
+            let mut observed = object.clone();
+            if let (true, Some(context)) = (taps, record.trigger_source_context.as_ref()) {
+                observed.tapped = context.lki.tapped;
+            }
+            let mut copy = record.clone();
+            recapture(&mut copy, &observed);
+            if copy != *record {
+                return Err(BatchRefusal::Position);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// CR 106.4 + CR 118.3a: a floating unit a payment in the slice spends that the slice did not add,
+/// by its rank in its payer's pool at the spend, the pool walked from the slice's start by the
+/// slice's own inserts and spends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PoolPositional {
+    payer: PlayerId,
+    /// The spend's index among the slice's entries.
+    entry: usize,
+    /// The unit's index among the spend's units.
+    within: usize,
+    slot: usize,
+    unit: ManaUnit,
+    producer: RulesExecutionNodeRef,
+}
+
+fn pools_of(state: &GameState) -> BTreeMap<PlayerId, ManaPool> {
+    state
+        .players
+        .iter()
+        .map(|player| (player.id, player.mana_pool.clone()))
+        .collect()
+}
+
+/// CR 601.2h: within one payment class the payment picks the first unit in slot order, while
+/// across classes its pick follows live counts; so a rank is its choice only where every unit in
+/// the pool is interchangeable with the one it took.
+fn one_class(pool: &ManaPool, unit: &ManaUnit) -> bool {
+    let (shape, _) = unit.clone().into_shape_and_pip();
+    pool.shapes()
+        .all(|(other, _)| crate::game::mana_payment::interchangeable(other, &shape))
+}
+
+/// The units `slice`, starting at `start`, spends by their rank in a one-class pool.
+fn pool_positional(slice: &RepetitionSlice, start: &GameState) -> Vec<PoolPositional> {
+    if !slice
+        .entries
+        .iter()
+        .any(|entry| matches!(entry.command, Some(ResolvedRulesCommand::ManaSpend(_))))
+    {
+        return Vec::new();
+    }
+    let mut pools = pools_of(start);
+    let mut inserted = BTreeSet::new();
+    let mut units = Vec::new();
+    for (entry, record) in slice.entries.iter().enumerate() {
+        match &record.command {
+            Some(ResolvedRulesCommand::ManaInsert(command)) => {
+                inserted.insert(command.unit.pip_id);
+                if let Some(pool) = pools.get_mut(&command.player) {
+                    pool.insert_journaled(command.unit.clone());
+                }
+            }
+            Some(ResolvedRulesCommand::ManaSpend(command)) => {
+                let Some(pool) = pools.get_mut(&command.payer) else {
+                    return Vec::new();
+                };
+                for (within, spent) in command.units.iter().enumerate() {
+                    if !inserted.contains(&spent.unit.pip_id) && one_class(pool, &spent.unit) {
+                        let Some(slot) = pool
+                            .units()
+                            .position(|unit| unit.pip_id == spent.unit.pip_id)
+                        else {
+                            return Vec::new();
+                        };
+                        units.push(PoolPositional {
+                            payer: command.payer,
+                            entry,
+                            within,
+                            slot,
+                            unit: spent.unit.clone(),
+                            producer: spent.producer,
+                        });
+                    }
+                    if pool
+                        .remove_exact(std::slice::from_ref(&spent.unit))
+                        .is_err()
+                    {
+                        return Vec::new();
+                    }
+                }
+            }
+            Some(ResolvedRulesCommand::ManaPoolEdit(_)) => return Vec::new(),
+            _ => {}
+        }
+    }
+    units
+}
+
+/// Each pool-positional unit of `template` paired with the unit at its rank on `frame`, the pools
+/// walked from `frame` by the template's inserts and spends, minted pips advanced by the stride.
+/// Refused where the walked pool is not one class with the unit, lacks the rank, or the unit's
+/// producer is of another kind.
+fn pool_successors(
+    units: &[PoolPositional],
+    template: &RepetitionSlice,
+    marks: &Marks,
+    strides: &Strides,
+    frame: &GameState,
+) -> Result<Vec<(PoolPositional, PoolPositional)>, BatchRefusal> {
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
+    let minted = |unit: &ManaUnit| -> Result<ManaUnit, BatchRefusal> {
+        let mut unit = unit.clone();
+        marks
+            .advance_minted(strides, Allocator::Pip, &mut unit.pip_id.0)
+            .ok_or(BatchRefusal::Unrepresentable)?;
+        Ok(unit)
+    };
+    let mut pools = pools_of(frame);
+    let mut pairs = Vec::new();
+    for (entry, record) in template.entries.iter().enumerate() {
+        match &record.command {
+            Some(ResolvedRulesCommand::ManaInsert(command)) => {
+                if let Some(pool) = pools.get_mut(&command.player) {
+                    pool.insert_journaled(minted(&command.unit)?);
+                }
+            }
+            Some(ResolvedRulesCommand::ManaSpend(command)) => {
+                let pool = pools
+                    .get_mut(&command.payer)
+                    .ok_or(BatchRefusal::Position)?;
+                for (within, spent) in command.units.iter().enumerate() {
+                    let removed = match units
+                        .iter()
+                        .find(|unit| unit.entry == entry && unit.within == within)
+                    {
+                        Some(unit) => {
+                            if !one_class(pool, &unit.unit) {
+                                return Err(BatchRefusal::Position);
+                            }
+                            let next = pool.units().nth(unit.slot).ok_or(BatchRefusal::Position)?;
+                            let producer = frame
+                                .resolved_rules_journal
+                                .produced_mana()
+                                .iter()
+                                .rev()
+                                .find(|produced| produced.unit.pip_id == next.pip_id)
+                                .map(|produced| produced.producer)
+                                .ok_or(BatchRefusal::Position)?;
+                            if std::mem::discriminant(&producer)
+                                != std::mem::discriminant(&unit.producer)
+                            {
+                                return Err(BatchRefusal::Position);
+                            }
+                            pairs.push((
+                                unit.clone(),
+                                PoolPositional {
+                                    unit: next.clone(),
+                                    producer,
+                                    ..unit.clone()
+                                },
+                            ));
+                            next
+                        }
+                        None => minted(&spent.unit)?,
+                    };
+                    pool.remove_exact(std::slice::from_ref(&removed))
+                        .map_err(|_| BatchRefusal::Position)?;
+                }
+            }
+            Some(ResolvedRulesCommand::ManaPoolEdit(_)) => {
+                return Err(BatchRefusal::Unrepresentable);
+            }
+            _ => {}
+        }
+    }
+    Ok(pairs)
+}
+
+/// Each template unit's producer, by the allocator of its ordinal, to its successor's ordinal. One
+/// activation or resolution can add several units, so a producer names it, not a unit: refused
+/// unless one-to-one.
+fn producer_map(
+    pairs: &[(PoolPositional, PoolPositional)],
+) -> Result<BTreeMap<(Allocator, u64), u64>, BatchRefusal> {
+    let mut map = BTreeMap::new();
+    for (template, successor) in pairs {
+        let (from, (allocator, to)) = (
+            producer_ordinal(&template.producer),
+            producer_ordinal(&successor.producer),
+        );
+        if from.0 != allocator || *map.entry(from).or_insert(to) != to {
+            return Err(BatchRefusal::Unrepresentable);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    if map
+        .iter()
+        .all(|(&(allocator, _), &to)| seen.insert((allocator, to)))
+    {
+        Ok(map)
+    } else {
+        Err(BatchRefusal::Unrepresentable)
+    }
+}
+
+fn producer_ordinal(node: &RulesExecutionNodeRef) -> (Allocator, u64) {
+    match node {
+        RulesExecutionNodeRef::ActivatedMana(ordinal)
+        | RulesExecutionNodeRef::TriggeredMana(ordinal)
+        | RulesExecutionNodeRef::Payment(ordinal) => (Allocator::NodeOrdinal, ordinal.0),
+        RulesExecutionNodeRef::Proposal(ordinal) | RulesExecutionNodeRef::PlayerLeave(ordinal) => {
+            (Allocator::CommandOrdinal, ordinal.0)
+        }
+    }
+}
+
+/// The ids of the library cards among `cards`, whose records re-capturing replaces.
+fn library_ids(cards: &[Positional]) -> Vec<ObjectId> {
+    cards
+        .iter()
+        .filter(|card| card.order == PositionOrder::Library)
+        .map(|card| card.id)
         .collect()
 }
 
@@ -5666,10 +6090,11 @@ struct Carried {
     partner: Positional,
 }
 
-/// The library departures of the repetition before the one `s0` starts, read from `s0`'s zone
-/// ledger one stride before its end, each paired in ledger order with the card of `template`
-/// (the positional cards of the repetition from `s0` to `s1`) of the same owner and landing.
-/// Pairs nothing on a count, owner or landing mismatch.
+/// The departures of the repetition before the one `s0` starts, read from `s0`'s zone ledger one
+/// stride before its end, per order from its zone (a library, the battlefield), landing where the
+/// template's cards of that order land; each paired in ledger order with the card of `template`
+/// (the positional cards of the repetition from `s0` to `s1`) of that order. Pairs nothing in an
+/// order on a count, owner or landing mismatch, or a departed card whose incarnation is unknown.
 fn carried_cards(s0: &GameState, s1: &GameState, template: &[Positional]) -> Vec<Carried> {
     let len0 = s0.zone_changes_this_turn.len();
     let Some(from) = s1
@@ -5680,11 +6105,35 @@ fn carried_cards(s0: &GameState, s1: &GameState, template: &[Positional]) -> Vec
     else {
         return Vec::new();
     };
+    [
+        (PositionOrder::Library, Zone::Library),
+        (PositionOrder::ManaSources, Zone::Battlefield),
+    ]
+    .into_iter()
+    .flat_map(|(order, zone)| carried_from(s0, from, template, order, zone))
+    .collect()
+}
+
+fn carried_from(
+    s0: &GameState,
+    from: usize,
+    template: &[Positional],
+    order: PositionOrder,
+    zone: Zone,
+) -> Vec<Carried> {
+    let template: Vec<&Positional> = template
+        .iter()
+        .filter(|card| card.order == order && card.landing != zone)
+        .collect();
+    if template.is_empty() {
+        return Vec::new();
+    }
+    let landings: BTreeSet<Zone> = template.iter().map(|card| card.landing).collect();
     let departures: Vec<&ZoneChangeRecord> = s0
         .zone_changes_this_turn
         .iter()
         .skip(from)
-        .filter(|record| record.from_zone == Some(Zone::Library))
+        .filter(|record| record.from_zone == Some(zone) && landings.contains(&record.to_zone))
         .collect();
     if departures.len() != template.len() {
         return Vec::new();
@@ -5693,12 +6142,25 @@ fn carried_cards(s0: &GameState, s1: &GameState, template: &[Positional]) -> Vec
         .into_iter()
         .zip(template)
         .map(|(record, partner)| {
-            let object = s0.objects.get(&record.object_id)?;
+            let incarnation = match (s0.objects.get(&record.object_id), order) {
+                (Some(object), _) => object.incarnation,
+                // CR 704.5d: a ceased token is in no zone; its incarnation is the one its
+                // departure observed.
+                (None, PositionOrder::ManaSources) => {
+                    record
+                        .trigger_source_context
+                        .as_ref()
+                        .map(|context| context.identity.reference)
+                        .filter(|reference| reference.object_id == record.object_id)?
+                        .incarnation
+                }
+                (None, PositionOrder::Library) => return None,
+            };
             (record.owner == partner.owner && record.to_zone == partner.landing).then_some(
                 Carried {
                     card: Positional {
                         id: record.object_id,
-                        incarnation: object.incarnation,
+                        incarnation,
                         ..*partner
                     },
                     partner: *partner,
@@ -5720,8 +6182,17 @@ fn carried_into(
     carried
         .iter()
         .map(|carried| {
+            let incarnation = match (
+                frame.objects.get(&carried.partner.id),
+                carried.partner.order,
+            ) {
+                (Some(object), _) => object.incarnation,
+                // CR 704.5d: a ceased token keeps the incarnation its departure recorded.
+                (None, PositionOrder::ManaSources) => carried.partner.incarnation,
+                (None, PositionOrder::Library) => return None,
+            };
             let partner = Positional {
-                incarnation: frame.objects.get(&carried.partner.id)?.incarnation,
+                incarnation,
                 ..carried.partner
             };
             let (_, successor) = moved
@@ -5797,30 +6268,74 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
 
 /// `template`, recorded from `marks`, with its identities moved to the repetition starting at
 /// `frame`: minted operands by their strides, each positional card to its successor, each carried
-/// card to its partner.
+/// card to its partner, and each pool-positional unit to its successor with its producer and
+/// source.
 fn advance_identities(
     template: &RepetitionSlice,
     marks: &Marks,
     strides: &Strides,
     moved: &[(Positional, Positional)],
     carried: &[(Positional, Positional)],
+    pool: &[(PoolPositional, PoolPositional)],
     frame: &GameState,
 ) -> Result<RepetitionSlice, BatchRefusal> {
     let successor = |id: ObjectId| moved.iter().chain(carried).find(|(card, _)| card.id == id);
+    let unit_successor = |pip: u64| {
+        pool.iter()
+            .find(|(unit, _)| unit.unit.pip_id.0 == pip)
+            .map(|(_, next)| next)
+    };
+    let producers = producer_map(pool)?;
     let mut slice = template.clone();
     let mut represented = true;
     slice.operands(&mut |operand| match operand {
         Operand::Id(allocator, value) => {
-            represented &= marks.advance_minted(strides, allocator, value).is_some();
-        }
-        Operand::Object(id) => match successor(*id) {
-            Some((_, next)) => *id = next.id,
-            None => {
-                represented &= marks
-                    .advance_minted(strides, Allocator::Object, &mut id.0)
-                    .is_some();
+            // A pip, a timestamp or an ordinal is minted once, so the value names the unit, the
+            // object or the producer.
+            let substituted = match allocator {
+                Allocator::Pip => unit_successor(*value).map(|next| next.unit.pip_id.0),
+                Allocator::NodeOrdinal | Allocator::CommandOrdinal => {
+                    producers.get(&(allocator, *value)).copied()
+                }
+                Allocator::Timestamp => moved
+                    .iter()
+                    .find(|(card, _)| {
+                        card.order == PositionOrder::ManaSources && card.timestamp == *value
+                    })
+                    .map(|(_, next)| next.timestamp),
+                Allocator::Object
+                | Allocator::ContinuousEffect
+                | Allocator::EndEffectGroup
+                | Allocator::DelayedTriggerToken
+                | Allocator::DelayedTriggerInstance
+                | Allocator::ExtraPhase
+                | Allocator::SpellAnnouncement
+                | Allocator::LogicalZoneChangeGroup
+                | Allocator::TrackedSet
+                | Allocator::DrawSequenceFrame
+                | Allocator::DiscardFrame
+                | Allocator::PostReplacementFrame => None,
+            };
+            match substituted {
+                Some(next) => *value = next,
+                None => represented &= marks.advance_minted(strides, allocator, value).is_some(),
             }
-        },
+        }
+        Operand::Object(id, holder) => {
+            let unit_source = match holder {
+                Holder::Unit(pip) => unit_successor(pip.0).map(|next| next.unit.source_id),
+                Holder::Record => None,
+            };
+            match (unit_source, successor(*id)) {
+                (Some(source), _) => *id = source,
+                (None, Some((_, next))) => *id = next.id,
+                (None, None) => {
+                    represented &= marks
+                        .advance_minted(strides, Allocator::Object, &mut id.0)
+                        .is_some();
+                }
+            }
+        }
         Operand::Incarnation(id, value) => {
             if let Some((card, next)) = successor(id) {
                 match (*value)
@@ -5835,7 +6350,9 @@ fn advance_identities(
         Operand::CardSnapshotEnd(record) => {
             if let Some(card) = moved
                 .iter()
-                .find(|(_, next)| next.id == record.object_id)
+                .find(|(_, next)| {
+                    next.order == PositionOrder::Library && next.id == record.object_id
+                })
                 .and_then(|(_, next)| frame.objects.get(&next.id))
             {
                 recapture(record, card);
@@ -5893,7 +6410,7 @@ fn value_slots(
             f(Slot::Amount(subject.key()), track, Some(&subject), value)
         }
         Operand::Id(..)
-        | Operand::Object(_)
+        | Operand::Object(..)
         | Operand::Incarnation(..)
         | Operand::IdSorted(_)
         | Operand::Offered(_) => {}
@@ -6258,6 +6775,8 @@ struct Measured {
     slice: RepetitionSlice,
     positional: Vec<Positional>,
     carried: Vec<Carried>,
+    pool: Vec<PoolPositional>,
+    prefix: SourcePrefix,
     marks: Marks,
     strides: Strides,
     plan: Vec<Planned>,
@@ -6278,17 +6797,22 @@ impl Measured {
         let mut slice = slice_between(s1, s2)?;
         edit(&mut slice);
         let strides = Strides::steady(frames)?;
-        let cards = positional_cards(&first, s0);
-        let moved = successors(&cards, s1).ok()?;
+        let (cards, start_rows) = positional_cards(&first, s0);
+        let (moved, rows, prefix) =
+            resolve_positions(&cards, &source_prefix(&start_rows, &cards), s1).ok()?;
         let (substituted, carried) =
             carried_into(&carried_cards(s0, s1, &cards), &moved, s1).unwrap_or_default();
+        let marks = Marks::of(s0);
+        let pool =
+            pool_successors(&pool_positional(&first, s0), &first, &marks, &strides, s1).ok()?;
         let mut advanced =
-            advance_identities(&first, &Marks::of(s0), &strides, &moved, &substituted, s1).ok()?;
+            advance_identities(&first, &marks, &strides, &moved, &substituted, &pool, s1).ok()?;
+        card_fields_hold(&advanced, &moved, s1, &rows).ok()?;
         // The plan is measured against `slice`, which is in producer order, so it is fixed in
         // that order; `advance_values` keeps every order.
         restore_producer_order(&mut advanced);
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
-        let ids: Vec<ObjectId> = positional.iter().map(|card| card.id).collect();
+        let ids = library_ids(&positional);
         let (before, after) = (slot_values(&advanced, &ids), slot_values(&slice, &ids));
         if before.len() != after.len() || before.iter().zip(&after).any(|(a, b)| a.0 != b.0) {
             return None;
@@ -6316,6 +6840,8 @@ impl Measured {
             slice,
             positional,
             carried,
+            pool: pool.into_iter().map(|(_, next)| next).collect(),
+            prefix,
             marks: Marks::of(s1),
             strides,
             plan,
@@ -6453,6 +6979,8 @@ impl Measured {
             template_marks: self.marks,
             positional: self.positional,
             carried: self.carried,
+            pool: self.pool,
+            prefix: self.prefix,
             strides: self.strides,
             plan: self.plan,
             start: Marks::of(s2),
@@ -6472,6 +7000,8 @@ pub struct CertifiedDelta {
     template_marks: Marks,
     positional: Vec<Positional>,
     carried: Vec<Carried>,
+    pool: Vec<PoolPositional>,
+    prefix: SourcePrefix,
     strides: Strides,
     plan: Vec<Planned>,
     start: Marks,
@@ -6839,7 +7369,7 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
     }
     let mut named = BTreeSet::new();
     slice.clone().operands(&mut |operand| match operand {
-        Operand::Object(id) => {
+        Operand::Object(id, _) => {
             named.insert(*id);
         }
         Operand::Amount(AmountSubject::Balance(Balance::Counters(id, _), _), _) => {
@@ -7027,6 +7557,10 @@ fn functions_where_moved(card: &GameObject, landing: Zone) -> bool {
 /// card from a library position its library no longer holds (CR 104.3c, CR 701.17b), or a card
 /// whose abilities function where it lands.
 fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) -> Option<u32> {
+    let cards: Vec<&Positional> = cards
+        .iter()
+        .filter(|card| card.order == PositionOrder::Library)
+        .collect();
     if cards.is_empty() {
         return None;
     }
@@ -7037,7 +7571,7 @@ fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) ->
         .collect();
     for k in 1..=horizon {
         let mut moved = Vec::new();
-        for card in cards {
+        for card in &cards {
             let next = libraries
                 .get(&card.owner)
                 .and_then(|library| library.get(card.index))
@@ -7125,6 +7659,8 @@ impl CertifiedDelta {
             marks: self.template_marks.clone(),
             positional: self.positional.clone(),
             carried: self.carried.clone(),
+            pool: self.pool.clone(),
+            prefix: self.prefix.clone(),
             repetition: 0,
         }
     }
@@ -7137,25 +7673,36 @@ pub(crate) struct Advancing<'a> {
     marks: Marks,
     positional: Vec<Positional>,
     carried: Vec<Carried>,
+    pool: Vec<PoolPositional>,
+    prefix: SourcePrefix,
     repetition: i128,
 }
 
 impl Advancing<'_> {
     /// The slice of the repetition starting at `frame`.
     pub(crate) fn advance(&mut self, frame: &GameState) -> Result<RepetitionSlice, BatchRefusal> {
-        let moved = successors(&self.positional, frame)?;
+        let (moved, rows, prefix) = resolve_positions(&self.positional, &self.prefix, frame)?;
         let (substituted, carried) =
-            carried_into(&self.carried, &moved, frame).ok_or(BatchRefusal::LibraryPosition)?;
+            carried_into(&self.carried, &moved, frame).ok_or(BatchRefusal::Position)?;
+        let pool = pool_successors(
+            &self.pool,
+            &self.template,
+            &self.marks,
+            &self.delta.strides,
+            frame,
+        )?;
         let mut slice = advance_identities(
             &self.template,
             &self.marks,
             &self.delta.strides,
             &moved,
             &substituted,
+            &pool,
             frame,
         )?;
+        card_fields_hold(&slice, &moved, frame, &rows)?;
         let positional: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
-        let ids: Vec<ObjectId> = positional.iter().map(|card| card.id).collect();
+        let ids = library_ids(&positional);
         self.repetition += 1;
         advance_values(&mut slice, &ids, &self.delta.plan, self.repetition)?;
         // The next advance walks the template in the plan's order, so only the result is sorted.
@@ -7164,6 +7711,8 @@ impl Advancing<'_> {
         self.marks = Marks::of(frame);
         self.positional = positional;
         self.carried = carried;
+        self.pool = pool.into_iter().map(|(_, next)| next).collect();
+        self.prefix = prefix;
         Ok(slice)
     }
 
@@ -7410,7 +7959,7 @@ mod tests {
         value.operands(&mut |operand| {
             out.push(match operand {
                 Operand::Id(allocator, v) => format!("Id({allocator:?}, {v})"),
-                Operand::Object(id) => format!("Object({})", id.0),
+                Operand::Object(id, _) => format!("Object({})", id.0),
                 Operand::Incarnation(id, v) => format!("Incarnation({}, {v})", id.0),
                 Operand::Reading(balance, v) => format!("Reading({balance:?}, {})", number(&v)),
                 Operand::Amount(subject, v) => format!("Amount({subject:?}, {})", number(&v)),
@@ -7716,7 +8265,7 @@ mod tests {
                 Operand::Id(allocator, value) => {
                     start.advance_minted(&strides, allocator, value).unwrap()
                 }
-                Operand::Object(id) => start
+                Operand::Object(id, _) => start
                     .advance_minted(&strides, Allocator::Object, &mut id.0)
                     .unwrap(),
                 Operand::Incarnation(..)
@@ -7794,7 +8343,7 @@ mod tests {
             Operand::Id(allocator, value) => {
                 start.advance_minted(&strides, allocator, value).unwrap()
             }
-            Operand::Object(id) => start
+            Operand::Object(id, _) => start
                 .advance_minted(&strides, Allocator::Object, &mut id.0)
                 .unwrap(),
             Operand::Incarnation(..)
@@ -7972,9 +8521,11 @@ mod tests {
         let template = slice_between(&s1, &recorded).expect("one turn");
         let positional = |id, incarnation| Positional {
             owner: PlayerId(0),
+            order: PositionOrder::Library,
             index: 0,
             id,
             incarnation,
+            timestamp: 0,
             landing: Zone::Exile,
         };
         let advanced = advance_identities(
@@ -7982,6 +8533,7 @@ mod tests {
             &Marks::of(&s1),
             &strides,
             &[(positional(card, 0), positional(successor, 3))],
+            &[],
             &[],
             &s2,
         )
@@ -8199,9 +8751,11 @@ mod tests {
         let template = slice_between(&s1, &recorded).expect("one turn");
         let positional = |id, incarnation| Positional {
             owner: PlayerId(0),
+            order: PositionOrder::Library,
             index: 0,
             id,
             incarnation,
+            timestamp: 0,
             landing: Zone::Graveyard,
         };
         let mut advanced = advance_identities(
@@ -8209,6 +8763,7 @@ mod tests {
             &Marks::of(&s1),
             &strides,
             &[(positional(card, 0), positional(successor, 3))],
+            &[],
             &[],
             &s2,
         )
@@ -8240,7 +8795,7 @@ mod tests {
     /// Rewrites every `from` operand of `value` to `to`, as an advance does a moved card.
     fn advance_object(value: &mut impl AdvanceOperands, from: ObjectId, to: ObjectId) {
         value.operands(&mut |operand| {
-            if let Operand::Object(id) = operand {
+            if let Operand::Object(id, _) = operand {
                 if *id == from {
                     *id = to;
                 }
@@ -8346,9 +8901,11 @@ mod tests {
             .collect();
         let top = |id| Positional {
             owner: PlayerId(0),
+            order: PositionOrder::Library,
             index: 0,
             id,
             incarnation: 0,
+            timestamp: 0,
             landing: Zone::Graveyard,
         };
         let delta = CertifiedDelta {
@@ -8359,6 +8916,8 @@ mod tests {
                 card: top(carried),
                 partner: top(partner),
             }],
+            pool: Vec::new(),
+            prefix: Vec::new(),
             strides,
             plan,
             start: Marks::of(&end),
@@ -9241,6 +9800,207 @@ mod tests {
         assert_eq!(
             control("#[derive(PartialEq, Debug)] struct S { x: Vec<u32>, y: Option<String> }"),
             BTreeSet::new()
+        );
+    }
+
+    /// The producer map pairs activations one to one.
+    #[test]
+    fn a_pool_producer_map_is_one_to_one() {
+        let unit = ManaUnit::new(
+            crate::types::mana::ManaType::Colorless,
+            ObjectId(0),
+            false,
+            Vec::new(),
+        );
+        let positional = |producer| PoolPositional {
+            payer: PlayerId(0),
+            entry: 0,
+            within: 0,
+            slot: 0,
+            unit: unit.clone(),
+            producer,
+        };
+        let activation =
+            |ordinal| RulesExecutionNodeRef::ActivatedMana(SettlementNodeOrdinal(ordinal));
+        let pairs = |ordinals: &[(u64, u64)]| -> Vec<(PoolPositional, PoolPositional)> {
+            ordinals
+                .iter()
+                .map(|&(from, to)| (positional(activation(from)), positional(activation(to))))
+                .collect()
+        };
+        assert_eq!(
+            producer_map(&pairs(&[(1, 10), (2, 11)])),
+            Ok(BTreeMap::from([
+                ((Allocator::NodeOrdinal, 1), 10),
+                ((Allocator::NodeOrdinal, 2), 11)
+            ]))
+        );
+        assert_eq!(
+            producer_map(&pairs(&[(1, 10), (1, 11)])),
+            Err(BatchRefusal::Unrepresentable)
+        );
+        assert_eq!(
+            producer_map(&pairs(&[(1, 10), (2, 10)])),
+            Err(BatchRefusal::Unrepresentable)
+        );
+        let proposal = |ordinal| RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(ordinal));
+        assert_eq!(
+            producer_map(&[
+                (positional(proposal(1)), positional(proposal(10))),
+                (positional(activation(1)), positional(activation(10)))
+            ]),
+            Ok(BTreeMap::from([
+                ((Allocator::CommandOrdinal, 1), 10),
+                ((Allocator::NodeOrdinal, 1), 10)
+            ]))
+        );
+        assert_eq!(
+            producer_map(&[(positional(proposal(1)), positional(activation(10)))]),
+            Err(BatchRefusal::Unrepresentable)
+        );
+    }
+
+    /// CR 601.2h: Sol Ring's ("{T}: Add {C}{C}.") {1} paid from floating Plains and Forest mana
+    /// ("({T}: Add {W}.)", "({T}: Add {G}.)") spends by class counts, not slot order: from
+    /// `[W, G, G, G]` the W, from `[G, G, W, W, W]` a G. A spend from a pool of two classes is not
+    /// positional, and a positional spend refuses a frame whose pool holds two.
+    #[test]
+    fn a_pool_spend_is_positional_only_within_one_payment_class() {
+        use crate::game::scenario::{GameRunner, GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::CastPaymentMode;
+        use crate::types::mana::ManaType;
+        use crate::types::phase::Phase;
+
+        fn act(runner: &mut GameRunner, action: GameAction) {
+            let shown = format!("{action:?}");
+            runner
+                .act(action)
+                .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+        }
+        fn tap(runner: &mut GameRunner, land: ObjectId) {
+            let (_, _, grouped) = crate::ai_support::legal_actions_full(runner.state());
+            let selection = grouped
+                .get(&land)
+                .into_iter()
+                .flatten()
+                .find_map(|action| match action {
+                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    _ => None,
+                })
+                .expect("the engine authors the land's mana selection");
+            act(runner, GameAction::TapLandForMana { selection });
+        }
+        fn cast(runner: &mut GameRunner, object_id: ObjectId) {
+            let card_id = runner.state().objects[&object_id].card_id;
+            act(
+                runner,
+                GameAction::CastSpell {
+                    object_id,
+                    card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+        }
+        fn resolve(runner: &mut GameRunner) {
+            while !runner.state().stack.is_empty() {
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                act(runner, GameAction::PassPriority);
+            }
+        }
+        fn spent(slice: &RepetitionSlice) -> Vec<ManaUnit> {
+            slice
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::ManaSpend(command)) => Some(command.units.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .map(|spent| spent.unit)
+                .collect()
+        }
+        let colors = |units: &[ManaUnit]| units.iter().map(|unit| unit.color).collect::<Vec<_>>();
+        let pool = |state: &GameState| state.players[0].mana_pool.units().collect::<Vec<_>>();
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let plains: Vec<ObjectId> = (0..4)
+            .map(|_| scenario.add_real_card(P0, "Plains", Zone::Battlefield, db))
+            .collect();
+        let forests: Vec<ObjectId> = (0..3)
+            .map(|_| scenario.add_real_card(P0, "Forest", Zone::Battlefield, db))
+            .collect();
+        let rings: Vec<ObjectId> = (0..3)
+            .map(|_| scenario.add_real_card(P0, "Sol Ring", Zone::Hand, db))
+            .collect();
+        let mut runner = scenario.build();
+        tap(&mut runner, plains[0]);
+        for forest in &forests {
+            tap(&mut runner, *forest);
+        }
+        let s0 = runner.state().clone();
+        cast(&mut runner, rings[0]);
+        let s1 = runner.state().clone();
+        resolve(&mut runner);
+        let b0 = runner.state().clone();
+        cast(&mut runner, rings[1]);
+        let b1 = runner.state().clone();
+        resolve(&mut runner);
+        for land in &plains[1..] {
+            tap(&mut runner, *land);
+        }
+        let f = runner.state().clone();
+        assert_eq!(
+            colors(&pool(&s0)),
+            [
+                ManaType::White,
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::Green
+            ]
+        );
+        assert_eq!(
+            colors(&pool(&f)),
+            [
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::White,
+                ManaType::White,
+                ManaType::White
+            ]
+        );
+
+        let a = slice_between(&s0, &s1).expect("one turn");
+        assert_eq!(colors(&spent(&a)), [ManaType::White]);
+        assert!(pool_positional(&a, &s0).is_empty());
+        let strides = Strides::measure(&s0, &s1).expect("every mark moved forward");
+        let advanced =
+            advance_identities(&a, &Marks::of(&s0), &strides, &[], &[], &[], &f).expect("advances");
+        let mut held = f.players[0].mana_pool.clone();
+        assert!(
+            held.remove_exact(&spent(&advanced)).is_err(),
+            "the template's W is not in f's pool"
+        );
+
+        let b = slice_between(&b0, &b1).expect("one turn");
+        assert_eq!(colors(&spent(&b)), [ManaType::Green]);
+        let units = pool_positional(&b, &b0);
+        assert_eq!(
+            units.len(),
+            1,
+            "reach: a one-class pool's spend is positional"
+        );
+        let strides = Strides::measure(&b0, &b1).expect("every mark moved forward");
+        assert_eq!(
+            pool_successors(&units, &b, &Marks::of(&b0), &strides, &f),
+            Err(BatchRefusal::Position)
         );
     }
 }

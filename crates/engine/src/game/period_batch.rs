@@ -87,8 +87,10 @@ pub enum BatchRefusal {
     StaleFrame,
     /// The journal appends the application made differ from the slice it applied.
     Rerecorded,
-    /// The owner's library no longer holds a card at a position the repetition moves a card from.
-    LibraryPosition,
+    /// The frame no longer holds a resource at a position the repetition took one from (a card in
+    /// its owner's library, a source in its payer's auto-tap order, a unit in its payer's pool),
+    /// or holds one the repetition's choice cannot be re-resolved to.
+    Position,
     /// An advanced operand or mark leaves its type's range, or the advanced slice no longer has
     /// the measured operand shape.
     Unrepresentable,
