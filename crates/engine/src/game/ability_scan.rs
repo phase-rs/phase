@@ -1091,7 +1091,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
-            acc = acc.or(scan_quantity_expr(count, mode));
+            if let Some(count) = count.count_expr() {
+                acc = acc.or(scan_quantity_expr(count, mode));
+            }
             acc
         }
         Effect::DiscardCard { target, count: _ } => {
@@ -2456,7 +2458,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             if let Some(x) = total_power_cap {
                 acc = acc.or(scan_quantity_expr(x, mode));
             }
-            if let Some(KeeperConstraint::ExactCount { count }) = keeper_constraint {
+            if let Some(KeeperConstraint::Count { count }) = keeper_constraint {
                 acc = acc.or(scan_quantity_expr(count, mode));
             }
             // CR 608.2c + CR 122.1: the printed keeper mark's count.
@@ -5343,6 +5345,7 @@ fn scan_trigger_definition(
         counter_filter: _,
         saga_chapter: _,
         batched: _,
+        damage_received_grouping: _,
         die_sides: _,
         gotcha_condition: _,
         expend_threshold: _,
@@ -11836,7 +11839,7 @@ mod tests {
         assert!(
             !reads(Effect::Sacrifice {
                 target: TargetFilter::EventTarget,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             }),
             "the sacrifice resolver reads the captured pin, never the journal"

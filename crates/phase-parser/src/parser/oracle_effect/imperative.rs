@@ -1050,7 +1050,7 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
         }
         // CR 119.3: the life amount is the shared count position.
         let slot =
-            super::parse_verb_count_slot(after_lose, ctx).filter(|slot| is_life_noun(slot.noun))?;
+            super::parse_count_slot(after_lose, ctx).filter(|slot| is_life_noun(slot.noun))?;
         return Some(NumericImperativeAst::LoseLife { amount: slot.count });
     }
 
@@ -1866,6 +1866,24 @@ fn parse_tap_total_power_floor(rem_lower: &str) -> Option<i32> {
 fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
     take_until::<_, _, OracleError<'_>>("total power")
         .parse(rem_lower)
+        .is_ok()
+}
+
+/// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
+/// before their target filters lose that grammatical distinction.
+pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
+    (
+        tag::<_, _, OracleError<'_>>("sacrifice "),
+        alt((
+            tag("them"),
+            preceded(
+                tag("those "),
+                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
+            ),
+        )),
+        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+    )
+        .parse(lower.trim_start())
         .is_ok()
 }
 
@@ -3124,7 +3142,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             min_count,
         } => Effect::Sacrifice {
             target,
-            count,
+            count: count.into(),
             min_count,
         },
         // CR 701.9b + CR 608.2d: Lower the AST `up_to: bool` into the typed
@@ -5092,7 +5110,7 @@ fn parse_hand_reveal_target_and_card_filter(
             return (TargetFilter::Any, TargetFilter::None, cardinality);
         };
         let target = parse_hand_possessive_target(hand_phrase)
-            .map(|(_, target)| target)
+            .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
             return (target, TargetFilter::Any, cardinality);
@@ -5120,7 +5138,7 @@ fn parse_hand_reveal_target_and_card_filter(
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
         let target = parse_hand_possessive_target(hand_phrase)
-            .map(|(_, target)| target)
+            .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         return (
             target,
@@ -5140,7 +5158,7 @@ fn parse_hand_reveal_target_and_card_filter(
         );
     };
     let target = parse_hand_possessive_target(hand_phrase)
-        .map(|(_, target)| target)
+        .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
         .unwrap_or(TargetFilter::Any);
     let singular = format!("{} card", descriptor.trim());
     let (filter, rem) =
@@ -5240,6 +5258,25 @@ fn parse_hand_possessive_target(input: &str) -> nom::IResult<&str, TargetFilter,
         ),
     ))
     .parse(input)
+}
+
+/// CR 608.2c + CR 109.5: inside a player-scope iteration, the relative
+/// possessive "their hand" names the iterating player's hand. The generic
+/// hand-owner parser uses `TriggeringPlayer` for that anaphor because it also
+/// serves event-triggered clauses; a scoped clause has a nearer, explicit
+/// player binding and must resolve it as the scoped controller instead.
+fn resolve_scoped_hand_owner(target: TargetFilter, ctx: &ParseContext) -> TargetFilter {
+    if matches!(
+        (&target, &ctx.relative_player_scope),
+        (
+            TargetFilter::TriggeringPlayer,
+            Some(ControllerRef::ScopedPlayer)
+        )
+    ) {
+        TargetFilter::Controller
+    } else {
+        target
+    }
 }
 
 /// CR 122.1 + CR 115.1: "[a|one|any] counter on <target>" — designate the object
@@ -23245,7 +23282,8 @@ mod tests {
                 .expect("sacrifice filter union");
             let Effect::Sacrifice {
                 target: TargetFilter::Or { filters },
-                count: QuantityExpr::Fixed { value: 1 },
+                count:
+                    crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
                 ..
             } = lower_targeted_action_ast(ast)
             else {
@@ -23322,7 +23360,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 1);
@@ -23361,7 +23399,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 0);
@@ -23397,7 +23435,11 @@ mod tests {
         let result =
             parse_targeted_action_ast(text, &lower, &mut ctx).expect("sacrifice should parse");
         match lower_targeted_action_ast(result) {
-            Effect::Sacrifice { target, count, .. } => {
+            Effect::Sacrifice {
+                target,
+                count: crate::types::ability::SacrificeSelection::Count(count),
+                ..
+            } => {
                 let TargetFilter::Typed(tf) = &target else {
                     panic!("expected Typed target, got {target:?}");
                 };
@@ -23436,7 +23478,12 @@ mod tests {
             };
             let result =
                 parse_targeted_action_ast(text, &lower, &mut ctx).expect("sacrifice should parse");
-            let Effect::Sacrifice { target, count, .. } = lower_targeted_action_ast(result) else {
+            let Effect::Sacrifice {
+                target,
+                count: crate::types::ability::SacrificeSelection::Count(count),
+                ..
+            } = lower_targeted_action_ast(result)
+            else {
                 panic!("expected Effect::Sacrifice for {text:?}");
             };
             let TargetFilter::Typed(ref tf) = target else {
@@ -23541,7 +23588,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 0, "\"any number\" includes zero (CR 107.1c)");

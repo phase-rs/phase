@@ -3196,8 +3196,13 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::ChoosePermanent { filter } => {
             d.push(("choose".into(), fmt_target(filter)));
         }
+        Effect::Sacrifice { target, count, .. } => {
+            d.push(("target".into(), fmt_target(target)));
+            if matches!(count, crate::types::ability::SacrificeSelection::EntireReferent) {
+                d.push(("count".into(), "all of them".into()));
+            }
+        }
         Effect::Destroy { target, .. }
-        | Effect::Sacrifice { target, .. }
         | Effect::GainControl { target }
         | Effect::Attach { target, .. }
         | Effect::UnattachAll { target, .. }
@@ -4953,6 +4958,18 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
         }
         crate::types::ability::DamageKindFilter::NoncombatOnly => {
             d.push(("damage kind".into(), "noncombat only".into()));
+        }
+    }
+    match trig.damage_received_grouping {
+        crate::types::ability::DamageReceivedGrouping::PerEvent => {}
+        crate::types::ability::DamageReceivedGrouping::PerPlayerRecipient => {
+            d.push((
+                "damage received grouping".into(),
+                "per player recipient".into(),
+            ));
+        }
+        crate::types::ability::DamageReceivedGrouping::WholeBatch => {
+            d.push(("damage received grouping".into(), "whole batch".into()));
         }
     }
     if let Some(vt) = &trig.valid_target {
@@ -15920,6 +15937,29 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sacrifice_details_report_entire_referent_only() {
+        use crate::types::ability::SacrificeSelection;
+
+        let target = TargetFilter::LastCreated;
+        let sacrifice = |count| Effect::Sacrifice {
+            target: target.clone(),
+            count,
+            min_count: 0,
+        };
+        let target_detail = ("target".into(), fmt_target(&target));
+        assert_eq!(
+            effect_details(&sacrifice(SacrificeSelection::Count(QuantityExpr::Fixed {
+                value: 1
+            }))),
+            std::slice::from_ref(&target_detail)
+        );
+        assert_eq!(
+            effect_details(&sacrifice(SacrificeSelection::EntireReferent)),
+            [target_detail, ("count".into(), "all of them".into())]
+        );
+    }
+
     /// Every `player_scope` node of a parsed ability chain.
     /// The face's verdict from the two production consumers outside the
     /// coverage walk: precon playability (`database::is_card_playable`, read
@@ -18513,6 +18553,33 @@ mod tests {
             when_followed.iter().any(|(k, _)| k == "duration"),
             "reach guard: the default def still renders its duration: {when_followed:?}"
         );
+    }
+
+    #[test]
+    fn damage_received_grouping_reaches_parse_details() {
+        use crate::types::ability::DamageReceivedGrouping::{
+            PerEvent, PerPlayerRecipient, WholeBatch,
+        };
+
+        let mut trig = TriggerDefinition::new(TriggerMode::DamageReceived);
+        for (grouping, expected) in [
+            (PerEvent, None),
+            (PerPlayerRecipient, Some("per player recipient")),
+            (WholeBatch, Some("whole batch")),
+        ] {
+            trig.damage_received_grouping = grouping;
+            let details = trigger_details(&trig);
+            let projected: Vec<_> = details
+                .iter()
+                .filter(|(key, _)| key == "damage received grouping")
+                .map(|(_, value)| value.as_str())
+                .collect();
+            assert_eq!(
+                projected,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{grouping:?}"
+            );
+        }
     }
 
     /// #7406 — a trigger's `attack_target_filter` must reach the parse-diff

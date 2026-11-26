@@ -1241,6 +1241,13 @@ macro_rules! exclusive_iter {
 
 define_walk!([]; [FnMut(&Effect) -> ControlFlow<()>]; visit_each_effect; skip_nodes; shared_iter);
 
+/// The exclusive walk of effects reachable from an assembled definition.
+pub mod effects_mut {
+    use super::*;
+
+    define_walk!([mut]; [FnMut(&mut Effect) -> ControlFlow<()>]; visit_each_effect; skip_nodes; exclusive_iter);
+}
+
 /// A definition node surfaced by the exclusive walk.
 pub enum DefinitionNodeMut<'a> {
     Ability(&'a mut AbilityDefinition),
@@ -1404,8 +1411,13 @@ pub fn node_fields(node: $Node<'_>, v: &mut impl FnMut(Symbol<'_>)) {
 
 fn effect(e: &$($mut_)? Effect, v: &mut impl FnMut(Symbol<'_>)) {
     match e {
-        Effect::Sacrifice { target, count, .. }
-        | Effect::PutCounter { target, count, .. }
+        Effect::Sacrifice { target, count, .. } => {
+            filter(target, v);
+            if let crate::types::ability::SacrificeSelection::Count(count) = count {
+                quantity(count, v);
+            }
+        }
+        Effect::PutCounter { target, count, .. }
         | Effect::RemoveCounter { target, count, .. } => {
             filter(target, v);
             quantity(count, v);
