@@ -42611,6 +42611,9 @@ mod tests {
             },
         });
         def.forward_result = true;
+        // CR 608.2c: a leading "for each <count>, <instruction>" makes every
+        // iteration an instance of one instruction; the card's parse stamps it.
+        def.repeat_timing = crate::types::ability::RepeatForTiming::SimultaneousInstances;
         def.sub_ability = Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Attach {
@@ -42634,6 +42637,76 @@ mod tests {
             },
         });
         consumer
+    }
+
+    /// R2-EQ (CR 608.2c): the hand-built consumer shape is Liberated Livestock's
+    /// parse. Liberated Livestock (verbatim Oracle text, MTGJSON): "When this
+    /// creature dies, create a 1/1 white Cat creature token with lifelink, a 1/1
+    /// white Bird creature token with flying, and a 2/4 white Ox creature token.
+    /// For each of those tokens, you may put an Aura card from your hand and/or
+    /// graveyard onto the battlefield attached to it." Its leading "For each of
+    /// those tokens, ..." is one instruction per token, parsed as
+    /// RepeatForTiming::SimultaneousInstances.
+    #[test]
+    fn livestock_consumer_node_is_the_parsed_consumer() {
+        const LIVESTOCK_TEXT: &str = "When this creature dies, create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird creature token with flying, and a 2/4 white Ox creature token. For each of those tokens, you may put an Aura card from your hand and/or graveyard onto the battlefield attached to it.";
+        let card = crate::parser::oracle::parse_oracle_text(
+            LIVESTOCK_TEXT,
+            "Liberated Livestock",
+            &[],
+            &["Creature".to_string()],
+            &["Cat".to_string(), "Bird".to_string(), "Ox".to_string()],
+        );
+        assert_eq!(card.triggers.len(), 1, "{:?}", card.triggers);
+        let execute = card.triggers[0]
+            .execute
+            .as_deref()
+            .expect("the dies trigger executes");
+        let nodes: Vec<&AbilityDefinition> =
+            std::iter::successors(Some(execute), |def| def.sub_ability.as_deref()).collect();
+        let names: Vec<&str> = nodes
+            .iter()
+            .take(3)
+            .filter_map(|node| match node.effect.as_ref() {
+                Effect::Token { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["Cat", "Bird", "Ox"], "{nodes:?}");
+        let consumer_def = nodes.get(3).expect("the second sentence trails the Ox");
+        let parsed = crate::game::ability_utils::build_resolved_from_def(
+            consumer_def,
+            ObjectId(1),
+            PlayerId(0),
+        );
+        let helper = livestock_consumer_node(TrackedSetId(0));
+        assert_eq!(parsed.repeat_for, helper.repeat_for, "{parsed:?}");
+        assert!(parsed.forward_result && helper.forward_result, "{parsed:?}");
+        assert!(
+            matches!(
+                parsed.sub_ability.as_deref().map(|sub| &sub.effect),
+                Some(Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                })
+            ),
+            "{parsed:?}"
+        );
+        assert_eq!(
+            parsed.repeat_timing,
+            crate::types::ability::RepeatForTiming::SimultaneousInstances,
+            "the card's for-each instruction"
+        );
+        assert_eq!(
+            helper.repeat_timing, parsed.repeat_timing,
+            "the helper is the parsed shape"
+        );
+        assert_eq!(
+            bound_livestock_consumer_node(TrackedSetId(5)).repeat_timing,
+            parsed.repeat_timing,
+            "the bound helper derives the reading"
+        );
     }
 
     /// `first -> rest[0] -> rest[1] …` linked by each node's own `sub_link`.
@@ -81620,7 +81693,8 @@ mod cycling_candidate_scalar_tests {
 /// frame shape the integration rows in `aura_explicit_host_entry_legality.rs`
 /// drive end to end. Nearest printed card: Liberated Livestock ("For each of
 /// those tokens, you may put an Aura card from your hand and/or graveyard onto
-/// the battlefield attached to it."), whose own rows land with its parse.
+/// the battlefield attached to it."), whose end-to-end rows (RS1-RS4 in
+/// `liberated_livestock_token_run.rs`) run on its parse.
 #[cfg(test)]
 mod paused_pick_host_ownership_tests {
     use super::*;

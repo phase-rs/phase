@@ -18182,7 +18182,8 @@ mod exile_card_population_tests {
 /// integration rows in `aura_explicit_host_entry_legality.rs` drive end to end.
 /// Nearest printed card: Liberated Livestock ("For each of those tokens, you may
 /// put an Aura card from your hand and/or graveyard onto the battlefield
-/// attached to it."), whose own rows land with its parse.
+/// attached to it."), whose end-to-end rows (RS1-RS4 in
+/// `liberated_livestock_token_run.rs`) run on its parse.
 #[cfg(test)]
 mod paused_pick_attach_host_tests {
     use super::take_paused_pick_attach_host;

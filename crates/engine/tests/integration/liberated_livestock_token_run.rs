@@ -218,11 +218,11 @@ fn livestock_head(parsed_execute: &AbilityDefinition) -> AbilityDefinition {
 }
 
 /// Put Liberated Livestock (its verbatim text, parsed by the production
-/// parser) on `controller`'s battlefield. [`parsed_livestock`] checks its
-/// parse once the board is built.
+/// parser) on `controller`'s battlefield as printed (4/6, CR 208.1).
+/// [`parsed_livestock`] checks its parse once the board is built.
 fn add_livestock(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
     scenario
-        .add_creature_from_oracle(controller, "Liberated Livestock", 5, 4, LIVESTOCK)
+        .add_creature_from_oracle(controller, "Liberated Livestock", 4, 6, LIVESTOCK)
         .id()
 }
 
