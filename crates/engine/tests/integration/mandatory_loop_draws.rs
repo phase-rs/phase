@@ -272,7 +272,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         ];
         pool.extend((0..6).map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])));
         scenario.with_mana_pool(P0, pool);
-        (polyraptor, None)
+        (polyraptor, false)
     } else {
         let target_name = if board.bears || board.opponents_turn {
             "Grizzly Bears"
@@ -280,14 +280,13 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
             "Worldgorger Dragon"
         };
         let target = scenario.add_real_card(P0, target_name, Zone::Graveyard, db);
-        let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
         scenario.with_mana_pool(
             P0,
             (0..2)
                 .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
                 .collect(),
         );
-        (target, Some(animate))
+        (target, true)
     };
     if board.maggots > 0 {
         for _ in 0..board.maggots {
@@ -395,6 +394,10 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     for &name in p1_names.iter().cycle().take(p1_cards) {
         scenario.add_real_card(P1, name, Zone::Library, db);
     }
+    // Created after the board's cards, so a return lists Animate Dead's enters trigger last.
+    let animate = kickoff
+        .1
+        .then(|| scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db));
     let shocks: Vec<ObjectId> = (0..if board.shocks { 2 } else { 0 })
         .map(|_| scenario.add_real_card(P0, "Shock", Zone::Hand, db))
         .collect();
@@ -441,7 +444,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         drop(runner.cast(blessing).target_player(P1).commit());
         settle(&mut runner, |state| holds_priority(state, P0));
     }
-    let (mut watched, animate) = kickoff;
+    let mut watched = kickoff.0;
     match animate {
         Some(animate) => drop(runner.cast(animate).target_object(watched).commit()),
         None => drop(runner.cast(watched).commit()),
@@ -2709,13 +2712,13 @@ fn the_every_order_proof_is_replayed_once_per_span_start() {
 
 /// CR 603.3b + CR 104.4b: an ordering point of Animate Dead's, Rest in Peace's and three Brain
 /// Maggots' triggers, past the every-order proof's budget, stays a decision, so the loop that
-/// orders Animate Dead's first is no draw.
+/// orders a Brain Maggot's trigger first is no draw.
 #[test]
 fn an_ordering_point_past_the_proof_budget_is_not_a_draw() {
     let board = Board {
         rest_in_peace: true,
         maggots: 3,
-        first: Some("Animate Dead"),
+        first: Some("Brain Maggot"),
         ..PLAIN
     };
     let before = play_trace_counters();

@@ -61732,7 +61732,7 @@ pub mod tests {
             state.waiting_for,
             WaitingFor::ReplacementDecisionOrder {
                 player: PlayerId(0),
-                objects: vec![member_b, observer],
+                objects: vec![observer, member_b],
             }
         );
         crate::game::engine::apply_as_current(
@@ -61741,7 +61741,7 @@ pub mod tests {
                 cards: vec![member_b],
             },
         )
-        .expect("P0 makes member B's decision first (announcement order)");
+        .expect("P0 makes member B's decision first");
         // Resolve each replacement choice (accept, index 0) until the batch
         // settles. Keeping the real repeated-choice path proves the logical
         // group preserves its authority across each pause/resume boundary.
@@ -62831,7 +62831,7 @@ pub mod tests {
                     state.waiting_for,
                     WaitingFor::ReplacementDecisionOrder {
                         player: PlayerId(0),
-                        objects: vec![last, observer],
+                        objects: vec![observer, last],
                     }
                 );
                 let saved =
@@ -62842,7 +62842,7 @@ pub mod tests {
                     &mut state,
                     GameAction::SelectCards { cards: vec![last] },
                 )
-                .expect("P0 makes the last member's decision first (announcement order)");
+                .expect("P0 makes the last member's decision first");
             }
 
             for pause in 1..=2 {

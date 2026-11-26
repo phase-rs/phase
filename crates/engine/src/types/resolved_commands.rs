@@ -28,9 +28,9 @@ use super::events::PlayerActionKind;
 use super::game_state::{
     BattlefieldEntryRecord, CastOccurrence, CyclingOccurrence, CyclingRecord, DamageRecord,
     DelayedTrigger, InsertedPhaseResume, LKISnapshot, LinkedExileLki, ManaSpentSourceSnapshot,
-    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
-    TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext, WaitingFor,
-    ZoneChangeRecord,
+    ResolutionCoinFlip, SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind,
+    StackPaidSnapshot, TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext,
+    WaitingFor, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
@@ -1407,6 +1407,20 @@ pub enum ResolvedTriggerLedgerEdit {
     },
 }
 
+/// One coin-flip ledger fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedCoinFlipLedgerEdit {
+    /// CR 705.3: the flipper began their first set of coin flips this turn,
+    /// the set a "first time you flip one or more coins each turn" result reads.
+    SetBegun { flipper: PlayerId },
+    /// CR 705.2 + CR 608.2c: the result a gate reads during one resolution
+    /// changes from `expected_old` to `resulting`.
+    Result {
+        expected_old: Option<ResolutionCoinFlip>,
+        resulting: Option<ResolutionCoinFlip>,
+    },
+}
+
 /// The `LoopDecisionTally` axis one answered loop decision advances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedLoopDecisionCounter {
@@ -1567,6 +1581,8 @@ pub enum ResolvedLedgerEdit {
         expected_old: Box<TrackedSetRow>,
         resulting: Box<TrackedSetRow>,
     },
+    /// CR 705.2 + CR 705.3: one coin-flip fact.
+    CoinFlip { edit: ResolvedCoinFlipLedgerEdit },
 }
 
 /// One tracked set's entries in the four maps keyed by its id; `None` is an
@@ -1584,7 +1600,10 @@ impl ResolvedLedgerEdit {
     pub fn retention(&self) -> JournalRetention {
         match self {
             // Read only by replay inside its action and by a take's measurement.
-            Self::TrackedSet { .. } => JournalRetention::Action,
+            Self::TrackedSet { .. }
+            | Self::CoinFlip {
+                edit: ResolvedCoinFlipLedgerEdit::Result { .. },
+            } => JournalRetention::Action,
             // CR 601.2i + CR 602.2b: a stack-entry finalize's load check names its earlier
             // spell-cast or completed-cycle edit.
             Self::SpellCast { .. }
@@ -1599,6 +1618,9 @@ impl ResolvedLedgerEdit {
             | Self::PlayerActionRecorded { .. }
             | Self::DamageDealt { .. }
             | Self::CreatureFought { .. }
+            | Self::CoinFlip {
+                edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
+            }
             | Self::CommanderZoneReturnDeclined { .. } => JournalRetention::Turn,
         }
     }
@@ -2969,6 +2991,11 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     CreatureAlreadyFought(ObjectIncarnationRef),
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
     TrackedSetRowMismatch(TrackedSetId),
+    CoinFlipperAlreadyRecorded(PlayerId),
+    ResolutionCoinFlipMismatch {
+        expected: Option<ResolutionCoinFlip>,
+        found: Option<ResolutionCoinFlip>,
+    },
 }
 
 impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
@@ -3049,6 +3076,15 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 f,
                 "resolved tracked-set rewrite does not match set {}'s row",
                 set.0
+            ),
+            Self::CoinFlipperAlreadyRecorded(player) => write!(
+                f,
+                "resolved coin-flip set repeats a recorded flipper {}",
+                player.0
+            ),
+            Self::ResolutionCoinFlipMismatch { expected, found } => write!(
+                f,
+                "resolved coin-flip result expected {expected:?}, found {found:?}"
             ),
         }
     }
@@ -5397,6 +5433,16 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
             expected_old,
             resulting,
             ..
+        } => expected_old == resulting,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
+        } => false,
+        ResolvedLedgerEdit::CoinFlip {
+            edit:
+                ResolvedCoinFlipLedgerEdit::Result {
+                    expected_old,
+                    resulting,
+                },
         } => expected_old == resulting,
     }
 }

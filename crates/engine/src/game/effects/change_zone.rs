@@ -4212,6 +4212,11 @@ pub fn resolve_all(
             .map(|(id, _)| *id)
             .collect()
     };
+    // CR 608.2f: the scanned members move simultaneously, so the scan is put in
+    // id order, a function of the board, rather than the object map's hash order.
+    if !selected_object_population {
+        matching.sort_unstable();
+    }
     // CR 730.2: absorbed cards represent one permanent, not additional
     // permanents that a battlefield-origin mass instruction can select.
     matching.retain(|id| !state.is_absorbed_merge_component(*id));
@@ -6172,21 +6177,25 @@ mod tests {
             creature_ids.push(id);
         }
 
-        // A creature host on the battlefield for the Aura to attach to.
-        let host = create_object(
-            &mut state,
-            CardId(30),
-            PlayerId(0),
-            "Host".to_string(),
-            Zone::Battlefield,
-        );
-        state
-            .objects
-            .get_mut(&host)
-            .unwrap()
-            .card_types
-            .core_types
-            .push(CoreType::Creature);
+        // Two creature hosts on the battlefield, so the Aura's host choice is
+        // a prompt whichever member enters first.
+        let [host, _other_host] = [30, 31].map(|card| {
+            let id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(0),
+                "Host".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+            id
+        });
 
         let ability = ResolvedAbility::new(
             Effect::ChangeZoneAll {
@@ -15112,13 +15121,12 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         // CR 101.4c: the sweep consulted both matches, so P0 holds both
-        // decisions and chooses the order; announcement order (shock_b is on
-        // top of the library) keeps the original sequence.
+        // decisions and chooses the order.
         assert!(
             staged_change_zone(&state).is_some(),
             "resolve_all must stash remaining library matches on NeedsChoice"
         );
-        answer_decision_order(&mut state, PlayerId(0), &[shock_b, shock_a], shock_b);
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_b);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "expected first ReplacementChoice, got {:?}",

@@ -14,10 +14,11 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerCounterKind;
 use engine::types::resolved_commands::ResolvedContinuousEffectEdit;
 use engine::types::resolved_commands::{
-    ResolvedLedgerEdit, ResolvedLedgerEditReplayInvariantError, ResolvedManaReplayInvariantError,
-    ResolvedObjectCounterEdit, ResolvedObjectCounterReplayInvariantError,
-    ResolvedObjectEditReplayInvariantError, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerEditReplayInvariantError, ResolvedRulesCommand, RulesExecutionNodeRef,
+    ResolvedCoinFlipLedgerEdit, ResolvedLedgerEdit, ResolvedLedgerEditReplayInvariantError,
+    ResolvedManaReplayInvariantError, ResolvedObjectCounterEdit,
+    ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
+    ResolvedRulesCommand, RulesExecutionNodeRef,
 };
 
 const DIMIR_SIGNET_ORACLE: &str = "{1}, {T}: Add {U}{B}.";
@@ -2350,4 +2351,215 @@ fn a_journal_copy_that_appends_shares_the_entries_it_did_not_write() {
         .map(|(position, _)| position)
         .collect();
     assert_eq!(unshared, Vec::<usize>::new());
+}
+
+fn is_coin_flip_set_begun(edit: &ResolvedLedgerEdit) -> bool {
+    matches!(
+        edit,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
+        }
+    )
+}
+
+fn is_coin_flip_result(edit: &ResolvedLedgerEdit) -> bool {
+    matches!(
+        edit,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::Result { .. },
+        }
+    )
+}
+
+/// Crazed Firecat resolved with its first flip lost, and two Divinations in hand; the states
+/// before the cast and after it settles.
+fn firecat_lost_flip() -> (GameRunner, GameState, GameState, ObjectId, [ObjectId; 2]) {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::GameRng;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let firecat = scenario.add_real_card(P0, "Crazed Firecat", Zone::Hand, db);
+    let divinations = [(); 2].map(|()| scenario.add_real_card(P0, "Divination", Zone::Hand, db));
+    scenario.with_library_top(P0, &["Card A", "Card B", "Card C", "Card D", "Card E"]);
+    lands(&mut scenario, &[ManaColor::Red; 7]);
+    lands(&mut scenario, &[ManaColor::Blue; 9]);
+    let mut runner = scenario.build();
+    // Seed 1's first flip is a loss, so the Firecat flips once.
+    runner.state_mut().rng = GameRng::seed_from_u64(1);
+    let pre = runner.state().clone();
+    drop(runner.cast(firecat).commit());
+    drive_until(&mut runner, settled);
+    let post = runner.state().clone();
+    (runner, pre, post, firecat, divinations)
+}
+
+/// CR 705.2 + CR 705.3: a flip records the flipper's first set and its result as ledger edits.
+#[test]
+fn coin_flip_edits_replay_once() {
+    use engine::types::ability::CoinFlipResult;
+    use engine::types::game_state::ResolutionCoinFlip;
+    let (_, pre, post, firecat, _) = firecat_lost_flip();
+    let lost = Some(ResolutionCoinFlip {
+        flipper: P0,
+        result: CoinFlipResult::Lost,
+    });
+    assert_eq!(
+        post.resolution_coin_flip, lost,
+        "reach: the one flip was lost"
+    );
+    assert!(post.objects[&firecat].counters.is_empty());
+    assert!(post.players_who_flipped_coins_this_turn.contains(&P0));
+
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        is_coin_flip_set_begun,
+        "players_who_flipped_coins_this_turn",
+    );
+    assert_eq!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::CoinFlipperAlreadyRecorded(P0)
+    );
+    let refused =
+        assert_ledger_edit_replays_once(&pre, &post, is_coin_flip_result, "resolution_coin_flip");
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::ResolutionCoinFlipMismatch { .. }
+    ));
+    let results: Vec<_> = ledger_edits(&pre, &post, is_coin_flip_result)
+        .into_iter()
+        .map(|command| command.edit)
+        .collect();
+    assert_eq!(
+        results,
+        [ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::Result {
+                expected_old: None,
+                resulting: lost,
+            },
+        }]
+    );
+}
+
+/// CR 705.2 + CR 608.2c: a resolution's start clears the flip result through the journal, and
+/// a resolution with nothing to clear records nothing.
+#[test]
+fn a_resolution_start_clears_the_coin_flip_result_through_the_journal() {
+    use engine::types::zones::Zone;
+    let (mut runner, _, post, _, divinations) = firecat_lost_flip();
+    let lost = post.resolution_coin_flip;
+    assert!(lost.is_some(), "reach: the Firecat's flip is recorded");
+
+    drop(runner.cast(divinations[0]).commit());
+    drive_until(&mut runner, settled);
+    let post2 = runner.state().clone();
+    drop(runner.cast(divinations[1]).commit());
+    drive_until(&mut runner, settled);
+    let post3 = runner.state().clone();
+    assert!(divinations
+        .iter()
+        .all(|id| post3.objects[id].zone == Zone::Graveyard));
+    assert_eq!(post2.resolution_coin_flip, None);
+
+    let coin_flip = |edit: &ResolvedLedgerEdit| matches!(edit, ResolvedLedgerEdit::CoinFlip { .. });
+    let clears: Vec<_> = ledger_edits(&post, &post2, coin_flip)
+        .into_iter()
+        .map(|command| command.edit)
+        .collect();
+    assert_eq!(
+        clears,
+        [ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::Result {
+                expected_old: lost,
+                resulting: None,
+            },
+        }]
+    );
+    let refused =
+        assert_ledger_edit_replays_once(&post, &post2, is_coin_flip_result, "resolution_coin_flip");
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::ResolutionCoinFlipMismatch { .. }
+    ));
+    assert!(ledger_edits(&post2, &post3, coin_flip).is_empty());
+    assert!(!differing(&post2, &post3)
+        .iter()
+        .any(|f| f == "resolution_coin_flip"));
+}
+
+/// CR 705.2 + CR 614.1a: under Krark's Thumb ("If you would flip a coin, instead flip two coins
+/// and ignore one."), the kept coin's result is journaled when the keep resumes the flip, and the
+/// flipper's set, already begun, records nothing again.
+#[test]
+fn a_kept_coin_records_its_result_through_the_journal() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::CoinFlipResult;
+    use engine::types::game_state::{GameRng, ResolutionCoinFlip, WaitingFor};
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+    let firecat = scenario.add_real_card(P0, "Crazed Firecat", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Red; 7]);
+    let mut runner = scenario.build();
+    runner.state_mut().rng = GameRng::seed_from_u64(1);
+    drop(runner.cast(firecat).commit());
+    drive_until(&mut runner, settled);
+    let WaitingFor::CoinFlipKeepChoice { results, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "reach: the doubled flip asks which coin to keep, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let lost = results
+        .iter()
+        .position(|won| !won)
+        .expect("reach: one of the two coins is lost");
+    let pre_keep = runner.state().clone();
+    assert!(pre_keep.players_who_flipped_coins_this_turn.contains(&P0));
+    runner
+        .act(GameAction::SelectCoinFlips {
+            keep_indices: vec![lost],
+        })
+        .expect("the lost coin is kept");
+    drive_until(&mut runner, settled);
+    let post = runner.state().clone();
+    let kept = Some(ResolutionCoinFlip {
+        flipper: P0,
+        result: CoinFlipResult::Lost,
+    });
+    assert_eq!(
+        post.resolution_coin_flip, kept,
+        "reach: the kept loss ends the run"
+    );
+    assert!(post.objects[&firecat].counters.is_empty());
+
+    let edits: Vec<_> = ledger_edits(&pre_keep, &post, |edit| {
+        matches!(edit, ResolvedLedgerEdit::CoinFlip { .. })
+    })
+    .into_iter()
+    .map(|command| command.edit)
+    .collect();
+    assert_eq!(
+        edits,
+        [ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::Result {
+                expected_old: None,
+                resulting: kept,
+            },
+        }]
+    );
+    let refused = assert_ledger_edit_replays_once(
+        &pre_keep,
+        &post,
+        is_coin_flip_result,
+        "resolution_coin_flip",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::ResolutionCoinFlipMismatch { .. }
+    ));
 }

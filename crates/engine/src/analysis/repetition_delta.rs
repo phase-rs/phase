@@ -2559,6 +2559,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
             }
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
             ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
+            ResolvedLedgerEdit::CoinFlip { edit: _ } => {}
             ResolvedLedgerEdit::TrackedSet {
                 set,
                 expected_old,

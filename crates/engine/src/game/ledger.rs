@@ -4,13 +4,13 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{AbilityTag, TriggerDefinitionRef};
 use crate::types::game_state::{
     AbilityActivationRecord, AbilityUsageKey, CastOccurrence, CyclingOccurrence, CyclingRecord,
-    GameState, LoopDecisionTally, SpellCastRecord, StackEntryKind,
+    GameState, LoopDecisionTally, ResolutionCoinFlip, SpellCastRecord, StackEntryKind,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
-    ledger_edit_is_invalid, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
-    ResolvedLedgerEditReplayInvariantError, ResolvedLoopDecisionCounter,
+    ledger_edit_is_invalid, ResolvedCoinFlipLedgerEdit, ResolvedLedgerEdit,
+    ResolvedLedgerEditCommand, ResolvedLedgerEditReplayInvariantError, ResolvedLoopDecisionCounter,
     ResolvedOncePerTurnPermission, ResolvedTriggerLedgerEdit, ResolvedTurnTally, TrackedSetRow,
 };
 use crate::types::zones::Zone;
@@ -236,6 +236,44 @@ pub fn record_trigger_fired(
     edit: ResolvedTriggerLedgerEdit,
 ) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
     resolve_and_apply_ledger_edit(state, ResolvedLedgerEdit::TriggerFired { trigger, edit })
+}
+
+/// CR 705.3: record that `flipper` began their first set of coin flips this
+/// turn; returns whether it was their first, recording nothing otherwise.
+pub(crate) fn record_coin_flip_set_begun(state: &mut GameState, flipper: PlayerId) -> bool {
+    if state.players_who_flipped_coins_this_turn.contains(&flipper) {
+        return false;
+    }
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::SetBegun { flipper },
+        },
+    )
+    .expect("the flipper is read as absent from the live set");
+    true
+}
+
+/// CR 705.2 + CR 608.2c: record the resolution's coin-flip result becoming
+/// `resulting`; an unchanged result records nothing.
+pub(crate) fn record_resolution_coin_flip(
+    state: &mut GameState,
+    resulting: Option<ResolutionCoinFlip>,
+) {
+    let expected_old = state.resolution_coin_flip;
+    if expected_old == resulting {
+        return;
+    }
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::Result {
+                expected_old,
+                resulting,
+            },
+        },
+    )
+    .expect("the expected result is read from the live state");
 }
 
 /// CR 601.2i: Consume one exact frequency-bounded permission slot.
@@ -942,6 +980,42 @@ pub fn apply_resolved_ledger_edit(
                     ResolvedLedgerEditReplayInvariantError::CreatureAlreadyFought(*fighter),
                 );
             }
+        }
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::SetBegun { flipper },
+        } => {
+            if !state
+                .players
+                .iter()
+                .any(|candidate| candidate.id == *flipper)
+            {
+                return Err(ResolvedLedgerEditReplayInvariantError::UnknownPlayer(
+                    *flipper,
+                ));
+            }
+            if !state.players_who_flipped_coins_this_turn.insert(*flipper) {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::CoinFlipperAlreadyRecorded(*flipper),
+                );
+            }
+        }
+        ResolvedLedgerEdit::CoinFlip {
+            edit:
+                ResolvedCoinFlipLedgerEdit::Result {
+                    expected_old,
+                    resulting,
+                },
+        } => {
+            if ledger_edit_is_invalid(&command.edit) || state.resolution_coin_flip != *expected_old
+            {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::ResolutionCoinFlipMismatch {
+                        expected: *expected_old,
+                        found: state.resolution_coin_flip,
+                    },
+                );
+            }
+            state.resolution_coin_flip = *resulting;
         }
         ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => {
             // CR 903.9a: only that occurrence, still in a graveyard or exile and

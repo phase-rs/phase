@@ -68,7 +68,8 @@ impl FlipSet {
         match *self {
             FlipSet::Underway { fixed } => fixed,
             FlipSet::Unstarted => {
-                let first_set_this_turn = state.players_who_flipped_coins_this_turn.insert(player);
+                let first_set_this_turn =
+                    crate::game::ledger::record_coin_flip_set_begun(state, player);
                 let fixed = (first_set_this_turn
                     && crate::game::static_abilities::player_wins_first_coin_flip_set_each_turn(
                         state, player,
@@ -162,10 +163,13 @@ fn flip_through_replacement(
         // CR 705.2: record the flipper's result so a `WhileCondition` loop gate
         // ("if you lose the flip, repeat this process") can read it after the
         // resolution's tail runs. Overwrite-on-produce, mirroring reveal tracking.
-        state.resolution_coin_flip = Some(ResolutionCoinFlip {
-            flipper: player,
-            result: CoinFlipResult::from_won(won),
-        });
+        crate::game::ledger::record_resolution_coin_flip(
+            state,
+            Some(ResolutionCoinFlip {
+                flipper: player,
+                result: CoinFlipResult::from_won(won),
+            }),
+        );
         CoinFlipOutcome::Resolved(won)
     } else {
         // CR 614.1a + CR 705.1: Krark's Thumb — keep one, ignore the rest. The
@@ -704,14 +708,17 @@ pub fn resume_after_keep(
     });
     // CR 705.2: record the kept flip's result for the flipper (not the source's
     // controller) so a `WhileCondition` loop gate reads the surviving flip.
-    state.resolution_coin_flip = Some(ResolutionCoinFlip {
-        flipper,
-        result: CoinFlipResult::from_won(won),
-    });
+    crate::game::ledger::record_resolution_coin_flip(
+        state,
+        Some(ResolutionCoinFlip {
+            flipper,
+            result: CoinFlipResult::from_won(won),
+        }),
+    );
     // CR 705.3: the kept flip happened, so the flipper's "first time … each turn"
     // window is spent. Already recorded when its set began; idempotent here so a
     // state saved before the per-turn record existed resumes with it spent.
-    state.players_who_flipped_coins_this_turn.insert(flipper);
+    crate::game::ledger::record_coin_flip_set_begun(state, flipper);
 
     // Clear the resolving keep choice so a re-suspension is unambiguous.
     state.set_waiting_for(WaitingFor::Priority { player: controller });
@@ -2020,6 +2027,9 @@ mod tests {
         use crate::types::ability::CoinFlipResult;
         use crate::types::actions::GameAction;
         use crate::types::phase::Phase;
+        use crate::types::resolved_commands::{
+            ResolvedCoinFlipLedgerEdit, ResolvedLedgerEdit, ResolvedRulesCommand,
+        };
 
         // Parse the real card and lift its encounter-trigger execute body: the
         // each-player-sacrifice root (`player_scope`), the flip sub-ability, and
@@ -2092,11 +2102,35 @@ mod tests {
             sacrifice_first(&mut runner).is_empty(),
             "no coin is flipped until every player has sacrificed"
         );
+        let journal_before_loss = runner.state().resolved_rules_journal.entries().len();
         assert_eq!(
             sacrifice_first(&mut runner),
             vec![false],
             "iteration 1 must flip exactly once and the controller must LOSE it"
         );
+        // CR 705.2 + CR 608.2c: the repeat's iteration head clears the lost flip
+        // through the journal.
+        let lost_flip_cleared = runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_before_loss)
+            .iter()
+            .any(|entry| {
+                matches!(
+                    &entry.command,
+                    Some(ResolvedRulesCommand::LedgerEdit(command))
+                        if command.edit == ResolvedLedgerEdit::CoinFlip {
+                            edit: ResolvedCoinFlipLedgerEdit::Result {
+                                expected_old: Some(ResolutionCoinFlip {
+                                    flipper: P0,
+                                    result: CoinFlipResult::Lost,
+                                }),
+                                resulting: None,
+                            },
+                        }
+                )
+            });
+        assert!(lost_flip_cleared, "the iteration head journals the clear");
 
         assert_eq!(
             runner.state().players[0].graveyard.len() + runner.state().players[1].graveyard.len(),

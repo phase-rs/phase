@@ -26999,7 +26999,7 @@ fn resolve_ability_chain_with_root_result(
                     // BETWEEN iterations of the same loop, so an iteration whose body
                     // doesn't reach the flip can't satisfy the gate on a prior
                     // iteration's stale result.
-                    state.resolution_coin_flip = None;
+                    crate::game::ledger::record_resolution_coin_flip(state, None);
                     // CR 608.2c: intra-loop boundary — a `RepeatDirectiveReached`
                     // predicate reads only THIS pass's directive. Every pass
                     // (first entry, driver re-entry, paused-pass drain) passes
@@ -27636,7 +27636,7 @@ pub(crate) fn count_top_level_resolution(state: &mut GameState, ability: &Resolv
     // gate is only ever produced for the BARE-flip "repeat this process"
     // pattern (`strip_coin_flip_conditional` requires the body to be the
     // repeat directive), and a bare flip has no win/lose branch to re-enter.
-    state.resolution_coin_flip = None;
+    crate::game::ledger::record_resolution_coin_flip(state, None);
 }
 
 /// CR 608.2c: Loop-continuation predicate for `RepeatContinuation::WhileCondition`.
