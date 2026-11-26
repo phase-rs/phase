@@ -54,7 +54,6 @@ fn pin_outcomes(runner: &mut GameRunner, outcomes: &[bool]) {
         .expect("bounded seed search finds the requested outcome sequence");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -1031,7 +1030,6 @@ fn installed_coin_replacements_round_trip_and_execute_the_selected_bound_branch(
                     .expect("seed pins planar symbol followed by coin outcome");
                 let state = runner.state_mut();
                 state.rng_seed = seed;
-                state.rng_word_pos = 0;
                 state.rng = GameRng::seed_from_u64(seed);
                 events.extend(
                     runner

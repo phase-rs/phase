@@ -483,7 +483,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         exile,
         command_zone,
         rng_seed,
-        rng_word_pos,
         rng,
         combat,
         waiting_for,
@@ -885,7 +884,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_casting_permission_index, active_graveyard_permission_latch,
         active_paid_resolution_offer_tail, active_spend_only_on_x_count, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
-        stack, exile, command_zone, rng_seed, rng_word_pos, combat, waiting_for, game_end,
+        stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
         stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
         allows_cancel_cast, lands_played_this_turn, max_lands_per_turn, pending_replacement,
@@ -1011,11 +1010,15 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
     diff.objects(objects, &b.objects);
     diff.players(players, &b.players);
     // `GameRng`'s rendering omits its ChaCha core, so it is compared through its stream
-    // position and outcome draws (the seed is `rng_seed`).
+    // position, high-water and outcome draws (the seed is `rng_seed`).
     diff.by_eq(
         "rng",
-        &(rng.get_word_pos(), rng.outcome_draws()),
-        &(b.rng.get_word_pos(), b.rng.outcome_draws()),
+        &(rng.get_word_pos(), rng.high_water(), rng.outcome_draws()),
+        &(
+            b.rng.get_word_pos(),
+            b.rng.high_water(),
+            b.rng.outcome_draws(),
+        ),
     );
     diff.fields
 }

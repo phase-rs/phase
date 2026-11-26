@@ -139,7 +139,6 @@ fn drive(seed: u64) -> (GameRunner, Option<u32>, Vec<String>) {
     // setup activity that may evolve independently of this card.
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     let outcome = committed.resolve();
     let face = outcome.events().iter().find_map(|event| match event {

@@ -735,13 +735,10 @@ fn checkpoint_state(shadow: &GameState) -> GameState {
     checkpoint.payment_transaction_replay = false;
     checkpoint.payment_transaction_just_handled = false;
     checkpoint.ingress_life_window = None;
-    // CR 701.24a / CR 706.1a: a shuffle or roll sampled on the shadow advances its stream;
+    // CR 701.24a / CR 706.1: a shuffle or roll sampled on the shadow advances its stream;
     // stamp the serialized high-water so the recorded position travels with
     // the checkpoint even when the resolver did not capture it explicitly.
-    let sampled = checkpoint.rng.get_word_pos();
-    if sampled > checkpoint.rng_word_pos {
-        checkpoint.rng_word_pos = sampled;
-    }
+    checkpoint.capture_rng_word_pos();
     checkpoint
 }
 
@@ -752,10 +749,8 @@ fn adopt_host_stream(shadow: &mut GameState, live: &GameState) {
     let shadow_position = shadow.rng.get_word_pos();
     shadow.rng = live.rng.clone();
     shadow.rng_seed = live.rng_seed;
-    shadow.rng_word_pos = live.rng_word_pos;
     if shadow_seed == live.rng_seed && shadow_position > shadow.rng.get_word_pos() {
         shadow.rng.set_word_pos(shadow_position);
-        shadow.rng_word_pos = shadow_position;
     }
 }
 
@@ -919,7 +914,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.booster_shelf = live.booster_shelf.clone();
     shadow.all_card_names = live.all_card_names.clone();
     shadow.log_player_names = live.log_player_names.clone();
-    // CR 701.24a + CR 706.1a + CR 118.12: the accepted prefix's outcomes (including any
+    // CR 701.24a + CR 706.1: the accepted prefix's outcomes (including any
     // recorded shuffle permutation) are already in the shadow's state; the
     // future stream belongs to the restored host, whose fresh reseed must not
     // be overwritten by the checkpoint's older cursor. If the action consumed

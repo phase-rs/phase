@@ -1794,14 +1794,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // and random selection — including their own and the opponent's hidden
     // library order, defeating the library redaction below and breaking ranked
     // integrity. The authoritative engine and on-disk persistence operate on the
-    // UNFILTERED state, so redacting the seed here (and resetting the skipped RNG
-    // handle for good measure) closes the wire leak without affecting
-    // server-side randomness or session restore.
+    // UNFILTERED state, so redacting the seed here closes the wire leak without
+    // affecting server-side randomness or session restore.
     filtered.rng_seed = 0;
     // Also drop the serialized stream position (issue #5466 sibling): a leaked
-    // word offset would give an attacker the keystream alignment for free. Zero
-    // it so no viewer snapshot carries either the seed or its stream position.
-    filtered.rng_word_pos = 0;
+    // word offset would give an attacker the keystream alignment for free. The
+    // seed-0 generator stands at word 0, so reassigning it drops the position.
     filtered.rng = crate::types::game_state::GameRng::seed_from_u64(0);
     // Reserved outside-game card identities are private continuation state,
     // like the existing token and meld projections. The chooser's authorized
@@ -9552,7 +9550,7 @@ mod tests {
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
 
         // Advance the ChaCha20 stream as gameplay would and snapshot the offset,
-        // so `rng_word_pos` is non-zero. Issue #5466 sibling: a leaked word
+        // so the high-water is non-zero. Issue #5466 sibling: a leaked word
         // offset hands an attacker the keystream alignment for free, so the
         // filter must redact the stream position as well as the seed.
         for _ in 0..5 {
@@ -9562,7 +9560,7 @@ mod tests {
                 .next_u32();
         }
         state.capture_rng_word_pos();
-        let source_word_pos = state.rng_word_pos;
+        let source_word_pos = state.rng.high_water();
         assert_ne!(
             source_word_pos, 0,
             "test precondition: stream position must be non-zero to prove redaction"
@@ -9577,14 +9575,15 @@ mod tests {
                 "rng_seed must be redacted for viewer {viewer:?}"
             );
             assert_eq!(
-                filtered.rng_word_pos, 0,
+                filtered.rng.high_water(),
+                0,
                 "rng_word_pos must be redacted for viewer {viewer:?}"
             );
         }
 
         // The authoritative source state is untouched by filtering.
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
-        assert_eq!(state.rng_word_pos, source_word_pos);
+        assert_eq!(state.rng.high_water(), source_word_pos);
     }
 
     #[test]

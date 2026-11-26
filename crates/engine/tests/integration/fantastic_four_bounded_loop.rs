@@ -123,12 +123,12 @@ fn gunzip(gz: &[u8]) -> String {
 /// `decode_restored_game_state` funnel through it) — never a bare `GameState` decode, which
 /// would skip `reject_legacy_raw_prompt_authority` and `decode_persisted_resolution_state`.
 ///
-/// The chokepoint now rehydrates the `#[serde(skip)]` ChaCha20 stream, which it did not always:
+/// The chokepoint now rehydrates the ChaCha20 stream, which it did not always:
 /// the repair lived only in `engine-wasm`'s `restore_game_state`, so a load that ENDED at the
 /// chokepoint — as `load_f4` does — left the live stream rewound to word 0 under a saved
 /// `rng_word_pos` of 379. Every caller now inherits it and WASM's own call became an idempotent
 /// repeat. It does NOT make the shipped load paths identical: `server-core`'s
-/// `GameSession::from_persisted` re-seeds afterwards and zeroes `rng_word_pos` with it, so the
+/// `GameSession::from_persisted` re-seeds afterwards, which zeroes the high-water, so the
 /// server deliberately DISCARDS the saved position instead of resuming it as `load_f4` does.
 ///
 /// The dump was captured with the detector OFF; every row here is about the CR 732.2a
@@ -507,14 +507,8 @@ fn f4_allocation_template(
 /// (it walks source). Stated as loaders rather than as a count, because a count rots on the next
 /// row added and this sentence has already been false once. Scope: this row measures the CHOKEPOINT's
 /// postcondition, which is not every shipped ingress's postcondition — `server-core`'s
-/// `GameSession::from_persisted` re-seeds after the chokepoint and zeroes `rng_word_pos` with it,
+/// `GameSession::from_persisted` re-seeds after the chokepoint, which zeroes the high-water,
 /// ending at an agreed live-0 / high-water-0 pair rather than at this row's resumed position.
-///
-/// Two-sided on one axis, like its Dina sibling: the restored stream is AT the high-water and the
-/// capture is legal; the same board with the live position rewound to 0 — the exact pre-fix decode
-/// state — still panics (`c0_the_unrehydrated_tracked_f4_dump_still_panics`). Revert-probe:
-/// deleting `state.rehydrate_rng()` from `PersistedGameState::into_game_state` reds the
-/// `get_word_pos() == rng_word_pos` assertion with `0 != 379`.
 #[test]
 fn c0_the_tracked_f4_dump_restores_a_coherent_rng_stream() {
     let mut state = load_f4();
@@ -522,29 +516,22 @@ fn c0_the_tracked_f4_dump_restores_a_coherent_rng_stream() {
     // Reach-guard: the real board, carrying a NON-ZERO saved high-water.
     assert_eq!(state.players.len(), 4, "the real 4p board must have loaded");
     assert_eq!(
-        state.rng_word_pos, 379,
+        state.rng.high_water(),
+        379,
         "the tracked F4 dump's captured ChaCha20 high-water",
     );
     assert_eq!(
         state.rng.get_word_pos(),
-        state.rng_word_pos,
+        state.rng.high_water(),
         "into_game_state must fast-forward the live stream on the TRACKED dump too",
     );
 
     state.capture_rng_word_pos();
     assert_eq!(
-        state.rng_word_pos, 379,
+        state.rng.high_water(),
+        379,
         "a capture at the restored position must not move the high-water",
     );
-}
-
-/// The negative control for the row above: without the rehydrate the same board panics.
-#[test]
-#[should_panic(expected = "HighWaterRegression")]
-fn c0_the_unrehydrated_tracked_f4_dump_still_panics() {
-    let mut state = load_f4();
-    state.rng.set_word_pos(0);
-    state.capture_rng_word_pos();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────

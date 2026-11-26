@@ -214,6 +214,7 @@ fn setup_single_flip(seed: u64) -> (engine::game::scenario::GameRunner, ObjectId
         },
     );
     let mut runner = scenario.build();
+    runner.state_mut().rng_seed = seed;
     runner.state_mut().rng = GameRng::seed_from_u64(seed);
     (runner, spell)
 }
@@ -603,6 +604,7 @@ fn flip_run_runner(
     }
     let spell = add_flip_spell(&mut scenario, effect);
     let mut runner = scenario.build();
+    runner.state_mut().rng_seed = seed;
     runner.state_mut().rng = GameRng::seed_from_u64(seed);
     (runner, spell)
 }
@@ -1435,6 +1437,7 @@ fn legacy_v7_definitions_restore_and_play() {
             .with_subtypes(vec!["Bear"])
             .id();
         let mut runner = scenario.build();
+        runner.state_mut().rng_seed = seed;
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
 
         let fresh_trigger = runner.state().objects[&march].trigger_definitions[0]

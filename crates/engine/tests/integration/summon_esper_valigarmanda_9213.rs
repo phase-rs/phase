@@ -2771,7 +2771,6 @@ fn force_next_d6(runner: &mut GameRunner, face: u8) {
         .expect("a seed exists for every face");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 

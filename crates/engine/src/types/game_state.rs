@@ -131,6 +131,9 @@ pub enum RandomDraw {
 #[derive(Clone, Debug)]
 pub struct GameRng {
     generator: ChaCha20Rng,
+    /// The stream position a snapshot persists (issue #5466). Only `set_word_pos` writes it, and
+    /// it moves the cursor with it, so it never stands past the cursor.
+    high_water: u128,
     /// Outcome draws made through this generator; not part of the game's identity.
     outcome_draws: u64,
 }
@@ -139,8 +142,13 @@ impl GameRng {
     pub fn seed_from_u64(seed: u64) -> Self {
         Self {
             generator: ChaCha20Rng::seed_from_u64(seed),
+            high_water: 0,
             outcome_draws: 0,
         }
+    }
+
+    pub fn high_water(&self) -> u128 {
+        self.high_water
     }
 
     pub fn draw(&mut self, kind: RandomDraw) -> &mut ChaCha20Rng {
@@ -160,6 +168,23 @@ impl GameRng {
 
     pub fn set_word_pos(&mut self, word_offset: u128) {
         self.generator.set_word_pos(word_offset);
+        self.high_water = word_offset;
+    }
+}
+
+/// A snapshot carries the high-water alone; the seed is `rng_seed`, and `rehydrate_rng` rebuilds
+/// the generator from both.
+impl Serialize for GameRng {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.high_water.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for GameRng {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut rng = default_rng();
+        rng.set_word_pos(u128::deserialize(deserializer)?);
+        Ok(rng)
     }
 }
 
@@ -22758,31 +22783,7 @@ impl PersistedGameState {
                 .state
                 .drop_unresolved_source_controller_restrictions();
         }
-        // Issue #5466: `rng` is `#[serde(skip)]`, so a decode leaves the LIVE ChaCha20 stream at
-        // word 0 while the serialized high-water `rng_word_pos` keeps its saved offset. A
-        // `capture_rng_word_pos` on that state — the production library shuffle performs one, see
-        // `game/library.rs` — then `.expect`-panics `HighWaterRegression { current: <saved>,
-        // requested: 0 }`, and any shuffle before it replays entropy the game already consumed.
-        //
-        // Rehydrating HERE means every caller of the chokepoint inherits the repair instead of
-        // owing its own. It does NOT make the load paths equivalent: what each caller does
-        // AFTERWARDS is that caller's own policy, and they differ.
-        //   * `engine-wasm`'s `restore_game_state` still calls `rehydrate_rng` itself, so that
-        //     path now runs it twice. Harmless — `rehydrate_rng` is idempotent, both of its
-        //     statements being absolute assignments from persisted fields.
-        //   * `engine-wasm`'s `resume_multiplayer_host_state` deliberately re-seeds and sets
-        //     `rng_word_pos = 0` so a resumed host does not replay saved randomness. That is a
-        //     resume policy choice, not a bug, and it leaves live position and high-water agreed.
-        //   * `server-core`'s `GameSession::from_persisted` re-seeds `rng` from fresh entropy and
-        //     zeroes `rng_word_pos` in the same step, so it lands on the same agreed live-0 /
-        //     high-water-0 pair as the host resume above. It therefore DISCARDS the position this
-        //     call just restored, deliberately: a resumed server game must not replay randomness
-        //     the pre-save game already consumed. That makes this call's rehydrate inert on the
-        //     server path — the chokepoint hands every caller a coherent stream, and a caller
-        //     wanting a different one overwrites BOTH halves rather than half of one. Re-seeding
-        //     WITHOUT zeroing the offset was the earlier server bug: it left live 0 / high-water
-        //     <saved>, so the next `capture_rng_word_pos` `.expect`-panicked `HighWaterRegression`.
-        // Offline tooling (`phase-ai`'s `load_saved_game_state`) simply inherits the repair.
+        // Issue #5466: a state restored in memory never reached the decode's rehydrate.
         state.rehydrate_rng();
         state.resume_stale_token_commander_zone_choice();
         state
@@ -30167,11 +30168,14 @@ macro_rules! declare_game_state {
                         $field,
                     )*
                 } = raw;
-                Self {
+                let mut state = Self {
                     $(
                         $field,
                     )*
-                }
+                };
+                // Issue #5466: a decoded generator resumes the game's stream, whatever the ingress.
+                state.rehydrate_rng();
+                state
             }
         }
     };
@@ -30368,17 +30372,8 @@ declare_game_state! {
 
     // RNG
     pub rng_seed: u64,
-    /// ChaCha20 stream position (word offset) captured at serialize time.
-    /// `rng` is `#[serde(skip)]`, so without persisting the position a restored
-    /// snapshot reseeds to offset 0 and replays the random sequence the game
-    /// already consumed (issue #5466). Synced from `rng.get_word_pos()` before
-    /// export and re-applied via `set_word_pos` on restore. Like `rng` itself it
-    /// is excluded from `PartialEq` (mutable stream position, not identity);
-    /// `#[serde(default)]` = 0 keeps pre-#5466 saves on today's from-origin
-    /// (rewind) behavior.
-    #[serde(default)]
-    pub rng_word_pos: u128,
-    #[serde(skip, default = "default_rng")]
+    /// Serialized as its high-water under `rng_word_pos`; absent, it starts at 0 (issue #5466).
+    #[serde(default = "default_rng", rename = "rng_word_pos")]
     pub rng: GameRng,
 
     // Combat
@@ -40913,11 +40908,10 @@ impl GameState {
         )
     }
 
-    /// Capture the live ChaCha20 stream offset into `rng_word_pos` so it
-    /// survives serialization — `rng` is `#[serde(skip)]`, so this field is the
-    /// only carrier of the position across a snapshot (issue #5466). Callers
-    /// serializing a faithfully-restorable snapshot invoke this first; the
-    /// randomness logic lives here in the engine, not in transport layers.
+    /// Capture the live ChaCha20 stream offset into the generator's high-water,
+    /// the position a snapshot carries (issue #5466). Callers serializing a
+    /// faithfully-restorable snapshot invoke this first; the randomness logic
+    /// lives here in the engine, not in transport layers.
     pub fn capture_rng_word_pos(&mut self) {
         let position = self.rng.get_word_pos();
         self.advance_rng_high_water(position)
@@ -40925,18 +40919,19 @@ impl GameState {
     }
 
     /// Reconstruct `rng` from the serialized `rng_seed` and fast-forward it to
-    /// the saved `rng_word_pos`, so a restored snapshot resumes the random
+    /// its saved high-water, so a restored snapshot resumes the random
     /// stream where it left off instead of rewinding to origin and replaying
     /// already-consumed values (issue #5466). Pre-#5466 snapshots carry
     /// `rng_word_pos == 0`, which reproduces the previous from-origin behavior.
     pub fn rehydrate_rng(&mut self) {
+        let saved = self.rng.high_water();
         self.rng = GameRng::seed_from_u64(self.rng_seed);
-        self.rng.set_word_pos(self.rng_word_pos);
+        self.rng.set_word_pos(saved);
     }
 
-    /// CR 706.1a + CR 118.12: a persisted recovery checkpoint skips the live
-    /// ChaCha20 stream and keeps only the seed/high-water. Rehydrate it before
-    /// any replay so an accepted shuffle cursor is not rewound to word 0.
+    /// CR 701.24a + CR 706.1: a recovery checkpoint captured in memory never
+    /// reached the decode's rehydrate. Rehydrate it before any replay so its
+    /// stream resumes at its saved high-water.
     fn rehydrate_recovered_checkpoint_rng(&mut self) {
         if let Some(transaction) = self.payment_transaction.as_mut() {
             if let Some(checkpoint) = transaction.recovered.as_mut() {
@@ -40952,9 +40947,9 @@ impl GameState {
         &mut self,
         requested: u128,
     ) -> Result<(), ResolvedRngReplayInvariantError> {
-        if requested < self.rng_word_pos {
+        if requested < self.rng.high_water() {
             return Err(ResolvedRngReplayInvariantError::HighWaterRegression {
-                current: self.rng_word_pos,
+                current: self.rng.high_water(),
                 requested,
             });
         }
@@ -40966,7 +40961,6 @@ impl GameState {
             });
         }
         self.rng.set_word_pos(requested);
-        self.rng_word_pos = requested;
         Ok(())
     }
 
@@ -42341,7 +42335,6 @@ impl GameState {
             exile: im::Vector::new(),
             command_zone: im::Vector::new(),
             rng_seed: seed,
-            rng_word_pos: 0,
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             waiting_for: WaitingFor::Priority {
@@ -46693,7 +46686,6 @@ impl GameState {
             exile: _,
             command_zone: _,
             rng_seed: _,
-            rng_word_pos: _,
             rng: _,
             waiting_for: _,
             game_end: _,
@@ -48302,7 +48294,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile: _,
         command_zone: _,
         rng_seed: _,
-        rng_word_pos: _,
         rng: _,
         combat: _,
         waiting_for: _,
@@ -69457,10 +69448,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let json = serde_json::to_string(&state).unwrap();
 
         let mut restored: GameState = serde_json::from_str(&json).unwrap();
-        restored.rehydrate_rng(); // production restore-time reseed + fast-forward
 
         assert_ne!(
-            restored.rng_word_pos, 0,
+            restored.rng.high_water(),
+            0,
             "stream position must survive serde"
         );
         for i in 0..5 {
@@ -69483,7 +69474,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .expect("GameState serializes as a JSON object")
             .remove("rng_word_pos");
         let restored: GameState = serde_json::from_value(value).unwrap();
-        assert_eq!(restored.rng_word_pos, 0);
+        assert_eq!(restored.rng.high_water(), 0);
     }
 
     /// Test E — deserialize-before-flush. `static_mode_presence` is `#[serde(skip)]` with an

@@ -4614,9 +4614,9 @@ pub fn list_token_presets_js() -> JsValue {
 pub fn export_game_state_json() -> Result<String, JsValue> {
     with_state_mut(|state| {
         // Capture the live ChaCha20 stream position so `restore_game_state` can
-        // fast-forward to it (issue #5466); `rng` is `#[serde(skip)]`. The
-        // randomness logic lives in the engine (`GameState::capture_rng_word_pos`),
-        // keeping this WASM boundary a thin serialization step.
+        // fast-forward to it (issue #5466). The randomness logic lives in the
+        // engine (`GameState::capture_rng_word_pos`), keeping this WASM boundary
+        // a thin serialization step.
         state.capture_rng_word_pos();
         serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
             .map_err(|e| JsValue::from_str(&format!("Failed to serialize GameState: {e}")))
@@ -4954,7 +4954,6 @@ fn resume_multiplayer_host_state_inner(
         let fresh_seed: u64 = rand::rng().random();
         state.rng_seed = fresh_seed;
         state.rng = engine::types::game_state::GameRng::seed_from_u64(fresh_seed);
-        state.rng_word_pos = 0;
         Ok(())
     })?;
     let mut state = restored.state;
@@ -9271,17 +9270,9 @@ fn scored_candidates_inner(
 
     // A pool worker scores on its OWN entropy stream so root-parallel samples
     // diverge (`AiWorkerPool` passes `baseSeed + index`); `score_candidates_with_session`
-    // names this the WASM divergence channel. `rng` is `#[serde(skip)]`, so
-    // `rng_seed` + `rng_word_pos` are its only carriers: writing one without the
-    // others splits the stream identity in two. A fresh ChaCha20 stream starts at
-    // word 0, so a surviving high-water leaves `advance_rng_high_water` guarding a
-    // position the live cursor is BEHIND and the next `capture_rng_word_pos`
-    // `.expect`-panics `HighWaterRegression` — which every simulated library
-    // shuffle performs, and so does `export_game_state_json`. Overwrite all three,
-    // exactly as `resume_multiplayer_host_state` does.
+    // names this the WASM divergence channel.
     state.rng_seed = rng_seed;
     state.rng = engine::types::game_state::GameRng::seed_from_u64(rng_seed);
-    state.rng_word_pos = 0;
 
     let config = create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
     let session = ai_session_for(state);
@@ -12569,15 +12560,13 @@ mod rng_restore_bridge_tests {
         // directly). Asserts on consumed randomness, not the stored
         // `rng_word_pos` integer.
         //
-        // REVERT-PROBES, all four RUN, not reasoned:
+        // REVERT-PROBES:
         //   * delete `state.capture_rng_word_pos()` in `export_game_state_json`
         //     ⇒ RED. That is the single-deletion discriminator.
-        //   * the restore-side rehydration is DOUBLE-COVERED and therefore has
-        //     no single-deletion discriminator: `restore_game_state` calls
-        //     `rehydrate_rng` itself AND its `decode_restored_game_state` now
-        //     routes through `PersistedGameState::into_game_state`, which
-        //     rehydrates first. Deleting the bridge's own call ⇒ GREEN;
-        //     deleting the chokepoint's ⇒ GREEN; deleting BOTH ⇒ RED.
+        //   * the restore-side rehydration has no single-deletion discriminator:
+        //     `restore_game_state` calls `rehydrate_rng` itself AND its
+        //     `decode_restored_game_state` routes through the decode and
+        //     `PersistedGameState::into_game_state`, which each rehydrate first.
         // The bridge's own call is thus a harmless idempotent repeat, kept
         // because `rehydrate_rng` is two absolute assignments from persisted
         // fields. Do not read this test as covering it in isolation.
@@ -12654,11 +12643,7 @@ mod rng_restore_bridge_tests {
 /// runtime.
 ///
 /// The seam under test: `get_ai_scored_candidates` re-seeds the worker's entropy
-/// stream. `rng` is `#[serde(skip)]`, so `rng_seed` + `rng_word_pos` are its only
-/// carriers across a snapshot — writing one without the others splits the stream
-/// identity in two, and the resulting high-water regression `.expect`-panics in
-/// `GameState::capture_rng_word_pos`, which both `export_game_state_json` and
-/// every simulated library shuffle perform.
+/// stream.
 #[cfg(test)]
 mod ai_scoring_rng_bridge_tests {
     use super::*;
@@ -12679,8 +12664,7 @@ mod ai_scoring_rng_bridge_tests {
     const _: () = assert!(ORIGINAL_SEED != WORKER_SEED);
 
     /// Steps 1-7 of the fixture: plant the exact state a pool worker is handed.
-    /// Deliberately performs **no** scoring call, so the `#[should_panic]` row can
-    /// reuse it by omitting a call rather than by reconstructing setup.
+    /// Deliberately performs **no** scoring call.
     fn plant_restored_worker_state() {
         clear_game_state();
 
@@ -12698,7 +12682,7 @@ mod ai_scoring_rng_bridge_tests {
         // Premise 1: the planted high-water must be something a re-seed can
         // regress past, or the rows below cannot discriminate.
         assert!(
-            state.rng_word_pos < SAVED_WORD_POS,
+            state.rng.high_water() < SAVED_WORD_POS,
             "premise: a fresh state must start below the planted high-water"
         );
 
@@ -12745,12 +12729,13 @@ mod ai_scoring_rng_bridge_tests {
         // lost serde field.
         with_state(|state| {
             assert_eq!(
-                state.rng_word_pos, SAVED_WORD_POS,
+                state.rng.high_water(),
+                SAVED_WORD_POS,
                 "premise: restore must resume the saved high-water"
             );
             assert_eq!(
                 state.rng.get_word_pos(),
-                state.rng_word_pos,
+                state.rng.high_water(),
                 "premise: restore must leave the live cursor on the saved high-water"
             );
         })
@@ -12765,9 +12750,7 @@ mod ai_scoring_rng_bridge_tests {
         .expect("GAME_STATE must be initialized by plant_restored_worker_state")
     }
 
-    /// Row A. Revert-probe (RUN): deleting `state.rng_word_pos = 0;` — or the
-    /// whole commit — reds this row with
-    /// `HighWaterRegression { current: 291, requested: 0 }`.
+    /// Row A.
     #[test]
     fn scoring_leaves_a_state_that_can_still_export() {
         plant_restored_worker_state();
@@ -12883,39 +12866,6 @@ mod ai_scoring_rng_bridge_tests {
         clear_game_state();
     }
 
-    /// Row 2 — the paired reach-guard. It does **not** red when the fix is
-    /// reverted and is not meant to: its job is to prove the panic is genuinely
-    /// reachable through the production shuffle seam from a triple of exactly this
-    /// shape, so the rows above are evidence rather than assertions about a call
-    /// that could never have failed.
-    ///
-    /// It deliberately omits `drive_scoring()` — calling the scoring entry point
-    /// first would let a panic from *that* call satisfy the `should_panic`.
-    /// Residual, stated rather than engineered away: `#[should_panic]` still
-    /// cannot prove which line panicked; the four sibling rows are what detect a
-    /// regression in the shared helper.
-    #[test]
-    #[should_panic(expected = "HighWaterRegression")]
-    fn an_incoherent_worker_triple_panics_on_its_next_shuffle() {
-        plant_restored_worker_state();
-
-        // Literally the pre-fix line, applied to the restored state.
-        with_state_mut(|state| {
-            state.rng = engine::types::game_state::GameRng::seed_from_u64(WORKER_SEED)
-        })
-        .expect("GAME_STATE must be initialized by plant_restored_worker_state");
-
-        with_state_mut(|state| {
-            engine::game::library::resolve_and_apply_library_shuffle(
-                state,
-                PlayerId(0),
-                &mut Vec::new(),
-            )
-            .expect("unreachable: the incoherent triple must panic before this");
-        })
-        .expect("GAME_STATE must be initialized by plant_restored_worker_state");
-    }
-
     /// Row 3's extra fixture shape, applied to the already-restored state between
     /// the plant and the scoring call. Ends by re-asserting the RNG triple is
     /// untouched — object creation must not have moved the stream, or Row 3's
@@ -12986,12 +12936,13 @@ mod ai_scoring_rng_bridge_tests {
             .collect();
 
             assert_eq!(
-                state.rng_word_pos, SAVED_WORD_POS,
+                state.rng.high_water(),
+                SAVED_WORD_POS,
                 "premise: shaping the fixture must not move the saved high-water"
             );
             assert_eq!(
                 state.rng.get_word_pos(),
-                state.rng_word_pos,
+                state.rng.high_water(),
                 "premise: shaping the fixture must not move the live cursor"
             );
         })

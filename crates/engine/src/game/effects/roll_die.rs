@@ -2502,7 +2502,6 @@ mod preroll_tests {
             })
             .unwrap();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         (state, source, owned, ambient)
     }
