@@ -3880,7 +3880,26 @@ pub(crate) fn prepend_to_pending_continuation(state: &mut GameState, head: Resol
         None,
         None,
         ResolutionPaymentOrigin::FreshChoice,
+        ContinuationHostOwnership::Shared,
     );
+}
+
+/// Who owns the attach host carried by a continuation record
+/// (`PendingContinuation::search_attach_host`) that
+/// [`prepend_to_pending_continuation_with_producer`] parks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContinuationHostOwnership {
+    /// The record may merge with the active frame, keeping that frame's host.
+    Shared,
+    /// CR 303.4i + CR 608.2c: `head` is the tail of a paused untargeted pick
+    /// whose host is `host` (possibly none) while the carrier is live for it:
+    /// the pick has a host, or the active frame carries another authority's
+    /// host. The tail is parked as its own record holding `host` and is never
+    /// merged in either direction, so the `EffectZoneChoice` answer reads
+    /// exactly the pick's host ([`change_zone::take_paused_pick_attach_host`]).
+    PausedPick {
+        host: Option<crate::game::game_object::AttachTarget>,
+    },
 }
 
 /// `x_announcement` marks `head` as the rider of a paused payment (see
@@ -3898,6 +3917,10 @@ pub(crate) fn prepend_to_pending_continuation(state: &mut GameState, head: Resol
 /// authority (CR 118.12): `LatchedSuffix` only for a paused payment's unpaid
 /// remainder. A latched record is never merged into, so its latch stays bound
 /// to its own head.
+///
+/// `host_ownership` is `PausedPick` for a paused untargeted pick's tail whose
+/// attach host is live (see [`ContinuationHostOwnership`]): every record this
+/// function creates for it carries that host, and the merge is never taken.
 fn prepend_to_pending_continuation_with_producer(
     state: &mut GameState,
     mut head: ResolvedAbility,
@@ -3907,11 +3930,15 @@ fn prepend_to_pending_continuation_with_producer(
     )>,
     x_announcement: Option<ContinuationXAnnouncement>,
     head_payment_origin: ResolutionPaymentOrigin,
+    host_ownership: ContinuationHostOwnership,
 ) {
     let make_pending = |state: &GameState, chain: Box<ResolvedAbility>| {
         let mut pending = PendingContinuation::new(chain, state);
         pending.pending_return_result_producer = pending_return_result_producer;
         pending.head_payment_origin = head_payment_origin;
+        if let ContinuationHostOwnership::PausedPick { host } = host_ownership {
+            pending.search_attach_host = host;
+        }
         pending
     };
     if state
@@ -3958,7 +3985,10 @@ fn prepend_to_pending_continuation_with_producer(
     // `head` as its own frame above (the same order a merge gives).
     // CR 614.6 + CR 608.2c: likewise a replacement action's work never merges with work of
     // another owner (`PendingContinuation::replacement_action`).
+    // CR 303.4i + CR 608.2c: and a paused pick's live attach host never merges
+    // with another record's host (`ContinuationHostOwnership::PausedPick`).
     if x_announcement.is_none()
+        && host_ownership == ContinuationHostOwnership::Shared
         && state.active_ability_continuation().is_some_and(|active| {
             active.x_announcement.is_none()
                 && active.replacement_action == crate::game::quantity::current_replacement_action()
@@ -4135,6 +4165,7 @@ pub(crate) fn prepend_remaining_pay_cost_continuation(
         None,
         None,
         ResolutionPaymentOrigin::LatchedSuffix,
+        ContinuationHostOwnership::Shared,
     );
 }
 
@@ -4155,6 +4186,7 @@ pub(crate) fn prepend_remaining_pay_cost_before_parked_rider(
         None,
         None,
         ResolutionPaymentOrigin::LatchedSuffix,
+        ContinuationHostOwnership::Shared,
     );
 }
 
@@ -32053,6 +32085,35 @@ fn resolve_chain_body(
                     ability,
                     &state.waiting_for,
                 );
+            // CR 303.4i + CR 608.2c: an untargeted pick paused for its
+            // `EffectZoneChoice` delivers its attach host when the player
+            // answers. The tail is written WITH the pick's host (the
+            // `untargeted_pick_attach_host` authority, also read by the pick's
+            // shortcuts) on a record of its own, so the answer
+            // (`change_zone::take_paused_pick_attach_host`) reads this pick's
+            // host and never another authority's. `None` when the pause is not
+            // this head's pick.
+            let paused_pick_host = (forwards_battlefield_move(ability)
+                && matches!(
+                    &state.waiting_for,
+                    WaitingFor::EffectZoneChoice {
+                        source_id,
+                        effect_kind: EffectKind::ChangeZone,
+                        ..
+                    } if *source_id == ability.source_id
+                ))
+            .then(|| change_zone::untargeted_pick_attach_host(state, ability));
+            let host_ownership = match paused_pick_host {
+                Some(host)
+                    if host.is_some()
+                        || state
+                            .active_ability_continuation()
+                            .is_some_and(|active| active.search_attach_host.is_some()) =>
+                {
+                    ContinuationHostOwnership::PausedPick { host }
+                }
+                Some(_) | None => ContinuationHostOwnership::Shared,
+            };
             if (matches!(
                 ability.effect,
                 Effect::RollDie { .. } | Effect::GiftDelivery { .. }
@@ -32089,6 +32150,7 @@ fn resolve_chain_body(
                 // follows all of that work.
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
                 pending.pending_return_result_producer = pending_return_result_producer;
+                pending.search_attach_host = paused_pick_host.flatten();
                 state
                     .insert_ability_continuation_parent_at_child_boundary(
                         pending,
@@ -32105,6 +32167,7 @@ fn resolve_chain_body(
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
                 pending.pending_return_result_producer = pending_return_result_producer;
                 pending.x_announcement = x_announcement;
+                pending.search_attach_host = paused_pick_host.flatten();
                 state.park_ability_continuation(pending);
             } else {
                 prepend_to_pending_continuation_with_producer(
@@ -32113,6 +32176,7 @@ fn resolve_chain_body(
                     pending_return_result_producer,
                     x_announcement,
                     ResolutionPaymentOrigin::FreshChoice,
+                    host_ownership,
                 );
             }
             // CR 701.57c + CR 608.2h: a Discover follow-up stashed
@@ -78396,6 +78460,7 @@ mod replacement_action_continuation_tests {
                 None,
                 None,
                 ResolutionPaymentOrigin::LatchedSuffix,
+                ContinuationHostOwnership::Shared,
             );
             prepend_to_pending_continuation(state, action_life());
         });
@@ -80848,5 +80913,133 @@ mod cycling_candidate_scalar_tests {
             assert_eq!(count(filter.clone()), 0);
             assert!(!matches_player_scope(state, P0, &filter, P0, card));
         }
+    }
+}
+
+/// CR 303.4i + CR 608.2c: a paused untargeted pick's tail owns its attach host
+/// (`ContinuationHostOwnership`). No card text is exercised here: these pin the
+/// frame shape the integration rows in `aura_explicit_host_entry_legality.rs`
+/// drive end to end. Nearest printed card: Liberated Livestock ("For each of
+/// those tokens, you may put an Aura card from your hand and/or graveyard onto
+/// the battlefield attached to it."), whose own rows land with its parse.
+#[cfg(test)]
+mod paused_pick_host_ownership_tests {
+    use super::*;
+    use crate::game::game_object::AttachTarget;
+
+    fn chain(source: u64) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            ObjectId(source),
+            PlayerId(0),
+        )
+    }
+
+    fn park_outer(state: &mut GameState, host: Option<AttachTarget>) {
+        let mut outer = PendingContinuation::new(Box::new(chain(1)), state);
+        outer.search_attach_host = host;
+        state.park_ability_continuation(outer);
+    }
+
+    fn prepend(state: &mut GameState, ownership: ContinuationHostOwnership) {
+        prepend_to_pending_continuation_with_producer(
+            state,
+            chain(2),
+            None,
+            None,
+            ResolutionPaymentOrigin::FreshChoice,
+            ownership,
+        );
+    }
+
+    fn hosts_top_down(state: &GameState) -> Vec<(ObjectId, Option<AttachTarget>)> {
+        let mut hosts: Vec<_> = state
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                crate::types::resolution::ResolutionFrame::AbilityContinuation(frame) => Some((
+                    frame.pending.chain.source_id,
+                    frame.pending.search_attach_host,
+                )),
+                _ => None,
+            })
+            .collect();
+        hosts.reverse();
+        hosts
+    }
+
+    /// (a) The pick owns a host while the outer frame carries another: the
+    /// pick's tail is its own frame holding its host, the outer keeps its own.
+    #[test]
+    fn paused_pick_with_host_never_merges_into_host_carrying_frame() {
+        let mut state = GameState::new_two_player(7);
+        let (outer, pick) = (
+            AttachTarget::Object(ObjectId(10)),
+            AttachTarget::Object(ObjectId(11)),
+        );
+        park_outer(&mut state, Some(outer));
+        prepend(
+            &mut state,
+            ContinuationHostOwnership::PausedPick { host: Some(pick) },
+        );
+        assert_eq!(
+            hosts_top_down(&state),
+            vec![(ObjectId(2), Some(pick)), (ObjectId(1), Some(outer))]
+        );
+        assert!(
+            state
+                .active_ability_continuation()
+                .is_some_and(|head| head.chain.sub_ability.is_none()),
+            "nothing was merged into the pick's tail"
+        );
+    }
+
+    /// (b) The pick has no host beside an outer frame that carries one: its
+    /// own host-free frame, so the outer host can never reach the answer.
+    #[test]
+    fn paused_pick_without_host_is_not_merged_into_host_carrying_frame() {
+        let mut state = GameState::new_two_player(7);
+        let outer = AttachTarget::Object(ObjectId(10));
+        park_outer(&mut state, Some(outer));
+        prepend(
+            &mut state,
+            ContinuationHostOwnership::PausedPick { host: None },
+        );
+        assert_eq!(
+            hosts_top_down(&state),
+            vec![(ObjectId(2), None), (ObjectId(1), Some(outer))]
+        );
+    }
+
+    /// (d) Positive: with no host on either side the tail merges as before,
+    /// so a pick without a host keeps its frame layout.
+    #[test]
+    fn shared_tail_still_merges_into_host_free_frame() {
+        let mut state = GameState::new_two_player(7);
+        park_outer(&mut state, None);
+        prepend(&mut state, ContinuationHostOwnership::Shared);
+        assert_eq!(hosts_top_down(&state), vec![(ObjectId(2), None)]);
+        let head = state.active_ability_continuation().expect("merged frame");
+        assert_eq!(
+            head.chain.sub_ability.as_ref().map(|sub| sub.source_id),
+            Some(ObjectId(1)),
+            "the outer chain follows the merged head"
+        );
+    }
+
+    /// A pick that owns a host with no enclosing frame still parks it.
+    #[test]
+    fn paused_pick_host_is_parked_without_an_enclosing_frame() {
+        let mut state = GameState::new_two_player(7);
+        let pick = AttachTarget::Player(PlayerId(1));
+        prepend(
+            &mut state,
+            ContinuationHostOwnership::PausedPick { host: Some(pick) },
+        );
+        assert_eq!(hosts_top_down(&state), vec![(ObjectId(2), Some(pick))]);
     }
 }

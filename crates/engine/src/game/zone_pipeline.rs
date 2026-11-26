@@ -8100,14 +8100,97 @@ pub(crate) enum AuraHostPostReplaceOutcome {
     },
 }
 
-/// CR 303.4f + CR 303.4g: decide the Aura-host half of one approved battlefield
-/// entry. Mutates `event`'s `attach_to` for a sole legal host and never touches
-/// the game state.
+/// CR 303.4g + CR 303.4i: the outcome of an Aura entry that does not happen —
+/// no legal host exists (CR 303.4g), or the specified host is illegal
+/// (CR 303.4i); both rules state the same dispositions ([`unhosted_aura_entry`]).
+/// `entrant` is the Aura as it would enter (CR 614.12).
+fn unhosted_aura_outcome(entrant: Option<&GameObject>, from: Zone) -> AuraHostPostReplaceOutcome {
+    match entrant.map(|entrant| unhosted_aura_entry(entrant, from)) {
+        Some(UnhostedAuraEntry::OwnersGraveyard) => {
+            AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
+        }
+        Some(UnhostedAuraEntry::NotCreated)
+        | Some(UnhostedAuraEntry::RemainInCurrentZone)
+        | None => AuraHostPostReplaceOutcome::Remained,
+    }
+}
+
+/// CR 303.4i: the Aura-host half of a battlefield entry whose effect specifies
+/// the host. The entry is delivered attached only when `host` is one of the
+/// hosts this Aura could legally be attached to as it enters (the CR 303.4f
+/// enumeration: enchant filter, CR 303.4d, CR 701.3a + CR 702.16c, phasing,
+/// player existence); otherwise it does not happen at all, with the CR 303.4g
+/// dispositions, before delivery, so CR 704.5m never sees an entered Aura.
+///
+/// CR 614.12 + CR 712.14a: legality is judged on the Aura as it would exist
+/// on the battlefield. For a transformed entry that is its back face
+/// ([`crate::game::replacement::transformed_entry_view`]): the staged
+/// `TransformedEntry` projection has been released before this consult runs,
+/// and the stored object is still front face up. A non-Aura entrant (no
+/// enchant filter as it enters) has no Aura-host question.
+fn specified_aura_host_outcome(
+    state: &GameState,
+    event: &ProposedEvent,
+    host: AttachTarget,
+) -> AuraHostPostReplaceOutcome {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        controller_override,
+        ..
+    } = event
+    else {
+        return AuraHostPostReplaceOutcome::Deliver;
+    };
+    let transformed_view = crate::game::replacement::transformed_entry_view(state, event);
+    let Some(entrant) = transformed_view
+        .as_ref()
+        .or_else(|| entering_object_projection(state, *object_id))
+    else {
+        return AuraHostPostReplaceOutcome::Deliver;
+    };
+    let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
+        return AuraHostPostReplaceOutcome::Deliver;
+    };
+    // CR 110.2a: the Aura enters under the player the effect instructs, else
+    // as the hostless path reads it; the enchant filter is relative to that
+    // entering controller, never the owner.
+    let controller = (*controller_override).unwrap_or(entrant.controller);
+    let host = match host {
+        AttachTarget::Object(id) => TargetRef::Object(id),
+        AttachTarget::Player(id) => TargetRef::Player(id),
+    };
+    if legal_aura_attachment_targets(
+        state,
+        *object_id,
+        Some(entrant),
+        controller,
+        &enchant_filter,
+    )
+    .contains(&host)
+    {
+        AuraHostPostReplaceOutcome::Deliver
+    } else {
+        unhosted_aura_outcome(Some(entrant), *from)
+    }
+}
+
+/// CR 303.4f + CR 303.4g + CR 303.4i: decide the Aura-host half of one
+/// approved battlefield entry. Mutates `event`'s `attach_to` for a sole legal
+/// host and never touches the game state.
 pub(crate) fn consult_aura_host_post_replace(
     state: &GameState,
     event: &mut ProposedEvent,
     _source_id: Option<ObjectId>,
 ) -> AuraHostPostReplaceOutcome {
+    if let ProposedEvent::ZoneChange {
+        to: Zone::Battlefield,
+        attach_to: Some(host),
+        ..
+    } = &*event
+    {
+        return specified_aura_host_outcome(state, event, *host);
+    }
     let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -8119,9 +8202,6 @@ pub(crate) fn consult_aura_host_post_replace(
     else {
         return AuraHostPostReplaceOutcome::Deliver;
     };
-    if attach_to.is_some() {
-        return AuraHostPostReplaceOutcome::Deliver;
-    }
     let Some(enchant_filter) = aura_enchant_filter(state, *object_id) else {
         return AuraHostPostReplaceOutcome::Deliver;
     };
@@ -8143,16 +8223,7 @@ pub(crate) fn consult_aura_host_post_replace(
         // CR 303.4g: no legal object or player to enchant, so this entry does
         // not happen. Decided BEFORE delivery, i.e. before the object is
         // inserted into the battlefield and before any entry event.
-        [] => match entering_object_projection(state, *object_id)
-            .map(|entrant| unhosted_aura_entry(entrant, *from))
-        {
-            Some(UnhostedAuraEntry::OwnersGraveyard) => {
-                AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
-            }
-            Some(UnhostedAuraEntry::NotCreated)
-            | Some(UnhostedAuraEntry::RemainInCurrentZone)
-            | None => AuraHostPostReplaceOutcome::Remained,
-        },
+        [] => unhosted_aura_outcome(entering_object_projection(state, *object_id), *from),
         [TargetRef::Object(id)] => {
             *attach_to = Some(AttachTarget::Object(*id));
             AuraHostPostReplaceOutcome::Deliver
