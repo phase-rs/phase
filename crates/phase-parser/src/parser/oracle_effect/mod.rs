@@ -1497,12 +1497,16 @@ impl AdmittedPopulationProducer {
     }
 
     /// CR 608.2c + CR 611.2c: whether a pronoun grant after this producer
-    /// ("They're goaded ...", "They gain haste ...") reads the producer's
-    /// published population. A reveal-until's population is bound for every
-    /// sentinel in its chain when the reveal resolves; a token run's is bound
-    /// only for the run's adjacent per-member consumer (a `repeat_for`), so a
-    /// grant after a token run keeps the created-referent binding
-    /// (`LastCreated`, `lower::resolve_populated_token_anaphors`).
+    /// ("They're goaded ...") is rewritten to read the producer's published
+    /// population. A reveal-until's population is bound for every sentinel in
+    /// its chain when the reveal resolves; a token run's is bound only for the
+    /// run's adjacent per-member consumer (a `repeat_for`), so a grant after a
+    /// token run is never rewritten to the sentinel. Printed token-then-"They"
+    /// grants (Goldwardens' Gambit, Eiganjo Uprising, Saheeli, Filigree
+    /// Master, Mardu Monument) already bind `LastCreated` when their subject is
+    /// parsed (`subject.rs`, `ctx.token_created_in_chain`) and never reach this
+    /// rewrite; the `false` arm keeps a `ParentTarget` grant after a token run,
+    /// which no printed card has, off the unbound sentinel.
     fn grants_read_population(&self) -> bool {
         match self {
             AdmittedPopulationProducer::RevealUntilKeptOnBattlefield { .. } => true,
@@ -65423,7 +65427,10 @@ mod token_population_walk_tests {
     }
 
     /// R1n-a: a token clause whose tail holds a non-token instruction is not a
-    /// token producer.
+    /// token producer. Synthetic: the tail is spliced onto Liberated
+    /// Livestock's token run; the only printed cards with "For each of those
+    /// tokens" (Liberated Livestock, Goldwardens' Gambit, Reckless Crew) follow
+    /// a plain run. Nearest printed card: Liberated Livestock.
     #[test]
     fn token_run_with_a_non_token_tail_is_declined() {
         let mut gain_life = token_clause(THREE_TOKENS);
@@ -65451,7 +65458,10 @@ mod token_population_walk_tests {
     }
 
     /// R1n-b: a token member carrying any rider, or not joined as the same
-    /// instruction, is not a plain run member.
+    /// instruction, is not a plain run member. Synthetic: each rider is
+    /// spliced onto Liberated Livestock's Ox; no printed card has "For each of
+    /// those tokens" after a run with such a member. Nearest printed card:
+    /// Liberated Livestock.
     #[test]
     fn token_run_with_a_rider_member_is_declined() {
         let riders: [(&str, fn(&mut AbilityDefinition)); 6] = [
@@ -65489,6 +65499,9 @@ mod token_population_walk_tests {
 
     /// R1n-a: a token producer reached across a transparent instruction is
     /// declined (the engine publishes a run's population by adjacency only).
+    /// Synthetic text: no printed card has an instruction between its token run
+    /// and "For each of those tokens"; nearest printed cards: Liberated
+    /// Livestock and Reckless Crew.
     #[test]
     fn token_producer_across_a_transparent_step_is_declined() {
         let mut ctx = ParseContext::default();
@@ -65530,14 +65543,18 @@ mod token_population_walk_tests {
     /// instruction still parses (reach guard).
     #[test]
     fn equipment_attach_siblings_stay_unimplemented() {
-        for (name, text) in [
-            ("Goldwardens' Gambit", GOLDWARDENS_GAMBIT),
-            ("Reckless Crew", RECKLESS_CREW),
+        for (name, text, keywords) in [
+            (
+                "Goldwardens' Gambit",
+                GOLDWARDENS_GAMBIT,
+                vec!["Affinity".to_string()],
+            ),
+            ("Reckless Crew", RECKLESS_CREW, Vec::new()),
         ] {
             let parsed = crate::parser::oracle::parse_oracle_text(
                 text,
                 name,
-                &["Affinity".to_string()],
+                &keywords,
                 &["Sorcery".to_string()],
                 &[],
             );

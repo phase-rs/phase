@@ -18,14 +18,21 @@
 //! ("Flying") is a non-Equipment artifact.
 //!
 //! The `untargeted_pick_*` rows use a synthetic shape: an untargeted
-//! resolution-time pick whose `forward_result` Attach sub names a
-//! context-reference host (`ParentTarget` bound to an object). They are built
-//! from Storm Herald's parsed pick ("return any number of Aura cards from your
-//! graveyard to the battlefield attached to creatures you control") with the
-//! Attach host rewritten. The nearest printed card is Liberated Livestock
-//! ("For each of those tokens, you may put an Aura card from your hand and/or
-//! graveyard onto the battlefield attached to it."), whose end-to-end rows
-//! live in `liberated_livestock_token_run.rs` and run on its parse.
+//! resolution-time pick, outside any per-member iteration, whose
+//! `forward_result` Attach sub names a context-reference host (`ParentTarget`
+//! bound to an object). They are built from Storm Herald's parsed pick
+//! ("return any number of Aura cards from your graveyard to the battlefield
+//! attached to creatures you control") with the Attach host rewritten. Academy
+//! Researchers ("When this creature enters, you may put an Aura card from your
+//! hand onto the battlefield attached to this creature.") and Stormkeld
+//! Curator ("When Stormkeld Curator enters, you may put any number of Aura
+//! cards from your graveyard and/or hand onto the battlefield attached to
+//! it.") print this shape, but their parse drops the host today, so no printed
+//! card's parse reaches it outside an iteration. Liberated Livestock ("For
+//! each of those tokens, you may put an Aura card from your hand and/or
+//! graveyard onto the battlefield attached to it.") reaches the same seam
+//! inside its per-token iteration; its end-to-end rows live in
+//! `liberated_livestock_token_run.rs` and run on its parse.
 
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
@@ -957,9 +964,11 @@ fn invincible_iron_man_put_artifact_enters_unattached() {
 }
 
 // ---------------------------------------------------------------------------
-// B1 synthetic shape: a specified (context-reference) host on the untargeted
-// pick. Nearest printed card: Liberated Livestock (its end-to-end rows live in
-// `liberated_livestock_token_run.rs` and run on its parse).
+// B1 synthetic shape: a specified (context-reference) host on a standalone
+// untargeted pick. Printed on Academy Researchers and Stormkeld Curator, whose
+// parse drops the host today; Liberated Livestock reaches the same seam inside
+// its per-token iteration (its rows live in `liberated_livestock_token_run.rs`
+// and run on its parse).
 // ---------------------------------------------------------------------------
 
 /// How the synthetic pick's Attach sub names its host.
