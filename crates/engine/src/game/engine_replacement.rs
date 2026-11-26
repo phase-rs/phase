@@ -3290,8 +3290,9 @@ fn handle_replacement_choice_inner(
             } else if parked_token_creation {
                 // CR 609.3: nothing was created, so the previous result must not read as this one's.
                 // Mirrors the synchronous Prevented arm of the token resolver
-                // (`token::resolve_with_host_override`): Esix, Fractal Bloom accepted with
-                // no creature to copy prevents the creation at this answer.
+                // (`token::resolve_with_host_override`). Reached today when Esix, Fractal Bloom's
+                // offer is accepted with no other creature to copy (an engine path; that offer
+                // itself is a known defect, filed separately).
                 state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute
