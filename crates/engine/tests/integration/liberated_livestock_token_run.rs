@@ -1032,16 +1032,39 @@ fn r6f_esix_without_copy_source_accept_then_decline() {
     }
 }
 
-/// R6f, accept-every-offer variant: each creation is prevented, so nothing
-/// is created and nothing is iterated (the Treasures least of all).
+/// R6f, accept-every-offer variant: accept every offer: the population is
+/// whatever the creations delivered (no Treasure iterated).
 #[test]
 fn r6f_esix_without_copy_source_accept_all() {
     let mut board = board(Env::EsixAlone, &pacifisms(3));
+    let treasures: Vec<ObjectId> = board
+        .before
+        .iter()
+        .copied()
+        .filter(|id| board.runner.state().objects[id].name == "Treasure")
+        .collect();
+    assert_eq!(treasures.len(), 2, "reach guard: Big Score resolved");
     let drive = run(&mut board, &mut Script::default());
     assert_settled(&board.runner);
     assert!(drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))) >= 1);
-    assert!(derived_population(&board).is_empty());
-    assert_eq!(drive.consumer_prompts(), 0, "seen {:?}", drive.seen);
+    let derived = derived_population(&board);
+    assert_eq!(
+        drive.consumer_prompts(),
+        derived.len(),
+        "one \"you may\" per token the creations delivered; seen {:?}",
+        drive.seen
+    );
+    for aura in &board.auras {
+        if board.runner.state().objects[aura].zone != Zone::Battlefield {
+            continue;
+        }
+        let host = attached_to(&board, *aura).expect("an Aura on the battlefield is attached");
+        assert!(
+            derived.contains(&host),
+            "an Aura's host is a token the run delivered; host {host:?}"
+        );
+        assert!(!treasures.contains(&host), "no Treasure is iterated");
+    }
 }
 
 /// R6f, decline-all variant: the three tokens are created as printed.
