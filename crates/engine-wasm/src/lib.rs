@@ -12763,9 +12763,8 @@ mod ai_scoring_rng_bridge_tests {
         clear_game_state();
     }
 
-    /// Row B. Same mutant column as Row A by construction — this row buys the
-    /// *second* production seam (the route the AI simulation itself takes), not
-    /// extra discrimination. It is its own `#[test]` on fresh state because both
+    /// Row B. This row buys the *second* production seam (the route the AI
+    /// simulation itself takes). It is its own `#[test]` on fresh state because both
     /// seams reach the same `.expect`-ing `capture_rng_word_pos`: sharing a test,
     /// whichever ran first would abort the other.
     #[test]
@@ -12794,7 +12793,7 @@ mod ai_scoring_rng_bridge_tests {
     /// field without moving the stream cannot satisfy it.
     ///
     /// Revert-probe (RUN): this row's probe is the **partial** revert — deleting
-    /// `state.rng = ..` or all three statements. It is GREEN under the
+    /// `state.rng = ..` or both statements. It is GREEN under the
     /// whole-commit revert, which leaves the live stream at `WORKER_SEED`@0. Do
     /// not read it as whole-commit coverage.
     #[test]
@@ -12833,7 +12832,7 @@ mod ai_scoring_rng_bridge_tests {
     /// whole-commit revert. Both C rows compare against a stream freshly built
     /// from `WORKER_SEED`, never against a clone of the post-scoring live stream:
     /// a live-vs-restored comparison only proves internal consistency, which the
-    /// "delete all three" mutant also satisfies.
+    /// "delete both" mutant also satisfies.
     #[test]
     fn the_scored_triple_round_trips_through_the_bridge() {
         plant_restored_worker_state();
@@ -12949,9 +12948,7 @@ mod ai_scoring_rng_bridge_tests {
         .expect("GAME_STATE must be initialized by plant_restored_worker_state");
     }
 
-    /// Row 3 — the in-call reach: the panic fires *inside* the scoring call, which
-    /// is what makes the shipped symptom (a silently degraded AI via the worker
-    /// pool's failure fallback) real rather than a trap for the next caller.
+    /// Row 3 — the in-call reach: scoring itself performs a simulated opponent shuffle.
     #[test]
     fn scoring_itself_survives_a_simulated_opponent_shuffle() {
         plant_restored_worker_state();

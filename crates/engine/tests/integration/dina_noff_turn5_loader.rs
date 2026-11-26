@@ -61,7 +61,7 @@ fn load_dina_noff() -> GameState {
 /// `current:` in the `HighWaterRegression` this board used to panic with on every load.
 const DINA_NOFF_RNG_WORD_POS: u128 = 313;
 
-/// **Row 9, positive arm.** The chokepoint rehydrates: a load that ENDS at
+/// **Row 9, native-loader arm.** The chokepoint rehydrates: a load that ENDS at
 /// `PersistedGameState::into_game_state`, as `load_dina_noff` does, leaves the LIVE stream at the
 /// saved high-water, so a later export-time capture is legal instead of a rewind. Scope: that is
 /// the chokepoint's own postcondition, not a claim that every shipped ingress ends here —
