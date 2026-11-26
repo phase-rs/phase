@@ -23,6 +23,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::ObjectId;
 use crate::types::resolved_commands::{
     ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+    ResolvedLibraryArrangementReplayInvariantError,
 };
 use crate::types::zones::Zone;
 
@@ -2785,7 +2786,8 @@ pub(super) fn handle_resolution_choice(
                 .chain(bottom_cards.iter().copied())
                 .collect();
             state.advance_library_knowledge_epoch(player);
-            zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[]);
+            zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
             // CR 701.22a + CR 701.22d: a scry event occurs only after the
             // controller has completed its top/bottom choices. Keep both the
             // clamped look count and an explicit `Some(0)` bottom count on the
@@ -5492,7 +5494,8 @@ pub(super) fn handle_resolution_choice(
                         .chain(rest_of_library)
                         .collect(),
                 };
-                zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[]);
+                zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
                 // CR 701.20d: This direct library reorder has the same
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
@@ -5858,6 +5861,16 @@ pub(super) fn handle_resolution_choice(
             // CR 701.25a: the keep-on-top set must be a duplicate-free subset of
             // the looked-at cards (any order is legal).
             validate_keep_on_top_selection(&top_cards, &all_cards)?;
+            // CR 701.25a: the kept cards go back on top of the library in a batch
+            // completion that cannot refuse, so a kept card outside it is refused here.
+            if top_cards
+                .iter()
+                .any(|id| !state.library_of(player).contains(id))
+            {
+                return Err(EngineError::InvalidAction(
+                    ResolvedLibraryArrangementReplayInvariantError::NotAPermutation.to_string(),
+                ));
+            }
             let to_graveyard: Vec<_> = all_cards
                 .iter()
                 .filter(|id| !top_cards.contains(id))

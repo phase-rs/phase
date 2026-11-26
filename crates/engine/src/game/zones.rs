@@ -3118,7 +3118,8 @@ impl LibraryReorderOperation {
             // if it actually moved), so an in-place singleton placement keeps
             // any independent stack-bound reveal lease on it.
             if reordered.len() > 1 {
-                resolve_and_apply_library_arrangement(state, player, after, &reordered);
+                resolve_and_apply_library_arrangement(state, player, after, &reordered)
+                    .expect("the live library satisfies its own arrangement");
             }
         }
     }
@@ -3230,7 +3231,8 @@ pub(crate) fn settle_library_arrangement(
         }
     }
     state.advance_library_knowledge_epoch(player);
-    resolve_and_apply_library_arrangement(state, player, arrangement.to_vec(), &reordered_cards);
+    resolve_and_apply_library_arrangement(state, player, arrangement.to_vec(), &reordered_cards)
+        .expect("the live library satisfies its own arrangement");
 }
 
 /// CR 401.4 + CR 401.7: the insertion index for one member of a private
@@ -4267,20 +4269,21 @@ pub fn apply_resolved_copy_creation(
 ///
 /// The arrangement keeps every card in the library: `resulting_order` is a
 /// permutation of the library as it stands, and a card leaving the library does
-/// so afterwards through its own zone change.
+/// so afterwards through its own zone change. Any other order is refused before
+/// the library changes.
 pub(crate) fn resolve_and_apply_library_arrangement(
     state: &mut GameState,
     player: PlayerId,
     resulting_order: Vec<ObjectId>,
     reordered: &[ObjectId],
-) {
+) -> Result<(), ResolvedLibraryArrangementReplayInvariantError> {
     let precondition_order: Vec<ObjectId> = state.library_of(player).iter().copied().collect();
     let retired_reveals: Vec<ObjectIncarnationRef> = reordered
         .iter()
         .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
         .collect();
     if precondition_order == resulting_order && retired_reveals.is_empty() {
-        return;
+        return Ok(());
     }
     let command = ResolvedLibraryArrangementCommand {
         player,
@@ -4289,12 +4292,12 @@ pub(crate) fn resolve_and_apply_library_arrangement(
         retired_reveals,
         cause: state.current_or_begin_rules_execution_node(),
     };
-    apply_resolved_library_arrangement(state, &command)
-        .expect("the live library satisfies its own arrangement");
+    apply_resolved_library_arrangement(state, &command)?;
     state
         .resolved_rules_journal
         .record_library_arrangement(command)
         .expect("resolved library arrangement must have a live journal cause");
+    Ok(())
 }
 
 /// Installs one already-resolved library arrangement. No event.
