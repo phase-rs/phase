@@ -335,7 +335,7 @@ pub(crate) fn settle_dig_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
-) -> Result<DepartureSettlement, EngineError> {
+) -> Result<(), EngineError> {
     let WaitingFor::DigChoice {
         player,
         cards,
@@ -343,7 +343,7 @@ pub(crate) fn settle_dig_choice_after_departure(
         ..
     } = &state.waiting_for
     else {
-        return Ok(DepartureSettlement::NotSettled);
+        return Ok(());
     };
     let chooser = *player;
     let in_library = |id: &ObjectId| {
@@ -353,7 +353,7 @@ pub(crate) fn settle_dig_choice_after_departure(
             .is_some_and(|object| object.zone == Zone::Library)
     };
     if !super::players::is_alive(state, chooser) || cards.iter().all(in_library) {
-        return Ok(DepartureSettlement::NotSettled);
+        return Ok(());
     }
     let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
     let live_selectable: Vec<ObjectId> = selectable_cards
@@ -376,9 +376,9 @@ pub(crate) fn settle_dig_choice_after_departure(
         }
     });
     if !emptied {
-        return Ok(DepartureSettlement::NotSettled);
+        return Ok(());
     }
-    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new()).map(drop)
 }
 
 /// CR 800.4a + CR 101.4 + CR 608.2m: after a player leaves, continue an open
