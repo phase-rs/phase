@@ -283,31 +283,102 @@ pub(crate) fn settle_owner_library_arrangement_after_departure(
             Ok(DepartureSettlement::NotSettled)
         }
         effects::change_zone::OwnerLibraryArrangementReconciliation::Settle { chooser, cards } => {
-            state.priority_player = chooser;
-            let waiting_for = state.waiting_for.clone();
-            let event_start = events.len();
-            match handle_resolution_choice(
-                state,
-                waiting_for,
-                GameAction::SelectCards { cards },
-                events,
-            )? {
-                ResolutionChoiceOutcome::WaitingFor(_) => {
-                    if departure_triggers == DepartureTriggers::CollectedByDeparture {
-                        super::triggers::collect_unclaimed_triggers_into_deferred(
-                            state,
-                            events,
-                            event_start,
-                            None,
-                        );
-                    }
-                }
-                ResolutionChoiceOutcome::WaitingForWithInlineTriggers(_) => {}
-                ResolutionChoiceOutcome::ActionResult(result) => events.extend(result.events),
-            }
-            Ok(DepartureSettlement::Settled)
+            answer_prompt_for_departure(state, events, departure_triggers, chooser, cards)
         }
     }
+}
+
+/// CR 608.2c: the departure answers the open prompt with `cards` for `chooser`,
+/// the player it asks, through the prompt's own arm, which carries out the
+/// instruction and the resolution's remaining instructions. `chooser` holds
+/// priority while answering, as when they submit the answer themselves.
+fn answer_prompt_for_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+    chooser: crate::types::player::PlayerId,
+    cards: Vec<ObjectId>,
+) -> Result<DepartureSettlement, EngineError> {
+    state.priority_player = chooser;
+    let waiting_for = state.waiting_for.clone();
+    let event_start = events.len();
+    match handle_resolution_choice(
+        state,
+        waiting_for,
+        GameAction::SelectCards { cards },
+        events,
+    )? {
+        ResolutionChoiceOutcome::WaitingFor(_) => {
+            if departure_triggers == DepartureTriggers::CollectedByDeparture {
+                super::triggers::collect_unclaimed_triggers_into_deferred(
+                    state,
+                    events,
+                    event_start,
+                    None,
+                );
+            }
+        }
+        ResolutionChoiceOutcome::WaitingForWithInlineTriggers(_) => {}
+        ResolutionChoiceOutcome::ActionResult(result) => events.extend(result.events),
+    }
+    Ok(DepartureSettlement::Settled)
+}
+
+/// CR 800.4a + CR 400.7: after a player leaves, an open `DigChoice` whose
+/// looked-at cards left their library with their owner names new objects, not
+/// the cards that were looked at, so the prompt keeps only the cards still in a
+/// library and its keep count shrinks to match. When none remains, putting back
+/// or keeping zero cards does only what is possible (CR 609.3): the departure
+/// answers the emptied prompt and the resolution goes on (CR 608.2c). A prompt
+/// whose actor left is the generic dead-actor repoint's.
+pub(crate) fn settle_dig_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::DigChoice {
+        player,
+        cards,
+        selectable_cards,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let chooser = *player;
+    let in_library = |id: &ObjectId| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone == Zone::Library)
+    };
+    if !super::players::is_alive(state, chooser) || cards.iter().all(in_library) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
+    let live_selectable: Vec<ObjectId> = selectable_cards
+        .iter()
+        .copied()
+        .filter(in_library)
+        .collect();
+    let emptied = live_cards.is_empty();
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::DigChoice {
+            cards,
+            selectable_cards,
+            keep_count,
+            ..
+        } = waiting
+        {
+            *keep_count = (*keep_count).min(live_selectable.len());
+            *cards = live_cards;
+            *selectable_cards = live_selectable;
+        }
+    });
+    if !emptied {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
 }
 
 /// CR 800.4a + CR 101.4 + CR 608.2m: after a player leaves, continue an open
