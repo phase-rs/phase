@@ -704,6 +704,15 @@ pub struct ParseContext {
     /// set this to `TriggeringSource` so "Whenever you cast a spell, put it ..."
     /// moves the spell on the stack, not the trigger source or a parent target.
     pub object_pronoun_ref: Option<TargetFilter>,
+    /// CR 608.2c: the member of the per-member iteration ("For each of those
+    /// tokens, …") the clause being parsed runs under — `Some(ParentTarget)`
+    /// only inside a clause peeled by the published-population for-each arm of
+    /// the effect-chain chunk loop, `None` everywhere else. Deliberately NOT
+    /// derived from `object_pronoun_ref` or a chain's prior typed referent: it
+    /// names exactly the iterated member, so a consumer gated on it (the
+    /// put-onto-the-battlefield "attached to it" host) cannot capture a
+    /// self-reference or an earlier chain referent. Never serialized.
+    pub iterated_member_ref: Option<TargetFilter>,
     /// CR 509.3c + CR 608.2k: what `object_pronoun_ref` names, when the pinned
     /// `TargetFilter` alone doesn't say it. `ParentTarget` is also the ordinary
     /// "it" of a spell's earlier target; under a bare "becomes blocked" trigger

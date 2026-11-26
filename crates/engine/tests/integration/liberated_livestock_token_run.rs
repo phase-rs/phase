@@ -12,15 +12,15 @@
 //! additional tokens as well; (L2) an Aura that can't legally be attached to
 //! the token doesn't enter the battlefield and stays in its previous zone.
 //!
-//! THE INSTRUMENT (synthetic consumer). No printed card has a parse of this
-//! shape before the parser lands it: the dies trigger and its three token
-//! clauses below are Liberated Livestock's own, parsed by the production
-//! parser from the verbatim text, and only the consumer is grafted at the AST
-//! — the shape the parser is chartered to produce: the production parse of
-//! "You may put an Aura card from your hand and/or graveyard onto the
-//! battlefield." iterated over the run's published population, forwarding its
-//! moved card into an `Attach` onto the iteration member. Nearest (and only)
-//! printed card: Liberated Livestock itself.
+//! THE PRODUCTION PARSE. Every row runs on Liberated Livestock as the
+//! production parser reads its verbatim text: the dies trigger, its three
+//! token clauses and the per-token consumer of the second sentence. The
+//! reviewed contract [`livestock_consumer`] (the production parse of "You may
+//! put an Aura card from your hand and/or graveyard onto the battlefield."
+//! iterated over the run's published population, forwarding its moved card
+//! into an `Attach` onto the iteration member) is kept, and every board
+//! asserts the parsed consumer equal to it with descriptions cleared
+//! ([`assert_parse_is_instrument`], row R-EQ).
 //!
 //! Contract under test (CR 608.2c, CR 400.7, ruling L1): the population the
 //! consumer iterates is the union, over the run's token events, of the
@@ -37,7 +37,6 @@ use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::triggers::process_triggers;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::game::zones::create_object;
@@ -45,7 +44,7 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection, Effect, QuantityExpr,
-    QuantityRef, SubAbilityLink, TargetFilter, TargetRef,
+    QuantityRef, RepeatForTiming, SubAbilityLink, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -121,6 +120,12 @@ fn livestock_consumer() -> AbilityDefinition {
             filter: TargetFilter::reveal_population_on_battlefield(TrackedSetId(0)),
         },
     });
+    // CR 608.2c + CR 101.4: a leading "for each <count>, <instruction>" makes
+    // every iteration an instance of one instruction (`RepeatForTiming`'s own
+    // definition). Runtime-inert for this consumer: the only reader,
+    // `simultaneous_unless::admits`, also needs a `player_scope` and a scoped
+    // `unless_pay`, which the consumer has neither of.
+    consumer.repeat_timing = RepeatForTiming::SimultaneousInstances;
     consumer.forward_result = true;
     consumer.sub_ability = Some(Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
@@ -148,11 +153,28 @@ fn last_token(def: &mut AbilityDefinition) -> &mut AbilityDefinition {
     }
 }
 
-/// Liberated Livestock's dies trigger parsed by the production parser, with
-/// the consumer grafted under the Ox. P0-1: the parse is Cat -> Bird -> Ox
-/// `Token`s joined by continuation steps, trailed by today's `Unimplemented`
-/// second sentence.
-fn livestock_execute(parsed_execute: &AbilityDefinition) -> AbilityDefinition {
+/// `def` with `description` cleared on it and on every `sub_ability` /
+/// `else_ability` below it (the phase-2 equality scope: descriptions are
+/// display text, every other field is the contract).
+fn without_descriptions(def: &AbilityDefinition) -> AbilityDefinition {
+    let mut def = def.clone();
+    def.description = None;
+    def.sub_ability = def
+        .sub_ability
+        .as_deref()
+        .map(|sub| Box::new(without_descriptions(sub)));
+    def.else_ability = def
+        .else_ability
+        .as_deref()
+        .map(|other| Box::new(without_descriptions(other)));
+    def
+}
+
+/// R-EQ: Liberated Livestock's dies trigger as the production parser reads
+/// it is Cat -> Bird -> Ox `Token`s joined by continuation steps, and the Ox's
+/// tail is the reviewed consumer ([`livestock_consumer`]), equal in every
+/// field but `description`.
+fn assert_parse_is_instrument(parsed_execute: &AbilityDefinition) {
     let mut execute = parsed_execute.clone();
     let mut names = Vec::new();
     let mut node = Some(&execute);
@@ -176,17 +198,15 @@ fn livestock_execute(parsed_execute: &AbilityDefinition) -> AbilityDefinition {
     }
     assert_eq!(names, ["Cat", "Bird", "Ox"], "P0-1: the run's three tokens");
     let ox = last_token(&mut execute);
-    let tail = ox
+    let consumer = ox
         .sub_ability
         .as_deref()
         .expect("the second sentence trails");
-    assert!(
-        matches!(tail.effect.as_ref(), Effect::Unimplemented { .. }),
-        "P0-1: today the second sentence is unparsed; got {tail:#?}"
+    assert_eq!(
+        without_descriptions(consumer),
+        without_descriptions(&livestock_consumer()),
+        "R-EQ: the parsed consumer is the reviewed instrument"
     );
-    assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
-    ox.sub_ability = Some(Box::new(livestock_consumer()));
-    execute
 }
 
 /// The head instruction alone (the Cat clause, its tail cleared), for reading
@@ -198,29 +218,23 @@ fn livestock_head(parsed_execute: &AbilityDefinition) -> AbilityDefinition {
 }
 
 /// Put Liberated Livestock (its verbatim text, parsed by the production
-/// parser) on `controller`'s battlefield. [`graft_livestock`] installs the
-/// instrument once the board is built.
+/// parser) on `controller`'s battlefield. [`parsed_livestock`] checks its
+/// parse once the board is built.
 fn add_livestock(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
     scenario
         .add_creature_from_oracle(controller, "Liberated Livestock", 5, 4, LIVESTOCK)
         .id()
 }
 
-/// Graft the instrument consumer into `id`'s parsed dies trigger. Returns the
-/// parsed execute (before the graft).
-fn graft_livestock(runner: &mut GameRunner, id: ObjectId) -> AbilityDefinition {
-    let state = runner.state_mut();
-    let obj = state.objects.get_mut(&id).expect("Livestock exists");
-    let parsed = obj.base_trigger_definitions[0]
+/// `id`'s parsed dies-trigger execute, asserted to be the reviewed shape
+/// ([`assert_parse_is_instrument`]). The object is not modified.
+fn parsed_livestock(runner: &GameRunner, id: ObjectId) -> AbilityDefinition {
+    let parsed = runner.state().objects[&id].base_trigger_definitions[0]
         .execute
         .as_deref()
         .expect("the dies trigger executes")
         .clone();
-    let grafted = livestock_execute(&parsed);
-    std::sync::Arc::make_mut(&mut obj.base_trigger_definitions)[0].execute =
-        Some(Box::new(grafted));
-    obj.materialize_base_trigger_definitions();
-    reindex_object_triggers(state, id);
+    assert_parse_is_instrument(&parsed);
     parsed
 }
 
@@ -659,7 +673,7 @@ fn board(env: Env, auras: &[(&str, Zone)]) -> Board {
     scenario.with_library_top(P0, &["Library One", "Library Two", "Library Three"]);
     scenario.with_library_top(P1, &["Library One", "Library Two", "Library Three"]);
     let mut runner = scenario.build();
-    let parsed = graft_livestock(&mut runner, livestock);
+    let parsed = parsed_livestock(&runner, livestock);
     if env == Env::Moonlit {
         runner.attach_as_bestowed_aura(
             named
@@ -1447,8 +1461,8 @@ fn r10_two_deaths_disjoint_populations() {
         .map(|_| scenario.add_real_card(P0, "Pacifism", Zone::Hand, db))
         .collect();
     let mut runner = scenario.build();
-    graft_livestock(&mut runner, first);
-    graft_livestock(&mut runner, second);
+    parsed_livestock(&runner, first);
+    parsed_livestock(&runner, second);
     let start: BTreeSet<ObjectId> = runner.state().battlefield.iter().copied().collect();
     dies(&mut runner, first);
     let one = drive(&mut runner, first, &mut Script::default());
@@ -1712,14 +1726,15 @@ fn rs2_second_iteration_sees_its_own_member() {
     assert_eq!(attached_to(&board, pacifism), Some(bird));
 }
 
-/// RS3 (ruling L2, CR 303.4i): Wild Growth ("Enchant land") chosen for a token
-/// through the pause stays in the hand, with no battlefield entry; the
-/// Pacifism chosen next enters attached.
+/// RS3 (ruling L2, CR 303.4i): Wild Growth ("Enchant land") in the graveyard,
+/// chosen for the Cat through the multi-candidate pause (hand AND graveyard
+/// candidates), stays in the graveyard with no battlefield entry and no host
+/// prompt; the Pacifism from the hand chosen next enters attached.
 #[test]
 fn rs3_illegal_aura_stays_via_the_pause() {
     let mut board = board(
         Env::Plain,
-        &[("Wild Growth", Zone::Hand), ("Pacifism", Zone::Hand)],
+        &[("Wild Growth", Zone::Graveyard), ("Pacifism", Zone::Hand)],
     );
     let (growth, pacifism) = (board.auras[0], board.auras[1]);
     let mut script = Script {
@@ -1730,7 +1745,8 @@ fn rs3_illegal_aura_stays_via_the_pause() {
     let drive = run(&mut board, &mut script);
     assert_settled(&board.runner);
     assert!(drive.count(|seen| matches!(seen, Seen::Zone(_))) >= 1);
-    assert_eq!(board.runner.state().objects[&growth].zone, Zone::Hand);
+    assert_eq!(drive.count(|seen| matches!(seen, Seen::AuraHost)), 0);
+    assert_eq!(board.runner.state().objects[&growth].zone, Zone::Graveyard);
     assert!(!crossed_battlefield(&drive.events, growth));
     let bird = the_derived(&board, "Bird");
     let cat = the_derived(&board, "Cat");
@@ -1756,6 +1772,7 @@ fn rs3_illegal_aura_stays_via_the_shortcut() {
     assert_settled(&board.runner);
     assert_eq!(drive.consumer_prompts(), 3);
     assert_eq!(drive.count(|seen| matches!(seen, Seen::Zone(_))), 0);
+    assert_eq!(drive.count(|seen| matches!(seen, Seen::AuraHost)), 0);
     assert_eq!(board.runner.state().objects[&growth].zone, Zone::Graveyard);
     assert!(!crossed_battlefield(&drive.events, growth));
 }
@@ -1779,4 +1796,108 @@ fn rs4_member_host_after_a_drained_creation_pause() {
     assert_eq!(drive.count(|seen| matches!(seen, Seen::Order(_))), 6);
     let cat = the_derived(&board, "Cat");
     assert_eq!(attached_to(&board, rancor), Some(cat));
+}
+
+// ---------------------------------------------------------------------------
+// Parse identity and the reveal-before-run fixture
+// ---------------------------------------------------------------------------
+
+/// R-EQ (CR 608.2c, CR 608.2d, CR 303.4f): the production parse of Liberated
+/// Livestock's second sentence is the reviewed instrument, every field but
+/// `description` equal (the consumer subtree under the Ox).
+#[test]
+fn parse_equals_the_reviewed_instrument() {
+    let board = board(Env::Plain, &[]);
+    assert_parse_is_instrument(&board.parsed);
+}
+
+/// Synthetic: Dack Fayden, Helping Hand's first two sentences (its enters
+/// trigger, "When Dack Fayden enters" replaced by "When this creature
+/// enters") followed by Liberated Livestock's two sentences verbatim. No
+/// printed card has a reveal-until before a token run; the nearest printed
+/// cards are Dack Fayden, Helping Hand and Liberated Livestock.
+const REVEAL_THEN_LIVESTOCK: &str = "When this creature enters, reveal cards from the top of your library until you reveal X creature cards, where X is the number of opponents you have. Put those creature cards onto the battlefield, then shuffle. Create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird creature token with flying, and a 2/4 white Ox creature token. For each of those tokens, you may put an Aura card from your hand and/or graveyard onto the battlefield attached to it.";
+
+/// R9n (CR 608.2c, CR 400.7): a reveal-until before a token run does not
+/// capture the run's population sentinel. Two players (X = 1); Grizzly Bears
+/// is P0's library; four Pacifisms in hand; every prompt accepted. The
+/// consumer iterates exactly the Cat, Bird and Ox, and the revealed Grizzly
+/// Bears is never a member.
+#[test]
+fn r9n_reveal_before_token_run_is_not_the_population() {
+    let db = shared_card_db().expect("fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_to_hand_from_oracle(P0, "Reveal Livestock", 5, 4, REVEAL_THEN_LIVESTOCK)
+        .id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let auras: Vec<ObjectId> = (0..4)
+        .map(|_| scenario.add_real_card(P0, "Pacifism", Zone::Hand, db))
+        .collect();
+    let mut runner = scenario.build();
+    assert!(
+        runner.state().players[0].library.iter().eq([&bears]),
+        "Grizzly Bears is P0's whole library"
+    );
+
+    // Reach guard (U-d): the parse carries the per-token consumer, of the
+    // same shape as Liberated Livestock's own.
+    let execute = runner.state().objects[&source].base_trigger_definitions[0]
+        .execute
+        .as_deref()
+        .expect("the enters trigger executes")
+        .clone();
+    let consumer = std::iter::successors(Some(&execute), |def| def.sub_ability.as_deref())
+        .find(|def| {
+            def.repeat_for
+                .as_ref()
+                .is_some_and(QuantityExpr::iterates_published_population)
+                && def.forward_result
+        })
+        .unwrap_or_else(|| panic!("the parse carries the per-token consumer: {execute:#?}"));
+    assert_eq!(
+        without_descriptions(consumer),
+        without_descriptions(&livestock_consumer()),
+        "the consumer has Liberated Livestock's own shape"
+    );
+
+    let before: BTreeSet<ObjectId> = runner.state().battlefield.iter().copied().collect();
+    let mut moved = Vec::new();
+    assert!(!move_object_for_test(
+        runner.state_mut(),
+        ZoneMoveRequest::effect(source, Zone::Battlefield, source),
+        &mut moved
+    ));
+    process_triggers(runner.state_mut(), &moved);
+    let drive = drive(&mut runner, source, &mut Script::default());
+    assert_settled(&runner);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bears].zone,
+        Zone::Battlefield,
+        "reach guard: the reveal resolved and put Grizzly Bears onto the battlefield"
+    );
+    assert_eq!(drive.consumer_prompts(), 3, "seen {:?}", drive.seen);
+    let tokens: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| !before.contains(id) && state.objects[id].is_token)
+        .collect();
+    assert_eq!(tokens.len(), 3, "the run's three tokens");
+    for name in ["Cat", "Bird", "Ox"] {
+        let token = tokens
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == name)
+            .unwrap_or_else(|| panic!("the {name} token"));
+        let attachments = &state.objects[&token].attachments;
+        assert_eq!(attachments.len(), 1, "{name} holds one Pacifism");
+        assert!(auras.contains(&attachments[0]), "{name}: {attachments:?}");
+    }
+    assert!(
+        state.objects[&bears].attachments.is_empty(),
+        "the revealed Grizzly Bears is not a member"
+    );
 }
