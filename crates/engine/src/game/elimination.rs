@@ -887,22 +887,17 @@ pub(crate) fn eliminate_players(
         // looked-at cards that left their library with a departed owner, and an
         // emptied prompt is answered so its resolution continues (CR 609.3 +
         // CR 608.2c). Runs before the generic dead-actor repoint.
-        let looked_at_dig =
-            match super::engine_resolution_choices::settle_dig_choice_after_departure(
-                state,
-                events,
-                departure_triggers,
-            ) {
-                Ok(settlement) => settlement,
-                Err(error) => {
-                    tracing::error!(%error, "look-at prompt was not reconciled after a departure");
-                    debug_assert!(
-                        false,
-                        "look-at prompt was not reconciled after a departure: {error}"
-                    );
-                    super::engine_resolution_choices::DepartureSettlement::NotSettled
-                }
-            };
+        if let Err(error) = super::engine_resolution_choices::settle_dig_choice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        ) {
+            tracing::error!(%error, "look-at prompt was not reconciled after a departure");
+            debug_assert!(
+                false,
+                "look-at prompt was not reconciled after a departure: {error}"
+            );
+        }
 
         // CR 800.4a + CR 101.4 + CR 608.2m (+ CR 616.1): an open player-scope
         // sacrifice ("each player sacrifices…") is reconciled with the players and
@@ -1329,7 +1324,6 @@ pub(crate) fn eliminate_players(
             && ([
                 replacement_settlement,
                 owner_arrangement,
-                looked_at_dig,
                 player_scope_sacrifice,
                 player_scope_choice,
                 resolution_object_choice,
