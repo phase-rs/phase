@@ -3902,6 +3902,26 @@ enum ContinuationHostOwnership {
     },
 }
 
+/// Decides who owns the host of a parked continuation record.
+/// `paused_pick_host` is `Some(host)` when the pause is `head`'s own
+/// untargeted pick (`host` possibly none) and `None` otherwise; `active_host`
+/// is the host carried by the active continuation frame, if any.
+///
+/// CR 303.4i + CR 608.2c: the pick's tail is its own record whenever the pick
+/// has a host or the active frame carries another authority's host, so an
+/// unstamped pick is never merged into a host-carrying frame.
+fn paused_pick_host_ownership(
+    paused_pick_host: Option<Option<crate::game::game_object::AttachTarget>>,
+    active_host: Option<crate::game::game_object::AttachTarget>,
+) -> ContinuationHostOwnership {
+    match paused_pick_host {
+        Some(host) if host.is_some() || active_host.is_some() => {
+            ContinuationHostOwnership::PausedPick { host }
+        }
+        Some(_) | None => ContinuationHostOwnership::Shared,
+    }
+}
+
 /// `x_announcement` marks `head` as the rider of a paused payment (see
 /// `PendingContinuation::x_announcement`). A merge happens only when neither
 /// `head` nor the active frame is marked, so a marked rider is never combined
@@ -32103,17 +32123,12 @@ fn resolve_chain_body(
                     } if *source_id == ability.source_id
                 ))
             .then(|| change_zone::untargeted_pick_attach_host(state, ability));
-            let host_ownership = match paused_pick_host {
-                Some(host)
-                    if host.is_some()
-                        || state
-                            .active_ability_continuation()
-                            .is_some_and(|active| active.search_attach_host.is_some()) =>
-                {
-                    ContinuationHostOwnership::PausedPick { host }
-                }
-                Some(_) | None => ContinuationHostOwnership::Shared,
-            };
+            let host_ownership = paused_pick_host_ownership(
+                paused_pick_host,
+                state
+                    .active_ability_continuation()
+                    .and_then(|active| active.search_attach_host),
+            );
             if (matches!(
                 ability.effect,
                 Effect::RollDie { .. } | Effect::GiftDelivery { .. }
@@ -81041,5 +81056,34 @@ mod paused_pick_host_ownership_tests {
             ContinuationHostOwnership::PausedPick { host: Some(pick) },
         );
         assert_eq!(hosts_top_down(&state), vec![(ObjectId(2), Some(pick))]);
+    }
+
+    /// The ownership decision `resolve_chain_body` makes for a paused pick,
+    /// over every cell: a pick without a host beside a host-carrying active
+    /// frame still owns its (empty) host, so it is never merged into it.
+    #[test]
+    fn paused_pick_host_ownership_covers_every_cell() {
+        let (pick, active) = (
+            AttachTarget::Object(ObjectId(11)),
+            AttachTarget::Object(ObjectId(10)),
+        );
+        assert_eq!(
+            paused_pick_host_ownership(Some(None), Some(active)),
+            ContinuationHostOwnership::PausedPick { host: None }
+        );
+        assert_eq!(
+            paused_pick_host_ownership(Some(None), None),
+            ContinuationHostOwnership::Shared
+        );
+        for active_host in [Some(active), None] {
+            assert_eq!(
+                paused_pick_host_ownership(Some(Some(pick)), active_host),
+                ContinuationHostOwnership::PausedPick { host: Some(pick) }
+            );
+            assert_eq!(
+                paused_pick_host_ownership(None, active_host),
+                ContinuationHostOwnership::Shared
+            );
+        }
     }
 }

@@ -1491,7 +1491,7 @@ pub fn resolve(
     // CR 303.4f + CR 303.4i: the attach host the untargeted resolution-time
     // pick delivers with its entry, resolved once here for both shortcuts (the
     // multi-candidate pause parks the same authority's answer on its own
-    // continuation frame, `effects::resolve_ability_chain_step`).
+    // continuation frame, `effects::resolve_chain_body`).
     let pick_attach_host = untargeted_pick_attach_host(state, ability);
 
     let completed_result = |count| {

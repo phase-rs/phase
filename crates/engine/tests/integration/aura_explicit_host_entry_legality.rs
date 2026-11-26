@@ -916,9 +916,10 @@ fn last_voyage_returns_the_creature_card() {
     );
 }
 
-/// The Invincible Iron Man: "At the beginning of combat on your turn, you may
-/// put an artifact card from your hand onto the battlefield. If it's an
-/// Equipment, attach it to The Invincible Iron Man." Ornithopter: "Flying".
+/// The Invincible Iron Man (back face of Tony Stark // The Invincible Iron Man):
+/// "Flying, haste / At the beginning of combat on your turn, you may put an
+/// artifact card from your hand onto the battlefield. If it's an Equipment,
+/// attach it to The Invincible Iron Man." Ornithopter: "Flying".
 ///
 /// A non-Equipment artifact enters unattached.
 #[test]
