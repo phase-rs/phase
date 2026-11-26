@@ -10666,11 +10666,11 @@ fn join_mid_resolution_triggers_to_process(state: &mut GameState) {
     if !ability_resolution_is_placing_its_first_ability(state) {
         return;
     }
-    for context in &mut state.deferred_triggers {
+    rewrite_deferred(state, 0.., |_, context| {
         if context.placement_process == TriggerPlacementProcess::Fresh {
             context.placement_process = TriggerPlacementProcess::UnderWay;
         }
-    }
+    });
 }
 
 /// CR 603.3b: a triggered ability is on the stack. For a save written before
@@ -11895,6 +11895,7 @@ fn take_placement_stage(
     } else {
         TriggerPlacementProcess::Fresh
     };
+    #[expect(clippy::disallowed_methods, reason = "trigger placement part order")]
     let Some(part) = pending
         .iter()
         .filter(|ctx| ctx.placement_process == process)
@@ -11915,7 +11916,7 @@ fn take_placement_stage(
         }
         ctx
     });
-    state.deferred_triggers.extend(parked);
+    defer_pending(state, parked.collect());
     stage
 }
 
@@ -65961,7 +65962,7 @@ pub mod tests {
                     .all(|event| matches!(event, GameEvent::ZoneChanged { .. })),
             "reach: the ordinary context has a zone-change cause"
         );
-        state.deferred_triggers = vec![fixture_shaped.clone()];
+        defer_pending(&mut state, vec![fixture_shaped.clone()]);
         assert!(
             !placement_may_be_under_way(&state),
             "a queue of ordinary contexts"
@@ -65973,7 +65974,7 @@ pub mod tests {
             origin: TriggeredAbilityOrigin::SourceAbility,
             causes: Vec::new(),
         }];
-        state.deferred_triggers.push(observer);
+        defer_pending(&mut state, vec![observer]);
         assert!(placement_may_be_under_way(&state), "a queued observer");
 
         // The mana-payment resume carrier alone is not a placement.

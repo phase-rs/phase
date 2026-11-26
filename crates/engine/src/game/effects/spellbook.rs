@@ -159,7 +159,7 @@ pub fn complete_draft(
     }
 
     if matches!(state.waiting_for, WaitingFor::SpellbookDraft { .. }) {
-        state.waiting_for = WaitingFor::Priority { player: controller };
+        state.set_waiting_for(WaitingFor::Priority { player: controller });
     }
     if destination == Zone::Battlefield {
         let entrant = super::conjure::named_battlefield_entrant(state, controller, card);

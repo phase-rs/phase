@@ -218,7 +218,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                             event,
                             boundary,
                         });
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: controller,
                         source_id,
                         returned_id: entry_ref,
@@ -233,7 +233,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                             source_id,
                             controller,
                         )),
-                    };
+                    });
                     return;
                 }
                 _ => {

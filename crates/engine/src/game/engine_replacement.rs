@@ -2409,9 +2409,9 @@ fn handle_replacement_choice_inner(
                     record_parked_land_play_completion(state, object_id);
                 }
                 event @ ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => {
-                    state.waiting_for = WaitingFor::Priority {
+                    state.set_waiting_for(WaitingFor::Priority {
                         player: state.active_player,
-                    };
+                    });
                     settle_outside_game_entry(state, entry_ref, event, false, events);
                     super::engine::resume_pending_continuation_if_priority(state, events)?;
                     return Ok(state.waiting_for.clone());
@@ -5154,9 +5154,9 @@ fn apply_copy_target_choice(
             );
             *enter_with_choices = None;
             *enter_as_copy = Some(Box::new(copy));
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             state.finish_active_paused_post_replacement_dispatch();
             settle_outside_game_entry(state, source_id, event, true, events);
             return Ok(state.waiting_for.clone());
@@ -9069,7 +9069,8 @@ pub(crate) fn settle_outside_game_entry(
             match replacement::replace_event(state, event, events) {
                 ReplacementResult::Execute(next) => event = next,
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    let next = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(next);
                     return;
                 }
                 ReplacementResult::Prevented => {
@@ -9105,7 +9106,7 @@ pub(crate) fn settle_outside_game_entry(
                     .acting_player()
                     .unwrap_or(state.active_player);
             }
-            state.waiting_for = pause.waiting_for;
+            state.set_waiting_for(pause.waiting_for);
             return;
         }
         let Some(PendingLiminalEntryResume::OutsideGameCard { event: settled, .. }) =

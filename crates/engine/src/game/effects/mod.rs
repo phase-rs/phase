@@ -4564,12 +4564,12 @@ fn finalize_awaiting_damage_result(
     state.last_effect_count = None;
     if fight_fought_creature.is_some() {
         if amount > 0 {
-            state.last_effect_amount = Some(amount);
+            set_last_effect_amount(state, Some(amount));
         }
-        state.last_effect_excess_amount = excess;
+        set_last_effect_excess_amount(state, excess);
     } else {
-        state.last_effect_amount = Some(amount);
-        state.last_effect_excess_amount = excess;
+        set_last_effect_amount(state, Some(amount));
+        set_last_effect_excess_amount(state, excess);
     }
     let dealt = DamageInstructionResult::Dealt {
         recipient: recipient.single(),

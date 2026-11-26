@@ -458,6 +458,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_delayed_trigger_token,
         next_delayed_trigger_instance,
         next_resolution_cast_offer_id,
+        next_damage_delivery_owner_id,
         next_logical_zone_change_group_id,
         next_pip_id,
         next_spell_announcement,
@@ -725,6 +726,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_exile_from_top_until,
         pending_mass_library_order_choice,
         pending_scoped_library_search,
+        pending_player_scope_reveal,
         pending_library_search_delivery,
         completed_hidden_search_audiences,
         pending_search_found_batch,
@@ -757,6 +759,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_created_token_ids,
         last_revealed_ids,
         revealed_publications,
+        scoped_reveal_sets,
+        tracked_set_publication_generation,
         last_parent_target_missing_reason,
         private_look_ids,
         private_look_player,
@@ -809,6 +813,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         lki_copiable_values_by_incarnation,
         departed_stack_spells,
         departed_activated_abilities,
+        departed_triggered_abilities,
         linked_exile_lki,
         cost_payment_failed_flag,
         pending_taps_for_mana_overrides,
@@ -821,6 +826,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         mana_subresolution_depth,
         // A debug witness reset at action entry, never part of state equality.
         trigger_construction_finisher_ran_this_action: _,
+        // Execution-local: `resolve_chain_body` sets it for one step and restores it after.
+        current_step_targets_hydrated_from_event_context: _,
         // A memo of a CR 117.5 settle, not position.
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
@@ -838,6 +845,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_discard_for_cost,
         pending_cast,
         legacy_unrouted_pending_casts,
+        legacy_unmarked_placement_queue,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
         ring_level,
@@ -990,6 +998,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         lki_copiable_values_by_incarnation, departed_stack_spells, departed_activated_abilities,
         linked_exile_lki, pending_taps_for_mana_overrides, ring_level, ring_bearer,
         dungeon_progress, planar_die_actions_this_turn, combat_prevention_tally,
+        next_damage_delivery_owner_id, pending_player_scope_reveal, scoped_reveal_sets,
+        tracked_set_publication_generation, departed_triggered_abilities,
+        legacy_unmarked_placement_queue,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
@@ -1205,6 +1216,11 @@ pub(crate) enum Allocator {
     SpellAnnouncement,
     LogicalZoneChangeGroup,
     TrackedSet,
+    /// The generation a player-scoped reveal is current under; each tracked-set publication
+    /// advances it.
+    TrackedSetPublication,
+    /// The identity of one damage instruction, minted as it begins.
+    DamageDeliveryOwner,
     DrawSequenceFrame,
     DiscardFrame,
     PostReplacementFrame,
@@ -1231,6 +1247,8 @@ impl Allocator {
             Self::SpellAnnouncement => state.next_spell_announcement,
             Self::LogicalZoneChangeGroup => state.next_logical_zone_change_group_id,
             Self::TrackedSet => state.next_tracked_set_id,
+            Self::TrackedSetPublication => state.tracked_set_publication_generation,
+            Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id,
             Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
             Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
             Self::PostReplacementFrame => state.resolution_stack.last_post_replacement_frame_id(),
@@ -1252,6 +1270,8 @@ impl Allocator {
             Self::SpellAnnouncement => state.next_spell_announcement = value,
             Self::LogicalZoneChangeGroup => state.next_logical_zone_change_group_id = value,
             Self::TrackedSet => state.next_tracked_set_id = value,
+            Self::TrackedSetPublication => state.tracked_set_publication_generation = value,
+            Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id = value,
             Self::DrawSequenceFrame => state
                 .resolution_stack
                 .restore_next_draw_sequence_frame_id(value),
@@ -3044,6 +3064,8 @@ impl AdvanceOperands for SpellContext {
             loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
+            direct_damage_result: _,
+            damage_delivery_owner: _,
             parent_target_iteration_members,
             prior_effect_result: _,
             announcing_opponent: _,
@@ -3678,6 +3700,7 @@ impl AdvanceOperands for PendingTriggerContext {
             batch_origin: _,
             firing,
             causes,
+            placement_process: _,
         } = self;
         pending.operands(f);
         trigger_events.operands(f);
@@ -4922,8 +4945,15 @@ impl AdvanceOperands for GameEvent {
                 controller: _,
                 object_id,
                 cast_mana_value: _,
+                cast_mana_spent: _,
+                cast_incarnation,
+            } => {
+                if let Some(incarnation) = cast_incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
             }
-            | Self::XValueChosen {
+            Self::XValueChosen {
                 player: _,
                 object_id,
                 value: _,
@@ -6312,6 +6342,8 @@ fn advance_identities(
                 | Allocator::SpellAnnouncement
                 | Allocator::LogicalZoneChangeGroup
                 | Allocator::TrackedSet
+                | Allocator::TrackedSetPublication
+                | Allocator::DamageDeliveryOwner
                 | Allocator::DrawSequenceFrame
                 | Allocator::DiscardFrame
                 | Allocator::PostReplacementFrame => None,

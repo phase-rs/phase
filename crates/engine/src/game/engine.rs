@@ -16517,9 +16517,9 @@ fn apply_non_priority_pass_action(
                     else {
                         unreachable!()
                     };
-                    state.waiting_for = WaitingFor::Priority {
+                    state.set_waiting_for(WaitingFor::Priority {
                         player: active_player,
-                    };
+                    });
                     super::zone_pipeline::deliver_outside_game_card_entry(
                         state,
                         event,
@@ -26100,6 +26100,7 @@ mod resolving_carrier_settle_tests {
                     GameAction::PassPriority,
                     None,
                     true,
+                    super::AnswerJournal::Record,
                 )
                 .expect("normal priority pass reaches the production action boundary");
                 let parked = match &raw.result.waiting_for {

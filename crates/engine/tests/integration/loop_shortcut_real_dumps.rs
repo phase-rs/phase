@@ -712,6 +712,7 @@ fn niv_repetition_slice_reapplies_to_its_end_state() {
         assert_eq!(
             differing(&reapplied(capture), &capture.end),
             names(&[
+                "next_damage_delivery_owner_id",
                 "next_interaction_serial",
                 "next_object_id",
                 "resolution_stack"
