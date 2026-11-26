@@ -1806,6 +1806,10 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         // owns. Held until the chain and its detached tail have run, like the trigger context.
         let resumed_action = crate::game::quantity::resume_replacement_action(replacement_action);
         let mut chain = chain;
+        // CR 111.1 + CR 608.2c: a paused token-run member's creation has now been
+        // fully delivered; its tokens join the run's population before the
+        // parked continuation reads it.
+        join_token_population_on_resume(state, &chain);
         // An unsettled moved-object referent must never fall back to the original source.
         if chain.context.pending_forwarded_zone_result.is_some() {
             bind_forwarded_generic_self_ref(&mut chain);
@@ -3454,7 +3458,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     // parent target.
                     iter_ability.sub_ability = None;
                 } else if let Some(member) = member {
-                    rebind_member_driven_parent_target(&mut iter_ability, member);
+                    bind_iteration_member(&mut iter_ability, member);
                 }
                 if let Some(kind) = kind {
                     rebind_iterated_counter_kind(&mut iter_ability, kind);
@@ -20920,8 +20924,69 @@ fn has_member_driven_repeat(ability: &ResolvedAbility) -> bool {
         Some(QuantityExpr::Ref {
             qty: QuantityRef::ObjectCount { .. },
         })
-    ) && effect_iterates_over_parent_target(&ability.effect)
+    ) && ability_iterates_over_parent_target(ability)
         || has_tracked_set_unless_member_loop(ability)
+}
+
+/// CR 303.4f + CR 608.2c: an instruction whose moved object enters attached to
+/// the iteration member ("For each of those tokens, you may put an Aura card
+/// … onto the battlefield attached to it" — Liberated Livestock): a
+/// `forward_result` move whose `Attach { SelfRef }` sub hosts the parent
+/// target. The member is the Attach sub's host, not an object the move
+/// itself selects.
+fn forwarded_attach_host_is_iteration_member(ability: &ResolvedAbility) -> bool {
+    ability.forward_result
+        && ability.sub_ability.as_deref().is_some_and(|sub| {
+            matches!(
+                &sub.effect,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target,
+                    ..
+                } if filter_refs_parent_target(target)
+            )
+        })
+}
+
+/// CR 608.2c + CR 608.2d: whether an instruction's per-iteration member is
+/// bound into it — through its own effect's parent-target slots
+/// ([`effect_iterates_over_parent_target`]) or as the host its moved object is
+/// forwarded into ([`forwarded_attach_host_is_iteration_member`]). The single
+/// predicate shared by the member-driven repeat classification
+/// ([`has_member_driven_repeat`], which decides per-iteration optionality) and
+/// the `repeat_for` driver's `ObjectCount` member snapshot.
+fn ability_iterates_over_parent_target(ability: &ResolvedAbility) -> bool {
+    effect_iterates_over_parent_target(&ability.effect)
+        || forwarded_attach_host_is_iteration_member(ability)
+}
+
+/// CR 608.2c: bind this iteration's member where the instruction names it: the
+/// host of a forwarded `Attach` sub (Liberated Livestock's "attached to it"),
+/// else the instruction's own parent-target slot
+/// ([`rebind_member_driven_parent_target`]). The effect specifies the host, so
+/// CR 303.4f's choice is not offered and CR 303.4i judges its legality at
+/// entry. Unpinned: the member is the iteration's object, not an announced
+/// target. The single binding authority of both `repeat_for` driver sites (the
+/// first pass and the resumed iterations), so they cannot diverge.
+fn bind_iteration_member(ability: &mut ResolvedAbility, member: ObjectId) {
+    if effect_iterates_over_parent_target(&ability.effect)
+        || !forwarded_attach_host_is_iteration_member(ability)
+    {
+        rebind_member_driven_parent_target(ability, member);
+        return;
+    }
+    // The move keeps its own (resolution-time) object choice; the member is
+    // the Attach sub's host.
+    if let Some(sub) = ability.sub_ability.as_deref_mut() {
+        match sub
+            .targets
+            .iter()
+            .position(|target| matches!(target, TargetRef::Object(_)))
+        {
+            Some(first) => sub.set_target_at(first, TargetRef::Object(member), None),
+            None => sub.push_target(TargetRef::Object(member)),
+        }
+    }
 }
 
 /// CR 118.12a + CR 608.2c: a per-member unless payment over the chain's tracked
@@ -27086,6 +27151,136 @@ fn allocate_reveal_population(state: &mut GameState, revealed: Vec<ObjectId>) ->
     set_id
 }
 
+/// CR 608.2c: the tracked set a node's published-population `repeat_for` reads
+/// ("for each of those <noun>, …" lowered to an `ObjectCount` over
+/// [`TargetFilter::reveal_population_on_battlefield`]); `TrackedSetId(0)` while
+/// still the parser's unbound sentinel.
+fn published_population_set(node: &ResolvedAbility) -> Option<TrackedSetId> {
+    match node.repeat_for.as_ref() {
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        }) => TargetFilter::is_reveal_population_on_battlefield(filter),
+        _ => None,
+    }
+}
+
+/// CR 111.1 + CR 608.2c: the consumer of the token run `ability` belongs to —
+/// the node directly after the run's last token ([`Effect::extends_token_run`]),
+/// when that node iterates a published population. Consumer first: a node that
+/// iterates a population consumes the run even if it is itself a token. A token
+/// run's population is named only by adjacency: a non-token node (or a token
+/// that does not extend the run) between the run and a consumer ends the run,
+/// so a reader further down never captures the run's tokens.
+fn token_run_consumer(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    let sub = ability.sub_ability.as_deref()?;
+    if published_population_set(sub).is_some() {
+        Some(sub)
+    } else if sub.effect.extends_token_run(sub.sub_link) {
+        token_run_consumer(sub)
+    } else {
+        None
+    }
+}
+
+/// Mutable twin of [`token_run_consumer`] (same adjacency rule).
+fn token_run_consumer_mut(ability: &mut ResolvedAbility) -> Option<&mut ResolvedAbility> {
+    let sub = ability.sub_ability.as_deref_mut()?;
+    if published_population_set(sub).is_some() {
+        Some(sub)
+    } else if sub.effect.extends_token_run(sub.sub_link) {
+        token_run_consumer_mut(sub)
+    } else {
+        None
+    }
+}
+
+/// CR 111.1 + CR 608.2c: add `created` to a token run's population, in first-
+/// publish order and without duplicates (a re-delivered id is not re-added).
+fn extend_token_population(state: &mut GameState, set: TrackedSetId, created: &[ObjectId]) {
+    let members = state.tracked_object_sets.entry(set).or_default();
+    for id in created {
+        if !members.contains(id) {
+            members.push(*id);
+        }
+    }
+}
+
+/// CR 111.1 + CR 608.2c + CR 614.1a + CR 614.6 + CR 616.1: publish the tokens a
+/// token-run member's creation delivered to the run's own population, so "for
+/// each of those tokens" iterates every token the run created: replacement-added
+/// and substituted tokens are the tokens of the one modified event, which the
+/// token delivery publishes once as its referent (`state.last_created_token_ids`,
+/// the single authority every creation route writes). The run HEAD allocates the
+/// population as a set of its own (never the chain-wide set, so no "those cards"
+/// reader joins it) and binds the consumer's sentinel to it, on every outcome —
+/// an empty or a paused creation included, so the sentinel is never left to fall
+/// back to another resolution's set. A later member extends it. A member whose
+/// creation is still paused on a choice publishes nothing here: the resume-side
+/// join ([`join_token_population_on_resume`]) adds its tokens once that creation
+/// has been fully delivered.
+///
+/// Returns the head's rebound copy, or `None` when nothing on `ability` changes.
+#[inline(never)]
+fn rebind_token_population(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    progress: ResolutionProgress,
+) -> Option<Box<ResolvedAbility>> {
+    let set = token_run_consumer(ability).and_then(published_population_set)?;
+    let creation_delivered = !progress.is_pending();
+    if set == TrackedSetId(0) {
+        let created = if creation_delivered {
+            state.last_created_token_ids.clone()
+        } else {
+            Vec::new()
+        };
+        let owned = allocate_reveal_population(state, created);
+        Some(rebound_ability(ability, |rebound| {
+            if let Some(Some(QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount { filter },
+            })) = token_run_consumer_mut(rebound).map(|consumer| consumer.repeat_for.as_mut())
+            {
+                *filter = TargetFilter::reveal_population_on_battlefield(owned);
+            }
+        }))
+    } else {
+        if creation_delivered {
+            let created = state.last_created_token_ids.clone();
+            extend_token_population(state, set, &created);
+        }
+        None
+    }
+}
+
+/// CR 111.1 + CR 608.2c + CR 614.6 + CR 616.1: the resume side of
+/// [`rebind_token_population`]. A parked continuation behind a paused token-run
+/// member is either the run's next member or the consumer itself; when it
+/// carries a population already bound by the run head, the paused creation's
+/// tokens join it. Read only after the pausing choice has been answered and
+/// every batch of the creation delivered (the caller's
+/// `waits_for_resolution_choice` guard), so `last_created_token_ids` holds that
+/// creation's whole referent however many actions it took (an empty one when
+/// the answer prevented it, CR 609.3). Only those two heads join: a parked head
+/// that is neither the consumer nor a run member is not behind a token run. A
+/// still-unbound sentinel (a run head not yet resolved) joins nothing; the
+/// union is idempotent.
+fn join_token_population_on_resume(state: &mut GameState, chain: &ResolvedAbility) {
+    let behind_member = || {
+        chain
+            .effect
+            .extends_token_run(chain.sub_link)
+            .then(|| token_run_consumer(chain).and_then(published_population_set))
+            .flatten()
+    };
+    let set = published_population_set(chain)
+        .or_else(behind_member)
+        .filter(|set| *set != TrackedSetId(0));
+    if let Some(set) = set {
+        let created = state.last_created_token_ids.clone();
+        extend_token_population(state, set, &created);
+    }
+}
+
 /// A copy of `ability` carrying `rebind`'s edit, boxed. `resolve_chain_body`
 /// rebinds its ability at many independent points; each copy built inline
 /// would be a `ResolvedAbility`-sized slot in that function's frame, which every
@@ -27183,6 +27378,12 @@ fn bind_reveal_population(
     }
     fn visit(node: &mut ResolvedAbility, set: &mut OwnedSet<'_>) -> bool {
         if matches!(node.effect, Effect::RevealUntil { .. }) {
+            return false;
+        }
+        // CR 608.2c: a token run with its own population consumer publishes
+        // that population itself (`rebind_token_population`); an earlier
+        // reveal's anaphors do not reach past it.
+        if matches!(node.effect, Effect::Token { .. }) && token_run_consumer(node).is_some() {
             return false;
         }
         let mut rewrote = bind_node(node, set);
@@ -30041,7 +30242,7 @@ fn resolve_chain_body(
                 }
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount { filter },
-                }) if effect_iterates_over_parent_target(&effective.effect) || per_object => {
+                }) if ability_iterates_over_parent_target(effective) || per_object => {
                     member_driven = true;
                     // Same resolver as `QuantityRef::ObjectCount`'s count, on
                     // the same `effective` ability, so members and count match
@@ -30258,7 +30459,7 @@ fn resolve_chain_body(
                         // A per-object choice names no parent target: its
                         // member keys the answer, not a target.
                         if let Some(member) = member.filter(|_| !per_object) {
-                            rebind_member_driven_parent_target(&mut iter_ability, member);
+                            bind_iteration_member(&mut iter_ability, member);
                         }
                         // CR 122.1 + CR 608.2c: rebind this iteration's dynamic
                         // ChooseOneOf branch to the current counter kind.
@@ -31158,13 +31359,21 @@ fn resolve_chain_body(
     // and resets the chain set) can redirect it. Only its kept permanents answer
     // the anaphor: the population form narrows the revealed cards to those on the
     // battlefield.
-    let reveal_population_owned =
-        if matches!(ability.effect, Effect::RevealUntil { .. }) && ability.sub_ability.is_some() {
+    //
+    // CR 111.1 + CR 608.2c: likewise "For each of those tokens, …" names the
+    // tokens the token run this instruction belongs to created: a `Token`
+    // member publishes its tokens to that run's own population
+    // (`rebind_token_population`), on the continuation the pending-tail park
+    // below carries. The two producers are distinct effects, so one rebound
+    // slot serves both (this frame repeats at every nested chain step).
+    let population_owned = match ability.effect {
+        Effect::RevealUntil { .. } if ability.sub_ability.is_some() => {
             rebind_reveal_population(state, ability, &events[events_before..])
-        } else {
-            None
-        };
-    let ability = reveal_population_owned.as_deref().unwrap_or(ability);
+        }
+        Effect::Token { .. } => rebind_token_population(state, ability, progress),
+        _ => None,
+    };
+    let ability = population_owned.as_deref().unwrap_or(ability);
 
     // CR 104.1 + CR 608.2c: the instruction that just resolved recorded the
     // game's end (an effect-based win, or a loss that left one player/team).
@@ -42313,6 +42522,355 @@ mod tests {
             ),
             vec![a, b]
         );
+    }
+
+    /// Liberated Livestock's first token clause, parsed.
+    fn cat_token_node() -> ResolvedAbility {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Create a 1/1 white Cat creature token with lifelink.",
+            AbilityKind::Spell,
+        );
+        assert!(matches!(def.effect.as_ref(), Effect::Token { .. }));
+        ResolvedAbility::new(*def.effect, vec![], ObjectId(1), PlayerId(0))
+    }
+
+    /// The token-run consumer shape (Liberated Livestock's "For each of those
+    /// tokens, you may put an Aura card from your hand and/or graveyard onto the
+    /// battlefield attached to it."): the parsed put clause, iterated over the
+    /// population sentinel `set`, forwarding into an `Attach` onto the member.
+    fn livestock_consumer_node(set: TrackedSetId) -> ResolvedAbility {
+        let mut def = crate::parser::oracle_effect::parse_effect_chain(
+            "You may put an Aura card from your hand and/or graveyard onto the battlefield.",
+            AbilityKind::Spell,
+        );
+        def.sub_link = SubAbilityLink::SequentialSibling;
+        def.repeat_for = Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::reveal_population_on_battlefield(set),
+            },
+        });
+        def.forward_result = true;
+        def.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: crate::types::ability::AttachSelection::AtResolution {
+                    count: crate::types::ability::AttachCardinality::One,
+                },
+            },
+        )));
+        crate::game::ability_utils::build_resolved_from_def(&def, ObjectId(1), PlayerId(0))
+    }
+
+    /// `first -> rest[0] -> rest[1] …` linked by each node's own `sub_link`.
+    fn chain_of(first: ResolvedAbility, rest: Vec<ResolvedAbility>) -> ResolvedAbility {
+        let mut nodes = std::iter::once(first).chain(rest).collect::<Vec<_>>();
+        let mut tail = nodes.pop().expect("at least one node");
+        while let Some(mut node) = nodes.pop() {
+            node.sub_ability = Some(Box::new(tail));
+            tail = node;
+        }
+        tail
+    }
+
+    /// U2-u1: CR 111.1 + CR 608.2c — the run's consumer is found by adjacency,
+    /// consumer first: through continuation-step tokens only; a non-token node
+    /// or a separate sentence's token between the run and the reader ends the
+    /// run, and a token that itself iterates a population is the consumer.
+    #[test]
+    fn token_run_consumer_is_the_adjacent_population_reader() {
+        let consumer = livestock_consumer_node(TrackedSetId(0));
+        let run = chain_of(cat_token_node(), vec![cat_token_node(), consumer.clone()]);
+        assert_eq!(
+            token_run_consumer(&run).map(|node| node.effect.clone()),
+            Some(consumer.effect.clone()),
+            "a plain run finds its consumer"
+        );
+
+        let mut reading_token = cat_token_node();
+        reading_token.repeat_for = consumer.repeat_for.clone();
+        let run = chain_of(cat_token_node(), vec![reading_token.clone()]);
+        assert!(
+            token_run_consumer(&run)
+                .is_some_and(|node| matches!(node.effect, Effect::Token { .. })),
+            "consumer first: a token that iterates a population consumes the run"
+        );
+
+        let gain = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        let broken = chain_of(cat_token_node(), vec![gain, consumer.clone()]);
+        assert!(
+            token_run_consumer(&broken).is_none(),
+            "a non-token ends the run"
+        );
+
+        let mut separate = cat_token_node();
+        separate.sub_link = SubAbilityLink::SequentialSibling;
+        let broken = chain_of(cat_token_node(), vec![separate, consumer]);
+        assert!(
+            token_run_consumer(&broken).is_none(),
+            "a separate sentence's token ends the run"
+        );
+    }
+
+    /// U2-u2: CR 608.2c — the population grows by union, in first-publish order.
+    #[test]
+    fn extend_token_population_is_an_ordered_union() {
+        let mut state = GameState::new_two_player(42);
+        let set = allocate_reveal_population(&mut state, vec![ObjectId(4)]);
+        extend_token_population(&mut state, set, &[ObjectId(5), ObjectId(4)]);
+        extend_token_population(&mut state, set, &[ObjectId(5), ObjectId(6)]);
+        assert_eq!(
+            state.tracked_object_sets[&set],
+            vec![ObjectId(4), ObjectId(5), ObjectId(6)]
+        );
+    }
+
+    /// The consumer's member count under `rebound` (its population form,
+    /// narrowed to the battlefield).
+    fn consumer_population(state: &GameState, rebound: &ResolvedAbility) -> Vec<ObjectId> {
+        let consumer = token_run_consumer(rebound).expect("the run's consumer");
+        let Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        }) = consumer.repeat_for.as_ref()
+        else {
+            panic!("the consumer iterates an object count");
+        };
+        let ctx = filter::FilterContext::from_ability(consumer);
+        crate::game::quantity::object_count_matching_ids(state, filter, &ctx, consumer.source_id)
+    }
+
+    /// U2-u3: CR 608.2c — the run head rewrites the sentinel on every outcome,
+    /// an empty and a paused creation included, so the consumer never falls
+    /// back to the chain's set or an earlier resolution's
+    /// (`targeting::resolve_tracked_set_id`'s ladder); a delivered head's set
+    /// holds the ledger.
+    #[test]
+    fn token_run_head_never_leaves_the_sentinel_unbound() {
+        let run = chain_of(
+            cat_token_node(),
+            vec![livestock_consumer_node(TrackedSetId(0))],
+        );
+        let mut bystander_state = GameState::new_two_player(42);
+        let bystander = create_object(
+            &mut bystander_state,
+            CardId(1),
+            PlayerId(0),
+            "Bystander".to_string(),
+            Zone::Battlefield,
+        );
+        for progress in [ResolutionProgress::Complete, ResolutionProgress::Waiting] {
+            for chain_set in [true, false] {
+                let mut state = bystander_state.clone();
+                let earlier = allocate_reveal_population(&mut state, vec![bystander]);
+                state.chain_tracked_set_id = chain_set.then_some(earlier);
+                state.last_created_token_ids.clear();
+                let rebound = rebind_token_population(&mut state, &run, progress)
+                    .expect("the head rebinds its consumer");
+                let bound = token_run_consumer(&rebound)
+                    .and_then(published_population_set)
+                    .expect("bound");
+                assert_ne!(bound, TrackedSetId(0));
+                assert_ne!(bound, earlier);
+                assert!(
+                    consumer_population(&state, &rebound).is_empty(),
+                    "{progress:?}, chain set {chain_set}: the bystander is never a member"
+                );
+            }
+        }
+        // Reach guard: a delivered head's set holds the ledger.
+        let mut state = bystander_state.clone();
+        state.last_created_token_ids = vec![bystander];
+        let rebound = rebind_token_population(&mut state, &run, ResolutionProgress::Complete)
+            .expect("rebinds");
+        assert_eq!(consumer_population(&state, &rebound), vec![bystander]);
+        // A later member with a pending creation publishes nothing yet.
+        let bound = token_run_consumer(&rebound)
+            .and_then(published_population_set)
+            .expect("bound");
+        let later = chain_of(cat_token_node(), vec![livestock_consumer_node(bound)]);
+        state.last_created_token_ids = vec![ObjectId(77)];
+        assert!(rebind_token_population(&mut state, &later, ResolutionProgress::Waiting).is_none());
+        assert_eq!(state.tracked_object_sets[&bound], vec![bystander]);
+    }
+
+    /// U2-u4: CR 608.2c — the resume join adds the ledger only to a bound
+    /// population behind a run member or at the consumer itself.
+    #[test]
+    fn token_population_join_reads_only_a_bound_run() {
+        let mut state = GameState::new_two_player(42);
+        state.last_created_token_ids = vec![ObjectId(8)];
+        let unbound = chain_of(
+            cat_token_node(),
+            vec![livestock_consumer_node(TrackedSetId(0))],
+        );
+        let before = state.tracked_object_sets.clone();
+        join_token_population_on_resume(&mut state, &unbound);
+        assert_eq!(
+            state.tracked_object_sets, before,
+            "an unbound head joins nothing"
+        );
+
+        let set = allocate_reveal_population(&mut state, vec![ObjectId(7)]);
+        let member_head = chain_of(cat_token_node(), vec![livestock_consumer_node(set)]);
+        join_token_population_on_resume(&mut state, &member_head);
+        assert_eq!(
+            state.tracked_object_sets[&set],
+            vec![ObjectId(7), ObjectId(8)]
+        );
+
+        state.last_created_token_ids = vec![ObjectId(9)];
+        join_token_population_on_resume(&mut state, &livestock_consumer_node(set));
+        assert_eq!(
+            state.tracked_object_sets[&set],
+            vec![ObjectId(7), ObjectId(8), ObjectId(9)],
+            "the consumer itself at the head joins"
+        );
+
+        // A head that is not a run member (a shuffle before the reader) is not
+        // behind a token run.
+        let mut shuffle = shuffle_node();
+        shuffle.sub_ability = Some(Box::new(livestock_consumer_node(set)));
+        state.last_created_token_ids = vec![ObjectId(10)];
+        join_token_population_on_resume(&mut state, &shuffle);
+        assert_eq!(
+            state.tracked_object_sets[&set],
+            vec![ObjectId(7), ObjectId(8), ObjectId(9)]
+        );
+    }
+
+    /// U2-u5: CR 608.2c — an earlier reveal's binder stops at a token run that
+    /// has its own consumer; the reveal's own population form before the run is
+    /// still bound.
+    #[test]
+    fn bind_reveal_population_stops_at_a_token_run_with_a_consumer() {
+        let run = chain_of(
+            cat_token_node(),
+            vec![livestock_consumer_node(TrackedSetId(0))],
+        );
+        let mut grant = grant_over(TargetFilter::reveal_population_on_battlefield(
+            TrackedSetId(0),
+        ));
+        grant.sub_ability = Some(Box::new(run));
+        let mut chain = reveal_until_onto_battlefield();
+        chain.sub_ability = Some(Box::new(grant));
+
+        assert!(bind_reveal_population(&mut chain, &mut || TrackedSetId(5)));
+        let grant = chain.sub_ability.as_deref().expect("grant");
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &grant.effect
+        else {
+            panic!("expected the grant");
+        };
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::reveal_population_on_battlefield(
+                TrackedSetId(5)
+            )),
+            "reach guard: the reveal's own anaphor is bound"
+        );
+        let run = grant.sub_ability.as_deref().expect("the token run");
+        assert_eq!(
+            token_run_consumer(run).and_then(published_population_set),
+            Some(TrackedSetId(0)),
+            "the token run's consumer keeps its sentinel"
+        );
+    }
+
+    /// U2-u6: CR 400.7 — a member that left the battlefield is a new object
+    /// and is no longer counted; the live member still is.
+    #[test]
+    fn token_population_counts_only_battlefield_members() {
+        let mut state = GameState::new_two_player(42);
+        let live = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Cat".to_string(),
+            Zone::Battlefield,
+        );
+        let departed = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Bird".to_string(),
+            Zone::Graveyard,
+        );
+        let set = allocate_reveal_population(&mut state, vec![live, departed]);
+        let consumer = livestock_consumer_node(set);
+        let rebound = chain_of(cat_token_node(), vec![consumer]);
+        assert_eq!(consumer_population(&state, &rebound), vec![live]);
+    }
+
+    /// U4-u1: CR 608.2c + CR 608.2d — the forwarded-attach member loop decides
+    /// its "you may" per iteration; without `forward_result`, with a host that is
+    /// not the member, or without the Attach sub it is one up-front choice.
+    #[test]
+    fn forwarded_attach_member_loop_is_optional_per_iteration() {
+        let state = GameState::new_two_player(42);
+        let consumer = livestock_consumer_node(TrackedSetId(3));
+        assert!(optionality_is_per_iteration(&state, &consumer));
+        assert!(
+            upfront_optional_gate(&state, &consumer, OptionalFeasibility::Known(false)).is_none()
+        );
+
+        let mut not_forwarded = consumer.clone();
+        not_forwarded.forward_result = false;
+        let mut other_host = consumer.clone();
+        if let Some(Effect::Attach { target, .. }) = other_host
+            .sub_ability
+            .as_deref_mut()
+            .map(|sub| &mut sub.effect)
+        {
+            *target = TargetFilter::LastCreated;
+        }
+        let mut no_attach = consumer.clone();
+        no_attach.sub_ability = None;
+        for (label, ability) in [
+            ("no forward_result", not_forwarded),
+            ("LastCreated host", other_host),
+            ("no Attach sub", no_attach),
+        ] {
+            assert!(!optionality_is_per_iteration(&state, &ability), "{label}");
+            assert!(
+                upfront_optional_gate(&state, &ability, OptionalFeasibility::Known(false))
+                    .is_some(),
+                "{label}: reach guard, one up-front gate"
+            );
+        }
+    }
+
+    /// U4-u2: CR 608.2c — the single binding authority writes the member into
+    /// the forwarded Attach sub's host slot (leaving the move's own targets
+    /// empty), and into the instruction's own slot for a parent-target root.
+    #[test]
+    fn bind_iteration_member_targets_the_named_slot() {
+        let mut consumer = livestock_consumer_node(TrackedSetId(3));
+        bind_iteration_member(&mut consumer, ObjectId(9));
+        assert!(consumer.targets.is_empty(), "the move keeps its own choice");
+        assert_eq!(
+            consumer.sub_ability.as_deref().expect("Attach sub").targets,
+            vec![TargetRef::Object(ObjectId(9))]
+        );
+        bind_iteration_member(&mut consumer, ObjectId(10));
+        assert_eq!(
+            consumer.sub_ability.as_deref().expect("Attach sub").targets,
+            vec![TargetRef::Object(ObjectId(10))],
+            "the next iteration replaces the host"
+        );
+
+        let mut root = population_for_each(TrackedSetId(3));
+        bind_iteration_member(&mut root, ObjectId(9));
+        assert_eq!(root.targets, vec![TargetRef::Object(ObjectId(9))]);
     }
 
     /// CR 608.2b: only an empty node carrying measured removal evidence refuses

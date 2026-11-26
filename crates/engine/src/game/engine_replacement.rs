@@ -1991,6 +1991,14 @@ fn handle_replacement_choice_inner(
                 ProposedEvent::LifeGain { player_id, .. } => Some(player_id),
                 _ => None,
             });
+    // CR 609.3 + CR 614.6: whether this answer settles a token creation. Its
+    // replacements are settled before any of its batches is delivered, so a
+    // creation the answer prevents has delivered nothing; the Prevented arm
+    // publishes that, captured before `continue_replacement` consumes the record.
+    let parked_token_creation = state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::CreateToken { .. }));
     // CR 701.21a + CR 614.1: An inner graveyard move can have parked after a
     // sacrifice was accepted. The resumed payload is only a ZoneChange, so
     // capture the enclosing sacrifice before `continue_replacement` consumes
@@ -3279,6 +3287,12 @@ fn handle_replacement_choice_inner(
             // while the clause is actually installed.
             if state.pending_simultaneous_token_clause.is_some() {
                 super::replacement::abort_simultaneous_token_clause(state);
+            } else if parked_token_creation {
+                // CR 609.3: nothing was created, so the previous result must not read as this one's.
+                // Mirrors the synchronous Prevented arm of the token resolver
+                // (`token::resolve_with_host_override`): Esix, Fractal Bloom accepted with
+                // no creature to copy prevents the creation at this answer.
+                state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute
             // can keep the combat batch parked, but the gain has no answer
