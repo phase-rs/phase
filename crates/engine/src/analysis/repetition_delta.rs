@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::analysis::resource::{
@@ -1208,6 +1209,11 @@ pub fn slice_between(a: &GameState, b: &GameState) -> Option<RepetitionSlice> {
         && extends(a.spent_mana(), b.spent_mana())
         && extends(a.settles(), b.settles()))
     .then(|| RepetitionSlice::appended(b, JournalLengths::of(a)))
+}
+
+/// Whether the repetitions from `a` to `b` drew a coin or die result.
+pub(crate) fn draws_between(a: &GameState, b: &GameState) -> bool {
+    slice_between(a, b).is_some_and(|slice| receipts(&slice).next().is_some())
 }
 
 /// A high-water mark a repetition mints identities from; each operand it minted advances by the
@@ -7955,6 +7961,19 @@ enum Stride {
         leaf: GrowthLeaf,
         segment: Segment,
     },
+    /// Each repetition is the first member of the certified group its drawn results key,
+    /// re-based onto its start.
+    Grouped(GroupedDelta),
+}
+
+/// The certified groups a grouped delta draws its repetitions from, and the repetition that
+/// ended at its start.
+#[derive(Debug, Clone)]
+struct GroupedDelta {
+    groups: Rc<[Rc<CertifiedGroup>]>,
+    orders: usize,
+    predecessor: Predecessor,
+    repetition: u32,
 }
 
 /// CR 732.2a: certifies that the repetition starting at `frames[2]` and every later one are
@@ -8121,6 +8140,13 @@ impl Watch {
         Some(Watch { key, comparator })
     }
 
+    /// The comparator's answer on `state`; `None` when the margin cannot be read there.
+    fn answer(&self, state: &GameState) -> Option<bool> {
+        let margin = self.margin(state)?;
+        let margin = i32::try_from(margin.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).ok()?;
+        Some(self.comparator.evaluate(margin, 0))
+    }
+
     /// The margin on `state`; `None` when it cannot be read there.
     fn margin(&self, state: &GameState) -> Option<i64> {
         match &self.key {
@@ -8194,6 +8220,16 @@ pub(crate) fn survival_crossing(frames: [&GameState; 3]) -> Option<MeasuredRepet
     } else {
         None
     }
+}
+
+/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v: whether a permanent on `end`'s battlefield whose
+/// survival margin was positive on `start` has none left on `end`. A permanent the repetition
+/// moved away is its own command's change, not a lapse.
+fn survival_lapse(start: &GameState, end: &GameState) -> bool {
+    end.battlefield.iter().any(|id| {
+        survival_margin(start, *id).is_some_and(|margin| margin > 0)
+            && survival_margin(end, *id).is_some_and(|margin| margin <= 0)
+    })
 }
 
 /// What one recorded command contributes to a segment's end.
@@ -8570,6 +8606,7 @@ pub(crate) fn first_breakpoint_within(
             segment,
             ..
         } => Ok(steady_breakpoint(positional, segment, frame, horizon)),
+        Stride::Grouped(_) => grouped_breakpoint(delta, frame, horizon),
     }
 }
 
@@ -8612,10 +8649,50 @@ fn steady_breakpoint(
         .min()
 }
 
+/// CR 732.1b + CR 704.3: walks the members on a clone of `frame`, each applied in drawn order.
+/// The first is performed where a player would lose at any boundary of it (CR 704.5a/b/c,
+/// CR 704.6c), its group's regime fails on its end, its stated conditions cross, a permanent's
+/// survival lapses, its positional cards no longer hold (CR 121.4), or its draws key no certified
+/// group. Watches are compared on the member's end only: a repetition may move a watched
+/// quantity and restore it within itself.
+fn grouped_breakpoint(
+    delta: &CertifiedDelta,
+    frame: &GameState,
+    horizon: u32,
+) -> Result<Option<u32>, (u32, BatchRefusal)> {
+    let mut state = frame.clone();
+    let mut advancing = delta.advancing();
+    for repetition in 1..=horizon {
+        let start = state.clone();
+        let mut loses = false;
+        match crate::game::period_batch::apply_one(
+            &mut state,
+            &mut advancing,
+            Settles::AtEachPoint,
+            |board, _| loses |= crate::game::sba::has_pending_player_loss_sba(board, None),
+        ) {
+            Ok(()) => {}
+            Err(BatchRefusal::NoGroup) => return Ok(Some(repetition)),
+            Err(refusal) => return Err((repetition, refusal)),
+        }
+        if loses
+            || !advancing.regime_holds(&state)
+            || two_frame([&start, &start, &state]).is_some()
+            || survival_lapse(&start, &state)
+            || positional_crossing(advancing.positional(), &start, 1).is_some()
+        {
+            return Ok(Some(repetition));
+        }
+    }
+    Ok(None)
+}
+
 impl CertifiedDelta {
     pub fn leaf(&self) -> GrowthLeaf {
         match &self.stride {
             Stride::Steady { leaf, .. } => *leaf,
+            // A grouped delta measures no rise from one member to the next.
+            Stride::Grouped(_) => GrowthLeaf::Constant,
         }
     }
 
@@ -8658,6 +8735,13 @@ impl CertifiedDelta {
                 prefix: prefix.clone(),
                 repetition: 0,
             }),
+            Stride::Grouped(grouped) => Advancing(Next::Grouped {
+                groups: &grouped.groups,
+                orders: grouped.orders,
+                predecessor: grouped.predecessor.clone(),
+                repetition: grouped.repetition,
+                member: None,
+            }),
         }
     }
 }
@@ -8678,6 +8762,14 @@ enum Next<'a> {
         pool: Vec<PoolPositional>,
         prefix: SourcePrefix,
         repetition: i128,
+    },
+    Grouped {
+        groups: &'a [Rc<CertifiedGroup>],
+        orders: usize,
+        predecessor: Predecessor,
+        repetition: u32,
+        /// The member last advanced: its group and its positional cards at its start.
+        member: Option<(Rc<CertifiedGroup>, Vec<Positional>)>,
     },
 }
 
@@ -8731,6 +8823,33 @@ impl Advancing<'_> {
                 *prefix = next_prefix;
                 Ok(slice)
             }
+            Next::Grouped {
+                groups,
+                orders,
+                predecessor,
+                repetition,
+                member,
+            } => {
+                let mut rng = frame.rng.clone();
+                let (index, draws) = lookahead(
+                    groups.iter().map(|group| &group.key),
+                    *orders,
+                    &predecessor.shape,
+                    &mut rng,
+                )
+                .ok_or(BatchRefusal::NoGroup)?;
+                let group = Rc::clone(&groups[index]);
+                let live = Footprint::of(frame, *repetition);
+                let (slice, positional) =
+                    rebase(&group.member, &predecessor.footprint, frame, &live, draws)?;
+                *predecessor = Predecessor {
+                    footprint: live,
+                    shape: group.member.shape.clone(),
+                };
+                *repetition += 1;
+                *member = Some((group, positional));
+                Ok(slice)
+            }
         }
     }
 
@@ -8738,6 +8857,7 @@ impl Advancing<'_> {
     pub(crate) fn strides(&self) -> Option<&Strides> {
         match &self.0 {
             Next::Steady { strides, .. } => Some(strides),
+            Next::Grouped { member, .. } => member.as_ref().map(|(group, _)| &group.strides),
         }
     }
 
@@ -8745,6 +8865,19 @@ impl Advancing<'_> {
     fn positional(&self) -> &[Positional] {
         match &self.0 {
             Next::Steady { positional, .. } => positional,
+            Next::Grouped { member, .. } => member
+                .as_ref()
+                .map_or(&[][..], |(_, positional)| positional.as_slice()),
+        }
+    }
+
+    /// Whether the last advanced member's group regime holds on `state`; a steady delta has none.
+    pub(crate) fn regime_holds(&self, state: &GameState) -> bool {
+        match &self.0 {
+            Next::Steady { .. } => true,
+            Next::Grouped { member, .. } => member
+                .as_ref()
+                .is_none_or(|(group, _)| group.regime_holds(state)),
         }
     }
 }
@@ -8787,6 +8920,31 @@ fn receipts(slice: &RepetitionSlice) -> impl Iterator<Item = &ResolvedRandomDraw
         })
 }
 
+/// CR 732.2a: the results the repetition from `start` to `end` drew, when its receipts chain over
+/// its generator span and are its every outcome draw; `None` when it drew without a receipt,
+/// whose result is not a predictable one.
+fn chained_results(
+    slice: &RepetitionSlice,
+    start: &GameState,
+    end: &GameState,
+) -> Option<Vec<DrawnResult>> {
+    let mut cursor = start.rng.get_word_pos();
+    let mut results = Vec::new();
+    for receipt in receipts(slice) {
+        if receipt.pre_word_pos != cursor {
+            return None;
+        }
+        cursor = receipt.post_word_pos;
+        results.push(receipt.drawn);
+    }
+    let draws = end
+        .rng
+        .outcome_draws()
+        .checked_sub(start.rng.outcome_draws())?;
+    (cursor == end.rng.get_word_pos() && usize::try_from(draws).ok() == Some(results.len()))
+        .then_some(results)
+}
+
 /// A slice's command kinds in order and its mints per allocator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shape {
@@ -8808,6 +8966,29 @@ impl Shape {
     }
 }
 
+/// A repetition, as the next one's predecessor: its start's footprint and its slice's shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Predecessor {
+    footprint: Footprint,
+    shape: Shape,
+}
+
+impl Predecessor {
+    /// The repetition from the frame `start` was taken on to `end`; `None` across a turn
+    /// boundary, which truncates the journal.
+    pub(crate) fn of(start: Footprint, end: &GameState) -> Option<Self> {
+        if start.turn != end.turn_number {
+            return None;
+        }
+        let slice = RepetitionSlice::appended(&end.resolved_rules_journal, start.journal);
+        let shape = Shape::of(&slice, &start.marks, &Marks::of(end))?;
+        Some(Self {
+            footprint: start,
+            shape,
+        })
+    }
+}
+
 /// One performed repetition a group measured.
 #[derive(Debug, Clone)]
 struct Member {
@@ -8817,6 +8998,382 @@ struct Member {
     predecessor: Footprint,
     footprint: Footprint,
     shape: Shape,
+}
+
+/// CR 603.3b + CR 706.2: what groups a repetition: the run's applied-order count, its
+/// predecessor's shape, and the results it drew in draw order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupKey {
+    orders: usize,
+    predecessor: Shape,
+    results: Vec<DrawnResult>,
+}
+
+/// Whether two result sequences after one predecessor shape disagree on what is drawn next where
+/// they first part: a draw of another kind, or a draw where the other ends. Such a result decides
+/// a later draw through a quantity outside its draws and shape.
+fn disagree(a: &[DrawnResult], b: &[DrawnResult]) -> bool {
+    let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    match (a.get(common), b.get(common)) {
+        (Some(x), Some(y)) => draw_kind(x) != draw_kind(y),
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+    }
+}
+
+/// CR 732.2a: walks the result prefixes `keys` share after `shape`, drawing each next result from
+/// `rng`, to the key whose results it drew under `orders`. The position of that key, and the
+/// draws with their generator spans; `None` where no key continues or ends there.
+fn lookahead<'k>(
+    keys: impl Iterator<Item = &'k GroupKey> + Clone,
+    orders: usize,
+    shape: &Shape,
+    rng: &mut GameRng,
+) -> Option<(usize, Vec<Draw>)> {
+    let mut draws: Vec<Draw> = Vec::new();
+    loop {
+        let drawn: Vec<DrawnResult> = draws.iter().map(|draw| draw.drawn).collect();
+        let mut next = None;
+        for (index, key) in keys.clone().enumerate() {
+            if key.predecessor != *shape || !key.results.starts_with(&drawn) {
+                continue;
+            }
+            match key.results.get(drawn.len()) {
+                None if key.orders == orders => return Some((index, draws)),
+                None => {}
+                Some(like) => next = next.or(Some(*like)),
+            }
+        }
+        let like = next?;
+        let pre = rng.get_word_pos();
+        let drawn = redraw(&like, rng);
+        draws.push(Draw {
+            drawn,
+            pre,
+            post: rng.get_word_pos(),
+        });
+    }
+}
+
+/// Each watch's answer on `state`.
+fn answers(watches: &[Watch], state: &GameState) -> Vec<Option<bool>> {
+    watches.iter().map(|watch| watch.answer(state)).collect()
+}
+
+/// A group whose two first members certified (CR 732.1b): its first member, which every later
+/// member is re-based from, and its regime.
+#[derive(Debug)]
+pub(crate) struct CertifiedGroup {
+    key: GroupKey,
+    member: Member,
+    strides: Strides,
+    watches: Vec<Watch>,
+    /// Each watch's answer on the first member's start.
+    answers: Vec<Option<bool>>,
+    /// The first member's period, and the rise from it to the second member's.
+    gain: ResourceVector,
+    rise: ResourceVector,
+}
+
+impl CertifiedGroup {
+    /// CR 704.5a + CR 732.1b: the group answers for a repetition starting at `state` only where
+    /// each watch answers as on its first member's start and no player would lose.
+    fn regime_holds(&self, state: &GameState) -> bool {
+        answers(&self.watches, state) == self.answers
+            && !crate::game::sba::has_pending_player_loss_sba(state, None)
+    }
+}
+
+#[derive(Debug)]
+enum Certification {
+    Unreached,
+    Certified(Rc<CertifiedGroup>),
+}
+
+#[derive(Debug)]
+struct Group {
+    key: GroupKey,
+    /// At most two; one once certified.
+    members: Vec<Member>,
+    certification: Certification,
+}
+
+impl Group {
+    /// Whether this group's regime holds on `member`'s start: its watches, over its pair (its two
+    /// members, or its member and `member`), answer as on its first member's start, and no player
+    /// would lose. A pair whose watches cannot be gathered never certifies.
+    fn regime_holds_for(&self, member: &Member) -> bool {
+        match &self.certification {
+            Certification::Certified(group) => group.regime_holds(&member.start),
+            Certification::Unreached => {
+                let first = &self.members[0];
+                let pair = self.members.get(1).unwrap_or(member);
+                gather_watches([&first.start, &pair.start, &pair.end], &pair.slice).is_some_and(
+                    |watches| {
+                        answers(&watches, &member.start) == answers(&watches, &first.start)
+                            && !crate::game::sba::has_pending_player_loss_sba(&member.start, None)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// What the group store answers for the next repetition.
+// Consumed by value at once by `perform`, so boxing would only add an allocation per lookup.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum GroupAnswer {
+    /// A certified group answers.
+    Certified(CertifiedDelta),
+    /// No certified group answers yet.
+    Learning,
+    /// The group the next repetition's draws reach refused to certify.
+    Refused,
+}
+
+/// The measured repetitions of a random loop, grouped by what decides their slices.
+#[derive(Debug, Default)]
+pub(crate) struct Groups {
+    groups: Vec<Group>,
+}
+
+impl Groups {
+    /// CR 732.2a: the answer for the repetition starting at `live` after `predecessor`. A
+    /// two-member group the lookahead reaches is certified here, once.
+    pub(crate) fn lookup(
+        &mut self,
+        live: &GameState,
+        orders: usize,
+        predecessor: &Predecessor,
+    ) -> GroupAnswer {
+        let mut rng = live.rng.clone();
+        let Some((index, _)) = lookahead(
+            self.groups.iter().map(|group| &group.key),
+            orders,
+            &predecessor.shape,
+            &mut rng,
+        ) else {
+            return GroupAnswer::Learning;
+        };
+        let group = &mut self.groups[index];
+        if let (Certification::Unreached, [first, second]) =
+            (&group.certification, group.members.as_slice())
+        {
+            let Some(certified) = certify_group(&group.key, first, second, live) else {
+                return GroupAnswer::Refused;
+            };
+            group.certification = Certification::Certified(Rc::new(certified));
+            group.members.truncate(1);
+        }
+        match &group.certification {
+            Certification::Certified(_) => {
+                GroupAnswer::Certified(self.delta(live, orders, predecessor))
+            }
+            Certification::Unreached => GroupAnswer::Learning,
+        }
+    }
+
+    /// The answer at a segment's start, after the repetition `predecessor` names.
+    pub(crate) fn resume(
+        &mut self,
+        live: &GameState,
+        orders: usize,
+        predecessor: Option<&Predecessor>,
+    ) -> GroupAnswer {
+        match predecessor {
+            Some(predecessor) if !self.groups.is_empty() => self.lookup(live, orders, predecessor),
+            Some(_) | None => GroupAnswer::Learning,
+        }
+    }
+
+    /// Feeds the newest repetition of the window `frames`, starting at index `repetition`, as a
+    /// member, then answers for the repetition starting at `frames[2]`. `Refused` when its draws
+    /// do not chain or disagree with a stored group's after the same shape.
+    pub(crate) fn measure(
+        &mut self,
+        frames: [&GameState; 3],
+        orders: usize,
+        repetition: u32,
+    ) -> GroupAnswer {
+        let [s0, s1, s2] = frames;
+        let predecessor = Footprint::of(s0, repetition);
+        let footprint = Footprint::of(s1, repetition + 1);
+        let (Some(first), Some(slice)) = (slice_between(s0, s1), slice_between(s1, s2)) else {
+            return GroupAnswer::Refused;
+        };
+        let (Some(predecessor_shape), Some(shape), Some(results)) = (
+            Shape::of(&first, &predecessor.marks, &footprint.marks),
+            Shape::of(&slice, &footprint.marks, &Marks::of(s2)),
+            chained_results(&slice, s1, s2),
+        ) else {
+            return GroupAnswer::Refused;
+        };
+        let key = GroupKey {
+            orders,
+            predecessor: predecessor_shape,
+            results,
+        };
+        let member = Member {
+            start: s1.clone(),
+            end: s2.clone(),
+            slice,
+            predecessor,
+            footprint: footprint.clone(),
+            shape: shape.clone(),
+        };
+        if !self.feed(key, member) {
+            return GroupAnswer::Refused;
+        }
+        self.lookup(s2, orders, &Predecessor { footprint, shape })
+    }
+
+    /// Stores `member` under `key`: a new key opens a group; a member whose start the key's
+    /// group regime fails on replaces the group; otherwise it becomes a one-member group's
+    /// second member, and is not stored past two. False, storing nothing, where its results
+    /// disagree with a stored group's after the same predecessor shape.
+    fn feed(&mut self, key: GroupKey, member: Member) -> bool {
+        if self.groups.iter().any(|group| {
+            group.key.predecessor == key.predecessor && disagree(&group.key.results, &key.results)
+        }) {
+            return false;
+        }
+        match self.groups.iter_mut().find(|group| group.key == key) {
+            None => self.groups.push(Group {
+                key,
+                members: vec![member],
+                certification: Certification::Unreached,
+            }),
+            Some(group) if !group.regime_holds_for(&member) => {
+                *group = Group {
+                    key,
+                    members: vec![member],
+                    certification: Certification::Unreached,
+                };
+            }
+            Some(group) => {
+                if matches!(group.certification, Certification::Unreached)
+                    && group.members.len() == 1
+                {
+                    group.members.push(member);
+                }
+            }
+        }
+        true
+    }
+
+    /// The grouped delta from `live`, over every certified group.
+    fn delta(&self, live: &GameState, orders: usize, predecessor: &Predecessor) -> CertifiedDelta {
+        let groups: Rc<[Rc<CertifiedGroup>]> = self
+            .groups
+            .iter()
+            .filter_map(|group| match &group.certification {
+                Certification::Certified(certified) => Some(Rc::clone(certified)),
+                Certification::Unreached => None,
+            })
+            .collect();
+        // Per seat, the greatest life rate any certified group measured.
+        let most = |rate: fn(&CertifiedGroup) -> &ResourceVector| {
+            let mut life = BTreeMap::new();
+            for group in groups.iter() {
+                for (&seat, &value) in &rate(group).life {
+                    let most = life.entry(seat).or_insert(value);
+                    *most = (*most).max(value);
+                }
+            }
+            ResourceVector {
+                life,
+                ..ResourceVector::default()
+            }
+        };
+        let budget = (most(|group| &group.gain), most(|group| &group.rise));
+        CertifiedDelta {
+            start: Marks::of(live),
+            start_lengths: JournalLengths::of(&live.resolved_rules_journal),
+            settles: Settles::AtEachPoint,
+            budget,
+            stride: Stride::Grouped(GroupedDelta {
+                groups,
+                orders,
+                predecessor: predecessor.clone(),
+                repetition: predecessor.footprint.repetition + 1,
+            }),
+        }
+    }
+}
+
+/// CR 732.1b: certifies a group from its first two members: the first re-based onto the second's
+/// start, applied there, reaches the second's end; its watches are gathered over the second.
+/// `live` is the frame the lookup asks from.
+fn certify_group(
+    key: &GroupKey,
+    first: &Member,
+    second: &Member,
+    live: &GameState,
+) -> Option<CertifiedGroup> {
+    #[cfg(feature = "test-support")]
+    let forced = forced_group_refusal(live);
+    #[cfg(not(feature = "test-support"))]
+    let _ = live;
+    if ![&first.start, &first.end, &second.start, &second.end]
+        .into_iter()
+        .all(offers_nothing)
+    {
+        return None;
+    }
+    let draws = receipts(&second.slice)
+        .map(|receipt| Draw {
+            drawn: receipt.drawn,
+            pre: receipt.pre_word_pos,
+            post: receipt.post_word_pos,
+        })
+        .collect();
+    let rebased = rebase(
+        first,
+        &second.predecessor,
+        &second.start,
+        &second.footprint,
+        draws,
+    );
+    let (mut advanced, _) = rebased.ok()?;
+    if !take_offered(&mut advanced, &second.slice) {
+        return None;
+    }
+    let strides = Strides::measure(&first.start, &first.end)?;
+    let mut applied = second.start.clone();
+    apply_slice_observing(&mut applied, &advanced, |_| {}).ok()?;
+    Marks::of(&second.start).restore_advanced(&strides, &mut applied)?;
+    #[cfg(feature = "test-support")]
+    let end = if forced {
+        let mut end = second.end.clone();
+        if let Some(player) = end
+            .players
+            .iter_mut()
+            .find(|player| player.id == PlayerId(1))
+        {
+            player.life += 1;
+        }
+        end
+    } else {
+        second.end.clone()
+    };
+    #[cfg(not(feature = "test-support"))]
+    let end = second.end.clone();
+    if !repetition_states_equal(&applied, &end) {
+        return None;
+    }
+    let watches = gather_watches([&first.start, &second.start, &second.end], &second.slice)?;
+    let answers = answers(&watches, &first.start);
+    let gain = ResourceVector::period(&first.start, &first.end);
+    let rise = ResourceVector::delta(&gain, &ResourceVector::period(&second.start, &second.end));
+    Some(CertifiedGroup {
+        key: key.clone(),
+        member: first.clone(),
+        strides,
+        watches,
+        answers,
+        gain,
+        rise,
+    })
 }
 
 /// `template`'s slice moved onto the repetition starting at `live` after the one whose
@@ -9139,6 +9696,56 @@ fn linked_amount_shifts(
     } else {
         Err(BatchRefusal::Unrepresentable)
     }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static GROUP_REFUSAL: std::cell::RefCell<Option<GroupRefusal>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-support")]
+struct GroupRefusal {
+    from_attempt: u32,
+    attempts: u32,
+    forced_at: Option<u64>,
+}
+
+/// From the `from_attempt`-th group certification attempt on this thread, each attempt certifies
+/// against its second member's end with P1's life raised by 1, so it refuses.
+#[cfg(feature = "test-support")]
+pub fn arm_group_refusal(from_attempt: u32) {
+    GROUP_REFUSAL.with(|armed| {
+        *armed.borrow_mut() = Some(GroupRefusal {
+            from_attempt,
+            attempts: 0,
+            forced_at: None,
+        });
+    });
+}
+
+/// Disarms [`arm_group_refusal`]: the live frame's outcome draw count at the first forced
+/// refusal, if one was forced.
+#[cfg(feature = "test-support")]
+pub fn take_forced_group_refusal() -> Option<u64> {
+    GROUP_REFUSAL.with(|armed| armed.borrow_mut().take().and_then(|armed| armed.forced_at))
+}
+
+/// Counts one certification attempt from `live`; whether it is forced to refuse.
+#[cfg(feature = "test-support")]
+fn forced_group_refusal(live: &GameState) -> bool {
+    GROUP_REFUSAL.with(|armed| {
+        let mut armed = armed.borrow_mut();
+        let Some(armed) = armed.as_mut() else {
+            return false;
+        };
+        armed.attempts += 1;
+        let forced = armed.attempts >= armed.from_attempt;
+        if forced && armed.forced_at.is_none() {
+            armed.forced_at = Some(live.rng.outcome_draws());
+        }
+        forced
+    })
 }
 
 /// The grouped re-base on frames: the template repetition `template` ([predecessor start, start, end])
@@ -12102,8 +12709,10 @@ mod grouped_tests {
     use crate::game::scenario::{GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::actions::GameAction;
+    use crate::types::game_state::RandomDraw;
     use crate::types::mana::{ManaType, ManaUnit};
     use crate::types::phase::Phase;
+    use rand::RngCore;
 
     fn mana(state: &mut GameState, kinds: &[ManaType]) {
         for &kind in kinds {
@@ -12126,6 +12735,40 @@ mod grouped_tests {
         let after = runner.state().clone();
         assert!(after.stack.is_empty(), "the enters trigger resolved");
         (before, after)
+    }
+
+    fn has_receipt(slice: &RepetitionSlice) -> bool {
+        receipts(slice).next().is_some()
+    }
+
+    fn predecessor_of(state: &GameState) -> Predecessor {
+        Predecessor::of(Footprint::of(state, 0), state).expect("one turn")
+    }
+
+    /// CR 732.2a: a repetition's receipts chain over its generator span and are its every outcome
+    /// draw, so the window feeds it; one more outcome draw without a receipt refuses it.
+    #[test]
+    fn receipts_that_chain_feed_the_window_and_an_unreceipted_draw_refuses() {
+        let (before, after) = firecat_frames();
+        let slice = slice_between(&before, &after).expect("one turn");
+        assert!(has_receipt(&slice), "reach: the flips left receipts");
+        assert!(chained_results(&slice, &before, &after).is_some());
+        let mut groups = Groups::default();
+        assert!(matches!(
+            groups.measure([&before, &before, &after], 0, 0),
+            GroupAnswer::Learning
+        ));
+        assert_eq!(groups.groups.len(), 1);
+
+        let mut drew = after.clone();
+        drew.rng.draw(RandomDraw::Outcome).next_u32();
+        assert!(chained_results(&slice, &before, &drew).is_none());
+        let mut groups = Groups::default();
+        assert!(matches!(
+            groups.measure([&before, &before, &drew], 0, 0),
+            GroupAnswer::Refused
+        ));
+        assert!(groups.groups.is_empty());
     }
 
     /// CR 705.1 + CR 732.2a: the strided advance draws nothing, so it cannot represent a receipt.
@@ -12251,6 +12894,62 @@ mod grouped_tests {
             s1.zone_changes_this_turn.len(),
         );
         assert!(carried_cards(&s0, len0 - (len1 - len0), &cards).is_empty());
+    }
+
+    /// CR 603.3b: a group measured under one order memory never answers under another.
+    #[test]
+    fn the_order_count_is_part_of_the_key() {
+        let (before, after) = firecat_frames();
+        let frames = [&before, &before, &after];
+        let mut apart = Groups::default();
+        apart.measure(frames, 0, 0);
+        apart.measure(frames, 1, 0);
+        assert_eq!(apart.groups.len(), 2);
+        assert!(apart.groups.iter().all(|group| group.members.len() == 1
+            && matches!(group.certification, Certification::Unreached)));
+
+        let mut together = Groups::default();
+        together.measure(frames, 0, 0);
+        together.measure(frames, 0, 0);
+        assert_eq!(together.groups.len(), 1);
+    }
+
+    /// CR 732.1b + CR 704.5a: a group whose second member does not certify answers `Refused` and
+    /// keeps both members; only a member whose start fails the group's regime replaces it.
+    #[test]
+    fn a_refused_certification_keeps_the_group_and_only_a_failed_regime_replaces_it() {
+        let (before, after) = firecat_frames();
+        let mut raised = after.clone();
+        raised.players[1].life += 1;
+        let lookup = |groups: &mut Groups| groups.lookup(&before, 0, &predecessor_of(&before));
+
+        let mut groups = Groups::default();
+        groups.measure([&before, &before, &after], 0, 0);
+        groups.measure([&before, &before, &after], 0, 0);
+        assert!(matches!(lookup(&mut groups), GroupAnswer::Certified(_)));
+        assert_eq!(groups.groups[0].members.len(), 1);
+
+        let mut groups = Groups::default();
+        groups.measure([&before, &before, &after], 0, 0);
+        groups.measure([&before, &before, &raised], 0, 0);
+        assert!(matches!(lookup(&mut groups), GroupAnswer::Refused));
+        let held = |groups: &Groups| {
+            (
+                groups.groups.len(),
+                groups.groups[0].members.len(),
+                matches!(groups.groups[0].certification, Certification::Unreached),
+            )
+        };
+        assert_eq!(held(&groups), (1, 2, true));
+
+        groups.measure([&before, &before, &after], 0, 0);
+        assert_eq!(held(&groups), (1, 2, true), "the regime holds: not stored");
+        let mut losing = before.clone();
+        losing.players[0].life = 0;
+        assert!(crate::game::sba::has_pending_player_loss_sba(&losing, None));
+        groups.measure([&losing, &losing, &after], 0, 0);
+        assert_eq!(held(&groups), (1, 1, true));
+        assert_eq!(groups.groups[0].members[0].start.players[0].life, 0);
     }
 
     /// P0's board with Crazed Firecat's enters trigger on the stack.

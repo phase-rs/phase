@@ -11,7 +11,8 @@ use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{CountedTake, ShortcutResponse, UnperformableCause, WinKind};
 use engine::analysis::repetition_delta::{
-    condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between, RepetitionSlice,
+    arm_group_refusal, condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between,
+    take_forced_group_refusal, RepetitionSlice,
 };
 use engine::analysis::resource::{ObjectGrowthVerdict, PeriodSignature, ResourceAxis};
 use engine::game::engine::{apply, EngineError};
@@ -5609,6 +5610,61 @@ fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
     );
 }
 
+/// One take of a random loop from its offer, run batched and inside `PerformEveryRepetition`
+/// (`taken_both_ways`, which requires the two boards to agree).
+struct RandomTake {
+    offered: GameState,
+    taken: GameState,
+    /// The repetitions the batched take applied.
+    applied: u32,
+    /// The repetitions the batched leg performed.
+    batched: Vec<RepetitionCapture>,
+    /// Every repetition, from the performed leg.
+    performed: Vec<RepetitionCapture>,
+}
+
+impl RandomTake {
+    /// Whether the batched leg performed the performed-leg repetition `capture`, matched by its
+    /// start's outcome draws.
+    fn performs(&self, capture: &RepetitionCapture) -> bool {
+        let at = capture.start.rng.outcome_draws();
+        self.batched
+            .iter()
+            .any(|batched| batched.start.rng.outcome_draws() == at)
+    }
+
+    fn outcome_draws(&self) -> u64 {
+        self.taken.rng.outcome_draws() - self.offered.rng.outcome_draws()
+    }
+}
+
+/// `take` from `offered`, run both ways, capturing each leg's performed repetitions.
+fn random_take_with(offered: &GameState, take: impl Fn(&GameState) -> GameState) -> RandomTake {
+    let legs = std::cell::RefCell::new(Vec::new());
+    let (taken, (), records) = crate::loop_shortcut::taken_both_ways(offered, |state| {
+        take_repetition_captures();
+        arm_repetition_capture();
+        *state = take(state);
+        legs.borrow_mut().push(take_repetition_captures());
+    });
+    let [batched, performed]: [Vec<RepetitionCapture>; 2] = legs
+        .into_inner()
+        .try_into()
+        .unwrap_or_else(|_| panic!("both legs ran"));
+    RandomTake {
+        offered: offered.clone(),
+        taken,
+        applied: records.iter().map(|take| take.applied).sum(),
+        batched,
+        performed,
+    }
+}
+
+/// P0's accepted `Fixed(n)` at `offered`, run both ways.
+fn random_take(offered: &GameState, n: u32, leg: &str) -> RandomTake {
+    random_take_with(offered, |state| accepted_take(state, n, leg).0)
+}
+
 /// The offered board of a random loop: `board` driven by passing to its offer.
 fn random_offer(board: Board, leg: &str) -> GameState {
     let run = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)
@@ -5628,6 +5684,273 @@ fn first_natural(state: &GameState, sides: u8) -> u8 {
         .clone()
         .draw(RandomDraw::Outcome)
         .random_range(1..=sides)
+}
+
+/// The outcomes the repetition `capture` drew.
+fn draws_in(capture: &RepetitionCapture) -> u64 {
+    capture.end.rng.outcome_draws() - capture.start.rng.outcome_draws()
+}
+
+/// CR 706.2 + CR 732.1b: Swarming Goblins ("When this creature enters, roll a d20. / 1—9 | Create a
+/// 1/1 red Goblin creature token. / 10—19 | Create two of those tokens. / 20 | Create three of
+/// those tokens.") rolls one d20 a repetition; repetitions that rolled the same natural after the
+/// same predecessor are one group, so a take of 100 applies some of them, and the board equals the
+/// one performing every repetition.
+#[test]
+fn a_swarming_goblins_take_batches_by_roll() {
+    let leg = "V1";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        leg,
+    );
+    let take = random_take(&offered, 100, leg);
+    assert_eq!(take.outcome_draws(), 100, "reach: one d20 a repetition");
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 706.2 + CR 732.1b: with P1's Soul Warden ("Whenever another creature enters, you gain 1
+/// life.") each Goblins repetition raises P1's life by the tokens its natural makes, and a take of
+/// 30 still applies repetitions from their groups, P1's life as performing them leaves it.
+#[test]
+fn a_swarming_goblins_take_beside_soul_warden_batches_by_roll() {
+    let leg = "V2";
+    let offered = random_offer(
+        Board {
+            soul_warden: Some(P1),
+            ..GOBLINS
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let performed_life = take.performed.last().expect("captured").end.players[1].life;
+    assert!(
+        take.taken.players[1].life > offered.players[1].life,
+        "reach: P1's life rose"
+    );
+    assert_eq!(take.taken.players[1].life, performed_life);
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 705.1 + CR 732.1b: Crazed Firecat ("When this creature enters, flip a coin until you lose a
+/// flip. Put a +1/+1 counter on this creature for each flip you won.") draws a different number of
+/// flips a repetition, and a take of 30 applies repetitions from their groups.
+#[test]
+fn a_crazed_firecat_take_batches_by_flips() {
+    let leg = "V3";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    assert!(
+        take.batched.iter().any(|capture| draws_in(capture) == 1)
+            && take.batched.iter().any(|capture| draws_in(capture) > 1),
+        "reach: performed members drew one flip and more than one"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 706.2 + CR 400.7 + CR 732.1b: Mother Kangaroo ("When this creature enters, roll a six-sided
+/// die. Put a number of +1/+1 counters on this creature equal to the result.") rolls one d6 a
+/// repetition; members with the same natural after predecessors that rolled differently re-base
+/// the predecessor's counters and characteristics, so a take of 30 applies repetitions.
+#[test]
+fn a_mother_kangaroo_take_batches_by_roll() {
+    let leg = "V4";
+    let offered = random_offer(
+        Board {
+            p0_cards: &["Mother Kangaroo"],
+            optional: true,
+            seed: Some(2),
+            ..PLAIN
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let naturals: Vec<u8> = take
+        .performed
+        .iter()
+        .map(|capture| first_natural(&capture.start, 6))
+        .collect();
+    assert!(
+        (1..naturals.len())
+            .any(|b| (1..b)
+                .any(|a| naturals[a] == naturals[b] && naturals[a - 1] != naturals[b - 1])),
+        "reach: two same-natural members after differing predecessors: {naturals:?}"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 704.5f + CR 732.1b: beside P0's Soul Warden ("Whenever another creature enters, you gain 1
+/// life."), each Goblins repetition starts with the Goblin tokens its predecessor made, and
+/// Worldgorger Dragon ("exile all other permanents you control") exiles them; a permanent its
+/// repetition moves away is no survival lapse, so a take of 100 still applies repetitions.
+#[test]
+fn a_goblin_token_its_repetition_exiles_is_no_survival_lapse() {
+    let leg = "V1b";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            soul_warden: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    let take = random_take(&offered, 100, leg);
+    assert!(
+        take.performed.iter().all(|capture| {
+            capture.start.battlefield.iter().any(|id| {
+                capture.start.objects[id].is_token && !capture.end.battlefield.contains(id)
+            })
+        }),
+        "reach: every repetition exiles a Goblin token it started with"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 122.1 + CR 732.1b: beside P1's Lumberknot ("Whenever a creature dies, put a +1/+1 counter on
+/// this creature."), each Crazed Firecat repetition's Lumberknot trigger carries Lumberknot's last
+/// known counters, one more at each member's start; a re-based member reads them on its own
+/// start, so a take of 30 applies repetitions.
+#[test]
+fn a_lumberknot_trigger_reads_its_counters_on_each_members_start() {
+    let leg = "V4b";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            lumberknot: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let counters: Vec<u32> = take
+        .performed
+        .iter()
+        .map(|capture| {
+            let lumberknot = capture
+                .start
+                .battlefield
+                .iter()
+                .map(|id| &capture.start.objects[id])
+                .find(|object| object.name == "Lumberknot")
+                .expect("Lumberknot stays");
+            lumberknot
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+        })
+        .collect();
+    assert!(
+        counters.windows(2).all(|pair| pair[0] < pair[1]),
+        "reach: Lumberknot's counters differ at every start: {counters:?}"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 732.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
+/// untap target artifact or creature." opens a prompt on the repetition that rolls a 4, which
+/// halts the take there; no group applies past it, so the batched take delivers what the
+/// performed one does.
+#[test]
+fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
+    let leg = "V5";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            dee_kay: true,
+            ..GOBLINS
+        },
+        leg,
+    );
+    let halted = |state: &GameState| {
+        let (proposed, _) = admitted(state, P0, declare(IterationCount::Fixed(12)), leg);
+        let (taken, events) = admitted(
+            &proposed,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+            leg,
+        );
+        assert!(
+            (1..12).contains(&repetitions(&events)),
+            "{leg}: halted after {} repetitions",
+            repetitions(&events)
+        );
+        taken
+    };
+    let take = random_take_with(&offered, halted);
+    let top = take.taken.stack.last().expect("the next roll's trigger");
+    assert_eq!(
+        (
+            &take.taken.waiting_for,
+            take.taken.objects[&top.source_id].name.as_str(),
+            first_natural(&take.taken, 20)
+        ),
+        (&WaitingFor::Priority { player: P0 }, "Swarming Goblins", 4),
+        "{leg}: the take halts before the roll of a 4"
+    );
+}
+
+/// CR 705.1 + CR 732.1b + CR 732.2a: beside P1's Soul Warden and Serra Ascendant ("As long as you
+/// have 30 or more life, this creature gets +5/+5 and has flying."), from P1 at 4 life, the
+/// Firecat repetition across which P1's life reaches 30 is performed; no group measured before
+/// that crossing applies after it, and a key certifies again from members after it.
+#[test]
+fn a_crossing_over_drawn_results_is_performed_and_its_groups_are_measured_again() {
+    let leg = "V6";
+    let mut offered = random_offer(
+        Board {
+            optional: true,
+            soul_warden: Some(P1),
+            p0_cards: &["Crazed Firecat"],
+            p1_cards: &["Serra Ascendant"],
+            ..PLAIN
+        },
+        leg,
+    );
+    offered.players[1].life = 4;
+    let take = random_take(&offered, 40, leg);
+    let life = |state: &GameState| state.players[1].life;
+    let after = |capture: &RepetitionCapture| life(&capture.start) >= 30;
+    let crossing = take
+        .performed
+        .iter()
+        .position(|capture| !after(capture) && life(&capture.end) >= 30)
+        .expect("reach: P1's life passes 30 in the performed leg");
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+    assert!(
+        take.performs(&take.performed[crossing]),
+        "{leg}: the crossing repetition is performed"
+    );
+    assert!(
+        take.performs(&take.performed[crossing + 1]),
+        "{leg}: the repetition after the crossing is performed"
+    );
+    let first_applied = (crossing + 1..take.performed.len())
+        .find(|&at| !take.performs(&take.performed[at]))
+        .unwrap_or_else(|| panic!("{leg}: a repetition after the crossing is applied"));
+    let key = |at: usize| {
+        (
+            draws_in(&take.performed[at - 1]),
+            draws_in(&take.performed[at]),
+        )
+    };
+    let measured = (crossing + 1..first_applied)
+        .filter(|&at| take.performs(&take.performed[at]) && key(at) == key(first_applied))
+        .count();
+    assert!(
+        measured >= 2,
+        "{leg}: repetition {first_applied} applies from a group measured after the crossing"
+    );
 }
 
 /// CR 607.2a + CR 400.7: across a performed Goblins take, `linked_exile_lki` holds only
@@ -5667,6 +5990,47 @@ fn linked_exile_lki_keeps_one_entry_across_a_goblins_take() {
             state.linked_exile_lki
         );
     }
+}
+
+/// CR 732.1b + CR 732.2a: a group whose second member does not certify sends the rest of the take
+/// down the performed path: every repetition from the refusal on is performed, after repetitions
+/// before it were applied.
+#[test]
+fn a_refused_group_certification_performs_the_rest_of_the_take() {
+    let leg = "V20";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let unarmed = random_take(&offered, 30, leg);
+    arm_group_refusal(2);
+    let take = random_take(&offered, 30, leg);
+    let forced = take_forced_group_refusal().expect("reach: a certification was refused");
+    let from_refusal = |capture: &&RepetitionCapture| capture.start.rng.outcome_draws() >= forced;
+    assert!(
+        unarmed
+            .performed
+            .iter()
+            .filter(from_refusal)
+            .any(|capture| !unarmed.performs(capture)),
+        "reach: unarmed, a repetition from the refusal on is applied"
+    );
+    assert!(
+        take.performed
+            .iter()
+            .any(|capture| !from_refusal(&capture) && !take.performs(capture)),
+        "{leg}: a repetition before the refusal is applied"
+    );
+    assert!(
+        take.performed
+            .iter()
+            .filter(from_refusal)
+            .all(|capture| take.performs(capture)),
+        "{leg}: every repetition from the refusal on is performed"
+    );
 }
 
 /// Two members of one group key in a performed Goblins take beside P1's Soul Warden, picked by

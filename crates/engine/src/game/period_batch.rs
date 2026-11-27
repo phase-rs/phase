@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    certify, first_breakpoint, recompute_derived, survival_crossing, two_frame, Advancing,
-    CertifiedDelta, JournalLengths, Marks, MeasuredRepetition, RepetitionSlice,
+    certify, draws_between, first_breakpoint_within, recompute_derived, survival_crossing,
+    two_frame, Advancing, CertifiedDelta, Footprint, GroupAnswer, Groups, JournalLengths, Marks,
+    MeasuredRepetition, Predecessor, RepetitionSlice,
 };
-use crate::analysis::resource::{AnnouncedLead, PredictedDeparture, ResourceVector};
+use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::record_extremum_reads;
 #[cfg(feature = "test-support")]
@@ -97,6 +98,8 @@ pub enum BatchRefusal {
     Unrepresentable,
     /// A produced-mana record no `ManaInsert` in the slice owns: its pool write is unjournaled.
     UnownedProducedRecord,
+    /// No certified group answers for the repetition: its draws key none.
+    NoGroup,
     Journal(ResolvedRulesJournalError),
     Command {
         ordinal: ResolvedCommandOrdinal,
@@ -567,6 +570,15 @@ impl Performing<'_, '_> {
         self.count.note(before, state, &self.last)
     }
 
+    /// [`Performing::one`], noting the repetition it performed in `last` as the next one's
+    /// predecessor.
+    fn one_after(&mut self, state: &mut GameState, last: &mut Option<Predecessor>) -> bool {
+        let start = Footprint::of(state, self.count.repetitions);
+        let more = self.one(state);
+        *last = Predecessor::of(start, state);
+        more
+    }
+
     fn applied(&mut self, k: u32) {
         self.count.repetitions += k;
         #[cfg(feature = "test-support")]
@@ -633,6 +645,9 @@ pub(crate) fn perform(
         PeriodReach::InStep => true,
         PeriodReach::Combat | PeriodReach::ExtraTurn => false,
     };
+    // CR 732.2a: the random loop's measured repetitions, grouped by their draws, across segments.
+    let mut groups = Groups::default();
+    let mut last: Option<Predecessor> = None;
     'segments: loop {
         let to_go = left(&run.count);
         if to_go == 0 {
@@ -643,64 +658,89 @@ pub(crate) fn perform(
             || near_boundary(run.count.repetitions)
             || performs_every_repetition()
         {
-            if !run.one(state) {
+            if !run.one_after(state, &mut last) {
                 break;
             }
             continue;
         }
-        let mut s0 = state.clone();
-        let (more, first_read) = record_extremum_reads(|| run.one(state));
-        if !more {
-            break;
-        }
-        let mut s1 = state.clone();
-        let mut orders = repetition.orders_applied();
-        let (more, second_read) = record_extremum_reads(|| run.one(state));
-        if !more {
-            break;
-        }
-        // CR 608.2h: an extremum a measured repetition evaluated was answered once there, and
-        // advancing would hold that answer while its candidates move, so the window is refused.
-        let mut reads = [first_read, second_read];
-        let mut slid = false;
-        let delta = loop {
-            // CR 603.3b: the run's order memory is no part of the state a delta certifies.
-            if repetition.orders_applied() != orders {
+        let delta = match groups.resume(state, repetition.orders_applied(), last.as_ref()) {
+            GroupAnswer::Certified(delta) => delta,
+            // CR 732.1b: a group whose second member does not certify ends batching.
+            GroupAnswer::Refused => {
                 batching = false;
-                continue 'segments;
+                continue;
             }
-            if reads == [false, false] {
-                if let Some(delta) = certify(
-                    [&s0, &s1, state],
-                    |frame| repetition.normalize(frame),
-                    repetition.holder(),
-                ) {
-                    break delta;
+            GroupAnswer::Learning => {
+                let mut s0 = state.clone();
+                let (more, first_read) = record_extremum_reads(|| run.one_after(state, &mut last));
+                if !more {
+                    break;
+                }
+                let mut s1 = state.clone();
+                let mut orders = repetition.orders_applied();
+                let (more, second_read) = record_extremum_reads(|| run.one_after(state, &mut last));
+                if !more {
+                    break;
+                }
+                // CR 608.2h: an extremum a measured repetition evaluated was answered once there,
+                // and advancing would hold that answer while its candidates move, so the window
+                // is refused.
+                let mut reads = [first_read, second_read];
+                let mut slid = false;
+                loop {
+                    // CR 603.3b: the run's order memory is no part of the state a delta certifies.
+                    if repetition.orders_applied() != orders {
+                        batching = false;
+                        continue 'segments;
+                    }
+                    let mut learning = false;
+                    if reads == [false, false] {
+                        let answer = if draws_between(&s0, state) {
+                            groups.measure([&s0, &s1, state], orders, run.count.repetitions - 2)
+                        } else {
+                            certify(
+                                [&s0, &s1, state],
+                                |frame| repetition.normalize(frame),
+                                repetition.holder(),
+                            )
+                            .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
+                        };
+                        match answer {
+                            GroupAnswer::Certified(delta) => break delta,
+                            GroupAnswer::Learning => learning = true,
+                            GroupAnswer::Refused => {}
+                        }
+                    }
+                    if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
+                        two_frame([&s0, &s1, state])
+                            .or_else(|| survival_crossing([&s0, &s1, state]))
+                    {
+                        continue 'segments;
+                    }
+                    // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so
+                    // the segment slides once to the window one repetition later, where one more
+                    // repetition, a stretch and the performed last one still fit before the count
+                    // and any boundary. A window still learning its groups slides on, each slide
+                    // feeding one more member.
+                    if (slid && !learning)
+                        || left(&run.count) < 3
+                        || near_boundary(run.count.repetitions - 1)
+                    {
+                        batching = false;
+                        continue 'segments;
+                    }
+                    slid = true;
+                    s0 = std::mem::replace(&mut s1, state.clone());
+                    orders = repetition.orders_applied();
+                    let (more, read) = record_extremum_reads(|| run.one_after(state, &mut last));
+                    if !more {
+                        break 'segments;
+                    }
+                    reads = [reads[1], read];
                 }
             }
-            if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
-                two_frame([&s0, &s1, state]).or_else(|| survival_crossing([&s0, &s1, state]))
-            {
-                continue 'segments;
-            }
-            // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so the
-            // segment slides once to the window one repetition later, where one more repetition,
-            // a stretch and the performed last one still fit before the count and any boundary.
-            if slid || left(&run.count) < 3 || near_boundary(run.count.repetitions - 1) {
-                batching = false;
-                continue 'segments;
-            }
-            slid = true;
-            s0 = std::mem::replace(&mut s1, state.clone());
-            orders = repetition.orders_applied();
-            let (more, read) = record_extremum_reads(|| run.one(state));
-            if !more {
-                break 'segments;
-            }
-            reads = [reads[1], read];
         };
-        let second = ResourceVector::period(&s1, state);
-        let growth = ResourceVector::delta(&ResourceVector::period(&s0, &s1), &second);
+        let (first, growth) = delta.budget();
         let next = run.count.repetitions;
         let horizon = left(&run.count)
             .saturating_sub(1)
@@ -709,13 +749,16 @@ pub(crate) fn perform(
                     .next()
                     .map_or(u32::MAX, |boundary| boundary - next)
             }))
-            .min(repetition_budget(
-                state,
-                &second.advanced_by(&growth, 1),
-                &growth,
-            ));
-        let k = first_breakpoint(&delta, state, horizon)
-            .map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
+            .min(repetition_budget(state, first, growth));
+        // CR 732.2a: a member that cannot be re-based for any reason but its key or a crossing
+        // ends batching once the members before it apply.
+        let (k, refused) = match first_breakpoint_within(&delta, state, horizon) {
+            Ok(breakpoint) => (
+                breakpoint.map_or(horizon, |breakpoint| breakpoint.saturating_sub(1)),
+                false,
+            ),
+            Err((breakpoint, _)) => (breakpoint.saturating_sub(1), true),
+        };
         if k >= 1 {
             let restore = state.clone();
             if apply(state, &delta, k).is_err() {
@@ -725,7 +768,10 @@ pub(crate) fn perform(
             }
             run.applied(k);
         }
-        if !run.one(state) {
+        if refused {
+            batching = false;
+        }
+        if !run.one_after(state, &mut last) {
             break;
         }
     }
