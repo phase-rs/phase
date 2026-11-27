@@ -42,6 +42,9 @@
 //!    cast up to two sorcery spells with mana value 3 or less from among them
 //!    without paying their mana costs. Put the exiled cards not cast this way on
 //!    the bottom of your library in a random order."
+//!   Living Death: "Each player exiles all creature cards from their graveyard,
+//!    then sacrifices all creatures they control, then puts all cards they
+//!    exiled this way onto the battlefield."
 //! Ruling (Fiend Hunter, 2018-12-07): if Fiend Hunter leaves the battlefield
 //! before its first ability resolves, its second ability "will trigger and do
 //! nothing. Then its first ability will resolve and exile the target creature
@@ -58,6 +61,7 @@ use engine::types::game_state::{GameState, LoopDetectionMode, StackEntryKind, Wa
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -770,4 +774,51 @@ fn collected_conjuring_random_bottom_shuffles_from_id_order() {
         "the shuffle's input is id order"
     );
     assert_eq!(state.rng.get_word_pos(), expected_rng.get_word_pos());
+}
+
+const LIVING_DEATH_ORACLE: &str = "Each player exiles all creature cards from their graveyard, then sacrifices all creatures they control, then puts all cards they exiled this way onto the battlefield.";
+
+/// CR 608.2f: Living Death's return processes the exiled cards in APNAP order of their owners,
+/// and in id order within each owner's cards.
+#[test]
+fn living_death_returns_in_apnap_order_then_id_order() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let cards: Vec<(PlayerId, ObjectId)> = [P0, P1, p2, P0, P1, p2]
+        .into_iter()
+        .map(|owner| {
+            let id = scenario.add_creature_to_graveyard(owner, "Bear", 2, 2).id();
+            (owner, id)
+        })
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Living Death", false, LIVING_DEATH_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    let outcome = runner.cast(spell).resolve();
+    let state = outcome.state();
+    assert!(state.stack.is_empty() && at_priority(state));
+    let returned = moved_ids(state, Zone::Exile, Zone::Battlefield, spell);
+    let all: Vec<ObjectId> = cards.iter().map(|(_, id)| *id).collect();
+    assert_eq!(sorted(&returned), all, "reach: all six returned");
+    let by_seat: Vec<ObjectId> = [P1, p2, P0]
+        .into_iter()
+        .flat_map(|seat| {
+            cards
+                .iter()
+                .filter(move |(owner, _)| *owner == seat)
+                .map(|(_, id)| *id)
+        })
+        .collect();
+    assert_ne!(by_seat, all, "the active player is not the lowest-id owner");
+    assert_eq!(
+        returned, by_seat,
+        "the return's records group by APNAP seat, ids ascending within each"
+    );
 }

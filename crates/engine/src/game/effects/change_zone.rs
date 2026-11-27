@@ -3955,6 +3955,19 @@ pub(crate) fn selected_owner_move_objects(
     }
 }
 
+/// CR 608.2f + CR 108.4a: a mass move's members are processed in APNAP order of each
+/// member's controller (its owner when it has none), then in id order, the engine's default
+/// for the resolving controller's choice among one player's objects.
+pub(crate) fn sort_mass_move_members(state: &GameState, members: &mut [ObjectId]) {
+    members.sort_by_cached_key(|id| {
+        let player = state.objects[id].controller_or_owner();
+        (
+            crate::game::triggers::trigger_apnap_rank(state, player),
+            *id,
+        )
+    });
+}
+
 /// Move all objects matching the filter from `Origin` zone to `Destination` zone.
 pub fn resolve_all(
     state: &mut GameState,
@@ -4212,10 +4225,9 @@ pub fn resolve_all(
             .map(|(id, _)| *id)
             .collect()
     };
-    // CR 608.2f: the scanned members move simultaneously, so the scan is put in
-    // id order, a function of the board, rather than the object map's hash order.
+    // CR 608.2f: a scanned population, unlike a selected one, has no order of its own.
     if !selected_object_population {
-        matching.sort_unstable();
+        sort_mass_move_members(state, &mut matching);
     }
     // CR 730.2: absorbed cards represent one permanent, not additional
     // permanents that a battlefield-origin mass instruction can select.

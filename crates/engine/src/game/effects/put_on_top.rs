@@ -225,9 +225,9 @@ pub fn resolve(
                     })
                     .map(|(id, _)| *id)
                     .collect();
-                // CR 401.4: the cards go into the library together, so the scan
-                // is put in id order rather than the object map's hash order.
-                scanned.sort_unstable();
+                // CR 401.4 + CR 608.2f: the cards go into libraries together, so the
+                // scan takes the mass-move member order, not the object map's hash order.
+                crate::game::effects::change_zone::sort_mass_move_members(state, &mut scanned);
                 scanned
             }
         };
@@ -291,9 +291,12 @@ pub fn resolve(
                     )
             })
             .collect();
-        // CR 401.4: as the exile scan above, a scanned population goes in id order.
+        // CR 401.4 + CR 608.2f: as the exile scan above.
         if scans_object_map {
-            collected_targets.sort_unstable();
+            crate::game::effects::change_zone::sort_mass_move_members(
+                state,
+                &mut collected_targets,
+            );
         }
     }
 
