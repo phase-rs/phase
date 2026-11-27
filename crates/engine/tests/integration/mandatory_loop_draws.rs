@@ -5951,6 +5951,20 @@ fn a_crossing_over_drawn_results_is_performed_and_its_groups_are_measured_again(
         measured >= 2,
         "{leg}: repetition {first_applied} applies from a group measured after the crossing"
     );
+    let one_after_one = |at: usize| key(at) == (1, 1);
+    assert!(
+        (1..crossing)
+            .filter(|&at| one_after_one(at) && take.performs(&take.performed[at]))
+            .count()
+            >= 2,
+        "reach: the one-flip-after-one-flip key is measured before the crossing"
+    );
+    assert!(
+        (crossing + 1..take.performed.len())
+            .any(|at| one_after_one(at) && !take.performs(&take.performed[at])),
+        "{leg}: the one-flip-after-one-flip key certifies again after the crossing and applies"
+    );
+    assert_eq!(take.applied, 4, "{leg}: applied");
 }
 
 /// CR 607.2a + CR 400.7: across a performed Goblins take, `linked_exile_lki` holds only

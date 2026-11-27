@@ -42029,54 +42029,90 @@ pub mod tests {
         );
     }
 
-    /// CR 607.2a + CR 400.7: a card the departed source exiled after it left, once it leaves exile,
-    /// is dropped with its entry and no longer listed in that source's pile.
+    /// CR 607.2a + CR 400.7: Skyclave Apparition ("When this creature enters, exile up to one target
+    /// nonland, nontoken permanent you don't control with mana value 4 or less. / When this creature
+    /// leaves the battlefield, the exiled card's owner creates an X/X blue Illusion creature token,
+    /// where X is the mana value of the exiled card.") leaves before its enters trigger resolves,
+    /// which still exiles the target (its ruling); once that card leaves exile, a rewrite drops its
+    /// entry and the departed Apparition's pile no longer lists it.
     #[test]
     fn a_card_exiled_after_departure_leaves_the_pile_with_its_entry() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
         use crate::game::zones::move_to_zone;
-        use crate::types::game_state::LinkedExileLki;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
 
-        let mut state = setup();
-        let source = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Source".into(),
-            Zone::Battlefield,
+        let db = crate::test_support::shared_card_db();
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let skyclave = sc.add_real_card(P0, "Skyclave Apparition", Zone::Hand, db);
+        let bears = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        sc.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::White, ManaType::Colorless]
+                .into_iter()
+                .zip(9001..)
+                .map(|(kind, source)| ManaUnit::new(kind, ObjectId(source), false, vec![]))
+                .collect(),
         );
-        let card = create_object(
-            &mut state,
-            CardId(2),
-            PlayerId(1),
-            "Exiled Card".into(),
-            Zone::Exile,
-        );
-        move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
-        let context = departure_context(&state, source);
+        let mut runner = sc.build();
+        drop(runner.cast(skyclave).commit());
+        while runner.state().objects[&skyclave].zone != Zone::Battlefield {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the cast resolves");
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(bears)),
+                })
+                .expect("the enters trigger targets the Bears");
+        }
+        assert_eq!(runner.state().stack.len(), 1, "reach: the enters trigger");
+
+        let mut events = Vec::new();
+        move_to_zone(runner.state_mut(), skyclave, Zone::Graveyard, &mut events);
+        process_triggers(runner.state_mut(), &events);
+        assert_eq!(runner.state().stack.len(), 2, "reach: the leave trigger");
+        let context = departure_context(runner.state(), skyclave);
         assert!(context.linked_exile_snapshot.is_empty());
-        let departed = context.identity.reference.incarnation;
-        let snapshot = crate::game::exile_links::exiled_card_snapshot(&state, card).unwrap();
-        rewrite_linked_exile_lki(&mut state, source, |entries| {
-            entries.push(LinkedExileLki {
-                departed,
-                successor: departed,
-                snapshot: vec![snapshot],
-            })
-        });
+        runner.advance_until_stack_empty();
 
+        let mut state = runner.state().clone();
+        assert_eq!(state.objects[&bears].zone, Zone::Exile);
+        assert!(!state
+            .objects
+            .values()
+            .any(|object| object.name.contains("Illusion")));
+        let entries = &state.linked_exile_lki[&skyclave];
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].departed, context.identity.reference.incarnation);
         let mut live = state.clone();
-        rewrite_linked_exile_lki(&mut live, source, |_| ());
-        assert_eq!(live.linked_exile_lki[&source].len(), 1);
-        assert_eq!(pile_ids(&live, &context), vec![card]);
+        rewrite_linked_exile_lki(&mut live, skyclave, |_| ());
+        assert_eq!(live.linked_exile_lki[&skyclave].len(), 1);
+        assert_eq!(pile_ids(&live, &context), vec![bears]);
+        let owners = |state: &GameState| -> Vec<PlayerId> {
+            crate::game::players::linked_exile_pile(state, &context)
+                .iter()
+                .map(|snap| snap.owner)
+                .collect()
+        };
+        assert_eq!(owners(&live), vec![P1]);
 
-        move_to_zone(&mut state, card, Zone::Graveyard, &mut Vec::new());
-        rewrite_linked_exile_lki(&mut state, source, |_| ());
+        move_to_zone(&mut state, bears, Zone::Graveyard, &mut Vec::new());
+        rewrite_linked_exile_lki(&mut state, skyclave, |_| ());
 
         assert!(state
             .linked_exile_lki
-            .get(&source)
+            .get(&skyclave)
             .is_none_or(Vec::is_empty));
         assert!(pile_ids(&state, &context).is_empty());
+        assert!(owners(&state).is_empty());
     }
 
     // ── Ward trigger tests ──────────────────────────────────────────────

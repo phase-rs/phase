@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    certify, draws_between, first_breakpoint_within, recompute_derived, survival_crossing,
-    two_frame, Advancing, CertifiedDelta, Footprint, GroupAnswer, Groups, JournalLengths, Marks,
+    apply_to_breakpoint, certify, draws_between, recompute_derived, survival_crossing, two_frame,
+    Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer, Groups, JournalLengths, Marks,
     MeasuredRepetition, Predecessor, RepetitionSlice,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
@@ -750,26 +750,21 @@ pub(crate) fn perform(
                     .map_or(u32::MAX, |boundary| boundary - next)
             }))
             .min(repetition_budget(state, first, growth));
-        // CR 732.2a: a member that cannot be re-based for any reason but its key or a crossing
-        // ends batching once the members before it apply.
-        let (k, refused) = match first_breakpoint_within(&delta, state, horizon) {
-            Ok(breakpoint) => (
-                breakpoint.map_or(horizon, |breakpoint| breakpoint.saturating_sub(1)),
-                false,
-            ),
-            Err((breakpoint, _)) => (breakpoint.saturating_sub(1), true),
-        };
-        if k >= 1 {
-            let restore = state.clone();
-            if apply(state, &delta, k).is_err() {
-                *state = restore;
+        let k = match apply_to_breakpoint(&delta, state, horizon) {
+            Batched::Applied(k) => k,
+            // CR 732.2a: a member that cannot be re-based for any reason but its key or a
+            // crossing ends batching once the members before it apply.
+            Batched::Ended(k) => {
+                batching = false;
+                k
+            }
+            Batched::Refused => {
                 batching = false;
                 continue;
             }
+        };
+        if k >= 1 {
             run.applied(k);
-        }
-        if refused {
-            batching = false;
         }
         if !run.one_after(state, &mut last) {
             break;

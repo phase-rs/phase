@@ -8594,28 +8594,74 @@ fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) ->
 /// `horizon`, that must be performed rather than applied; `Some(1)` on a frame the delta does not
 /// apply from. A repetition a grouped delta cannot re-base is named too.
 pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32) -> Option<u32> {
-    first_breakpoint_within(delta, frame, horizon)
-        .unwrap_or_else(|(repetition, _)| Some(repetition))
-}
-
-/// [`first_breakpoint`] by the delta's stride. `Err((r, refusal))`: the repetitions before `r`
-/// apply, and `r` could not be re-based for a reason that is neither an unknown key nor a
-/// crossing, so it and every later one are performed.
-pub(crate) fn first_breakpoint_within(
-    delta: &CertifiedDelta,
-    frame: &GameState,
-    horizon: u32,
-) -> Result<Option<u32>, (u32, BatchRefusal)> {
     if !delta.starts_at(frame) {
-        return Ok(Some(1));
+        return Some(1);
     }
     match &delta.stride {
         Stride::Steady {
             positional,
             segment,
             ..
-        } => Ok(steady_breakpoint(positional, segment, frame, horizon)),
-        Stride::Grouped(_) => grouped_breakpoint(delta, frame, horizon),
+        } => steady_breakpoint(positional, segment, frame, horizon),
+        Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
+            .unwrap_or_else(|(repetition, _)| Some(repetition)),
+    }
+}
+
+/// What [`apply_to_breakpoint`] left on the state it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Batched {
+    /// `k` repetitions applied; the next is performed.
+    Applied(u32),
+    /// `k` repetitions applied; the next could not be re-based for a reason that is neither an
+    /// unknown key nor a crossing, so it and every later one are performed.
+    Ended(u32),
+    /// The application refused, and the state is the frame again.
+    Refused,
+}
+
+/// CR 732.1b + CR 732.2a: applies the repetitions after those `delta` was certified over, from
+/// `state`, up to the first within `horizon` that must be performed, leaving `state` at the end of
+/// the last one applied. A frame the delta does not apply from applies none.
+pub(crate) fn apply_to_breakpoint(
+    delta: &CertifiedDelta,
+    state: &mut GameState,
+    horizon: u32,
+) -> Batched {
+    if !delta.starts_at(state) {
+        return Batched::Applied(0);
+    }
+    match &delta.stride {
+        Stride::Steady {
+            positional,
+            segment,
+            ..
+        } => {
+            let k = steady_breakpoint(positional, segment, state, horizon)
+                .map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
+            if k >= 1 {
+                let restore = state.clone();
+                if crate::game::period_batch::apply(state, delta, k).is_err() {
+                    *state = restore;
+                    return Batched::Refused;
+                }
+            }
+            Batched::Applied(k)
+        }
+        Stride::Grouped(_) => {
+            let walked = grouped_walk(delta, state, horizon);
+            let k = match walked {
+                Ok(breakpoint) => breakpoint.map_or(horizon, |breakpoint| breakpoint - 1),
+                Err((breakpoint, _)) => breakpoint - 1,
+            };
+            if k >= 1 {
+                recompute_derived(state);
+            }
+            match walked {
+                Ok(_) => Batched::Applied(k),
+                Err(_) => Batched::Ended(k),
+            }
+        }
     }
 }
 
@@ -8658,39 +8704,45 @@ fn steady_breakpoint(
         .min()
 }
 
-/// CR 732.1b + CR 704.3: walks the members on a clone of `frame`, each applied in drawn order.
-/// The first is performed where a player would lose at any boundary of it (CR 704.5a/b/c,
+/// CR 732.1b + CR 704.3: applies the members on `state`, each in drawn order, and names the first
+/// that must be performed: where a player would lose at any boundary of it (CR 704.5a/b/c,
 /// CR 704.6c), its group's regime fails on its end, its stated conditions cross, a permanent's
 /// survival lapses, its positional cards no longer hold (CR 121.4), or its draws key no certified
-/// group. Watches are compared on the member's end only: a repetition may move a watched
-/// quantity and restore it within itself.
-fn grouped_breakpoint(
+/// group. `state` is left at that member's start, or at the end of member `horizon`. Watches are
+/// compared on the member's end only: a repetition may move a watched quantity and restore it
+/// within itself. `Err((r, refusal))`: `r` could not be re-based for a reason that is neither an
+/// unknown key nor a crossing, so it and every later one are performed.
+fn grouped_walk(
     delta: &CertifiedDelta,
-    frame: &GameState,
+    state: &mut GameState,
     horizon: u32,
 ) -> Result<Option<u32>, (u32, BatchRefusal)> {
-    let mut state = frame.clone();
     let mut advancing = delta.advancing();
     for repetition in 1..=horizon {
         let start = state.clone();
         let mut loses = false;
-        match crate::game::period_batch::apply_one(
-            &mut state,
+        let stop = match crate::game::period_batch::apply_one(
+            state,
             &mut advancing,
-            Settles::AtEachPoint,
+            delta.settles(),
             |board, _| loses |= crate::game::sba::has_pending_player_loss_sba(board, None),
         ) {
-            Ok(()) => {}
-            Err(BatchRefusal::NoGroup) => return Ok(Some(repetition)),
-            Err(refusal) => return Err((repetition, refusal)),
-        }
-        if loses
-            || !advancing.regime_holds(&state)
-            || two_frame([&start, &start, &state]).is_some()
-            || survival_lapse(&start, &state)
-            || positional_crossing(advancing.positional(), &start, 1).is_some()
-        {
-            return Ok(Some(repetition));
+            Ok(()) => {
+                let end = &*state;
+                (loses
+                    || !advancing.regime_holds(end)
+                    || two_frame([&start, &start, end]).is_some()
+                    || survival_lapse(&start, end)
+                    || positional_crossing(advancing.positional(), &start, 1).is_some())
+                .then_some(Ok(Some(repetition)))
+            }
+            Err(BatchRefusal::NoGroup) => Some(Ok(Some(repetition))),
+            Err(refusal) => Some(Err((repetition, refusal))),
+        };
+        if let Some(stop) = stop {
+            // The member is performed, so no part of its application stays.
+            *state = start;
+            return stop;
         }
     }
     Ok(None)
@@ -9175,10 +9227,12 @@ impl Groups {
             group.members.truncate(1);
         }
         match &group.certification {
-            Certification::Certified(_) => {
+            Certification::Certified(certified) if certified.regime_holds(live) => {
                 GroupAnswer::Certified(self.delta(live, orders, predecessor))
             }
-            Certification::Unreached => GroupAnswer::Learning,
+            // CR 732.1b: a group measured before a crossing answers nothing after it; the window
+            // measures, and the member fed there replaces the group.
+            Certification::Certified(_) | Certification::Unreached => GroupAnswer::Learning,
         }
     }
 
