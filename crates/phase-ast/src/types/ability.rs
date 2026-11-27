@@ -30252,11 +30252,14 @@ impl TypedFilter {
     /// two cannot drift from the matcher in `game::keywords`.
     pub fn protection_source_read(&self) -> ProtectionSourceRead {
         let controller = match &self.controller {
-            None | Some(ControllerRef::You) | Some(ControllerRef::Opponent) => {
-                ProtectionSourceRead::SourceIntrinsic
-            }
+            None | Some(ControllerRef::You) => ProtectionSourceRead::SourceIntrinsic,
+            // CR 810 + CR 102.3: "your opponents" is team-aware (a Two-Headed
+            // Giant teammate is no opponent) and the stateless protection check
+            // holds no team topology, so this axis is graded unreadable rather
+            // than answered with a naive controller inequality.
             Some(
-                ControllerRef::ScopedPlayer
+                ControllerRef::Opponent
+                | ControllerRef::ScopedPlayer
                 | ControllerRef::TargetPlayer
                 | ControllerRef::TargetOpponent
                 | ControllerRef::ParentTargetController

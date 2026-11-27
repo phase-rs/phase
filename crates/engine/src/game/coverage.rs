@@ -29751,7 +29751,7 @@ mod typed_protection_fence_tests {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
     }
 
-    /// The six printed cards whose quality is a typed object description are no
+    /// The five printed cards whose quality is a typed object description are no
     /// longer flagged; a card whose quality the matcher still cannot read is.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
@@ -29763,7 +29763,7 @@ mod typed_protection_fence_tests {
             &'a [&'a str],
             &'a [&'a str],
         );
-        let cases: [PrintedCard<'_>; 6] = [
+        let cases: [PrintedCard<'_>; 5] = [
             (
                 "Harbinger of Spring",
                 "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
@@ -29799,13 +29799,6 @@ mod typed_protection_fence_tests {
                 &["Creature"],
                 &["Beast"],
             ),
-            (
-                "Crypsis",
-                "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
-                &[],
-                &["Instant"],
-                &[],
-            ),
         ];
         for (name, oracle, keywords, types, subtypes) in cases {
             let features = features_of(name, oracle, keywords, types, subtypes);
@@ -29814,6 +29807,19 @@ mod typed_protection_fence_tests {
                 "{name}: a lowered typed protection quality must not be flagged inert"
             );
         }
+        // CR 810: "creatures your opponents control" needs the team topology the
+        // protection check lacks, so Crypsis stays raw text and flagged.
+        assert!(
+            features_of(
+                "Crypsis",
+                "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
+                &[],
+                &["Instant"],
+                &[],
+            )
+            .contains_key(TAG),
+            "an opponent-controller quality is not team-aware and must stay flagged"
+        );
         // Reach guard: a quality that stays raw text is still flagged.
         let features = features_of(
             "Devoted Caretaker",
@@ -29835,10 +29841,10 @@ mod typed_protection_fence_tests {
             controller: None,
             properties: vec![],
         };
-        // Readable: types, subtypes, supertypes, colors, controller you/opponent.
+        // Readable: types, subtypes, supertypes, colors, controller you.
         assert!(!keyword_is_inert_protection_grant(&filter_keyword(
             TypedFilter {
-                controller: Some(ControllerRef::Opponent),
+                controller: Some(ControllerRef::You),
                 ..creature()
             }
         )));

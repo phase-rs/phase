@@ -28595,6 +28595,8 @@ mod protection_quality_tests {
             "non-squirrels",
             // reads the granting source's choice
             "creatures of the chosen type",
+            // "your opponents" is team-aware (CR 810); the protection check holds no teams
+            "creatures your opponents control",
             // read state a protection check does not hold
             "modified creatures",
             "permanents with corruption counters on them",

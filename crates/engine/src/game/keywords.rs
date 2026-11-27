@@ -1615,35 +1615,15 @@ fn matching_filter_quality(
     let source_mana_value = source.mana_value()?;
     let mut hash = FNV1A64_OFFSET;
     // CR 108.4a: a source with no controller (not a permanent or spell) is
-    // controlled by its owner, as in the `FromPlayer` arm. The axis is read
-    // against the protected side's CURRENT controller (Crypsis ruling: "If another
-    // player gains control of the creature after Crypsis resolves, the creature
-    // will have protection from creatures controlled by opponents of its new
-    // controller").
-    if let Some(controller) = &typed.controller {
-        let source_controller = controller?;
-        let (matches, discriminant) = match controller {
-            ControllerRef::You => (source_controller == bearer.controller(), 0u8),
-            ControllerRef::Opponent => (source_controller != bearer.controller(), 1u8),
-            ControllerRef::ScopedPlayer
-            | ControllerRef::TargetPlayer
-            | ControllerRef::TargetOpponent
-            | ControllerRef::ParentTargetController
-            | ControllerRef::EventTargetController
-            | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer
-            | ControllerRef::ChosenPlayer { .. }
-            | ControllerRef::DeclaredPlayer { .. }
-            | ControllerRef::SourceChosenPlayer
-            | ControllerRef::TriggeringPlayer
-            | ControllerRef::EnchantedPlayer
-            | ControllerRef::ActivePlayer
-            | ControllerRef::SpecificPlayer { .. } => return None,
-        };
-        if !matches {
+    // controlled by its owner, as in the `FromPlayer` arm. The `You` axis is
+    // read against the protected side's current controller. Every other axis is
+    // graded unreadable above (`Opponent` needs the team topology, CR 810), so
+    // it fails closed here too.
+    if let Some(axis) = &typed.controller {
+        if !matches!(axis, ControllerRef::You) || controller? != bearer.controller() {
             return None;
         }
-        hash = fnv1a_feed(hash, 0xC0 | discriminant);
+        hash = fnv1a_feed(hash, 0xC0);
     }
     for type_filter in &typed.type_filters {
         if !protection_type_filter_matches(type_filter, source) {
@@ -4629,39 +4609,45 @@ mod typed_protection_quality_tests {
         assert!(matches(&snow, &bearer, ProtectionSourceRef::Live(&plain)).is_none());
     }
 
-    /// CR 108.4a + the Crypsis ruling: the controller axis is read against the bearer's
-    /// controller at the time of the question, for a live source and a departed one.
+    /// CR 108.4a: the `You` axis is read against the bearer's controller at the time
+    /// of the question, for a live source and a departed one. `Opponent` needs the
+    /// team topology (CR 810), which the stateless check lacks: it matches nothing.
     #[test]
     fn typed_quality_controller_axis_follows_the_bearer() {
         let protection = quality(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
-            controller: Some(ControllerRef::Opponent),
+            controller: Some(ControllerRef::You),
             properties: vec![],
         });
         let mut bearer = object(1, OWNER, &[CoreType::Creature], &[]);
-        let source = object(2, OPPONENT, &[CoreType::Creature], &[]);
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
-        let own = object(3, OWNER, &[CoreType::Creature], &[]);
-        assert!(
-            matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_none(),
-            "a creature the bearer's controller controls is no opponent's"
-        );
-        let departed = lki(OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        let own = object(2, OWNER, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_some());
+        let other = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&other)).is_none());
+        let departed = lki(OWNER, &[CoreType::Creature], &["Goblin"]);
         assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_some());
-        // Control change of the bearer: the same source is now the bearer
-        // controller's own creature.
+        // Control change of the bearer: the same source is no longer its controller's.
         bearer.controller = OPPONENT;
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_none());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_none());
         assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_none());
         // A card with no controller (in a graveyard) is controlled by its owner.
-        let mut card = object(4, OPPONENT, &[CoreType::Creature], &[]);
+        let mut card = object(4, OWNER, &[CoreType::Creature], &[]);
         card.zone = Zone::Graveyard;
-        card.owner = OPPONENT;
-        card.controller = OWNER;
+        card.owner = OWNER;
+        card.controller = OPPONENT;
         bearer.controller = OWNER;
         assert!(
             matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_some(),
             "a graveyard card is read as its owner's, not by a stale controller field"
+        );
+        let opponents = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::Opponent),
+            properties: vec![],
+        });
+        assert!(
+            matches(&opponents, &bearer, ProtectionSourceRef::Live(&other)).is_none(),
+            "the Opponent axis is not team-aware here, so it is never read"
         );
     }
 
@@ -4750,23 +4736,23 @@ mod typed_protection_quality_tests {
         );
     }
 
-    /// CR 702.16a: a player bearer reads the same typed quality; "your
-    /// opponents' creatures" is relative to that player.
+    /// CR 702.16a: a player bearer reads the same typed quality; "creatures you
+    /// control" is relative to that player.
     #[test]
     fn typed_quality_applies_to_a_player_bearer() {
-        let opposing_creatures = quality(TypedFilter {
+        let own_creatures = quality(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
-            controller: Some(ControllerRef::Opponent),
+            controller: Some(ControllerRef::You),
             properties: vec![],
         });
-        let source = object(2, OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        let source = object(2, OWNER, &[CoreType::Creature], &["Goblin"]);
         assert!(source_matches_protection_target_for_player(
-            &opposing_creatures,
+            &own_creatures,
             OWNER,
             &source
         ));
         assert!(!source_matches_protection_target_for_player(
-            &opposing_creatures,
+            &own_creatures,
             OPPONENT,
             &source
         ));
@@ -4838,13 +4824,13 @@ mod typed_protection_quality_tests {
             controller: None,
             properties: vec![],
         });
-        let opponents = quality(TypedFilter {
+        let yours = quality(TypedFilter {
             type_filters: vec![],
-            controller: Some(ControllerRef::Opponent),
+            controller: Some(ControllerRef::You),
             properties: vec![],
         });
-        let source = object(2, OPPONENT, &[CoreType::Creature], &[]);
-        for protection in [&nonland, &opponents] {
+        let source = object(2, OWNER, &[CoreType::Creature], &[]);
+        for protection in [&nonland, &yours] {
             assert!(matches(protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
             assert!(
                 matches(protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
