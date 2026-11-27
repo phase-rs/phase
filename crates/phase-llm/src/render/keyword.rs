@@ -467,7 +467,7 @@ fn protection_property_text(prop: &FilterProp) -> Option<String> {
     if let FilterProp::ColorCount { comparator, count } = prop {
         return match comparator {
             Comparator::GE if *count == 1 => Some("colored".to_string()),
-            Comparator::GE if *count >= 2 => Some("multicolored".to_string()),
+            Comparator::GE if *count == 2 => Some("multicolored".to_string()),
             Comparator::EQ if *count == 0 => Some("colorless".to_string()),
             Comparator::EQ if *count == 1 => Some("monocolored".to_string()),
             Comparator::EQ if *count >= 2 => Some(format!("{count}-colored")),

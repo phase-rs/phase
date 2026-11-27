@@ -573,7 +573,7 @@ function formatProtectionProperty(prop: unknown): string | null {
       if (typeof count !== "number") return null;
       if (comparator === "GE") {
         if (count === 1) return "colored";
-        if (count >= 2) return "multicolored";
+        if (count === 2) return "multicolored";
         return null;
       }
       if (comparator === "EQ") {

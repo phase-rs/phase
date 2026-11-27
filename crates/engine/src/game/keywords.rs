@@ -1729,8 +1729,10 @@ fn protection_type_filter_matches(
                 //
                 // A battlefield source's subtypes are already the layered ones
                 // (CR 613.3), including a type replacement that removed the
-                // Changeling's types, so the keyword is not read there.
-                || (!matches!(source, ProtectionSourceRef::Live(object) if object.zone == Zone::Battlefield)
+                // Changeling's types, so the keyword is not read there. A
+                // last-known source carries the subtypes it had at exit (also
+                // layered), so it is not read through the keyword either.
+                || (matches!(source, ProtectionSourceRef::Live(object) if object.zone != Zone::Battlefield)
                     && source
                     .keywords()
                     .iter()
@@ -4813,8 +4815,8 @@ mod typed_protection_quality_tests {
         let last_known = ProtectionSourceRef::Lki(&departed);
         assert!(matches(&legendary_creatures, &bearer, last_known).is_some());
         assert!(
-            matches(&non_spirit, &bearer, last_known).is_none(),
-            "a last-known Changeling is a Spirit"
+            matches(&non_spirit, &bearer, last_known).is_some(),
+            "a last-known source answers from the subtypes it had at exit, not its keyword"
         );
         assert!(matches(&mana_value_at_least_3, &bearer, last_known).is_some());
         assert!(matches(&mana_value_at_most_2, &bearer, last_known).is_none());
