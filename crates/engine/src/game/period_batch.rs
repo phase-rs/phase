@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    certify, first_breakpoint, recompute_derived, survival_crossing, two_frame, CertifiedDelta,
-    JournalLengths, Marks, MeasuredRepetition, RepetitionSlice,
+    certify, first_breakpoint, recompute_derived, survival_crossing, two_frame, Advancing,
+    CertifiedDelta, JournalLengths, Marks, MeasuredRepetition, RepetitionSlice,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture, ResourceVector};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
@@ -442,15 +442,30 @@ pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<()
     }
     let mut advancing = delta.advancing();
     for _ in 0..k {
-        let marks = Marks::of(state);
-        let slice = advancing.advance(state)?;
-        apply_slice_settling(state, &slice, delta.settles(), |_| {})?;
-        marks
-            .restore_advanced(advancing.strides(), state)
-            .ok_or(BatchRefusal::Unrepresentable)?;
+        apply_one(state, &mut advancing, delta.settles(), |_, _| {})?;
     }
     recompute_derived(state);
     Ok(())
+}
+
+/// Applies the next repetition `advancing` advances to, its marks restored; `observe` sees each
+/// boundary of the application with the advance that made it.
+pub(crate) fn apply_one(
+    state: &mut GameState,
+    advancing: &mut Advancing<'_>,
+    settles: Settles,
+    mut observe: impl FnMut(&GameState, &Advancing<'_>),
+) -> Result<(), BatchRefusal> {
+    let marks = Marks::of(state);
+    let slice = advancing.advance(state)?;
+    let advanced = &*advancing;
+    apply_slice_settling(state, &slice, settles, |board| observe(board, advanced))?;
+    marks
+        .restore_advanced(
+            advancing.strides().ok_or(BatchRefusal::Unrepresentable)?,
+            state,
+        )
+        .ok_or(BatchRefusal::Unrepresentable)
 }
 
 /// How far a performance runs.

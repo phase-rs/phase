@@ -1020,7 +1020,7 @@ pub(crate) fn record_resolution_source_relatch(
     }
 }
 
-fn zone_container_len(state: &GameState, zone: Zone, owner: PlayerId) -> usize {
+pub(crate) fn zone_container_len(state: &GameState, zone: Zone, owner: PlayerId) -> usize {
     match zone {
         // CR 400.1 + CR 400.3: a shared pile is measured in its holder's container.
         Zone::Library => state.library_of(owner).len(),

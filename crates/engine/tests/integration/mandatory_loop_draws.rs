@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{CountedTake, ShortcutResponse, UnperformableCause, WinKind};
+use engine::analysis::repetition_delta::{
+    condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between, RepetitionSlice,
+};
 use engine::analysis::resource::{ObjectGrowthVerdict, PeriodSignature, ResourceAxis};
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
@@ -17,14 +20,15 @@ use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
 use engine::game::perf_counters::{
-    arm_repetition_capture, play_trace_counters, take_repetition_captures,
+    arm_repetition_capture, play_trace_counters, take_repetition_captures, RepetitionCapture,
 };
+use engine::game::period_batch::BatchRefusal;
 use engine::game::period_confirm::{confirm_for_tests, mandatory_reading_for_tests, OfferRefusal};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::game::NamingCause;
-use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -42,6 +46,7 @@ use engine::types::interaction::{
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
+use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneRecordEdit};
 use engine::types::zones::Zone;
 use rand::Rng;
 
@@ -5616,6 +5621,15 @@ fn random_offer(board: Board, leg: &str) -> GameState {
     run.state().clone()
 }
 
+/// The natural a `sides`-sided die rolls first from `state`'s generator.
+fn first_natural(state: &GameState, sides: u8) -> u8 {
+    state
+        .rng
+        .clone()
+        .draw(RandomDraw::Outcome)
+        .random_range(1..=sides)
+}
+
 /// CR 607.2a + CR 400.7: across a performed Goblins take, `linked_exile_lki` holds only
 /// Worldgorger Dragon's entry for the cards still exiled, never one per repetition.
 #[test]
@@ -5653,4 +5667,205 @@ fn linked_exile_lki_keeps_one_entry_across_a_goblins_take() {
             state.linked_exile_lki
         );
     }
+}
+
+/// Two members of one group key in a performed Goblins take beside P1's Soul Warden, picked by
+/// the natural each rolled and the tokens its two predecessors made.
+struct SameKeyMembers {
+    captures: Vec<RepetitionCapture>,
+    template: usize,
+    live: usize,
+}
+
+impl SameKeyMembers {
+    fn of(leg: &str) -> Self {
+        let offered = random_offer(
+            Board {
+                soul_warden: Some(P1),
+                ..GOBLINS
+            },
+            leg,
+        );
+        let captures = {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            take_repetition_captures();
+            arm_repetition_capture();
+            accepted_take(&offered, 30, leg);
+            take_repetition_captures()
+        };
+        let natural = |at: usize| first_natural(&captures[at].start, 20);
+        // Swarming Goblins: 1—9 one token, 10—19 two, 20 three.
+        let tokens = |at: usize| match natural(at) {
+            1..=9 => 1,
+            10..=19 => 2,
+            _ => 3,
+        };
+        let key = |at: usize| (natural(at), tokens(at - 1), tokens(at - 2));
+        let (template, live) = (2..captures.len())
+            .flat_map(|live| (2..live).map(move |template| (template, live)))
+            .find(|&(template, live)| key(template) == key(live))
+            .expect("reach: two members of one key");
+        Self {
+            captures,
+            template,
+            live,
+        }
+    }
+
+    fn template_start(&self) -> &GameState {
+        &self.captures[self.template].start
+    }
+
+    fn live_start(&self) -> &GameState {
+        &self.captures[self.live].start
+    }
+
+    /// The template re-based onto the repetition starting at `live_start`.
+    fn rebase(&self, live_start: &GameState) -> Result<RepetitionSlice, BatchRefusal> {
+        let template = &self.captures[self.template];
+        grouped_rebase_for_tests(
+            [
+                &self.captures[self.template - 1].start,
+                &template.start,
+                &template.end,
+            ],
+            [&self.captures[self.live - 1].start, live_start],
+        )
+    }
+
+    /// A clone of the live start with `edit` applied to its stack entry `entry`'s triggered
+    /// ability.
+    fn live_with(&self, entry: usize, edit: impl FnOnce(&mut ResolvedAbility)) -> GameState {
+        let mut live = self.live_start().clone();
+        let StackEntryKind::TriggeredAbility { ability, .. } = &mut live.stack[entry].kind else {
+            panic!("a triggered ability at {entry}");
+        };
+        edit(ability);
+        live
+    }
+}
+
+/// The zone-ledger indices a slice records, in journal order.
+fn zone_ledger_indices(slice: &RepetitionSlice) -> Vec<usize> {
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ZoneChange(command)) => Some(command.turn_zone_change_index),
+            Some(ResolvedRulesCommand::ZoneRecord(record)) => match &record.edit {
+                ResolvedZoneRecordEdit::Append { expected_index, .. } => Some(*expected_index),
+                ResolvedZoneRecordEdit::ObservationSettled { position, .. } => Some(*position),
+                ResolvedZoneRecordEdit::Rewrite {
+                    zone_change: Some(rewrite),
+                    ..
+                } => Some(rewrite.index),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The stack position of Swarming Goblins' trigger, and the timestamp its triggering zone change
+/// recorded for its source.
+fn goblins_trigger(state: &GameState) -> (usize, u64) {
+    state
+        .stack
+        .iter()
+        .enumerate()
+        .find_map(|(at, entry)| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::ZoneChanged { record, .. }),
+                ..
+            } if state.objects[&entry.source_id].name == "Swarming Goblins" => Some((
+                at,
+                record
+                    .trigger_source_context
+                    .as_ref()
+                    .expect("a recorded source")
+                    .timestamp,
+            )),
+            _ => None,
+        })
+        .expect("Swarming Goblins' trigger on the stack")
+}
+
+/// CR 400.7 + CR 608.2h + CR 732.1b: a group's template re-based onto a later member of its key
+/// is that member's performed slice: an index the template minted moves by the zone ledger's
+/// length difference, and the timestamp a pending trigger carries from before the template's
+/// predecessor takes the value the later member's start holds in its place.
+#[test]
+fn a_grouped_rebase_is_the_later_members_slice() {
+    let members = SameKeyMembers::of("V13");
+    let (template, live) = (members.template_start(), members.live_start());
+    let older = members.captures[members.template - 1]
+        .start
+        .zone_changes_this_turn
+        .len();
+    let (_, carried) = goblins_trigger(template);
+    let (_, live_carried) = goblins_trigger(live);
+    assert!(
+        carried < members.captures[members.template - 1].start.next_timestamp,
+        "reach: the template's start stack carries a timestamp from before its predecessor"
+    );
+    assert_ne!(carried, live_carried);
+    let measured = slice_between(template, &members.captures[members.template].end).unwrap();
+    let rebased = members.rebase(live).expect("re-based");
+    let shift = live.zone_changes_this_turn.len() - template.zone_changes_this_turn.len();
+    let indices = zone_ledger_indices(&measured);
+    assert!(
+        indices.iter().any(|&index| index >= older),
+        "reach: the template minted a zone-ledger index"
+    );
+    let expected: Vec<usize> = indices
+        .iter()
+        .map(|&index| if index >= older { index + shift } else { index })
+        .collect();
+    assert_eq!(zone_ledger_indices(&rebased), expected);
+    let performed = slice_between(live, &members.captures[members.live].end).unwrap();
+    assert!(condition_one_equal_for_tests(&rebased, &performed));
+}
+
+/// CR 400.7: start stacks of different lengths do not pair.
+#[test]
+fn a_grouped_rebase_refuses_start_stacks_of_different_lengths() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let mut live = members.live_start().clone();
+    live.stack.pop_back();
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
+}
+
+/// CR 400.7: a start entry whose operands differ from its counterpart's does not pair.
+#[test]
+fn a_grouped_rebase_refuses_start_entries_whose_walks_differ() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let (entry, _) = goblins_trigger(members.live_start());
+    let live = members.live_with(entry, |ability| ability.trigger_source = None);
+    assert_eq!(members.live_start().stack.len(), live.stack.len());
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
+}
+
+/// CR 400.7: one value the template's start carries, paired with two live values, does not pair.
+#[test]
+fn a_grouped_rebase_refuses_a_carried_value_paired_with_two() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let (goblins, _) = goblins_trigger(members.live_start());
+    let entry = 1 - goblins;
+    let live = members.live_with(entry, |ability| {
+        let source = ability.trigger_source.as_mut().expect("a recorded source");
+        source.timestamp += 1000;
+    });
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
 }

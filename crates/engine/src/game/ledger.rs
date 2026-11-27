@@ -408,7 +408,10 @@ pub fn record_turn_tally_by(
     )
 }
 
-fn loop_decision_count(tally: &LoopDecisionTally, counter: ResolvedLoopDecisionCounter) -> u64 {
+pub(crate) fn loop_decision_count(
+    tally: &LoopDecisionTally,
+    counter: ResolvedLoopDecisionCounter,
+) -> u64 {
     match counter {
         ResolvedLoopDecisionCounter::Optional => tally.optional,
         ResolvedLoopDecisionCounter::Decision => tally.decision,
@@ -419,7 +422,7 @@ fn loop_decision_count(tally: &LoopDecisionTally, counter: ResolvedLoopDecisionC
     }
 }
 
-fn turn_tally_count(state: &GameState, tally: ResolvedTurnTally) -> u32 {
+pub(crate) fn turn_tally_count(state: &GameState, tally: ResolvedTurnTally) -> u32 {
     let count = match tally {
         ResolvedTurnTally::AbilityResolved {
             source,
