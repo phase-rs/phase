@@ -30300,6 +30300,8 @@ fn type_filter_protection_read(filter: &TypeFilter) -> ProtectionSourceRead {
         // A `Card` head names a non-token card and `Any` names no type at all;
         // neither is a characteristic a protection source can be tested for.
         TypeFilter::Card | TypeFilter::Any => ProtectionSourceRead::Unsupported,
+        // CR 314.1: no printed protection names Schemes; the matcher does not read them.
+        TypeFilter::Scheme => ProtectionSourceRead::Unsupported,
         TypeFilter::Non(inner) => type_filter_protection_read(inner),
         // The matcher reads a subtype by its canonical name; a spelling the
         // vocabulary does not know (a plural kept by the grammar, a word that is
@@ -30460,6 +30462,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::NameMatchesAnyPermanent { .. }
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::Other { .. } => ProtectionSourceRead::Unsupported,
     }
 }

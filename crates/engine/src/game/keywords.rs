@@ -1735,7 +1735,7 @@ fn protection_type_filter_matches(
         TypeFilter::AnyOf(filters) => filters
             .iter()
             .any(|inner| protection_type_filter_matches(inner, source)),
-        TypeFilter::Card | TypeFilter::Any => false,
+        TypeFilter::Card | TypeFilter::Any | TypeFilter::Scheme => false,
     }
 }
 
@@ -1762,6 +1762,7 @@ fn protection_prop_matches(
             .any(|inner| protection_prop_matches(inner, source)),
         FilterProp::Not { prop } => !protection_prop_matches(prop, source),
         FilterProp::Cmc { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
