@@ -13,8 +13,9 @@
 //! Every witness drives the public actions of printed cards from the committed
 //! card fixture (`add_real_card`): attackers are declared, blockers are offered
 //! by the engine's `DeclareBlockers` prompt (actor and options asserted), an
-//! illegal block is refused, a legal one is accepted; abilities are activated
-//! and the `TargetSelection` prompt's legal targets are asserted. A control run
+//! illegal block is refused, a legal one is accepted; one witness activates a
+//! targeted ability and asserts the `TargetSelection` prompt's legal targets
+//! (CR 702.16b). A control run
 //! with the same blockers against an unprotected attacker proves each exclusion
 //! comes from the protection and not from the blocker.
 
@@ -23,8 +24,9 @@ use std::collections::HashMap;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -294,5 +296,70 @@ fn spare_from_evil_grants_protection_from_non_humans_to_each_creature() {
         |runner, spells| {
             runner.cast(spells[0]).resolve();
         },
+    );
+}
+
+#[test]
+fn harbinger_of_spring_cannot_be_targeted_by_a_non_spirit_creature() {
+    // CR 702.16b: "Protection from non-Spirit creatures" — a creature that is no
+    // Spirit may not target Harbinger of Spring. Prodigal Sorcerer ("{T}: This
+    // creature deals 1 damage to any target.") is a Wizard; the same activation
+    // may still target an unprotected creature and the player.
+    let Some(db) = shared_card_db() else {
+        panic!("the committed integration card fixture is required");
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let harbinger = scenario.add_real_card(P0, "Harbinger of Spring", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let sorcerer = scenario.add_real_card(P1, "Prodigal Sorcerer", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.auto_advance_to_main_phase();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    let WaitingFor::Priority { player } = runner.state().waiting_for else {
+        panic!(
+            "P1 must receive priority, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(player, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: sorcerer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Sorcerer's ability may be activated");
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "activating a targeted ability must open target selection, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(player, P1, "the activating player announces the target");
+    assert_eq!(
+        target_slots.len(),
+        1,
+        "Prodigal Sorcerer has one target slot"
+    );
+    let offered = &target_slots[0].legal_targets;
+    assert!(
+        !offered.contains(&TargetRef::Object(harbinger)),
+        "protection from non-Spirit creatures: the Sorcerer may not target Harbinger, offered {offered:?}"
+    );
+    assert!(
+        offered.contains(&TargetRef::Object(bear)),
+        "control: an unprotected creature is offered, {offered:?}"
+    );
+    assert!(
+        offered.contains(&TargetRef::Player(P0)),
+        "control: the player is offered, {offered:?}"
     );
 }

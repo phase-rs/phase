@@ -1614,9 +1614,9 @@ fn matching_filter_quality(
     }
     let source_mana_value = source.mana_value()?;
     let mut hash = FNV1A64_OFFSET;
-    // CR 108.4a: a source with no controller (not a permanent or spell) is
-    // controlled by its owner, as in the `FromPlayer` arm. The `You` axis is
-    // read against the protected side's current controller. Every other axis is
+    // The `You` axis is read against the protected side's current controller;
+    // the caller supplies the source's controller (CR 108.4a: its owner when it
+    // is not a permanent or spell) and no controller fails closed. Every other axis is
     // graded unreadable above (`Opponent` needs the team topology, CR 810), so
     // it fails closed here too.
     if let Some(axis) = &typed.controller {
