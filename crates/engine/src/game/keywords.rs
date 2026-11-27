@@ -1726,7 +1726,12 @@ fn protection_type_filter_matches(
                 // subtypes from this same vocabulary
                 // (`is_canonical_subtype`), as `matching_card_type_quality`
                 // reads subtypes through `parse_subtype`.
-                || (source
+                //
+                // A battlefield source's subtypes are already the layered ones
+                // (CR 613.3), including a type replacement that removed the
+                // Changeling's types, so the keyword is not read there.
+                || (!matches!(source, ProtectionSourceRef::Live(object) if object.zone == Zone::Battlefield)
+                    && source
                     .keywords()
                     .iter()
                     .any(|keyword| matches!(keyword, Keyword::Changeling))
@@ -4555,6 +4560,15 @@ mod typed_protection_quality_tests {
         assert!(
             matches(&protection, &bearer, ProtectionSourceRef::Live(&plain)).is_some(),
             "reach guard: the same source without Changeling is a non-Spirit creature"
+        );
+        // CR 613.3: on the battlefield the layered subtypes are authoritative, so a
+        // Changeling whose types were replaced (Unnatural Selection) is not a Spirit.
+        let mut replaced = changeling.clone();
+        replaced.zone = Zone::Battlefield;
+        replaced.card_types.subtypes = vec!["Bear".to_string()];
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&replaced)).is_some(),
+            "a battlefield Changeling is read from its layered subtypes"
         );
         // CR 205.3m: Changeling confers creature types only, not artifact types.
         let equipment_quality = quality(TypedFilter {
