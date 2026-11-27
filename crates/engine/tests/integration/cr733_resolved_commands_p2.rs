@@ -372,6 +372,7 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::CopyCreation(_)
             | ResolvedRulesCommand::LedgerEdit(_)
             | ResolvedRulesCommand::LibraryShuffle(_)
+            | ResolvedRulesCommand::RandomDraw(_)
             | ResolvedRulesCommand::LibraryArrangement(_)
             | ResolvedRulesCommand::ZoneChange(_)
             | ResolvedRulesCommand::Information(_)

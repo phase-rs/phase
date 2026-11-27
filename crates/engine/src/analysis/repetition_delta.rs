@@ -78,14 +78,14 @@ use crate::types::resolved_commands::{
     ResolvedObjectEdit, ResolvedObjectEditCommand, ResolvedObjectProvenanceCommand,
     ResolvedObjectTransformCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
     ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit, ResolvedPromptTransition,
-    ResolvedPromptTransitionCommand, ResolvedRowEdit, ResolvedRowRewrite, ResolvedRulesCommand,
-    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
-    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
-    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
-    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
-    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
-    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
-    SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
+    ResolvedPromptTransitionCommand, ResolvedRandomDrawCommand, ResolvedRowEdit,
+    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, ResolvedStackEntryEditCommand,
+    ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand, ResolvedStackRemovalCommand,
+    ResolvedTokenCreationCommand, ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
+    ResolvedTriggerLedgerEdit, ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand,
+    ResolvedZoneChangeCommand, ResolvedZoneRecordCommand, ResolvedZoneRecordEdit,
+    RetainedStickerTimestamp, RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode,
+    SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
 
@@ -1462,6 +1462,9 @@ pub(crate) enum Operand<'a> {
     /// What a prompt offers, derived from the state when it asks: condition 1 compares the
     /// choices made (CR 732.2a), not these, and takes the second repetition's.
     Offered(&'a mut dyn OfferedValue),
+    /// CR 705.1 + CR 706.2: a coin flip's or die roll's receipt, whose result and generator span
+    /// are the lookahead's draw for the repetition the slice is moved to.
+    Receipt(&'a mut ResolvedRandomDrawCommand),
 }
 
 /// Who scopes an object operand's name.
@@ -2616,6 +2619,13 @@ impl AdvanceOperands for ResolvedLibraryShuffleCommand {
         precondition_order.operands(f);
         resulting_order.operands(f);
         cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedRandomDrawCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::Receipt(self));
+        self.cause.operands(f);
     }
 }
 
@@ -4754,6 +4764,7 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::Information(command) => command.operands(f),
             Self::LedgerEdit(command) => command.operands(f),
             Self::LibraryShuffle(command) => command.operands(f),
+            Self::RandomDraw(command) => command.operands(f),
             Self::ZoneChange(command) => command.operands(f),
             Self::FrameTransition(command) => command.operands(f),
             Self::PromptTransition(command) => command.operands(f),
@@ -6394,6 +6405,9 @@ fn advance_identities(
                 recapture(record, card);
             }
         }
+        // CR 732.2a: a coin flip or die roll is predictable only as a draw made for this
+        // repetition, so a steady advance, which draws nothing, cannot represent one.
+        Operand::Receipt(_) => represented = false,
         Operand::CardSnapshot(_)
         | Operand::Reading(..)
         | Operand::Amount(..)
@@ -6449,7 +6463,8 @@ fn value_slots(
         | Operand::Object(..)
         | Operand::Incarnation(..)
         | Operand::IdSorted(_)
-        | Operand::Offered(_) => {}
+        | Operand::Offered(_)
+        | Operand::Receipt(_) => {}
     });
 }
 
@@ -7334,6 +7349,8 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         // CR 701.24a: a library the repetition reordered or randomized.
         C::ZoneChange(zone_change) if zone_change.to == Zone::Library => CommandKind::Breakpoint,
         C::LibraryShuffle(_) | C::LibraryArrangement(_) => CommandKind::Breakpoint,
+        // CR 705.1 + CR 706.2: a receipt is the random operand, which only a grouped re-base moves.
+        C::RandomDraw(_) => CommandKind::Other,
         C::PlayerLeave(_) => CommandKind::Breakpoint,
         C::ContinuousEffect(_) => CommandKind::EveryPermanent,
         // A move out of a library is the positional arm's; any other moves no watched count.
@@ -8003,7 +8020,7 @@ mod tests {
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
                 }
-                Operand::IdSorted(_) | Operand::Offered(_) => return,
+                Operand::IdSorted(_) | Operand::Offered(_) | Operand::Receipt(_) => return,
             })
         });
         out
@@ -8310,7 +8327,8 @@ mod tests {
                 | Operand::CardSnapshot(_)
                 | Operand::CardSnapshotEnd(_)
                 | Operand::IdSorted(_)
-                | Operand::Offered(_) => {}
+                | Operand::Offered(_)
+                | Operand::Receipt(_) => {}
             };
             commands.0.operands(&mut advance);
             commands.1.operands(&mut advance);
@@ -8388,7 +8406,8 @@ mod tests {
             | Operand::CardSnapshot(_)
             | Operand::CardSnapshotEnd(_)
             | Operand::IdSorted(_)
-            | Operand::Offered(_) => {}
+            | Operand::Offered(_)
+            | Operand::Receipt(_) => {}
         });
         let edits: Vec<ResolvedContinuousEffectEdit> = slice
             .entries

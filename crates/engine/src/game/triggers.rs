@@ -1617,8 +1617,9 @@ pub(crate) fn rewrite_deferred(
         .expect("a rewrite built from the live queue matches it");
 }
 
-/// CR 607.2a + CR 400.7: applies `edit` to `source`'s linked-exile last known information and
-/// records the change, if any.
+/// CR 607.2a + CR 400.7: applies `edit` to `source`'s linked-exile last known information,
+/// drops each entry none of whose cards is still in exile as the object it captured, and records
+/// the change, if any.
 pub(crate) fn rewrite_linked_exile_lki<R>(
     state: &mut GameState,
     source: ObjectId,
@@ -1631,6 +1632,9 @@ pub(crate) fn rewrite_linked_exile_lki<R>(
         .unwrap_or_default();
     let mut resulting = expected_old.clone();
     let produced = edit(&mut resulting);
+    // CR 607.2a: a linked ability refers only to cards still in exile from its instruction; a
+    // card that left exile is a new object (CR 400.7), so an entry of only such cards is dead.
+    resulting.retain(|lki| lki.snapshot.iter().any(|snap| snap.is_still_exiled(state)));
     if resulting != expected_old {
         resolve_and_apply_trigger_collection(
             state,
@@ -41449,6 +41453,148 @@ pub mod tests {
                 (PlayerId(1), PlayerId(1), Some(4), Some(4)),
             ]
         );
+    }
+
+    /// `object`'s latched context on its last zone-change record.
+    fn departure_context(state: &GameState, object: ObjectId) -> TriggerSourceContext {
+        state
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .find(|record| record.object_id == object)
+            .and_then(|record| record.trigger_source_context().cloned())
+            .expect("departure record carries a trigger source context")
+    }
+
+    fn pile_ids(state: &GameState, context: &TriggerSourceContext) -> Vec<ObjectId> {
+        crate::game::players::linked_exile_pile(state, context)
+            .iter()
+            .map(|snap| snap.exiled_id)
+            .collect()
+    }
+
+    /// CR 607.2a + CR 400.7: once every card of Skyclave Apparition's departure entry has left
+    /// exile, a rewrite drops the entry, and the pile its leave trigger reads is unchanged.
+    #[test]
+    fn a_dead_departure_entry_is_dropped_without_changing_the_pile() {
+        use crate::game::exile_links::lki_snapshots_for_reader;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::game::zones::move_to_zone;
+
+        let mut sc = GameScenario::new();
+        let skyclave = sc.add_real_card(
+            P0,
+            "Skyclave Apparition",
+            Zone::Battlefield,
+            crate::test_support::shared_card_db(),
+        );
+        let mut state = sc.state;
+        let exiled: Vec<ObjectId> = [(401, P0), (402, P0), (403, P1)]
+            .into_iter()
+            .map(|(card_id, owner)| {
+                let id = create_object(
+                    &mut state,
+                    CardId(card_id),
+                    owner,
+                    format!("Exiled {card_id}"),
+                    Zone::Exile,
+                );
+                state.exile_links.push(crate::types::game_state::ExileLink {
+                    source_id: skyclave,
+                    exiled_id: id,
+                    kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                });
+                id
+            })
+            .collect();
+
+        let mut events = Vec::new();
+        move_to_zone(&mut state, skyclave, Zone::Graveyard, &mut events);
+        process_triggers(&mut state, &events);
+        assert_eq!(state.stack.len(), 1, "reach: the leave trigger is stacked");
+        let context = departure_context(&state, skyclave);
+        let departed = Some(context.identity.reference.incarnation);
+
+        let mut live = state.clone();
+        rewrite_linked_exile_lki(&mut live, skyclave, |_| ());
+        assert_eq!(live.linked_exile_lki[&skyclave].len(), 1);
+        assert_eq!(
+            lki_snapshots_for_reader(&live, skyclave, departed).count(),
+            3
+        );
+
+        for card in &exiled {
+            move_to_zone(&mut state, *card, Zone::Graveyard, &mut Vec::new());
+        }
+        let before = crate::game::players::linked_exile_pile(&state, &context);
+        rewrite_linked_exile_lki(&mut state, skyclave, |_| ());
+
+        assert!(state
+            .linked_exile_lki
+            .get(&skyclave)
+            .is_none_or(Vec::is_empty));
+        assert_eq!(
+            crate::game::players::linked_exile_pile(&state, &context),
+            before
+        );
+        let owners: std::collections::BTreeSet<PlayerId> =
+            before.iter().map(|snap| snap.owner).collect();
+        assert_eq!(owners, [P0, P1].into_iter().collect());
+        assert_eq!(
+            lki_snapshots_for_reader(&state, skyclave, departed).count(),
+            0
+        );
+    }
+
+    /// CR 607.2a + CR 400.7: a card the departed source exiled after it left, once it leaves exile,
+    /// is dropped with its entry and no longer listed in that source's pile.
+    #[test]
+    fn a_card_exiled_after_departure_leaves_the_pile_with_its_entry() {
+        use crate::game::zones::move_to_zone;
+        use crate::types::game_state::LinkedExileLki;
+
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".into(),
+            Zone::Battlefield,
+        );
+        let card = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Exiled Card".into(),
+            Zone::Exile,
+        );
+        move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
+        let context = departure_context(&state, source);
+        assert!(context.linked_exile_snapshot.is_empty());
+        let departed = context.identity.reference.incarnation;
+        let snapshot = crate::game::exile_links::exiled_card_snapshot(&state, card).unwrap();
+        rewrite_linked_exile_lki(&mut state, source, |entries| {
+            entries.push(LinkedExileLki {
+                departed,
+                successor: departed,
+                snapshot: vec![snapshot],
+            })
+        });
+
+        let mut live = state.clone();
+        rewrite_linked_exile_lki(&mut live, source, |_| ());
+        assert_eq!(live.linked_exile_lki[&source].len(), 1);
+        assert_eq!(pile_ids(&live, &context), vec![card]);
+
+        move_to_zone(&mut state, card, Zone::Graveyard, &mut Vec::new());
+        rewrite_linked_exile_lki(&mut state, source, |_| ());
+
+        assert!(state
+            .linked_exile_lki
+            .get(&source)
+            .is_none_or(Vec::is_empty));
+        assert!(pile_ids(&state, &context).is_empty());
     }
 
     // ── Ward trigger tests ──────────────────────────────────────────────

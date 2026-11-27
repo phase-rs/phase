@@ -1,4 +1,5 @@
-use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{GameRng, RandomDraw};
+use crate::types::resolved_commands::DrawnResult;
 use std::collections::HashSet;
 
 use rand::Rng;
@@ -82,6 +83,11 @@ impl FlipSet {
     }
 }
 
+/// CR 705.1: the actual result of one coin flip, drawn from `rng`.
+pub(crate) fn sample_coin(rng: &mut GameRng) -> CoinFlipResult {
+    CoinFlipResult::from_won(rng.draw(RandomDraw::Outcome).random_bool(0.5))
+}
+
 /// CR 705.1 + CR 614.1a: Route one logical coin flip through the CR 614
 /// replacement pipeline before touching the RNG, mirroring `draw`/`scry`/`mill`.
 ///
@@ -146,8 +152,11 @@ fn flip_through_replacement(
     // indicated result replaces each coin's actual result.
     let results: Vec<bool> = (0..count)
         .map(|_| {
-            let actual = state.rng.draw(RandomDraw::Outcome).random_bool(0.5);
-            fixed.map_or(actual, |result| result == CoinFlipResult::Won)
+            let actual = state.draw_receipted(|rng| {
+                let result = sample_coin(rng);
+                (result, DrawnResult::Coin(result))
+            });
+            fixed.unwrap_or(actual) == CoinFlipResult::Won
         })
         .collect();
 

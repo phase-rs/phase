@@ -86,18 +86,20 @@ use super::resolution::{
     ResolutionStateWire,
 };
 use super::resolved_commands::{
-    ManaPaymentRecipient, PoolUnitEdit, ResolvedCausedEdit, ResolvedContinuousEffectCommand,
-    ResolvedContinuousEffectEdit, ResolvedContinuousEffectEditReplayInvariantError,
-    ResolvedContinuousEffectReplayInvariantError, ResolvedContinuousEffectRetirementCommand,
-    ResolvedContinuousEffectRetirementInvariantError, ResolvedFrameTransition,
-    ResolvedFrameTransitionCommand, ResolvedFrameTransitionReplayInvariantError,
-    ResolvedInformationAudience, ResolvedInformationCommand, ResolvedInformationEdit,
-    ResolvedInformationLifetime, ResolvedInformationReplayInvariantError, ResolvedKeyEdit,
-    ResolvedLoopDecisionCounter, ResolvedManaInsertCommand, ResolvedManaPoolEditCommand,
-    ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedPlayerEdit,
-    ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit,
-    ResolvedRngReplayInvariantError, ResolvedRowEdit, ResolvedRowEditInvariantError,
-    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, RulesExecutionNodeRef,
+    DrawnResult, ManaPaymentRecipient, PoolUnitEdit, ResolvedCausedEdit,
+    ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
+    ResolvedContinuousEffectEditReplayInvariantError, ResolvedContinuousEffectReplayInvariantError,
+    ResolvedContinuousEffectRetirementCommand, ResolvedContinuousEffectRetirementInvariantError,
+    ResolvedFrameTransition, ResolvedFrameTransitionCommand,
+    ResolvedFrameTransitionReplayInvariantError, ResolvedInformationAudience,
+    ResolvedInformationCommand, ResolvedInformationEdit, ResolvedInformationLifetime,
+    ResolvedInformationReplayInvariantError, ResolvedKeyEdit, ResolvedLoopDecisionCounter,
+    ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaReplayInvariantError,
+    ResolvedManaSpendCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
+    ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedRandomDrawCommand,
+    ResolvedRandomDrawReplayInvariantError, ResolvedRngReplayInvariantError, ResolvedRowEdit,
+    ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
+    RulesExecutionNodeRef,
 };
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
@@ -162,13 +164,19 @@ impl GameRng {
         self.outcome_draws
     }
 
+    /// Counts one outcome draw a receipt replays without sampling.
+    pub(crate) fn note_outcome_draw(&mut self) {
+        self.outcome_draws += 1;
+    }
+
     pub fn get_word_pos(&self) -> u128 {
         self.generator.get_word_pos()
     }
 
     pub fn set_word_pos(&mut self, word_offset: u128) {
         self.generator.set_word_pos(word_offset);
-        self.high_water = word_offset;
+        // The generator truncates an offset past its stream; the high-water keeps where it landed.
+        self.high_water = self.generator.get_word_pos();
     }
 }
 
@@ -3317,6 +3325,10 @@ impl DeferredTriggerQueue {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -40964,6 +40976,51 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 705.1 + CR 706.1: installs one recorded coin flip or die roll by advancing the live
+    /// generator through its span, from a cursor standing at the span's start.
+    pub(crate) fn apply_resolved_random_draw(
+        &mut self,
+        command: &ResolvedRandomDrawCommand,
+    ) -> Result<(), ResolvedRandomDrawReplayInvariantError> {
+        crate::types::resolved_commands::validate_random_draw_receipt(command)?;
+        let found = self.rng.get_word_pos();
+        if found != command.pre_word_pos {
+            return Err(
+                ResolvedRandomDrawReplayInvariantError::RngCursorPositionPreconditionMismatch {
+                    expected: command.pre_word_pos,
+                    found,
+                },
+            );
+        }
+        self.advance_rng_high_water(command.post_word_pos)?;
+        self.rng.note_outcome_draw();
+        Ok(())
+    }
+
+    /// CR 705.1 + CR 706.1: draws one coin flip or die roll with `sample` on a clone of the
+    /// generator and advances the live generator only through the recorded receipt.
+    pub(crate) fn draw_receipted<T>(
+        &mut self,
+        sample: impl FnOnce(&mut GameRng) -> (T, DrawnResult),
+    ) -> T {
+        self.capture_rng_word_pos();
+        let pre_word_pos = self.rng.high_water();
+        let mut receipt_rng = self.rng.clone();
+        let (value, drawn) = sample(&mut receipt_rng);
+        let command = ResolvedRandomDrawCommand {
+            drawn,
+            pre_word_pos,
+            post_word_pos: receipt_rng.get_word_pos(),
+            cause: self.current_or_begin_rules_execution_node(),
+        };
+        self.apply_resolved_random_draw(&command)
+            .expect("a receipt sampled from the live generator applies to it");
+        self.resolved_rules_journal
+            .record_random_draw(command)
+            .expect("a resolved random draw must have a live journal cause");
+        value
+    }
+
     /// CR 118.3a: Mint the next stable `ManaPipId` for a pool unit. Monotonic,
     /// never returns the `ManaPipId(0)` unstamped sentinel (counter starts at 1).
     fn next_pip_id(&mut self) -> ManaPipId {
@@ -77854,5 +77911,137 @@ mod prompt_and_frame_journal_tests {
             serde_json::to_value(TargetEffectDetail::None).unwrap(),
             serde_json::json!({"type": "None"})
         );
+    }
+}
+
+#[cfg(test)]
+mod random_draw_receipt_tests {
+    use super::*;
+    use crate::game::effects::flip_coin::sample_coin;
+    use crate::game::effects::roll_die::roll_natural;
+    use crate::types::ability::CoinFlipResult;
+    use crate::types::resolved_commands::ResolvedCommandOrdinal;
+    use rand::Rng;
+
+    fn receipts(state: &GameState) -> Vec<ResolvedRandomDrawCommand> {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::RandomDraw(command)) => Some(command.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_receipted_draw_draws_what_the_live_generator_would() {
+        let mut state = GameState::new_two_player(17);
+        let mut reference = state.rng.clone();
+        let mut expected = Vec::new();
+        for _ in 0..4 {
+            let pre = reference.get_word_pos();
+            let natural = reference.draw(RandomDraw::Outcome).random_range(1..=20u8);
+            expected.push((DrawnResult::Die { sides: 20, natural }, pre));
+            let pre = reference.get_word_pos();
+            let won = reference.draw(RandomDraw::Outcome).random_bool(0.5);
+            expected.push((DrawnResult::Coin(CoinFlipResult::from_won(won)), pre));
+        }
+        let mut drawn = Vec::new();
+        for _ in 0..4 {
+            drawn.push(DrawnResult::Die {
+                sides: 20,
+                natural: roll_natural(&mut state, 20),
+            });
+            drawn.push(DrawnResult::Coin(state.draw_receipted(|rng| {
+                let result = sample_coin(rng);
+                (result, DrawnResult::Coin(result))
+            })));
+        }
+        assert_eq!(
+            drawn,
+            expected.iter().map(|(drawn, _)| *drawn).collect::<Vec<_>>()
+        );
+        assert_eq!(state.rng.get_word_pos(), reference.get_word_pos());
+        assert_eq!(state.rng.high_water(), reference.get_word_pos());
+        assert_eq!(state.rng.outcome_draws(), 8);
+        let receipts = receipts(&state);
+        assert_eq!(
+            receipts
+                .iter()
+                .map(|receipt| (receipt.drawn, receipt.pre_word_pos))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(receipts
+            .windows(2)
+            .all(|pair| pair[0].post_word_pos == pair[1].pre_word_pos));
+    }
+
+    fn at(word: u128) -> GameState {
+        let mut state = GameState::new_two_player(17);
+        state.rng.set_word_pos(word);
+        state
+    }
+
+    fn die(natural: u8, pre: u128, post: u128) -> ResolvedRandomDrawCommand {
+        ResolvedRandomDrawCommand {
+            drawn: DrawnResult::Die { sides: 6, natural },
+            pre_word_pos: pre,
+            post_word_pos: post,
+            cause: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(1)),
+        }
+    }
+
+    #[test]
+    fn a_receipt_applies_only_from_its_own_start() {
+        use ResolvedRandomDrawReplayInvariantError as E;
+        let mut state = at(10);
+        assert_eq!(state.apply_resolved_random_draw(&die(3, 10, 11)), Ok(()));
+        assert_eq!(state.rng.get_word_pos(), 11);
+        assert_eq!(state.rng.high_water(), 11);
+        assert_eq!(state.rng.outcome_draws(), 1);
+
+        let refusals = [
+            (
+                die(3, 10, 9),
+                E::EntropyReceiptRegression { pre: 10, post: 9 },
+            ),
+            (die(3, 10, 10), E::EmptyEntropySpan { position: 10 }),
+            (
+                die(0, 10, 11),
+                E::DieResultOutOfRange {
+                    sides: 6,
+                    natural: 0,
+                },
+            ),
+            (
+                die(7, 10, 11),
+                E::DieResultOutOfRange {
+                    sides: 6,
+                    natural: 7,
+                },
+            ),
+            (
+                die(3, 11, 12),
+                E::RngCursorPositionPreconditionMismatch {
+                    expected: 11,
+                    found: 10,
+                },
+            ),
+        ];
+        for (receipt, refusal) in refusals {
+            let mut state = at(10);
+            assert_eq!(state.apply_resolved_random_draw(&receipt), Err(refusal));
+            assert_eq!(state.rng.outcome_draws(), 0);
+        }
+    }
+
+    #[test]
+    fn a_position_past_the_stream_keeps_the_high_water_at_the_cursor() {
+        let mut state = at(1u128 << 68);
+        state.capture_rng_word_pos();
+        assert_eq!(state.rng.high_water(), state.rng.get_word_pos());
     }
 }

@@ -17,8 +17,9 @@ use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContex
 
 use super::ability::{
     AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    ContinuousModification, CopiableValues, CostPaidObjectSnapshot, GameRestriction, KickerVariant,
-    ReplacementDefinition, ResolvedAbility, ThisWayCause, TriggerDefinitionRef,
+    CoinFlipResult, ContinuousModification, CopiableValues, CostPaidObjectSnapshot,
+    GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility, ThisWayCause,
+    TriggerDefinitionRef,
 };
 use super::actions::GameAction;
 use super::card::TokenImageRef;
@@ -1652,6 +1653,25 @@ pub struct ResolvedLibraryShuffleCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// What one coin flip or die roll drew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrawnResult {
+    /// CR 705.1: the coin's actual result; a CR 705.3 indicated result replaces it downstream.
+    Coin(CoinFlipResult),
+    /// CR 706.2: a die's natural result.
+    Die { sides: u8, natural: u8 },
+}
+
+/// One coin flip or die roll with its consumed ChaCha20 stream span. Replay advances the
+/// generator through the span and never samples it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRandomDrawCommand {
+    pub drawn: DrawnResult,
+    pub pre_word_pos: u128,
+    pub post_word_pos: u128,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// CR 613.7k: one retained sticker's renewal, in prior relative timestamp order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetainedStickerTimestamp {
@@ -2499,6 +2519,7 @@ pub enum ResolvedRulesCommand {
     Information(ResolvedInformationCommand),
     LedgerEdit(ResolvedLedgerEditCommand),
     LibraryShuffle(ResolvedLibraryShuffleCommand),
+    RandomDraw(ResolvedRandomDrawCommand),
     ZoneChange(Box<ResolvedZoneChangeCommand>),
     FrameTransition(Box<ResolvedFrameTransitionCommand>),
     PromptTransition(Arc<ResolvedPromptTransitionCommand>),
@@ -2557,6 +2578,7 @@ impl ResolvedRulesCommand {
             | Self::ObjectCease(_)
             | Self::TokenCreation(_)
             | Self::LibraryShuffle(_)
+            | Self::RandomDraw(_)
             | Self::ZoneChange(_)
             | Self::FrameTransition(_)
             | Self::PromptTransition(_)
@@ -2716,6 +2738,21 @@ impl From<ResolvedRngReplayInvariantError> for ResolvedLibraryShuffleReplayInvar
     fn from(error: ResolvedRngReplayInvariantError) -> Self {
         Self::RngHighWater(error)
     }
+}
+
+/// Typed failure while applying an already-resolved coin flip or die roll.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedRandomDrawReplayInvariantError {
+    #[error("resolved random draw regresses entropy from {pre} to {post}")]
+    EntropyReceiptRegression { pre: u128, post: u128 },
+    #[error("resolved random draw consumes no entropy at {position}")]
+    EmptyEntropySpan { position: u128 },
+    #[error("resolved die roll natural {natural} is outside 1..={sides}")]
+    DieResultOutOfRange { sides: u8, natural: u8 },
+    #[error("resolved random draw expected ChaCha20 position {expected}, found {found}")]
+    RngCursorPositionPreconditionMismatch { expected: u128, found: u128 },
+    #[error(transparent)]
+    Rng(#[from] ResolvedRngReplayInvariantError),
 }
 
 /// Typed failure while applying an already-resolved mana command to a replay state.
@@ -3918,6 +3955,14 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::LibraryShuffle(command))
     }
 
+    /// Records one coin flip or die roll plus its already-consumed entropy span.
+    pub fn record_random_draw(
+        &mut self,
+        command: ResolvedRandomDrawCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::RandomDraw(command))
+    }
+
     /// Records one exact zone-container transition under its causal node.
     pub fn record_zone_change(
         &mut self,
@@ -4475,6 +4520,7 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::Information(_)
                 | ResolvedRulesCommand::LedgerEdit(_)
                 | ResolvedRulesCommand::LibraryShuffle(_)
+                | ResolvedRulesCommand::RandomDraw(_)
                 | ResolvedRulesCommand::ZoneChange(_)
                 | ResolvedRulesCommand::FrameTransition(_)
                 | ResolvedRulesCommand::PromptTransition(_)
@@ -4746,6 +4792,13 @@ impl ResolvedRulesJournal {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "library shuffle command has an invalid receipt or unrelated cause"
                             .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::RandomDraw(command) => {
+                if entry.node != command.cause || validate_random_draw_receipt(command).is_err() {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "random draw command has an invalid receipt or unrelated cause".to_string(),
                     ));
                 }
             }
@@ -5532,6 +5585,27 @@ pub(crate) fn validate_library_shuffle_receipt(
     (expected == resulting)
         .then_some(())
         .ok_or(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt)
+}
+
+/// Validates the closed operands of a coin-flip or die-roll entropy receipt: every draw consumes
+/// at least one word, and a die's natural is one of its faces (CR 706.1).
+pub(crate) fn validate_random_draw_receipt(
+    command: &ResolvedRandomDrawCommand,
+) -> Result<(), ResolvedRandomDrawReplayInvariantError> {
+    let (pre, post) = (command.pre_word_pos, command.post_word_pos);
+    if post < pre {
+        return Err(ResolvedRandomDrawReplayInvariantError::EntropyReceiptRegression { pre, post });
+    }
+    if post == pre {
+        return Err(ResolvedRandomDrawReplayInvariantError::EmptyEntropySpan { position: pre });
+    }
+    match command.drawn {
+        DrawnResult::Coin(_) => Ok(()),
+        DrawnResult::Die { sides, natural } if (1..=sides).contains(&natural) => Ok(()),
+        DrawnResult::Die { sides, natural } => {
+            Err(ResolvedRandomDrawReplayInvariantError::DieResultOutOfRange { sides, natural })
+        }
+    }
 }
 
 #[cfg(test)]

@@ -33,11 +33,11 @@ use crate::types::resolved_commands::{
     ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
     ResolvedObjectProvenanceReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
     ResolvedPlayerEditReplayInvariantError, ResolvedPlayerLeaveReplayInvariantError,
-    ResolvedPromptTransitionReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedRulesJournalError, ResolvedStackEntryEditReplayInvariantError,
-    ResolvedStackEntryFinalizeReplayInvariantError, ResolvedStackPushReplayInvariantError,
-    ResolvedStackRemovalReplayInvariantError, ResolvedTokenCreationReplayInvariantError,
-    ResolvedTriggerCollectionReplayInvariantError,
+    ResolvedPromptTransitionReplayInvariantError, ResolvedRandomDrawReplayInvariantError,
+    ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
+    ResolvedStackEntryEditReplayInvariantError, ResolvedStackEntryFinalizeReplayInvariantError,
+    ResolvedStackPushReplayInvariantError, ResolvedStackRemovalReplayInvariantError,
+    ResolvedTokenCreationReplayInvariantError, ResolvedTriggerCollectionReplayInvariantError,
     ResolvedUncommittedTriggerRemovalReplayInvariantError, ResolvedZoneChangeReplayInvariantError,
     ResolvedZoneRecordReplayInvariantError, RulesExecutionNodeKind,
 };
@@ -65,6 +65,7 @@ pub enum CommandRefusal {
     Information(ResolvedInformationReplayInvariantError),
     LedgerEdit(ResolvedLedgerEditReplayInvariantError),
     LibraryShuffle(ResolvedLibraryShuffleReplayInvariantError),
+    RandomDraw(ResolvedRandomDrawReplayInvariantError),
     ZoneChange(ResolvedZoneChangeReplayInvariantError),
     FrameTransition(ResolvedFrameTransitionReplayInvariantError),
     PromptTransition(ResolvedPromptTransitionReplayInvariantError),
@@ -170,6 +171,9 @@ pub fn apply_command(
             library::apply_resolved_library_shuffle(state, command, &mut Vec::new())
                 .map_err(R::LibraryShuffle)
         }
+        C::RandomDraw(command) => state
+            .apply_resolved_random_draw(command)
+            .map_err(R::RandomDraw),
         C::ZoneChange(command) => {
             zones::apply_resolved_zone_change(state, command).map_err(R::ZoneChange)
         }
@@ -259,6 +263,7 @@ fn rerecord(
         C::Information(command) => journal.record_information(command.clone()).map(drop),
         C::LedgerEdit(command) => journal.record_ledger_edit(command.clone()).map(drop),
         C::LibraryShuffle(command) => journal.record_library_shuffle(command.clone()).map(drop),
+        C::RandomDraw(command) => journal.record_random_draw(command.clone()).map(drop),
         C::ZoneChange(command) => journal
             .record_zone_change(command.as_ref().clone())
             .map(drop),

@@ -1,4 +1,5 @@
-use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{GameRng, RandomDraw};
+use crate::types::resolved_commands::DrawnResult;
 use rand::Rng;
 use std::collections::HashSet;
 
@@ -25,8 +26,8 @@ use crate::game::ability_utils::{
 /// CR 706.2: Draw one natural result from the game's seeded RNG — "the number
 /// indicated on the top face of the die before any modifiers."
 ///
-/// Touches ONLY the RNG: it emits no `GameEvent::DieRolled` and does not stamp
-/// `die_result_this_resolution`. Rolling is separated from emission and stamping
+/// Touches ONLY the RNG and its draw receipt: it emits no `GameEvent::DieRolled` and does not
+/// stamp `die_result_this_resolution`. Rolling is separated from emission and stamping
 /// because a die's fate is not known when it is rolled: under a CR 706.6 ignore
 /// replacement (Barbarian Class, Pixie Guide, Wyll) the caller must roll every
 /// die, decide which are ignored from the NATURALS, and only THEN emit
@@ -48,7 +49,15 @@ pub(crate) fn roll_natural(state: &mut GameState, sides: u8) -> u8 {
         debug_assert!(false, "CR 706.1: a die roll must have at least one side");
         return 1;
     }
-    state.rng.draw(RandomDraw::Outcome).random_range(1..=sides)
+    state.draw_receipted(|rng| {
+        let natural = sample_natural(rng, sides);
+        (natural, DrawnResult::Die { sides, natural })
+    })
+}
+
+/// CR 706.2: the natural result of one roll of a `sides`-sided die, drawn from `rng`.
+pub(crate) fn sample_natural(rng: &mut GameRng, sides: u8) -> u8 {
+    rng.draw(RandomDraw::Outcome).random_range(1..=sides)
 }
 
 /// CR 706.2: Apply a die roll's (optional) modifier to a natural result.

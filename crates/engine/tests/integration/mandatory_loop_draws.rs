@@ -16,7 +16,9 @@ use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
-use engine::game::perf_counters::play_trace_counters;
+use engine::game::perf_counters::{
+    arm_repetition_capture, play_trace_counters, take_repetition_captures,
+};
 use engine::game::period_confirm::{confirm_for_tests, mandatory_reading_for_tests, OfferRefusal};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -5600,4 +5602,55 @@ fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
         (&WaitingFor::GameOver { winner: Some(P0) }, 0),
         "{leg}"
     );
+}
+
+/// The offered board of a random loop: `board` driven by passing to its offer.
+fn random_offer(board: Board, leg: &str) -> GameState {
+    let run = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)
+        .unwrap_or_else(|| panic!("{leg}: reach: the board builds"));
+    assert_eq!(
+        counted_take(run.state()),
+        CountedTake::Performs,
+        "{leg}: reach: offered with a counted take"
+    );
+    run.state().clone()
+}
+
+/// CR 607.2a + CR 400.7: across a performed Goblins take, `linked_exile_lki` holds only
+/// Worldgorger Dragon's entry for the cards still exiled, never one per repetition.
+#[test]
+fn linked_exile_lki_keeps_one_entry_across_a_goblins_take() {
+    let leg = "V10";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        leg,
+    );
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+    take_repetition_captures();
+    arm_repetition_capture();
+    accepted_take(&offered, 12, leg);
+    let captures = take_repetition_captures();
+    assert_eq!(captures.len(), 12, "reach: every repetition captured");
+    for capture in &captures {
+        let state = &capture.start;
+        let dragon = state
+            .objects
+            .values()
+            .find(|object| object.name == "Worldgorger Dragon")
+            .expect("the Dragon")
+            .id;
+        assert!(
+            state.linked_exile_lki.contains_key(&dragon),
+            "reach: Worldgorger Dragon's departure entry"
+        );
+        assert_eq!(
+            state.linked_exile_lki.values().map(Vec::len).sum::<usize>(),
+            1,
+            "{leg}: {:?}",
+            state.linked_exile_lki
+        );
+    }
 }
