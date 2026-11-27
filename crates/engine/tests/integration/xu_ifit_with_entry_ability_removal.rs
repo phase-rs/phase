@@ -3824,7 +3824,7 @@ fn assert_on_battlefield_under_owners(runner: &GameRunner, ids: [ObjectId; 2]) {
 
 /// R-CE7d — CR 614.4 + CR 614.12, members owned by different players in one event: Living Death
 /// returns Containment Priest from the active player's graveyard and Hill Giant from the other's.
-/// CR 608.2f: APNAP order delivers the active player's Priest first. CR 614.12: the Priest did not
+/// CR 608.2f: APNAP order delivers the active player's Priest first. CR 614.4: the Priest did not
 /// exist before the event, so both are on the battlefield under their owners.
 #[test]
 fn living_death_returned_priest_does_not_exile_another_players_giant() {
@@ -3840,7 +3840,7 @@ fn living_death_returned_priest_does_not_exile_another_players_giant() {
 
 /// R-CE7e — order guard for R-CE7d: Living Death returns Hill Giant from the active player's
 /// graveyard and Containment Priest from the other's. CR 608.2f: APNAP order delivers the active
-/// player's Giant first. CR 614.12: the Priest did not exist before the event, so both are on the
+/// player's Giant first. CR 614.4: the Priest did not exist before the event, so both are on the
 /// battlefield under their owners.
 #[test]
 fn living_death_giant_returned_before_another_players_priest_stays() {
