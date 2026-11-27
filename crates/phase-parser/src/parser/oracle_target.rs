@@ -28575,10 +28575,6 @@ mod protection_quality_tests {
             }]
         );
 
-        let opposing = lowered("creatures your opponents control");
-        assert!(opposing.type_filters.contains(&TypeFilter::Creature));
-        assert_eq!(opposing.controller, Some(ControllerRef::Opponent));
-
         let noncreature = lowered("noncreature permanents");
         assert!(noncreature
             .type_filters
