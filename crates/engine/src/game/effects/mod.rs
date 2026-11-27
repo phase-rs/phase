@@ -30499,7 +30499,7 @@ fn resolve_chain_body(
                         Box::new(parked),
                         state,
                     ));
-                    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                         player: chooser,
                         cards: candidates,
                         count: 1,
@@ -30507,7 +30507,7 @@ fn resolve_chain_body(
                         constraint: None,
                         source_id: ability.source_id,
                         reciprocal_role: None,
-                    };
+                    });
                     return Ok(ResolutionProgress::Waiting);
                 }
             }

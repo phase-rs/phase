@@ -10662,6 +10662,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::CastVariantPaid { .. }
         | StaticCondition::ClassLevelGE { .. }
         | StaticCondition::DefendingPlayerControls { .. }
+        | StaticCondition::IsDefendingPlayer { .. }
         | StaticCondition::SourceAttackingAlone
         | StaticCondition::SourceIsAttacking
         | StaticCondition::SourceIsBlocking
@@ -10810,6 +10811,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::CounterAddedThisTurn
         | TriggerCondition::LostLifeLastTurn
         | TriggerCondition::DefendingPlayerControlsNone { .. }
+        | TriggerCondition::IsDefendingPlayer { .. }
         | TriggerCondition::TributeNotPaid
         | TriggerCondition::CastDuringPhase { .. }
         | TriggerCondition::CurrentPhaseIs { .. }

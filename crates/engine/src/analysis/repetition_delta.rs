@@ -477,6 +477,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_copy_token_resolution_tokens,
         active_casting_permission_index,
         active_graveyard_permission_latch,
+        active_top_of_library_cast_latch,
         active_paid_resolution_offer_tail,
         active_spend_only_on_x_count,
         ingress_life_window,
@@ -503,6 +504,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // Prompt bindings, re-bound by `interaction::rebind_interaction_slots_after_action` for the frame reached.
         active_interaction_slots: _,
         has_pending_cast,
+        foreign_library_look_snapshot,
         allows_cancel_cast,
         lands_played_this_turn,
         max_lands_per_turn,
@@ -838,6 +840,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
         active_simultaneous_entrants,
+        active_departure_combat,
         next_extra_turn_id,
         last_granted_extra_turn_ids,
         current_extra_turn,
@@ -888,12 +891,14 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_spell_announcement, resolved_rules_journal, ability_onset_record, active_payment_pins,
         active_rules_execution_node, active_copy_token_resolution_tokens,
         active_casting_permission_index, active_graveyard_permission_latch,
-        active_paid_resolution_offer_tail, active_spend_only_on_x_count, ingress_life_window,
+        active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
+        active_spend_only_on_x_count, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
         stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
         stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
-        allows_cancel_cast, lands_played_this_turn, max_lands_per_turn, pending_replacement,
+        foreign_library_look_snapshot, allows_cancel_cast, lands_played_this_turn,
+        max_lands_per_turn, pending_replacement,
         pending_simultaneous_token_clause, pending_combat_lifelink, replacement_may_cost_paused,
         staged_population_parent, deferred_entry_events,
         unsettled_entry_batch_events, pending_token_battlefield_entry, layers_read_current_step,
@@ -962,7 +967,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         planar_deck, planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
         horde_seats, active_horde_index, boss_deck, boss_stage, baxter_set_aside, initiative,
-        damage_batch_ledger, damage_event_losses, active_simultaneous_entrants, next_extra_turn_id,
+        damage_batch_ledger, damage_event_losses, active_simultaneous_entrants,
+        active_departure_combat, next_extra_turn_id,
         last_granted_extra_turn_ids, current_extra_turn, instruction_scopes, layer_control_changes,
         announced_control_changes, stack_paid_facts,
         tracked_object_sets, tracked_set_member_causes, tracked_set_member_origins,
@@ -3757,6 +3763,7 @@ impl AdvanceOperands for PendingForwardedZoneResult {
 impl AdvanceOperands for SpellContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            delayed_watch_incarnation,
             settled_damage_guards: _,
             parked_damage_batch: _,
             face_down_in_exile: _,
@@ -3787,6 +3794,7 @@ impl AdvanceOperands for SpellContext {
             alt_cost_grant_source,
             graveyard_permission_authority: _,
             graveyard_permission_latch: _,
+            top_of_library_cast_latch: _,
             additional_cost_payment_count: _,
             additional_cost_payments: _,
             kickers_paid: _,
@@ -3813,6 +3821,7 @@ impl AdvanceOperands for SpellContext {
             pending_choice_member,
             trigger_bound_player: _,
         } = self;
+        delayed_watch_incarnation.operands(f);
         granting_object.operands(f);
         creation_lookback_event.operands(f);
         creation_illegal_referents.operands(f);
@@ -4000,11 +4009,11 @@ impl AdvanceOperands for KeywordAction {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Equip {
-                equipment_id,
-                target_creature_id,
+                equipment,
+                target_creature,
             } => {
-                equipment_id.operands(f);
-                target_creature_id.operands(f);
+                equipment.operands(f);
+                target_creature.operands(f);
             }
             Self::Crew {
                 vehicle_id: host,

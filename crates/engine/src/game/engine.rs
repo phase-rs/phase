@@ -20703,11 +20703,11 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
     {
         let valid_targets =
             equip_activation_targets(state, player, equipment_id).unwrap_or_default();
-        state.waiting_for = WaitingFor::EquipTarget {
+        state.set_waiting_for(WaitingFor::EquipTarget {
             player,
             equipment_id,
             valid_targets,
-        };
+        });
     }
 }
 

@@ -1728,16 +1728,12 @@ fn retire_granted_turn_transients(state: &mut GameState, turn: ExtraTurnId) {
     if turn == ExtraTurnId::default() {
         return;
     }
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|tce| {
-        !matches!(
+    state.retire_and_journal_continuous_effects(|_, tce| {
+        matches!(
             tce.duration,
             Duration::UntilEndOfGrantedTurn { turn: Some(bound) } if bound == turn
         )
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.7: Select the next active player after `completed_player`'s turn ends.

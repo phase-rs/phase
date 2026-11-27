@@ -11584,7 +11584,7 @@ fn resume_free_cast_window_after_land_play(
             } else {
                 match window.reoffer(state) {
                     Some(offer) => {
-                        state.waiting_for = offer;
+                        state.set_waiting_for(offer);
                         state.waiting_for.clone()
                     }
                     None => finish_with_continuation(state, controller, events),
