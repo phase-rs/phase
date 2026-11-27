@@ -6689,6 +6689,17 @@ fn create_token_applier(
                 // its own attack destination and disposal; its probe spec only
                 // seeds `enters_attacking`.
                 substitute_spec.enters_attacking |= spec.enters_attacking;
+                // CR 614.6 + the Divine Visitation ruling ("Anything else
+                // specified in the effect creating the token ... still
+                // applies"): the creating instruction's blocking rider (CR
+                // 509.4) applies to the substitute. The id resolved once at
+                // propose time against the pinned incarnation (CR 400.7 +
+                // CR 608.2k) travels verbatim — no re-resolution. Mirrors
+                // the `sacrifice_at` rider rule in
+                // `keep_creating_instruction_entry`.
+                if spec.blocking_attacker.is_some() {
+                    substitute_spec.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+                }
                 match copy.as_deref() {
                     Some(batch_copy) => {
                         substitute_spec.attack_request = batch_copy.attack_request.clone();
@@ -6738,6 +6749,15 @@ fn create_token_applier(
             // rulings) — and a later ETB-tap replacement that matches it still
             // applies to it as part of the event.
             extra.tapped |= spec.tapped;
+            // CR 614.6 + the Chatterfang ruling ("... applies to both
+            // the original tokens and the Squirrels"): the appended
+            // batch is part of the one modified event, so it inherits
+            // the creating instruction's blocking rider (CR 509.4)
+            // alongside tapped. Pinned-incarnation id travels verbatim
+            // (CR 400.7 + CR 608.2k) — no re-resolution.
+            if spec.blocking_attacker.is_some() {
+                extra.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+            }
             push_appended_token_batch(
                 &mut appended,
                 &applied,
@@ -6876,6 +6896,7 @@ fn create_entry_copy_spec_for_replacement(
         )
     };
     Some(CopyTokenSpec {
+        blocking_attacker: None,
         values: Box::new(values),
         display,
         extra_keywords: Vec::new(),
@@ -10632,6 +10653,7 @@ fn stage_transformed_entry_projection(
     state.liminal_entries.insert(
         entrant,
         LiminalEntry {
+            blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Card(projected),
             name,
@@ -11294,7 +11316,7 @@ fn find_applicable_replacements_for_batch(
                             // else its exit last-known information, else the
                             // event's latched name alone. A departed target still
                             // binds nothing (no bearer to shelter).
-                            let source_ref = crate::game::keywords::damage_protection_source(
+                            let source_ref = crate::game::keywords::protection_source(
                                 state,
                                 Some(*source_id),
                                 *source_incarnation,
@@ -15065,6 +15087,7 @@ trait SubstituteEntryTarget {
     fn enters_attacking(&self) -> bool;
     fn set_enters_attacking(&mut self, enters_attacking: bool);
     fn set_attack_request(&mut self, request: TokenAttackRequest);
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
 }
 
@@ -15084,6 +15107,10 @@ impl SubstituteEntryTarget for TokenSpec {
     fn set_attack_request(&mut self, request: TokenAttackRequest) {
         self.attack_request = request;
     }
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
+        self.set_blocking_attacker_ref(Some(attacker));
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
@@ -15105,6 +15132,10 @@ impl SubstituteEntryTarget for CopyTokenSpec {
     fn set_attack_request(&mut self, request: TokenAttackRequest) {
         self.attack_request = request;
     }
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
+        self.blocking_attacker = Some(attacker);
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
@@ -15120,6 +15151,9 @@ fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEn
     sub.set_enters_attacking(sub.enters_attacking() | orig.enters_attacking);
     if !orig.attack_request.is_unspecified() {
         sub.set_attack_request(orig.attack_request.clone());
+    }
+    if let Some(attacker) = orig.blocking_attacker_ref() {
+        sub.set_blocking_attacker(attacker);
     }
     if orig.sacrifice_at.is_some() {
         sub.set_sacrifice_at(orig.sacrifice_at.clone());
@@ -15179,6 +15213,7 @@ fn substitute_token_batch(
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
+            spec.set_blocking_attacker_ref(copy.blocking_attacker);
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -20209,6 +20244,7 @@ mod tests {
         walker.base_card_types.core_types = vec![CoreType::Planeswalker];
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &walker,
             )),
@@ -21599,6 +21635,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
@@ -25396,6 +25433,8 @@ mod tests {
             state.command_zone.push_back(host);
 
             let spec = TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: "Soldier".to_string(),
                     power: Some(1),
@@ -27494,6 +27533,8 @@ mod tests {
     ) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Test Token".to_string(),
                 power: Some(1),
@@ -29419,6 +29460,7 @@ mod tests {
         liminal_state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                blocking_attacker: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
                 ),
@@ -32113,6 +32155,8 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let chatterfang = ObjectId(500);
         let squirrel_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -32142,6 +32186,8 @@ mod tests {
         let mut events = Vec::new();
 
         let plant_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Plant".to_string(),
                 power: Some(0),
@@ -32218,6 +32264,8 @@ mod tests {
         fn artifact_spec(name: &str) -> TokenSpec {
             use crate::types::proposed_event::TokenCharacteristics;
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -32310,6 +32358,8 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let creature = core == CoreType::Creature;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: creature.then_some(1),
@@ -32541,6 +32591,8 @@ mod tests {
         state.battlefield.push_back(primal_vigor);
 
         let food_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Food".to_string(),
                 power: None,
@@ -32686,6 +32738,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(power),
                     toughness: PtValue::Fixed(toughness),
@@ -32888,6 +32941,7 @@ mod tests {
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -33000,6 +33054,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: "Beast".to_string(),
                     power: PtValue::Fixed(3),
                     toughness: PtValue::Fixed(3),
@@ -33071,6 +33126,8 @@ mod tests {
     fn token_spec_of(name: &str, core: CoreType, subtype: &str) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: (core == CoreType::Creature).then_some(1),
@@ -33326,6 +33383,8 @@ mod tests {
         state.battlefield.push_back(halving_season);
 
         let soldier_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(1),
@@ -33862,6 +33921,8 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -33984,6 +34045,8 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -34169,6 +34232,8 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Token".to_string(),
                     power: None,
@@ -35047,6 +35112,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),
                     toughness: PtValue::Fixed(2),
