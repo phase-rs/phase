@@ -4506,6 +4506,7 @@ mod typed_protection_quality_tests {
             was_prepared: false,
             attachments: Vec::new(),
             intensity: 0,
+            produceable_mana_types: Vec::new(),
         }
     }
 
