@@ -2554,6 +2554,7 @@ face = [
   { key = "vizkopa guildmage", class = "wrong_duration", clauses = ["{1}{W}{B}: Whenever you gain life this turn, each opponent loses that much life."] },
   { key = "vodalian war machine", class = "dropped_qualifier", clauses = ["When this creature dies, destroy all Merfolk tapped this turn to pay for its abilities."] },
   { key = "vohar, vodalian desecrator", class = "condition_wrong", clauses = ["If that spell would be put into your graveyard, exile it instead."] },
+  { key = "void maw", class = "wrong_object", clauses = ["If another creature would die, exile it instead."] },
   { key = "void winnower", class = "dropped_qualifier", clauses = ["Your opponents can't cast spells with even mana values.", "Your opponents can't block with creatures with even mana values."] },
   { key = "voidstone gargoyle", class = "dropped_qualifier", clauses = ["As this creature enters, choose a nonland card name."] },
   { key = "volatile stormdrake", class = "wrong_object", clauses = ["then sacrifice that creature unless you pay an amount of {E} equal to its mana value."] },

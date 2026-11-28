@@ -1,22 +1,24 @@
-//! Runtime witnesses for ten of the `wrong_object` rows released in batch 11:
-//! Void Maw, Kumano's Pupils, Kumano, Master Yamabushi, Kumano's Blessing,
-//! Frostwielder, Dryad Militant, Nine-Ringed Bo, Arwen, Weaver of Hope,
-//! Bramblewood Paragon, and Oona's Blackguard.
+//! Runtime witnesses for nine of the `wrong_object` rows released in batch 11:
+//! Kumano's Pupils, Kumano, Master Yamabushi, Kumano's Blessing, Frostwielder,
+//! Dryad Militant, Nine-Ringed Bo, Arwen, Weaver of Hope, Bramblewood Paragon,
+//! and Oona's Blackguard.
 //!
-//! Ravenous Slime was witnessed too, but its row stays: the +1/+1 counter
-//! rider after "instead exile it" puts 0 counters on the Slime on main.
+//! Ravenous Slime and Void Maw were examined but keep their rows: the Slime's
+//! +1/+1 counter rider after "instead exile it" puts 0 counters on it on main,
+//! and Void Maw's third clause ("Put a card exiled with this creature into its
+//! owner's graveyard") is an exile-as-cost payment the engine cannot make
+//! ("Effect-as-cost not yet resolvable" in `costs.rs`).
 //!
 //! Every card, filler included, is the printed card loaded through
 //! `add_real_card`; the scenarios supply only the starting board and a mana
 //! pool, and every step goes through public `GameRunner` actions. Each card
-//! gets a positive witness on its printed clause and a hostile control that
-//! fails if the replacement binds the wrong object: the source card instead of
-//! the affected object ("exile it instead" must not exile this permanent),
-//! damage from any source instead of the named source, or any creature instead
-//! of the printed subtype/controller class. The enters-with-counter
-//! witnesses assert a numeric counter count, so reading the entering creature's
-//! toughness (or power) instead of the source's produces a different number and
-//! fails rather than passing by coincidence.
+//! gets a positive witness on its printed clause, plus the control its clause
+//! can distinguish: Nine-Ringed Bo exiles only the Spirit it damaged and
+//! its rider lapses at cleanup, the four damage-watchers ignore damage from
+//! another source, and every enters-with-counter witness rejects an
+//! opponent's creature. The Arwen witness asserts the exact counter count, so
+//! reading the entering Giant's toughness (3) instead of Arwen's (1) fails
+//! rather than passing by coincidence.
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
@@ -144,48 +146,6 @@ fn combat(r: &mut GameRunner, attacker: ObjectId, blocker: ObjectId) {
     r.combat_damage();
 }
 
-// ---- Void Maw: "If another creature would die, exile it instead." ----
-
-#[test]
-fn void_maw_exiles_another_creature_that_dies() {
-    let mut s = table();
-    let maw = card(&mut s, P0, "Void Maw", Zone::Battlefield);
-    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-    let murder = card(&mut s, P0, "Murder", Zone::Hand);
-    let mut r = s.build();
-
-    cast_at(&mut r, murder, bears);
-
-    assert_eq!(zone(&r, bears), Zone::Exile);
-    assert_eq!(zone(&r, maw), Zone::Battlefield);
-}
-
-#[test]
-fn void_maw_leaves_its_own_death_and_your_own_creatures_alone() {
-    // "Another" excludes the host itself: its own death is not replaced.
-    let mut s = table();
-    let maw = card(&mut s, P0, "Void Maw", Zone::Battlefield);
-    let murder = card(&mut s, P0, "Murder", Zone::Hand);
-    let mut r = s.build();
-
-    cast_at(&mut r, murder, maw);
-
-    assert_eq!(zone(&r, maw), Zone::Graveyard);
-
-    // No controller restriction: a creature controlled by the host's
-    // controller is exiled too.
-    let mut s = table();
-    let maw = card(&mut s, P0, "Void Maw", Zone::Battlefield);
-    let ours = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let murder = card(&mut s, P0, "Murder", Zone::Hand);
-    let mut r = s.build();
-
-    cast_at(&mut r, murder, ours);
-
-    assert_eq!(zone(&r, ours), Zone::Exile);
-    assert_eq!(zone(&r, maw), Zone::Battlefield);
-}
-
 // ---- Dryad Militant: an instant or sorcery card put into a graveyard from
 // anywhere is exiled instead. ----
 
@@ -250,6 +210,90 @@ fn nine_ringed_bo_exiles_a_spirit_it_damaged_and_burn_kills() {
     cast_at(&mut r, shock, kami);
 
     assert_eq!(zone(&r, kami), Zone::Exile);
+    assert_eq!(zone(&r, bo), Zone::Battlefield);
+}
+
+#[test]
+fn nine_ringed_bo_exiles_only_the_spirit_it_damaged() {
+    // The rider is bound to the creature the Bo damaged, not to every
+    // creature that dies this turn: a different non-Spirit creature killed
+    // here still reaches the graveyard, while the pinged Spirit's later death
+    // is exiled.
+    let mut s = table();
+    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
+    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let first = card(&mut s, P0, "Shock", Zone::Hand);
+    let second = card(&mut s, P0, "Shock", Zone::Hand);
+    let mut r = s.build();
+
+    r.activate(bo, 0).target_object(kami).resolve();
+    settled(&r);
+    assert_eq!(damage_marked(&r, kami), 1);
+    assert_eq!(zone(&r, kami), Zone::Battlefield);
+
+    cast_at(&mut r, first, bears);
+
+    assert_eq!(
+        zone(&r, bears),
+        Zone::Graveyard,
+        "the rider must not exile every creature that dies this turn"
+    );
+    assert_eq!(zone(&r, bo), Zone::Battlefield);
+
+    cast_at(&mut r, second, kami);
+
+    assert_eq!(zone(&r, kami), Zone::Exile);
+    assert_eq!(zone(&r, bo), Zone::Battlefield);
+}
+
+#[test]
+fn nine_ringed_bo_exile_rider_lapses_at_cleanup() {
+    // "This turn" is literal: after the turn ends, the pinged Spirit's death is
+    // ordinary. Crossing the real cleanup also proves the replacement is not
+    // left installed on the card.
+    let mut s = table();
+    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
+    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
+    let shock = card(&mut s, P0, "Shock", Zone::Hand);
+    // P1's draw step needs a card, or the turn roll-over decks them.
+    card(&mut s, P1, "Forest", Zone::Library);
+    let mut r = s.build();
+
+    r.activate(bo, 0).target_object(kami).resolve();
+    settled(&r);
+    assert_eq!(damage_marked(&r, kami), 1);
+    assert_eq!(zone(&r, kami), Zone::Battlefield);
+
+    let turn = r.state().turn_number;
+    r.advance_to_combat();
+    r.declare_attackers(&[])
+        .expect("P0 declares no attackers before cleanup");
+    r.advance_to_end_step();
+    r.act(GameAction::PassPriority)
+        .expect("the active player passes the End step priority window");
+    r.act(GameAction::PassPriority)
+        .expect("both players pass and the real cleanup step executes");
+    assert!(
+        r.state().turn_number > turn,
+        "the End-step passes must cross the real cleanup boundary"
+    );
+
+    // The next turn's active player is P1; P0 still holds an instant.
+    r.advance_to_phase(Phase::PreCombatMain);
+    priority(&mut r, P0);
+    // Mana pools empty at the end of every step, so refill after the roll-over.
+    let _ = r
+        .state_mut()
+        .add_mana_to_pool(P0, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+
+    cast_at(&mut r, shock, kami);
+
+    assert_eq!(
+        zone(&r, kami),
+        Zone::Graveyard,
+        "the Bo's exile rider lapsed when the turn ended"
+    );
     assert_eq!(zone(&r, bo), Zone::Battlefield);
 }
 
