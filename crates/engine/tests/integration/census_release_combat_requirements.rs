@@ -20,7 +20,6 @@ use engine::game::game_object::GameObject;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::turns::execute_untap;
 use engine::types::ability::{
     ContinuousModification, Effect, TargetFilter, TargetRef, TriggerCondition, TriggerEntry,
 };
@@ -127,6 +126,30 @@ fn block_capacities(runner: &GameRunner) -> HashMap<ObjectId, Option<u32>> {
         } => block_capacities.clone(),
         other => panic!("expected DeclareBlockers, got {other:?}"),
     }
+}
+
+/// CR 509.1a + CR 509.1c: submit a block declaration and require the engine to
+/// refuse it, leaving the prompt pending for a legal declaration.
+fn assert_declaration_refused(
+    runner: &mut GameRunner,
+    assignments: Vec<(ObjectId, ObjectId)>,
+    why: &str,
+) {
+    let result = runner.act(GameAction::DeclareBlockers { assignments });
+    assert!(result.is_err(), "the engine should refuse: {why}");
+    assert_eq!(
+        runner.waiting_for_kind(),
+        "DeclareBlockers",
+        "a refused declaration must leave the prompt pending"
+    );
+}
+
+/// CR 509.1a + CR 509.1c: submit a legal block declaration through the engine's
+/// own prompt.
+fn submit_declaration(runner: &mut GameRunner, assignments: Vec<(ObjectId, ObjectId)>) {
+    runner
+        .act(GameAction::DeclareBlockers { assignments })
+        .expect("a legal block declaration is accepted");
 }
 
 /// The parsed spell carries a resolution-installed static of the requested
@@ -367,6 +390,25 @@ fn alluring_scent_compels_every_able_blocker_to_block_the_target_only() {
         validate_blockers_for_player(runner.state(), P1, &[(b1, target), (b2, target)]).is_ok(),
         "CR 509.1c: both compelled blockers obey; the untargeted attacker may stay unblocked"
     );
+
+    // CR 509.1c: the engine's own prompt refuses exactly what
+    // `validate_blockers_for_player` refuses, and keeps the declaration open.
+    assert_declaration_refused(
+        &mut runner,
+        vec![],
+        "an empty declaration disobeys both requirements",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, target)],
+        "one of two compelled blockers is not the maximum",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, lion), (b2, lion)],
+        "blocking the untargeted attacker instead violates the lure",
+    );
+    submit_declaration(&mut runner, vec![(b1, target), (b2, target)]);
 }
 
 #[test]
@@ -466,6 +508,24 @@ fn bloodscent_compels_every_able_blocker_to_block_the_target_only() {
         validate_blockers_for_player(runner.state(), P1, &[(b1, target), (b2, target)]).is_ok(),
         "fully blocking the targeted Lions is legal; the untargeted Bear stays unblocked"
     );
+
+    // CR 509.1c: the engine's own prompt mirrors every validation verdict.
+    assert_declaration_refused(
+        &mut runner,
+        vec![],
+        "an empty declaration disobeys the lure",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, bear), (b2, bear)],
+        "blocking only the untargeted Grizzly Bears disobeys the lure",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, bear), (b2, target)],
+        "each able blocker must obey its own requirement",
+    );
+    submit_declaration(&mut runner, vec![(b1, target), (b2, target)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +618,15 @@ fn valor_made_real_lets_the_target_block_any_number_of_attackers() {
         validate_blockers_for_player(runner.state(), P1, &[(other, a1)]).is_ok(),
         "reach guard: the untargeted blocker can block one attacker"
     );
+
+    // CR 509.1a + CR 101.1: the engine's own prompt refuses the untargeted
+    // blocker's over-capacity declaration, then accepts the target's triple.
+    assert_declaration_refused(
+        &mut runner,
+        vec![(other, a1), (other, a2)],
+        "the untargeted blocker still may not block two attackers",
+    );
+    submit_declaration(&mut runner, vec![(target, a1), (target, a2), (target, a3)]);
 }
 
 #[test]
@@ -615,6 +684,7 @@ fn khenra_scrapper_exert_pumps_and_keeps_it_tapped_through_its_next_untap() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let (khenra, _blocker) = khenra_attacking(&mut scenario);
+    stock_libraries(&mut scenario);
     let mut runner = scenario.build();
 
     let object = &runner.state().objects[&khenra];
@@ -665,28 +735,46 @@ fn khenra_scrapper_exert_pumps_and_keeps_it_tapped_through_its_next_untap() {
         "the printed Menace remains after the layer pass"
     );
 
-    // CR 701.43a: it does not untap during its controller's next untap step.
-    runner.state_mut().active_player = P0;
-    runner.state_mut().turn_number += 2;
-    execute_untap(runner.state_mut(), &mut Vec::new());
+    // CR 514.2: the +2/+0 lasts until end of turn, so P0's cleanup removes it.
+    // CR 701.43a: the no-untap rider survives that cleanup and waits for its
+    // controller's next untap step — P1's untap step is not it.
+    advance_past_end_of_turn(&mut runner);
+    evaluate_layers(runner.state_mut());
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "reach guard: the attack turn ended and P1's turn began"
+    );
+    assert_eq!(
+        runner.state().objects[&khenra].power,
+        Some(2),
+        "CR 514.2: the exert pump expired with the turn"
+    );
     assert!(
         runner.state().objects[&khenra].tapped,
-        "CR 701.43a: an exerted creature skips its next untap"
+        "CR 701.43a: P1's untap step does not untap P0's attacker"
+    );
+    assert_eq!(
+        cant_untap_markers(&runner, khenra),
+        1,
+        "CR 701.43a: the rider is still waiting for its controller's next untap"
+    );
+
+    // CR 701.43a: P0's next untap step is the one the rider skips.
+    advance_past_end_of_turn(&mut runner);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "reach guard: P1's whole turn ended and P0's turn began"
+    );
+    assert!(
+        runner.state().objects[&khenra].tapped,
+        "CR 701.43a: an exerted creature skips its controller's next untap"
     );
     assert_eq!(
         cant_untap_markers(&runner, khenra),
         0,
         "CR 701.43a: the no-untap effect expires at that same untap step"
-    );
-
-    // CR 514.2: the +2/+0 lasts until end of turn, so cleanup removes it even
-    // though the no-untap rider already did its work at this untap step.
-    advance_past_end_of_turn(&mut runner);
-    evaluate_layers(runner.state_mut());
-    assert_eq!(
-        runner.state().objects[&khenra].power,
-        Some(2),
-        "CR 514.2: the exert pump expired with the turn"
     );
 }
 
@@ -695,6 +783,7 @@ fn khenra_scrapper_declined_exert_leaves_it_unpumped_and_untaps() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let (khenra, _blocker) = khenra_attacking(&mut scenario);
+    stock_libraries(&mut scenario);
     let mut runner = scenario.build();
 
     runner.advance_to_combat();
@@ -718,13 +807,23 @@ fn khenra_scrapper_declined_exert_leaves_it_unpumped_and_untaps() {
         "CR 508.1g: declining pays no cost, so the pump never happens"
     );
     assert_eq!(cant_untap_markers(&runner, khenra), 0);
+    assert!(
+        runner.state().objects[&khenra].tapped,
+        "reach guard: attacking taps the Khenra even without the exert cost"
+    );
 
-    runner.state_mut().active_player = P0;
-    runner.state_mut().turn_number += 2;
-    execute_untap(runner.state_mut(), &mut Vec::new());
+    // CR 508.1g + CR 701.43a: no rider was installed, so the Khenra untaps
+    // normally at its controller's next untap step.
+    advance_past_end_of_turn(&mut runner);
+    advance_past_end_of_turn(&mut runner);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "reach guard: the round trip returned to P0's turn"
+    );
     assert!(
         !runner.state().objects[&khenra].tapped,
-        "an unexerted creature untaps normally"
+        "CR 508.1g: an unexerted creature untaps normally"
     );
 }
 
@@ -1247,6 +1346,24 @@ fn taunting_arbormage_kicked_etb_compels_every_able_blocker() {
         validate_blockers_for_player(runner.state(), P1, &[(b1, target), (b2, target)]).is_ok(),
         "CR 509.1c: both compelled blockers obey; the untargeted attacker stays unblocked"
     );
+
+    // CR 509.1c: the engine's own prompt mirrors every validation verdict.
+    assert_declaration_refused(
+        &mut runner,
+        vec![],
+        "an empty declaration disobeys the lure",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, target)],
+        "one of two compelled blockers is not the maximum",
+    );
+    assert_declaration_refused(
+        &mut runner,
+        vec![(b1, lion), (b2, lion)],
+        "the untargeted attacker is not the lure's target",
+    );
+    submit_declaration(&mut runner, vec![(b1, target), (b2, target)]);
 }
 
 #[test]
