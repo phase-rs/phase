@@ -28,6 +28,8 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -222,6 +224,59 @@ fn sigrid_refuses_god_blockers() {
 }
 
 #[test]
+fn sigrid_can_be_blocked_by_a_changeling_that_became_a_bear() {
+    let (options, mut unchanged, attacker, blockers) = who_may_block(
+        "Sigrid, God-Favored",
+        &["Mistwalker", "Grizzly Bears"],
+        &[],
+        |_, _| {},
+    );
+    assert_eq!(options, [false, true], "Changeling makes Mistwalker a God");
+    unchanged
+        .declare_blockers(&[(blockers[0], attacker)])
+        .expect_err("Mistwalker is a God and cannot block Sigrid");
+
+    // CR 205.1a + CR 613.3: Unnatural Selection replaces the creature types
+    // defined by Changeling without removing the ability.
+    let (options, mut runner, attacker, blockers) = who_may_block(
+        "Sigrid, God-Favored",
+        &["Mistwalker", "Grizzly Bears"],
+        &["Unnatural Selection"],
+        |runner, spells| {
+            for mana in [ManaType::Blue, ManaType::Colorless, ManaType::Colorless] {
+                let _ = runner
+                    .state_mut()
+                    .add_mana_to_pool(P0, ManaUnit::new(mana, ObjectId(0), false, vec![]));
+            }
+            let selection = spells[0];
+            runner
+                .cast(selection)
+                .resolve()
+                .assert_zone(&[selection], Zone::Battlefield);
+            let mistwalker = runner
+                .state()
+                .battlefield
+                .iter()
+                .copied()
+                .find(|id| runner.state().objects[id].name == "Mistwalker")
+                .expect("the scenario has a Mistwalker");
+            runner
+                .activate(selection, 0)
+                .target_object(mistwalker)
+                .choose_option("Bear")
+                .resolve();
+        },
+    );
+    let mistwalker = &runner.state().objects[&blockers[0]];
+    assert!(mistwalker.has_keyword(&Keyword::Changeling));
+    assert_eq!(mistwalker.card_types.subtypes, ["Bear"]);
+    assert_eq!(options, [true, true]);
+    runner
+        .declare_blockers(&[(blockers[0], attacker)])
+        .expect("Mistwalker is no longer a God and can block Sigrid");
+}
+
+#[test]
 fn tsabo_tavoc_refuses_legendary_blockers() {
     // "First strike, protection from legendary creatures": the supertype
     // (CR 205.4a) is read live from the blocker.
@@ -366,4 +421,68 @@ fn harbinger_of_spring_cannot_be_targeted_by_a_non_spirit_creature() {
         offered.contains(&TargetRef::Player(P0)),
         "control: the player is offered, {offered:?}"
     );
+}
+
+#[test]
+fn harbinger_of_spring_can_be_hit_by_a_sorcerer_that_died_as_a_spirit() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let selection = scenario.add_real_card(P0, "Unnatural Selection", Zone::Battlefield, db);
+    let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+    let harbinger = scenario.add_real_card(P1, "Harbinger of Spring", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    runner
+        .activate(selection, 0)
+        .target_object(sorcerer)
+        .choose_option("Spirit")
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&sorcerer].card_types.subtypes,
+        ["Spirit"]
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: sorcerer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Sorcerer can activate its ability");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(harbinger)),
+        })
+        .expect("a Spirit can target Harbinger despite protection from non-Spirit creatures");
+    assert_eq!(runner.state().stack.len(), 1);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(murder).target_object(sorcerer).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&sorcerer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&harbinger].zone, Zone::Battlefield);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // CR 608.2b + CR 608.2h: Revalidation and damage use the departed
+    // Sorcerer's last-known types, not its printed graveyard types.
+    runner.resolve_top();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&harbinger].zone, Zone::Graveyard);
 }

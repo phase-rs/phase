@@ -1940,14 +1940,14 @@ pub fn player_has_protection_from_everything(state: &GameState, player_id: Playe
 /// Seht's Tiger, Faith's Shield, Eon Frolicker) or as
 /// `AddStaticMode { mode: PlayerProtection(quality) }` (the static-shaped form
 /// installed by the same binding path). The quality is matched against
-/// `source` by `keywords::source_matches_protection_target_for_player`, the
-/// player bearer of the object protection authority, so the two cannot drift.
+/// `source` by the same characteristic matcher as permanent protection.
 /// Honours the transient gates (CR 611.2b + CR 611.3a) exactly as
 /// [`player_has_protection_from_everything`] does.
 fn transient_player_protection_from(
     state: &GameState,
     player_id: PlayerId,
-    source: &crate::game::game_object::GameObject,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    stack_ability_controller: Option<PlayerId>,
 ) -> bool {
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {
@@ -1971,8 +1971,12 @@ fn transient_player_protection_from(
                 } => quality,
                 _ => continue,
             };
-            if crate::game::keywords::source_matches_protection_target_for_player(
-                quality, player_id, source,
+            if crate::game::keywords::protection_quality_matches(
+                quality,
+                crate::game::keywords::ProtectionBearer::Player(player_id),
+                source,
+                None,
+                stack_ability_controller,
             ) {
                 return true;
             }
@@ -1994,6 +1998,21 @@ pub fn player_has_hexproof_from(
     player_id: PlayerId,
     source: &crate::game::game_object::GameObject,
 ) -> bool {
+    player_has_hexproof_from_source(
+        state,
+        player_id,
+        crate::game::keywords::ProtectionSourceRef::Live(source),
+    )
+}
+
+fn player_has_hexproof_from_source(
+    state: &GameState,
+    player_id: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+) -> bool {
+    if matches!(source, crate::game::keywords::ProtectionSourceRef::NameOnly) {
+        return false;
+    }
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {
             continue;
@@ -2009,7 +2028,7 @@ pub fn player_has_hexproof_from(
         let grants_hexproof_from = tce.modifications.iter().any(|m| match m {
             ContinuousModification::AddKeyword {
                 keyword: Keyword::HexproofFrom(filter),
-            } => crate::game::keywords::source_matches_hexproof_filter(filter, source),
+            } => crate::game::keywords::source_ref_matches_hexproof_filter(filter, source),
             _ => false,
         });
         if grants_hexproof_from {
@@ -2094,6 +2113,30 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     source_controller: PlayerId,
     source_name: Option<&str>,
 ) -> bool {
+    use crate::game::keywords::ProtectionSourceRef;
+
+    let source = state
+        .objects
+        .get(&source_id)
+        .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live);
+    player_cannot_be_targeted_from(
+        state,
+        player_id,
+        source_controller,
+        source,
+        source_name,
+        None,
+    )
+}
+
+pub(crate) fn player_cannot_be_targeted_from(
+    state: &GameState,
+    player_id: PlayerId,
+    source_controller: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+    stack_ability_controller: Option<PlayerId>,
+) -> bool {
     // CR 702.18a: shroud on a player — can't be the target of spells or abilities
     // from any player.
     if player_has_shroud(state, player_id) {
@@ -2114,15 +2157,19 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     // quality (Veil of Summer). The opponent gate uses the authoritative
     // `source_controller`, mirroring the plain-hexproof arm above; CR 702.11e's
     // IgnoreHexproof carve-out is creature-scoped and does not apply here.
-    if crate::game::players::is_opponent(state, player_id, source_controller) {
-        if let Some(source_obj) = state.objects.get(&source_id) {
-            if player_has_hexproof_from(state, player_id, source_obj) {
-                return true;
-            }
-        }
+    if crate::game::players::is_opponent(state, player_id, source_controller)
+        && player_has_hexproof_from_source(state, player_id, source)
+    {
+        return true;
     }
     // CR 702.16b + CR 702.16j: protection from the source.
-    player_protection_from_with_source_name(state, player_id, Some(source_id), source_name)
+    player_protection_from_source(
+        state,
+        player_id,
+        source,
+        source_name,
+        stack_ability_controller,
+    )
 }
 
 /// CR 702.16: Single authority for player-scoped protection enforcement.
@@ -2185,15 +2232,42 @@ pub fn player_protection_from_object_with_source_name(
     source: Option<&crate::game::game_object::GameObject>,
     source_name: Option<&str>,
 ) -> bool {
-    use crate::game::keywords::source_matches_card_type;
+    use crate::game::keywords::ProtectionSourceRef;
+
+    player_protection_from_source(
+        state,
+        player_id,
+        source.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+        source_name,
+        None,
+    )
+}
+
+fn player_protection_from_source(
+    state: &GameState,
+    player_id: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+    stack_ability_controller: Option<PlayerId>,
+) -> bool {
+    use crate::game::keywords::{
+        protection_quality_matches, source_ref_matches_card_type, ProtectionBearer,
+        ProtectionSourceRef,
+    };
     use crate::types::keywords::ProtectionTarget;
 
     // CR 702.16j: protection from everything covers every source.
     if player_has_protection_from_everything(state, player_id) {
         return true;
     }
-    let effective_name = source_name.or_else(|| source.map(|o| o.name.as_str()));
-    if source.is_none() && effective_name.is_none() {
+    let source_name = match source {
+        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
+        _ => source_name,
+    };
+    if matches!(source, ProtectionSourceRef::NameOnly)
+        && source_name.is_none()
+        && stack_ability_controller.is_none()
+    {
         return false;
     }
     // CR 702.16b + CR 702.16e + CR 702.16c: a resolution-created "you gain
@@ -2201,10 +2275,8 @@ pub fn player_protection_from_object_with_source_name(
     // from that player" (Eon Frolicker) is a player-bound transient effect, not
     // a battlefield static; read it before the static scan so targeting, damage
     // prevention and Aura legality all see it through this one authority.
-    if let Some(source_obj) = source {
-        if transient_player_protection_from(state, player_id, source_obj) {
-            return true;
-        }
+    if transient_player_protection_from(state, player_id, source, stack_ability_controller) {
+        return true;
     }
     let context = StaticCheckContext {
         player_id: Some(player_id),
@@ -2240,19 +2312,21 @@ pub fn player_protection_from_object_with_source_name(
                 ProtectionTarget::Everything => false,
                 // CR 702.16 + CR 205.2: protection from the card type
                 // chosen as the granting permanent (e.g. Serra's Emissary) entered.
-                ProtectionTarget::ChosenCardType => source.is_some_and(|source_obj| {
-                    src_obj
-                        .chosen_card_type()
-                        .and_then(|ct| ct.protection_quality_str())
-                        .is_some_and(|quality| source_matches_card_type(source_obj, quality))
-                }),
+                ProtectionTarget::ChosenCardType => src_obj
+                    .chosen_card_type()
+                    .and_then(|ct| ct.protection_quality_str())
+                    .is_some_and(|quality| source_ref_matches_card_type(source, quality)),
                 // CR 702.16a + CR 702.16e + CR 608.2h + CR 201.2: protection from the card name
                 // chosen as the granting permanent (e.g. Runed Halo) entered. Evaluates against
                 // the effective source name (LKI name for departed sources, live object name
                 // for live sources).
                 ProtectionTarget::ChosenCardName => {
                     src_obj.chosen_card_name().is_some_and(|chosen| {
-                        crate::game::filter::source_has_chosen_name(source, source_name, chosen)
+                        crate::game::filter::source_has_chosen_name(
+                            source.live(),
+                            source_name,
+                            chosen,
+                        )
                     })
                 }
                 // CR 702.16 + CR 702.16k: every concrete quality ("protection
@@ -2268,11 +2342,13 @@ pub fn player_protection_from_object_with_source_name(
                 | ProtectionTarget::ChosenPlayer
                 | ProtectionTarget::Filter(_)
                 | ProtectionTarget::FromPlayer(_)
-                | ProtectionTarget::EachColor(_) => source.is_some_and(|source_obj| {
-                    crate::game::keywords::source_matches_protection_target_for_player(
-                        target, player_id, source_obj,
-                    )
-                }),
+                | ProtectionTarget::EachColor(_) => protection_quality_matches(
+                    target,
+                    ProtectionBearer::Player(player_id),
+                    source,
+                    source_name,
+                    stack_ability_controller,
+                ),
             };
             if protects {
                 return true;

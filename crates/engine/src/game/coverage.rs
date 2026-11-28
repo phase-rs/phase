@@ -29727,18 +29727,18 @@ mod typed_protection_fence_tests {
 
     const TAG: &str = "structural:inert_protection_quality_grant";
 
-    fn features_of(
+    fn parsed_face(
         name: &str,
         oracle: &str,
         keywords: &[&str],
         types: &[&str],
         subtypes: &[&str],
-    ) -> HashMap<String, FeatureSupport> {
+    ) -> CardFace {
         let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
         let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
         let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
         let parsed = crate::parser::parse_oracle_text(oracle, name, &keywords, &types, &subtypes);
-        let face = CardFace {
+        CardFace {
             name: name.to_string(),
             oracle_text: Some(oracle.to_string()),
             abilities: parsed.abilities,
@@ -29747,9 +29747,12 @@ mod typed_protection_fence_tests {
             replacements: parsed.replacements,
             keywords: parsed.extracted_keywords,
             ..Default::default()
-        };
+        }
+    }
+
+    fn features_of(face: &CardFace) -> HashMap<String, FeatureSupport> {
         let mut features = HashMap::new();
-        extract_card_features(&face, &mut features);
+        extract_card_features(face, &mut features);
         features
     }
 
@@ -29761,14 +29764,24 @@ mod typed_protection_fence_tests {
     /// longer flagged; a card whose quality the matcher still cannot read is.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
-        // (name, Oracle text, keyword names, card types, subtypes)
+        use crate::types::card_type::Supertype;
+
+        // (name, Oracle text, keyword names, card types, subtypes, protection quality)
         type PrintedCard<'a> = (
             &'a str,
             &'a str,
             &'a [&'a str],
             &'a [&'a str],
             &'a [&'a str],
+            TypedFilter,
         );
+        let non_type = |subtype: &str| TypedFilter {
+            type_filters: vec![
+                TypeFilter::Creature,
+                TypeFilter::Non(Box::new(TypeFilter::Subtype(subtype.to_string()))),
+            ],
+            ..Default::default()
+        };
         let cases: [PrintedCard<'_>; 5] = [
             (
                 "Harbinger of Spring",
@@ -29776,6 +29789,7 @@ mod typed_protection_fence_tests {
                 &["Protection", "Soulshift"],
                 &["Creature"],
                 &["Spirit"],
+                non_type("Spirit"),
             ),
             (
                 "Spare from Evil",
@@ -29783,6 +29797,7 @@ mod typed_protection_fence_tests {
                 &[],
                 &["Instant"],
                 &[],
+                non_type("Human"),
             ),
             (
                 "Sigrid, God-Favored",
@@ -29790,6 +29805,10 @@ mod typed_protection_fence_tests {
                 &["First strike", "Flash", "Protection"],
                 &["Creature"],
                 &["Human", "Warrior"],
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Creature, TypeFilter::Subtype("God".to_string())],
+                    ..Default::default()
+                },
             ),
             (
                 "Tsabo Tavoc",
@@ -29797,6 +29816,13 @@ mod typed_protection_fence_tests {
                 &["First strike", "Protection"],
                 &["Creature"],
                 &["Phyrexian", "Horror"],
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..Default::default()
+                },
             ),
             (
                 "Ronom Hulk",
@@ -29804,10 +29830,39 @@ mod typed_protection_fence_tests {
                 &["Cumulative upkeep", "Protection"],
                 &["Creature"],
                 &["Beast"],
+                TypedFilter {
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Snow,
+                    }],
+                    ..Default::default()
+                },
             ),
         ];
-        for (name, oracle, keywords, types, subtypes) in cases {
-            let features = features_of(name, oracle, keywords, types, subtypes);
+        for (name, oracle, keywords, types, subtypes, expected) in cases {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let protection = filter_keyword(expected);
+            let retained =
+                if name == "Spare from Evil" {
+                    face.abilities.iter().any(|ability| {
+                        match ability.effect.as_ref() {
+                    Effect::GenericEffect { static_abilities, .. } => static_abilities
+                        .iter()
+                        .flat_map(|definition| &definition.modifications)
+                        .any(|modification| {
+                            matches!(modification, ContinuousModification::AddKeyword { keyword }
+                                if keyword == &protection)
+                        }),
+                    _ => false,
+                }
+                    })
+                } else {
+                    face.keywords.contains(&protection)
+                };
+            assert!(
+                retained,
+                "{name}: production parse must retain {protection:?}"
+            );
+            let features = features_of(&face);
             assert!(
                 !features.contains_key(TAG),
                 "{name}: a lowered typed protection quality must not be flagged inert"
@@ -29816,24 +29871,24 @@ mod typed_protection_fence_tests {
         // CR 810: "creatures your opponents control" needs the team topology the
         // protection check lacks, so Crypsis stays raw text and flagged.
         assert!(
-            features_of(
+            features_of(&parsed_face(
                 "Crypsis",
                 "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
                 &[],
                 &["Instant"],
                 &[],
-            )
+            ))
             .contains_key(TAG),
             "an opponent-controller quality is not team-aware and must stay flagged"
         );
         // Reach guard: a quality that stays raw text is still flagged.
-        let features = features_of(
+        let features = features_of(&parsed_face(
             "Devoted Caretaker",
             "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
             &[],
             &["Creature"],
             &["Human", "Cleric"],
-        );
+        ));
         assert!(
             features.contains_key(TAG),
             "a spell-scoped quality is not read by the matcher and must stay flagged"
