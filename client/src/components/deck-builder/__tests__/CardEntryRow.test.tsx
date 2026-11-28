@@ -11,6 +11,8 @@ const ZUR_ORACLE = `Flying\n${ZUR_CLAUSE}`;
 // synthetic card: multi-gap mock, not a printed card
 const SYNTHETIC_NAME = "Synthetic Test Card";
 const SYNTHETIC_TEXT = "synthetic clause";
+const SYNTHETIC_CLAUSE = "Whenever this card attacks, search your library for a card.";
+const SYNTHETIC_ORACLE = `Flying\n${SYNTHETIC_CLAUSE}`;
 
 const entry = { count: 3, name: "Lightning Bolt" };
 
@@ -294,22 +296,23 @@ describe("CardEntryRow", () => {
   });
 
   it("marks unsupported parse chips with data-supported=false and a named mark", () => {
+    // synthetic card: the unsupported parse chip is a mock, not a printed gap
     render(
       <CardEntryRow
-        entry={{ count: 1, name: "Zur the Enchanter" }}
+        entry={{ count: 1, name: SYNTHETIC_NAME }}
         section="main"
         onMove={vi.fn()}
         onRemove={vi.fn()}
         unsupported={{
-          name: "Zur the Enchanter",
+          name: SYNTHETIC_NAME,
           gaps: ["Misparse:wrong_object"],
           copies: 1,
-          oracle_text: ZUR_ORACLE,
+          oracle_text: SYNTHETIC_ORACLE,
           parse_details: [
             { category: "keyword", label: "Flying", supported: true },
-            { category: "trigger", label: "SearchLibrary", supported: false, source_text: ZUR_CLAUSE },
+            { category: "trigger", label: "SearchLibrary", supported: false, source_text: SYNTHETIC_CLAUSE },
           ],
-          gap_details: [{ handler: "Misparse:wrong_object", source_text: ZUR_CLAUSE }],
+          gap_details: [{ handler: "Misparse:wrong_object", source_text: SYNTHETIC_CLAUSE }],
         }}
       />,
     );

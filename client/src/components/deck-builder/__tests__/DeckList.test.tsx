@@ -253,7 +253,8 @@ describe("DeckList export", () => {
 describe("DeckList unsupported card reasons", () => {
   const annexGap = {
     handler: "Misparse:wrong_player",
-    source_text: "If you control a Demon, each opponent loses 2 life and you gain 2 life.",
+    source_text:
+      "If you control a Demon, each opponent loses 2 life and you gain 2 life. / Otherwise, you lose 2 life.",
   };
   // Verbatim census clause for Lim-Dûl's Paladin (confirmed-misparses.toml;
   // also pinned by deck_compatibility_census_clauses_survive_alias_and_composite_spellings).

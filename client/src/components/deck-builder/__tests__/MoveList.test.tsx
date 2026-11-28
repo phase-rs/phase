@@ -123,7 +123,7 @@ describe("MoveList", () => {
 
 describe("MoveList unsupported coverage lookup", () => {
   const CLAUSE =
-    "If you control a Demon, each opponent loses 2 life and you gain 2 life.";
+    "If you control a Demon, each opponent loses 2 life and you gain 2 life. / Otherwise, you lose 2 life.";
 
   // The engine reports coverage per resolved CardFace, so a Room names only its
   // front face ("Unholy Annex"), and lists the deck's spellings in entry_names.

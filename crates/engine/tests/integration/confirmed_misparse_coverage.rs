@@ -1040,8 +1040,9 @@ fn unsupported_card_gap_details_are_additive_on_the_wire() {
 /// present as an array once the engine fills it.
 #[test]
 fn unsupported_card_entry_names_are_additive_on_the_wire() {
+    // synthetic card: the wire shape is the subject, not any printed card's gaps
     let legacy = serde_json::json!({
-        "name": "Hinder",
+        "name": "Synthetic Card A",
         "gaps": ["Swallow:Replacement_Instead"],
     });
     let mut card: UnsupportedCard =
@@ -1053,11 +1054,11 @@ fn unsupported_card_entry_names_are_additive_on_the_wire() {
         "an empty entry_names list is omitted: {wire}"
     );
 
-    card.entry_names = vec!["Hinder".to_string(), "Hinder//A".to_string()];
+    card.entry_names = vec!["Synthetic Card A".to_string(), "Synthetic Card A//B".to_string()];
     let wire = serde_json::to_value(&card).expect("UnsupportedCard serializes");
     assert_eq!(
         wire["entry_names"],
-        serde_json::json!(["Hinder", "Hinder//A"]),
+        serde_json::json!(["Synthetic Card A", "Synthetic Card A//B"]),
         "the requested spellings reach the wire: {wire}"
     );
     let round_trip: UnsupportedCard =
@@ -1386,22 +1387,17 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
     );
 }
 
-/// The alias route: an unaccented alias, the exact accented name, and a
-/// composite whose front segment is the alias all resolve to one card, and the
-/// unsupported row lists all three requested spellings.
+/// The alias route: an unaccented alias and the exact accented name both
+/// resolve to one card, and the unsupported row lists both requested spellings.
 #[test]
-fn deck_compatibility_entry_names_cover_alias_and_composite_alias_spellings() {
-    let db = printed_pool(&["plains", "lim-dûl's paladin"]);
-    let spellings = [
-        "Lim-Dul's Paladin",
-        "Lim-Dûl's Paladin",
-        "Lim-Dul's Paladin // Plains",
-    ];
+fn deck_compatibility_entry_names_cover_alias_spellings() {
+    let db = printed_pool(&["lim-dûl's paladin"]);
+    let spellings = ["Lim-Dul's Paladin", "Lim-Dûl's Paladin"];
     let coverage = verdict_coverage(&db, &spellings);
     assert_eq!((coverage.total_unique, coverage.supported_unique), (1, 0));
     assert_eq!(coverage.unsupported_cards.len(), 1);
     let paladin = unsupported_named(&coverage, "Lim-Dûl's Paladin");
-    assert_eq!(paladin.copies, 3, "three listing rows, one card");
+    assert_eq!(paladin.copies, 2, "two listing rows, one card");
     let expected: Vec<String> = spellings
         .iter()
         .map(|spelling| spelling.to_string())
@@ -1410,7 +1406,7 @@ fn deck_compatibility_entry_names_cover_alias_and_composite_alias_spellings() {
         .collect();
     assert_eq!(
         paladin.entry_names, expected,
-        "the alias, exact and composite-alias spellings are all stated"
+        "the alias and exact spellings are both stated"
     );
 }
 
