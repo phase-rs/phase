@@ -111,6 +111,7 @@ face = [
   { key = "artifact possession", class = "trigger_wrong", clauses = ["Whenever enchanted artifact becomes tapped or a player activates an ability of enchanted artifact without {T} in its activation cost, this Aura deals 2 damage to that artifact's controller."] },
   { key = "artifact ward", class = "dropped_qualifier", clauses = ["Enchanted creature can't be the target of abilities from artifact sources."] },
   { key = "artillery enthusiast", class = "wrong_object", clauses = ["If you do, seek a card with mana value equal to that card's mana value."] },
+  { key = "arwen, weaver of hope", class = "wrong_object", clauses = ["Each other creature you control enters with a number of additional +1/+1 counters on it equal to Arwen's toughness."] },
   { key = "asha's favor", class = "extra_effect", clauses = ["Enchanted creature has flying, first strike, and vigilance."] },
   { key = "ashes of the abhorrent", class = "missing_effect", clauses = ["Players can't cast spells from graveyards or activate abilities of cards in graveyards."] },
   { key = "ashiok's erasure", class = "dropped_qualifier", clauses = ["Your opponents can't cast spells with the same name as the exiled card."] },

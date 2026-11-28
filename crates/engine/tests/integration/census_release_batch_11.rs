@@ -1,12 +1,13 @@
-//! Runtime witnesses for the five `wrong_object` rows released in batch 11:
-//! Dryad Militant, Nine-Ringed Bo, Arwen, Weaver of Hope, Bramblewood Paragon,
-//! and Oona's Blackguard.
+//! Runtime witnesses for the four `wrong_object` rows released in batch 11:
+//! Dryad Militant, Nine-Ringed Bo, Bramblewood Paragon, and Oona's Blackguard.
 //!
 //! Examined-but-fenced cards keep their rows: Ravenous Slime's +1/+1 counter
 //! rider after "instead exile it" puts 0 counters on it on main; Void Maw's
 //! third clause ("Put a card exiled with this creature into its owner's
 //! graveyard") is an exile-as-cost payment the engine cannot make
-//! ("Effect-as-cost not yet resolvable" in `costs.rs`); Frostwielder, Kumano's
+//! ("Effect-as-cost not yet resolvable" in `costs.rs`); Arwen, Weaver of Hope
+//! enchanted by One with the Stars loses the creature type but still grants
+//! one counter because her toughness read is stale; Frostwielder, Kumano's
 //! Pupils, and Kumano, Master Yamabushi share the self-damage-watch
 //! replacement whose earlier rider a blinked source's new incarnation inherits;
 //! and Kumano's Blessing's host trading with its blocker leaves the blocker to
@@ -21,13 +22,13 @@
 //! not a gameplay action of its own.
 //!
 //! Each card gets a positive witness on its printed clause, plus the control
-//! its clause can distinguish, and each negative control is paired with a
-//! positive replacement outcome in the same test: Nine-Ringed Bo exiles the
-//! Spirit it targeted (never every dying creature) and its rider lapses at
-//! cleanup, while every enters-with-counter witness rejects an opponent's
-//! creature. The Arwen witness pumps her with Giant Growth first and asserts
-//! the exact counter count, so reading the entering Giant's toughness (3) or a
-//! constant 1 fails rather than passing by coincidence.
+//! its clause can distinguish. The Nine-Ringed Bo cleanup-lapse test pairs its
+//! negative control with a positive replacement outcome in the same test: the
+//! rider exiles the Spirit pinged before the rollover and lapses for the one
+//! pinged after it. The other controls are standalone controls set alongside
+//! positive witnesses: the unactivated Bo exiles nothing, and every
+//! enters-with-counter test rejects an opponent's creature while its
+//! controller's own creature is countered.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -186,8 +187,9 @@ fn nine_ringed_bo_exiles_the_targeted_spirit_and_burn_kills() {
     assert_eq!(damage_marked(&r, kami), 1);
     assert_eq!(zone(&r, kami), Zone::Battlefield);
 
-    // CR 704.3: once Shock resolves, the Spirit's lethal damage is checked as a
-    // state-based action when a player would get priority, and it is destroyed.
+    // CR 120.3e: Shock's damage is marked on the Spirit; CR 704.5g: marked
+    // damage at or above its toughness means it has lethal damage and is
+    // destroyed.
     cast_at(&mut r, shock, kami);
 
     assert_eq!(zone(&r, kami), Zone::Exile);
@@ -222,6 +224,8 @@ fn nine_ringed_bo_exiles_the_targeted_spirit_and_not_another_creature() {
     );
     assert_eq!(zone(&r, bo), Zone::Battlefield);
 
+    // CR 120.3e: Shock's damage is marked on the already-damaged Spirit;
+    // CR 704.5g: that lethal damage destroys it.
     cast_at(&mut r, second, kami);
 
     assert_eq!(zone(&r, kami), Zone::Exile);
@@ -255,8 +259,8 @@ fn nine_ringed_bo_exile_rider_lapses_at_cleanup() {
     assert_eq!(damage_marked(&r, second_kami), 1);
 
     // Positive pre-cleanup control: the rider is installed, so the first
-    // pinged Spirit is exiled when it dies (CR 704.3: the lethal damage is
-    // checked as a state-based action before priority).
+    // pinged Spirit is exiled when it dies. CR 120.3e: Shock's damage is
+    // marked on the Spirit; CR 704.5g: lethal marked damage destroys it.
     cast_at(&mut r, first_shock, first_kami);
     assert_eq!(zone(&r, first_kami), Zone::Exile);
     assert_eq!(zone(&r, first_bo), Zone::Battlefield);
@@ -338,58 +342,14 @@ fn nine_ringed_bo_targets_only_spirits_and_an_unactivated_bo_exiles_nothing() {
     assert_eq!(zone(&r, bo), Zone::Battlefield);
 }
 
-// ---- Arwen, Weaver of Hope: each other creature you control enters with
-// additional +1/+1 counters equal to Arwen's toughness. ----
-
-#[test]
-fn arwen_adds_her_pumped_toughness_in_counters_to_an_entering_creature() {
-    let mut s = table();
-    let arwen = card(&mut s, P0, "Arwen, Weaver of Hope", Zone::Battlefield);
-    let growth = card(&mut s, P0, "Giant Growth", Zone::Hand);
-    let giant = card(&mut s, P0, "Hill Giant", Zone::Hand);
-    let mut r = s.build();
-
-    // CR 614.12: the replacement checks Arwen's characteristics as the Giant
-    // would enter, so Giant Growth's +3/+3 must produce four counters. A
-    // constant 1 and the entering Giant's toughness (3) both fail here.
-    assert_eq!(r.state().objects[&arwen].toughness, Some(1));
-    cast_at(&mut r, growth, arwen);
-    assert_eq!(r.state().objects[&arwen].toughness, Some(4));
-
-    cast_plain(&mut r, giant);
-
-    assert_eq!(zone(&r, giant), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, giant), 4);
-}
-
-#[test]
-fn arwen_does_not_counter_an_opponents_creature() {
-    let mut s = table();
-    let arwen = card(&mut s, P0, "Arwen, Weaver of Hope", Zone::Battlefield);
-    let giant = card(&mut s, P0, "Hill Giant", Zone::Hand);
-    let viper = card(&mut s, P1, "Ambush Viper", Zone::Hand);
-    let mut r = s.build();
-
-    // The control creature of Arwen's controller gets the printed count in
-    // this same scenario ...
-    cast_plain(&mut r, giant);
-    assert_eq!(plus_counters(&r, giant), 1);
-
-    // ... while the opponent's flash creature, cast on this same turn, does not.
-    priority(&mut r, P1);
-    cast_plain(&mut r, viper);
-
-    assert_eq!(zone(&r, viper), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, viper), 0);
-    assert_eq!(zone(&r, arwen), Zone::Battlefield);
-}
-
 // ---- Bramblewood Paragon: each other Warrior creature you control enters
 // with an additional +1/+1 counter, and each creature you control with a
 // +1/+1 counter on it has trample. ----
 
 #[test]
 fn bramblewood_paragon_counters_warriors_and_grants_trample_to_the_countered_creature() {
+    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
+    // creature enters.
     let mut s = table();
     let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
     let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
@@ -411,6 +371,8 @@ fn bramblewood_paragon_counters_warriors_and_grants_trample_to_the_countered_cre
 
 #[test]
 fn bramblewood_paragon_does_not_counter_an_opponents_warrior() {
+    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
+    // creature enters.
     let mut s = table();
     let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
     let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
