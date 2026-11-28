@@ -4,18 +4,21 @@
 //!
 //! CR 608.2c: the controller of a spell or ability follows its instructions in
 //! the order written, and the clause's "if" is checked once, as the clause
-//! begins. Treasure Map is the model case for a counter threshold and is
-//! covered by `treasure_map_landmark_transform.rs`. Hostile Hostel exercises
-//! the same engine seam — `settle_shared_continuation_gate` in
-//! `crates/engine/src/game/effects/mod.rs` — where the FIRST gated instruction
-//! destroys the gate's own antecedent:
+//! begins. Both cards below exercise the same engine seam —
+//! `settle_shared_continuation_gate` in `crates/engine/src/game/effects/mod.rs`
+//! — where the FIRST gated instruction destroys the gate's own antecedent:
 //!
 //! * Hostile Hostel — "remove those counters, transform it, then untap it":
 //!   clearing the soul counters must not stop the transform and untap that
 //!   follow in the same gated body.
+//! * Treasure Map — "remove those counters, transform this artifact, and
+//!   create three Treasure tokens": clearing the landmark counters must not
+//!   stop the transform and tokens that follow in the same gated body.
 //!
-//! Hostile Hostel is loaded from the committed card database
-//! (`add_real_card`), including its printed back face Creeping Inn (3/7).
+//! Both cards are loaded from the committed card database (`add_real_card`),
+//! including their printed back faces: Treasure Cove and Creeping Inn (3/7).
+//! `treasure_map_landmark_transform.rs` exercises the same Treasure Map seam
+//! against a hand-built copy of the card.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
@@ -161,4 +164,97 @@ fn hostel_second_soul_counter_only_adds_a_counter() {
         object.tapped,
         "below the threshold the land stays tapped from its own {{T}} cost"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Treasure Map
+// ---------------------------------------------------------------------------
+
+/// CR 122.1: the printed counter kind the activation counts.
+fn landmark_counter() -> CounterType {
+    CounterType::Generic("landmark".to_string())
+}
+
+fn treasure_token_count(state: &GameState) -> usize {
+    state
+        .objects
+        .values()
+        .filter(|object| object.is_token && object.name == "Treasure")
+        .count()
+}
+
+/// P0 controls an untapped, real Treasure Map with `prior` landmark counters
+/// and the {1} to activate it.
+fn treasure_map_board(prior: u32) -> (GameRunner, ObjectId, usize) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let map = scenario.add_real_card(P0, "Treasure Map", Zone::Battlefield, db());
+    scenario.with_counter(map, landmark_counter(), prior);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    let ability = ability_index_where(runner.state(), map, |effect| {
+        matches!(effect, Effect::Scry { .. })
+    });
+    (runner, map, ability)
+}
+
+/// CR 608.2c + CR 701.22a: with two prior landmark counters, the activation's
+/// own counter makes three and the gate holds as the clause begins. Removing
+/// those counters (the first gated instruction) must not make "transform this
+/// artifact, and create three Treasure tokens" re-read the now-empty total and
+/// skip themselves. The Scry is answered by the shared resolution driver, which
+/// keeps the looked-at card on top.
+#[test]
+fn treasure_map_third_landmark_counter_transforms_and_makes_treasures() {
+    let (mut runner, map, ability) = treasure_map_board(2);
+    runner.activate(map, ability).resolve();
+
+    {
+        let object = &runner.state().objects[&map];
+        assert!(
+            object.transformed,
+            "the third landmark counter must transform Treasure Map"
+        );
+        assert_eq!(object.name, "Treasure Cove");
+    }
+    assert_eq!(
+        counter_count(runner.state(), map, &landmark_counter()),
+        0,
+        "the landmark counters are removed"
+    );
+    assert_eq!(
+        treasure_token_count(runner.state()),
+        3,
+        "the gated body still creates three Treasure tokens"
+    );
+}
+
+/// CR 608.2c: below the threshold the same body applies only its first
+/// instruction — the counter is added, nothing transforms, no Treasures are
+/// created.
+#[test]
+fn treasure_map_second_landmark_counter_does_not_transform() {
+    let (mut runner, map, ability) = treasure_map_board(1);
+    runner.activate(map, ability).resolve();
+
+    let object = &runner.state().objects[&map];
+    assert!(!object.transformed, "two counters are below the threshold");
+    assert_eq!(object.name, "Treasure Map");
+    assert_eq!(
+        counter_count(runner.state(), map, &landmark_counter()),
+        2,
+        "the activation's own counter is the second landmark counter"
+    );
+    assert_eq!(treasure_token_count(runner.state()), 0);
 }
