@@ -15836,6 +15836,10 @@ fn capture_clause_minimum_snapshot(state: &mut GameState, scoped_template: &Reso
     if refs.is_empty() {
         return;
     }
+    // CR 611.3a + CR 613.1: a choice just made in this resolution (a new
+    // Ring-bearer is legendary) can change characteristics; settle the layers
+    // before the values are locked.
+    crate::game::layers::flush_layers(state);
     let mut snapshot = ClauseMinimumSnapshot::default();
     for qty in refs {
         let value = crate::game::quantity::resolve_quantity_with_targets(

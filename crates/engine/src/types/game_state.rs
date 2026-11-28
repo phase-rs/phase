@@ -35748,20 +35748,30 @@ impl GameStateDecode {
             .map_err(|error| error.to_string())?;
         let mut state = GameState::from(raw);
         if legacy {
-            // Old saves stored only the capped emblem tier. That tier had
-            // already advanced when a bearer choice was pending.
-            let pending_player = match &state.waiting_for {
-                WaitingFor::ChooseRingBearer { player, .. } => Some(*player),
-                _ => None,
-            };
-            state.ring_tempt_count = state
-                .ring_level
-                .iter()
-                .filter_map(|(&player, &level)| {
-                    let completed = level.saturating_sub(u8::from(pending_player == Some(player)));
-                    (completed > 0).then_some((player, u32::from(completed)))
-                })
-                .collect();
+            // CR 701.54c + CR 701.54d: old saves stored only the emblem tier.
+            // It advances before the bearer choice completes, and it stops at
+            // the cap, so it gives the completed count only below the cap.
+            let pending_player =
+                if let WaitingFor::ChooseRingBearer { player, .. } = &state.waiting_for {
+                    Some(*player)
+                } else {
+                    None
+                };
+            let mut completed_counts = HashMap::new();
+            for (&player, &level) in &state.ring_level {
+                if level >= crate::game::effects::ring::RING_LEVEL_CAP {
+                    return Err(format!(
+                        "save predates the Ring temptation count and has Ring level {level} \
+                         for player {}; the number of completed temptations is unknown",
+                        player.0
+                    ));
+                }
+                let completed = level.saturating_sub(u8::from(pending_player == Some(player)));
+                if completed > 0 {
+                    completed_counts.insert(player, u32::from(completed));
+                }
+            }
+            state.ring_tempt_count = completed_counts;
         }
         Ok(state)
     }

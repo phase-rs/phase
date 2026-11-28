@@ -355,3 +355,51 @@ fn one_ring_with_no_creatures_mills_zero() {
         assert_eq!(player.library, library, "{:?}", player.id);
     }
 }
+
+/// CR 701.54c + CR 611.3a + CR 608.2h: the Ring makes the new bearer legendary,
+/// so Flowering of the White Tree's bonus for legendary creatures applies before
+/// chapter I's mill reads the bearer's power, whether the bearer was chosen
+/// automatically or from a prompt.
+#[test]
+fn saga_mill_reads_the_bearer_after_it_becomes_legendary() {
+    for bears in [1, 2] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Black,
+                ManaType::Black,
+            ]),
+        );
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "Flowering of the White Tree",
+            "Legendary creatures you control get +2/+1 and have ward {1}.\nNonlegendary creatures you control get +1/+1.",
+        );
+        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        if bears == 2 {
+            scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        }
+        for player in [P0, P1] {
+            for _ in 0..6 {
+                scenario.add_card_to_library_top(player, "Swamp");
+            }
+        }
+        let saga = add_saga(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(saga).commit();
+        runner.advance_until_stack_empty();
+        if bears == 2 {
+            choose_bearer(&mut runner, P0, bear);
+        }
+
+        assert_eq!(runner.state().ring_bearer.get(&P0), Some(&Some(bear)));
+        assert_eq!(runner.state().objects[&bear].power, Some(4));
+        for player in &runner.state().players {
+            assert_eq!(player.library.len(), 2, "{bears} bears, {:?}", player.id);
+        }
+    }
+}

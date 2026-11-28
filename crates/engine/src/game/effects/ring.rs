@@ -6,6 +6,10 @@ use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
+/// CR 701.54c: The Ring emblem's highest tier. `ring_level` stops here, so it
+/// is not the number of completed temptations (`ring_tempt_count`).
+pub(crate) const RING_LEVEL_CAP: u8 = 4;
+
 /// CR 701.54: The Ring tempts you.
 ///
 /// CR 701.54a: When the Ring tempts you, choose a creature you control.
@@ -23,7 +27,7 @@ pub fn resolve(
     // CR 701.54c: Increment ring level, capping at 4 (the ring has 4 tiers).
     // Level 0 = never tempted (no abilities). Levels 1–4 unlock progressive tiers.
     let level = state.ring_level.entry(controller).or_insert(0);
-    if *level < 4 {
+    if *level < RING_LEVEL_CAP {
         *level += 1;
     }
 
@@ -256,12 +260,12 @@ mod tests {
             .iter()
             .any(|e| matches!(e, GameEvent::RingTemptsYou { .. })));
 
-        state.ring_level.insert(PlayerId(1), 4);
+        state.ring_level.insert(PlayerId(1), 3);
         let mut saved = serde_json::to_value(&state).unwrap();
         saved.as_object_mut().unwrap().remove("ring_tempt_count");
         let mut restored: GameState = serde_json::from_value(saved).unwrap();
         assert!(!restored.ring_tempt_count.contains_key(&PlayerId(0)));
-        assert_eq!(restored.ring_tempt_count[&PlayerId(1)], 4);
+        assert_eq!(restored.ring_tempt_count[&PlayerId(1)], 3);
         let target = match &restored.waiting_for {
             WaitingFor::ChooseRingBearer { candidates, .. } => candidates[0],
             waiting => panic!("expected restored Ring-bearer choice, got {waiting:?}"),
@@ -289,6 +293,38 @@ mod tests {
 
         assert_eq!(restored.ring_tempt_count.get(&PlayerId(0)), Some(&2));
         assert!(!restored.ring_tempt_count.contains_key(&PlayerId(1)));
+    }
+
+    /// CR 701.54c + CR 701.54d: at the tier cap an old save can't say how many
+    /// temptations completed, with or without a pending fifth bearer choice.
+    #[test]
+    fn legacy_save_at_the_cap_is_refused() {
+        let legacy_json = |state: &GameState| {
+            let mut saved = serde_json::to_value(state).unwrap();
+            saved.as_object_mut().unwrap().remove("ring_tempt_count");
+            saved
+        };
+        let mut state = GameState::new_two_player(42);
+        state.ring_level.insert(PlayerId(0), RING_LEVEL_CAP);
+        let error = serde_json::from_value::<GameState>(legacy_json(&state)).unwrap_err();
+        assert!(error.to_string().contains("Ring level"), "{error}");
+
+        make_creature(&mut state, 1, PlayerId(0));
+        make_creature(&mut state, 2, PlayerId(0));
+        let ability =
+            ResolvedAbility::new(Effect::RingTemptsYou, vec![], ObjectId(99), PlayerId(0));
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ChooseRingBearer { .. }
+        ));
+        assert!(serde_json::from_value::<GameState>(legacy_json(&state)).is_err());
+
+        // A current save at the cap keeps its exact count.
+        state.ring_tempt_count.insert(PlayerId(0), 4);
+        let restored: GameState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(restored.ring_tempt_count[&PlayerId(0)], 4);
     }
 
     #[test]
