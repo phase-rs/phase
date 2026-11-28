@@ -52361,6 +52361,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
         let json = serde_json::to_string(&with_host).unwrap();
         assert!(
@@ -52662,6 +52663,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern).unwrap()).unwrap();
@@ -55312,6 +55314,7 @@ mod cast_cost_modifier_serde_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: Some(modifier.clone()),
+            alt_ability_cost: None,
         };
         assert_eq!(alt_cost.cast_cost_modifier(), Some(&modifier));
         assert_eq!(
