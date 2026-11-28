@@ -4,7 +4,7 @@ import type { HTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
-import { ATTACK_LUNGE_BANDS } from "../../../animation/attackLunge.ts";
+import { ATTACK_LUNGE_BANDS, lungeEase, sampleLunge } from "../../../animation/attackLunge.ts";
 import { resetLungeLedger } from "../../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -81,6 +81,8 @@ vi.mock("../../card/CardImage.tsx", () => ({
 
 const OBJECT = 1;
 const ATTACK_SLIDE = -30;
+/** Frames in a sampled (no hang) lunge. */
+const SAMPLED = 33;
 
 // No printed card: the cases vary this textless body's power across the bands.
 function makeObject(power: number | null = 2): GameObject {
@@ -200,6 +202,23 @@ afterEach(() => {
   else Reflect.deleteProperty(window, "innerHeight");
 });
 
+describe("the drawn lunge curve", () => {
+  it("eases from rest to rest, fast at first", () => {
+    expect(lungeEase(0)).toBeCloseTo(0);
+    expect(lungeEase(1)).toBeCloseTo(1);
+    // cubic-bezier(.3, .7, .3, 1) is well past halfway at half time.
+    expect(lungeEase(0.5)).toBeGreaterThan(0.85);
+  });
+
+  it("starts at the first value and ends at the last", () => {
+    const run = sampleLunge([0, 12, -58, -30], [1, 0.96, 1.12, 1]);
+
+    expect([run.yKeyframes[0], run.yKeyframes.at(-1)]).toEqual([0, -30]);
+    expect([run.scaleKeyframes[0], run.scaleKeyframes.at(-1)]).toEqual([1, 1]);
+    expect(run.times).toHaveLength(run.yKeyframes.length);
+  });
+});
+
 describe("PermanentCard committed-attacker lunge", () => {
   it("publishes the four power bands as the single numeric authority", () => {
     expect(
@@ -208,14 +227,15 @@ describe("PermanentCard committed-attacker lunge", () => {
         band.durationMs,
         band.windUp,
         band.thrust,
+        band.windUpScale,
         band.peakScale,
         band.hang,
       ]),
     ).toEqual([
-      [1, 360, 0.25, 1.6, 1.04, 0],
-      [3, 460, 0.4, 1.9, 1.08, 0],
-      [7, 640, 0.55, 2.15, 1.11, 0.25],
-      [null, 780, 0.65, 2.35, 1.14, 0.3],
+      [1, 420, 0.21, 1.5, 0.985, 1.05, 0],
+      [3, 520, 1 / 3, 52 / 30, 0.97, 1.09, 0],
+      [7, 700, 0.45, 1.9, 0.962, 1.11, 0.25],
+      [null, 840, 0.53, 2.05, 0.955, 1.135, 0.3],
     ]);
   });
 
@@ -235,8 +255,9 @@ describe("PermanentCard committed-attacker lunge", () => {
     const played = frames(animate?.y);
     expect(yTransition(lastCard()).duration).toBeCloseTo(spec.durationMs / 1000);
     expect(Math.max(...frames(animate?.scale))).toBeCloseTo(spec.peakScale);
-    expect(played[1]).toBeCloseTo(30 * spec.windUp);
-    expect(played[played.length - 2]).toBeCloseTo(-30 * spec.thrust);
+    // The corners are sampled exactly (a hanging run states them outright).
+    expect(Math.max(...played)).toBeCloseTo(30 * spec.windUp);
+    expect(Math.min(...played)).toBeCloseTo(-30 * spec.thrust);
     expect(played[played.length - 1]).toBe(ATTACK_SLIDE);
   });
 
@@ -260,9 +281,9 @@ describe("PermanentCard committed-attacker lunge", () => {
       expect(times[2] - times[1]).toBeCloseTo(ATTACK_LUNGE_BANDS[band].hang);
       expect(times[3] - times[2]).toBeLessThan(times[2] - times[1]);
     } else {
-      expect(played).toHaveLength(4);
+      expect(played).toHaveLength(SAMPLED);
       expect(played[1]).not.toBe(played[2]);
-      expect(times).toHaveLength(4);
+      expect(times).toHaveLength(SAMPLED);
     }
   });
 
@@ -282,7 +303,7 @@ describe("PermanentCard committed-attacker lunge", () => {
     const { rerender } = render(view([]));
     rerender(view([OBJECT]));
     const played = lastCard().animate?.y;
-    expect(frames(played)).toHaveLength(4);
+    expect(frames(played)).toHaveLength(SAMPLED);
     expect(yTransition(lastCard()).duration).toBeCloseTo(ATTACK_LUNGE_BANDS[1].durationMs / 1000);
 
     const stronger = makeState(8);
@@ -291,7 +312,7 @@ describe("PermanentCard committed-attacker lunge", () => {
     });
 
     expect(lastCard().animate?.y).toBe(played);
-    expect(frames(played)).toHaveLength(4);
+    expect(frames(played)).toHaveLength(SAMPLED);
     expect(yTransition(lastCard()).duration).toBeCloseTo(ATTACK_LUNGE_BANDS[1].durationMs / 1000);
   });
 
@@ -310,7 +331,7 @@ describe("PermanentCard committed-attacker lunge", () => {
 
     render(view([OBJECT]));
 
-    expect(frames(lastCard().animate?.y)).toHaveLength(4);
+    expect(frames(lastCard().animate?.y)).toHaveLength(SAMPLED);
   });
 
   it.each([
@@ -324,7 +345,7 @@ describe("PermanentCard committed-attacker lunge", () => {
     });
     const played = mountedFirst ? first : render(view([OBJECT]));
     if (mountedFirst) played.rerender(view([OBJECT]));
-    expect(frames(lastCard().animate?.y)).toHaveLength(4);
+    expect(frames(lastCard().animate?.y)).toHaveLength(SAMPLED);
     played.unmount();
     const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 5000);
 
@@ -374,8 +395,9 @@ describe("PermanentCard committed-attacker lunge", () => {
     rerender(view([OBJECT]));
 
     const animate = lastCard().animate;
-    expect(frames(animate?.y)).toEqual([0, 12, -57, ATTACK_SLIDE]);
-    expect(frames(animate?.scale)).toEqual([1, 1, ATTACK_LUNGE_BANDS[1].peakScale, 1]);
+    const drawn = sampleLunge([0, 10, -52, ATTACK_SLIDE], [1, 0.97, 1.09, 1]);
+    expect(frames(animate?.y)).toEqual(drawn.yKeyframes.map((y) => expect.closeTo(y, 6)));
+    expect(frames(animate?.scale)).toEqual(drawn.scaleKeyframes.map((s) => expect.closeTo(s, 6)));
     expect(lastCard().transition).toMatchObject({
       rotate: { type: "spring" },
       opacity: { type: "spring" },
@@ -395,9 +417,9 @@ describe("PermanentCard committed-attacker lunge", () => {
 
     const spec = ATTACK_LUNGE_BANDS[1];
     const played = frames(lastCard().animate?.y);
-    expect(played[0]).toBe(ATTACK_SLIDE);
-    expect(played[1]).toBeCloseTo(ATTACK_SLIDE + 30 * spec.windUp);
-    expect(played[2]).toBeCloseTo(ATTACK_SLIDE * spec.thrust);
+    expect(played[0]).toBeCloseTo(ATTACK_SLIDE);
+    expect(Math.abs(Math.max(...played) - (ATTACK_SLIDE + 30 * spec.windUp))).toBeLessThan(3);
+    expect(Math.abs(Math.min(...played) - ATTACK_SLIDE * spec.thrust)).toBeLessThan(3);
     computed.mockRestore();
   });
 
@@ -420,7 +442,7 @@ describe("PermanentCard committed-attacker lunge", () => {
 
     choose([OBJECT]);
     const played = lastCard().animate?.y;
-    expect(frames(played)).toHaveLength(4);
+    expect(frames(played)).toHaveLength(SAMPLED);
 
     rerender(view([OBJECT]));
     choose([]);
@@ -436,7 +458,7 @@ describe("PermanentCard committed-attacker lunge", () => {
 
     choose([OBJECT]);
 
-    expect(frames(lastCard().animate?.y)).toHaveLength(4);
+    expect(frames(lastCard().animate?.y)).toHaveLength(SAMPLED);
   });
 
   it("carries a running lunge through a redraw", () => {
@@ -519,17 +541,15 @@ describe("PermanentCard committed-attacker lunge", () => {
     rerender(view([OBJECT]));
 
     const played = frames(lastCard().animate?.y);
-    expect(played).toHaveLength(4);
-    expect(played[1]).toBeCloseTo(4.8);
-    expect(played[2]).toBeCloseTo(-22.8);
-    expect(played[3]).toBe(-12);
+    const drawn = sampleLunge([0, 4, -20.8, -12], [1, 0.97, 1.09, 1]);
+    expect(played).toEqual(drawn.yKeyframes.map((y) => expect.closeTo(y, 6)));
   });
 
   it("does not restart the lunge on a re-render", () => {
     const { rerender } = render(view([]));
     rerender(view([OBJECT]));
     const played = lastCard().animate?.y;
-    expect(frames(played)).toHaveLength(4);
+    expect(frames(played)).toHaveLength(SAMPLED);
 
     rerender(view([OBJECT]));
 

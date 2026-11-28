@@ -464,6 +464,9 @@ export function GamePage() {
         break;
       case "takebackResolved": {
         setPendingTakeback(null);
+        if (event.resolution === "approved") {
+          useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+        }
         const toastKey = TAKEBACK_RESOLUTION_TOAST_KEYS[event.resolution];
         if (toastKey !== null) {
           useMultiplayerStore.getState().showToast(t(toastKey, { ns: "multiplayer" }));
