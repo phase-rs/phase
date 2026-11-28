@@ -222,6 +222,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips nothing; compares its unit's pip_id",
     ),
+    (
+        "ResolvedRulesJournal",
+        PositionRead::Fieldwise,
+        "skips nothing; an entry shared by pointer is equal without a walk",
+    ),
     ("DisplayOnly", PositionRead::Opaque, "always equal"),
     (
         "SpellCastReversal",
@@ -8901,8 +8906,14 @@ impl Advancing<'_> {
                 .ok_or(BatchRefusal::NoGroup)?;
                 let group = Rc::clone(&groups[index]);
                 let live = Footprint::of(frame, *repetition);
-                let (slice, positional) =
-                    rebase(&group.member, &predecessor.footprint, frame, &live, draws)?;
+                let (slice, positional) = rebase(
+                    &group.member,
+                    &group.side,
+                    &predecessor.footprint,
+                    frame,
+                    &live,
+                    draws,
+                )?;
                 *predecessor = Predecessor {
                     footprint: live,
                     shape: group.member.shape.clone(),
@@ -9127,6 +9138,7 @@ fn answers(watches: &[Watch], state: &GameState) -> Vec<Option<bool>> {
 pub(crate) struct CertifiedGroup {
     key: GroupKey,
     member: Member,
+    side: TemplateSide,
     strides: Strides,
     watches: Vec<Watch>,
     /// Each watch's answer on the first member's start.
@@ -9146,37 +9158,91 @@ impl CertifiedGroup {
 }
 
 #[derive(Debug)]
-enum Certification {
-    Unreached,
+enum Stage {
+    One(Box<Member>),
+    /// The watches gathered over the second member, which a pair always has.
+    Pair {
+        first: Box<Member>,
+        second: Box<Member>,
+        watches: Vec<Watch>,
+    },
     Certified(Rc<CertifiedGroup>),
 }
 
 #[derive(Debug)]
 struct Group {
     key: GroupKey,
-    /// At most two; one once certified.
-    members: Vec<Member>,
-    certification: Certification,
+    stage: Stage,
 }
 
-impl Group {
-    /// Whether this group's regime holds on `member`'s start: its watches, over its pair (its two
-    /// members, or its member and `member`), answer as on its first member's start, and no player
-    /// would lose. A pair whose watches cannot be gathered never certifies.
-    fn regime_holds_for(&self, member: &Member) -> bool {
-        match &self.certification {
-            Certification::Certified(group) => group.regime_holds(&member.start),
-            Certification::Unreached => {
-                let first = &self.members[0];
-                let pair = self.members.get(1).unwrap_or(member);
-                gather_watches([&first.start, &pair.start, &pair.end], &pair.slice).is_some_and(
-                    |watches| {
-                        answers(&watches, &member.start) == answers(&watches, &first.start)
-                            && !crate::game::sba::has_pending_player_loss_sba(&member.start, None)
+impl Stage {
+    /// CR 704.5a + CR 732.1b: this group after `member` is fed to it. Its regime holds on
+    /// `member`'s start where its watches, over its pair (its two members, or its member and
+    /// `member`), answer as on its first member's start and no player would lose; a member it
+    /// fails on replaces the group. A one-member group's member it holds for becomes the second,
+    /// with those watches; a pair whose watches cannot be gathered never forms.
+    fn fed(self, member: Box<Member>) -> Self {
+        let holds = |watches: &[Watch], first: &Member| {
+            answers(watches, &member.start) == answers(watches, &first.start)
+                && !crate::game::sba::has_pending_player_loss_sba(&member.start, None)
+        };
+        match self {
+            Stage::One(first) => {
+                match gather_watches([&first.start, &member.start, &member.end], &member.slice) {
+                    Some(watches) if holds(&watches, &first) => Stage::Pair {
+                        first,
+                        second: member,
+                        watches,
                     },
-                )
+                    Some(_) | None => Stage::One(member),
+                }
             }
+            Stage::Pair {
+                first,
+                second,
+                watches,
+            } if holds(&watches, &first) => Stage::Pair {
+                first,
+                second,
+                watches,
+            },
+            Stage::Certified(group) if group.regime_holds(&member.start) => Stage::Certified(group),
+            Stage::Pair { .. } | Stage::Certified(_) => Stage::One(member),
         }
+    }
+
+    /// CR 732.1b: the group `key` names with its pair certified; itself where it holds no pair,
+    /// and `Err` with the pair kept where the pair refuses.
+    fn certified(self, key: &GroupKey, live: &GameState) -> Result<Self, Self> {
+        let (first, second, watches) = match self {
+            Stage::Pair {
+                first,
+                second,
+                watches,
+            } => (first, second, watches),
+            stage @ (Stage::One(_) | Stage::Certified(_)) => return Ok(stage),
+        };
+        let Some((side, strides)) = certify_group(&first, &second, live) else {
+            return Err(Stage::Pair {
+                first,
+                second,
+                watches,
+            });
+        };
+        let gain = ResourceVector::period(&first.start, &first.end);
+        let rise =
+            ResourceVector::delta(&gain, &ResourceVector::period(&second.start, &second.end));
+        let certified = CertifiedGroup {
+            key: key.clone(),
+            answers: answers(&watches, &first.start),
+            member: *first,
+            side,
+            strides,
+            watches,
+            gain,
+            rise,
+        };
+        Ok(Stage::Certified(Rc::new(certified)))
     }
 }
 
@@ -9216,23 +9282,23 @@ impl Groups {
         ) else {
             return GroupAnswer::Learning;
         };
-        let group = &mut self.groups[index];
-        if let (Certification::Unreached, [first, second]) =
-            (&group.certification, group.members.as_slice())
-        {
-            let Some(certified) = certify_group(&group.key, first, second, live) else {
-                return GroupAnswer::Refused;
-            };
-            group.certification = Certification::Certified(Rc::new(certified));
-            group.members.truncate(1);
+        if matches!(self.groups[index].stage, Stage::Pair { .. }) {
+            let Group { key, stage } = self.groups.remove(index);
+            match stage.certified(&key, live) {
+                Ok(stage) => self.groups.insert(index, Group { key, stage }),
+                Err(stage) => {
+                    self.groups.insert(index, Group { key, stage });
+                    return GroupAnswer::Refused;
+                }
+            }
         }
-        match &group.certification {
-            Certification::Certified(certified) if certified.regime_holds(live) => {
+        match &self.groups[index].stage {
+            Stage::Certified(certified) if certified.regime_holds(live) => {
                 GroupAnswer::Certified(self.delta(live, orders, predecessor))
             }
             // CR 732.1b: a group measured before a crossing answers nothing after it; the window
             // measures, and the member fed there replaces the group.
-            Certification::Certified(_) | Certification::Unreached => GroupAnswer::Learning,
+            Stage::Certified(_) | Stage::One(_) | Stage::Pair { .. } => GroupAnswer::Learning,
         }
     }
 
@@ -9284,7 +9350,7 @@ impl Groups {
             footprint: footprint.clone(),
             shape: shape.clone(),
         };
-        if !self.feed(key, member) {
+        if !self.feed(key, Box::new(member)) {
             return GroupAnswer::Refused;
         }
         self.lookup(s2, orders, &Predecessor { footprint, shape })
@@ -9294,31 +9360,26 @@ impl Groups {
     /// group regime fails on replaces the group; otherwise it becomes a one-member group's
     /// second member, and is not stored past two. False, storing nothing, where its results
     /// disagree with a stored group's after the same predecessor shape.
-    fn feed(&mut self, key: GroupKey, member: Member) -> bool {
+    fn feed(&mut self, key: GroupKey, member: Box<Member>) -> bool {
         if self.groups.iter().any(|group| {
             group.key.predecessor == key.predecessor && disagree(&group.key.results, &key.results)
         }) {
             return false;
         }
-        match self.groups.iter_mut().find(|group| group.key == key) {
+        match self.groups.iter().position(|group| group.key == key) {
             None => self.groups.push(Group {
                 key,
-                members: vec![member],
-                certification: Certification::Unreached,
+                stage: Stage::One(member),
             }),
-            Some(group) if !group.regime_holds_for(&member) => {
-                *group = Group {
-                    key,
-                    members: vec![member],
-                    certification: Certification::Unreached,
-                };
-            }
-            Some(group) => {
-                if matches!(group.certification, Certification::Unreached)
-                    && group.members.len() == 1
-                {
-                    group.members.push(member);
-                }
+            Some(index) => {
+                let Group { key, stage } = self.groups.remove(index);
+                self.groups.insert(
+                    index,
+                    Group {
+                        key,
+                        stage: stage.fed(member),
+                    },
+                );
             }
         }
         true
@@ -9329,9 +9390,9 @@ impl Groups {
         let groups: Rc<[Rc<CertifiedGroup>]> = self
             .groups
             .iter()
-            .filter_map(|group| match &group.certification {
-                Certification::Certified(certified) => Some(Rc::clone(certified)),
-                Certification::Unreached => None,
+            .filter_map(|group| match &group.stage {
+                Stage::Certified(certified) => Some(Rc::clone(certified)),
+                Stage::One(_) | Stage::Pair { .. } => None,
             })
             .collect();
         // Per seat, the greatest life rate any certified group measured.
@@ -9365,14 +9426,13 @@ impl Groups {
 }
 
 /// CR 732.1b: certifies a group from its first two members: the first re-based onto the second's
-/// start, applied there, reaches the second's end; its watches are gathered over the second.
-/// `live` is the frame the lookup asks from.
+/// start, applied there, reaches the second's end. The first's side of the re-base and its
+/// strides. `live` is the frame the lookup asks from.
 fn certify_group(
-    key: &GroupKey,
     first: &Member,
     second: &Member,
     live: &GameState,
-) -> Option<CertifiedGroup> {
+) -> Option<(TemplateSide, Strides)> {
     #[cfg(feature = "test-support")]
     let forced = forced_group_refusal(live);
     #[cfg(not(feature = "test-support"))]
@@ -9390,8 +9450,10 @@ fn certify_group(
             post: receipt.post_word_pos,
         })
         .collect();
+    let side = TemplateSide::of(first);
     let rebased = rebase(
         first,
+        &side,
         &second.predecessor,
         &second.start,
         &second.footprint,
@@ -9421,22 +9483,32 @@ fn certify_group(
     };
     #[cfg(not(feature = "test-support"))]
     let end = second.end.clone();
-    if !repetition_states_equal(&applied, &end) {
-        return None;
+    repetition_states_equal(&applied, &end).then_some((side, strides))
+}
+
+/// A template member's own side of the grouped re-base: functions of the member alone.
+#[derive(Debug)]
+struct TemplateSide {
+    cards: Vec<Positional>,
+    pool: Vec<PoolPositional>,
+    prefix: SourcePrefix,
+    ids: Vec<ObjectId>,
+    /// The value slots of the template slice.
+    slots: Vec<(Slot, Named)>,
+}
+
+impl TemplateSide {
+    fn of(template: &Member) -> Self {
+        let (cards, start_rows) = positional_cards(&template.slice, &template.start);
+        let ids = library_ids(&cards);
+        Self {
+            pool: pool_positional(&template.slice, &template.start),
+            prefix: source_prefix(&start_rows, &cards),
+            slots: named_slots(&template.slice, &ids),
+            cards,
+            ids,
+        }
     }
-    let watches = gather_watches([&first.start, &second.start, &second.end], &second.slice)?;
-    let answers = answers(&watches, &first.start);
-    let gain = ResourceVector::period(&first.start, &first.end);
-    let rise = ResourceVector::delta(&gain, &ResourceVector::period(&second.start, &second.end));
-    Some(CertifiedGroup {
-        key: key.clone(),
-        member: first.clone(),
-        strides,
-        watches,
-        answers,
-        gain,
-        rise,
-    })
 }
 
 /// `template`'s slice moved onto the repetition starting at `live` after the one whose
@@ -9445,12 +9517,12 @@ fn certify_group(
 /// the positional cards at `live`.
 fn rebase(
     template: &Member,
+    side: &TemplateSide,
     live_predecessor: &Footprint,
     live: &GameState,
     live_footprint: &Footprint,
     draws: Vec<Draw>,
 ) -> Result<(RepetitionSlice, Vec<Positional>), BatchRefusal> {
-    let (cards, start_rows) = positional_cards(&template.slice, &template.start);
     let window = |footprint: &Footprint| {
         footprint
             .len(Sequence::ZoneChanges)
@@ -9467,13 +9539,14 @@ fn rebase(
         mut slice, moved, ..
     } = move_onto(
         &template.slice,
-        (&cards, &pool_positional(&template.slice, &template.start)),
-        &source_prefix(&start_rows, &cards),
+        (&side.cards, &side.pool),
+        &side.prefix,
         &rebase,
         live,
         |moved| {
             let successors: Vec<Positional> = moved.iter().map(|(_, next)| *next).collect();
-            let measured = carried_cards(&template.start, window(&template.predecessor)?, &cards);
+            let measured =
+                carried_cards(&template.start, window(&template.predecessor)?, &side.cards);
             let carried_live = carried_cards(live, window(live_predecessor)?, &successors);
             if measured.len() != carried_live.len() {
                 return Err(BatchRefusal::Position);
@@ -9486,20 +9559,22 @@ fn rebase(
         },
     )?;
     let successors: Vec<Positional> = moved.into_iter().map(|(_, next)| next).collect();
-    let ids = [library_ids(&cards), library_ids(&successors)];
+    let ids = library_ids(&successors);
     let plan = subject_plan(
+        side,
         [&template.slice, &slice],
-        [&ids[0], &ids[1]],
+        &ids,
         [&template.predecessor, &template.footprint],
         [live_predecessor, live_footprint],
         [&template.start, live],
     )?;
-    advance_values(&mut slice, &ids[1], &plan, 0)?;
+    advance_values(&mut slice, &ids, &plan, 0)?;
     restore_producer_order(&mut slice);
     Ok((slice, successors))
 }
 
 /// What a value slot names, collected from one walk.
+#[derive(Debug)]
 enum Named {
     Incarnation(ObjectId),
     Reading(ReadingSubject, i128),
@@ -9507,39 +9582,43 @@ enum Named {
     Amount(Option<Track>),
 }
 
+/// What each value slot of `slice` names, its positional library cards being `ids`.
+fn named_slots(slice: &RepetitionSlice, ids: &[ObjectId]) -> Vec<(Slot, Named)> {
+    let mut slice = slice.clone();
+    let mut named = Vec::new();
+    value_slots(&mut slice, ids, |slot, track, subject, value| {
+        named.push((
+            slot,
+            match subject {
+                Subject::Incarnation(id) => Named::Incarnation(id),
+                Subject::Reading(subject) => Named::Reading(subject.clone(), value.get()),
+                Subject::Amount(_) => Named::Amount(track),
+            },
+        ));
+    });
+    named
+}
+
 /// How far each value slot moves from the template, recorded from `starts[0]`, to the
 /// repetition starting at `starts[1]`, by its subject; `slices` are the template and its
-/// identity-advanced copy, walked in parallel, with their positional library cards in `ids`.
+/// identity-advanced copy, walked in parallel, with the template's slots and positional library
+/// cards in `side` and the copy's in `advanced_ids`.
 /// An amount a pushed triggered ability's quantity links moves by that quantity's difference
 /// between the starts; any other amount stays, fixed by the repetition's draws or content.
 fn subject_plan(
+    side: &TemplateSide,
     slices: [&RepetitionSlice; 2],
-    ids: [&[ObjectId]; 2],
+    advanced_ids: &[ObjectId],
     measured: [&Footprint; 2],
     live: [&Footprint; 2],
     starts: [&GameState; 2],
 ) -> Result<Vec<Planned>, BatchRefusal> {
     const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
-    let walk = |slice: &RepetitionSlice, ids: &[ObjectId]| {
-        let mut slice = slice.clone();
-        let mut named = Vec::new();
-        value_slots(&mut slice, ids, |slot, track, subject, value| {
-            named.push((
-                slot,
-                match subject {
-                    Subject::Incarnation(id) => Named::Incarnation(id),
-                    Subject::Reading(subject) => Named::Reading(subject.clone(), value.get()),
-                    Subject::Amount(_) => Named::Amount(track),
-                },
-            ));
-        });
-        named
-    };
-    let (template, advanced) = (walk(slices[0], ids[0]), walk(slices[1], ids[1]));
-    if template.len() != advanced.len() {
+    let advanced = named_slots(slices[1], advanced_ids);
+    if side.slots.len() != advanced.len() {
         return Err(REFUSED);
     }
-    let mut amount_shifts = linked_amount_shifts(slices, ids[0], starts)?.into_iter();
+    let mut amount_shifts = linked_amount_shifts(slices, &side.ids, starts)?.into_iter();
     let amounts_stay = amount_shifts.len() == 0;
     // Each balance's shift so far from the amounts before a reading of it.
     let mut balance_shifts: Vec<(Balance, i128)> = Vec::new();
@@ -9574,9 +9653,10 @@ fn subject_plan(
             .map(|obj| i128::from(obj.incarnation))
     };
     let mut registers = Vec::new();
-    let plan = template
-        .into_iter()
-        .zip(advanced)
+    let plan = side
+        .slots
+        .iter()
+        .zip(&advanced)
         .enumerate()
         .map(|(at, ((slot, template), (live_slot, advanced)))| {
             if slot != live_slot {
@@ -9584,7 +9664,7 @@ fn subject_plan(
             }
             let by = match (template, advanced) {
                 (Named::Incarnation(a), Named::Incarnation(b)) => {
-                    differ(incarnation(from, a), incarnation(to, b))?
+                    differ(incarnation(from, *a), incarnation(to, *b))?
                 }
                 (Named::Amount(track), Named::Amount(_)) => {
                     let by = amount_shifts
@@ -9597,7 +9677,7 @@ fn subject_plan(
                         by
                     });
                     if let (Some(Track::Moves(balance, sign)), true) = (track, by != 0) {
-                        balance_shifts.push((balance, sign * by));
+                        balance_shifts.push((balance.clone(), sign * by));
                     }
                     by
                 }
@@ -9609,11 +9689,11 @@ fn subject_plan(
                         ) => {
                             let shifted: i128 = balance_shifts
                                 .iter()
-                                .filter(|(moved, _)| *moved == balance)
+                                .filter(|(moved, _)| moved == balance)
                                 .map(|(_, by)| by)
                                 .sum();
                             // CR 400.7: the live read names the live object's incarnation.
-                            let live_held = match (&balance, &live_balance, live_held) {
+                            let live_held = match (balance, live_balance, *live_held) {
                                 (Balance::Counters(a, _), Balance::Counters(b, _), Some(held)) => {
                                     let moved = i128::from(held)
                                         + differ(incarnation(from, *a), incarnation(to, *b))?;
@@ -9621,24 +9701,24 @@ fn subject_plan(
                                 }
                                 (_, _, held) => held,
                             };
-                            differ(balance.read(from, held), live_balance.read(to, live_held))?
+                            differ(balance.read(from, *held), live_balance.read(to, live_held))?
                                 + shifted
                         }
                         (ReadingSubject::Sequence(sequence), ReadingSubject::Sequence(_))
                         | (
                             ReadingSubject::Position(sequence, None),
                             ReadingSubject::Position(..),
-                        ) => index(sequence, value)?,
+                        ) => index(*sequence, *value)?,
                         (
                             ReadingSubject::Position(sequence, Some((allocator, entry))),
                             ReadingSubject::Position(..),
                         ) => {
                             // CR 400.7: an entry the member minted moves with the starts; one its
                             // predecessor minted, with the predecessors; an older one stays.
-                            if entry >= measured[1].marks.numeric[&allocator] {
-                                start_difference(sequence)?
-                            } else if entry >= measured[0].marks.numeric[&allocator] {
-                                len(live[0], sequence)? - len(measured[0], sequence)?
+                            if *entry >= measured[1].marks.numeric[allocator] {
+                                start_difference(*sequence)?
+                            } else if *entry >= measured[0].marks.numeric[allocator] {
+                                len(live[0], *sequence)? - len(measured[0], *sequence)?
                             } else {
                                 0
                             }
@@ -9648,10 +9728,10 @@ fn subject_plan(
                         }
                         (ReadingSubject::Register(register), ReadingSubject::Register(_)) => {
                             // A later read reads the slice's own write, which stays.
-                            if registers.contains(&register) {
+                            if registers.contains(register) {
                                 0
                             } else {
-                                registers.push(register);
+                                registers.push(*register);
                                 differ(
                                     register.read(from).map(i128::from),
                                     register.read(to).map(i128::from),
@@ -9669,7 +9749,7 @@ fn subject_plan(
                 }
                 _ => return Err(REFUSED),
             };
-            Ok(Planned { slot, by })
+            Ok(Planned { slot: *slot, by })
         })
         .collect::<Result<Vec<_>, _>>()?;
     // Every linked amount found its slot.
@@ -9846,6 +9926,7 @@ pub fn grouped_rebase_for_tests(
     };
     rebase(
         &member,
+        &TemplateSide::of(&member),
         &Footprint::of(live[0], 0),
         live[1],
         &Footprint::of(live[1], 1),
@@ -12968,8 +13049,10 @@ mod grouped_tests {
         apart.measure(frames, 0, 0);
         apart.measure(frames, 1, 0);
         assert_eq!(apart.groups.len(), 2);
-        assert!(apart.groups.iter().all(|group| group.members.len() == 1
-            && matches!(group.certification, Certification::Unreached)));
+        assert!(apart
+            .groups
+            .iter()
+            .all(|group| matches!(group.stage, Stage::One(_))));
 
         let mut together = Groups::default();
         together.measure(frames, 0, 0);
@@ -12990,7 +13073,7 @@ mod grouped_tests {
         groups.measure([&before, &before, &after], 0, 0);
         groups.measure([&before, &before, &after], 0, 0);
         assert!(matches!(lookup(&mut groups), GroupAnswer::Certified(_)));
-        assert_eq!(groups.groups[0].members.len(), 1);
+        assert!(matches!(groups.groups[0].stage, Stage::Certified(_)));
 
         let mut groups = Groups::default();
         groups.measure([&before, &before, &after], 0, 0);
@@ -12999,20 +13082,26 @@ mod grouped_tests {
         let held = |groups: &Groups| {
             (
                 groups.groups.len(),
-                groups.groups[0].members.len(),
-                matches!(groups.groups[0].certification, Certification::Unreached),
+                match &groups.groups[0].stage {
+                    Stage::One(_) => 1,
+                    Stage::Pair { .. } => 2,
+                    Stage::Certified(_) => 0,
+                },
             )
         };
-        assert_eq!(held(&groups), (1, 2, true));
+        assert_eq!(held(&groups), (1, 2));
 
         groups.measure([&before, &before, &after], 0, 0);
-        assert_eq!(held(&groups), (1, 2, true), "the regime holds: not stored");
+        assert_eq!(held(&groups), (1, 2), "the regime holds: not stored");
         let mut losing = before.clone();
         losing.players[0].life = 0;
         assert!(crate::game::sba::has_pending_player_loss_sba(&losing, None));
         groups.measure([&losing, &losing, &after], 0, 0);
-        assert_eq!(held(&groups), (1, 1, true));
-        assert_eq!(groups.groups[0].members[0].start.players[0].life, 0);
+        assert_eq!(held(&groups), (1, 1));
+        assert!(matches!(
+            &groups.groups[0].stage,
+            Stage::One(member) if member.start.players[0].life == 0
+        ));
     }
 
     /// P0's board with Crazed Firecat's enters trigger on the stack.

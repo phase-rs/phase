@@ -3352,7 +3352,7 @@ impl std::fmt::Display for ResolvedRulesJournalError {
 impl std::error::Error for ResolvedRulesJournalError {}
 
 /// Persistent resolved rules journal.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ResolvedRulesJournal {
     next_command_ordinal: u64,
     next_settlement_node_ordinal: u64,
@@ -3363,6 +3363,35 @@ pub struct ResolvedRulesJournal {
     /// The command ordinal at each layer settlement the performed path ran between commands.
     settles: im::Vector<ResolvedCommandOrdinal>,
     index: JournalIndex,
+}
+
+// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
+// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+impl PartialEq for ResolvedRulesJournal {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            next_command_ordinal,
+            next_settlement_node_ordinal,
+            entries,
+            nodes,
+            produced_mana,
+            spent_mana,
+            settles,
+            index,
+        } = self;
+        *next_command_ordinal == other.next_command_ordinal
+            && *next_settlement_node_ordinal == other.next_settlement_node_ordinal
+            && entries.len() == other.entries.len()
+            && entries
+                .iter()
+                .zip(&other.entries)
+                .all(|(entry, other)| Arc::ptr_eq(entry, other) || entry == other)
+            && *nodes == other.nodes
+            && *produced_mana == other.produced_mana
+            && *spent_mana == other.spent_mana
+            && *settles == other.settles
+            && *index == other.index
+    }
 }
 
 /// Where each keyed record sits in the journal's vectors. A function of those vectors, kept by the
@@ -5651,6 +5680,33 @@ mod tests {
         appended.entries.push_back(entry);
         assert_eq!(appended.next_command_ordinal, journal.next_command_ordinal);
         assert!(!journal.shares_storage_with(&appended));
+    }
+
+    /// Journal equality takes a shared entry as equal and compares an unshared one by value.
+    #[test]
+    fn journal_equality_compares_unshared_entries_by_value() {
+        let mut base = ResolvedRulesJournal::default();
+        let cause = base.begin_proposal().unwrap();
+        let drawn = |natural: u8| {
+            let mut journal = base.clone();
+            journal
+                .record_random_draw(ResolvedRandomDrawCommand {
+                    drawn: DrawnResult::Die { sides: 6, natural },
+                    pre_word_pos: 3,
+                    post_word_pos: 4,
+                    cause,
+                })
+                .unwrap();
+            journal
+        };
+        let (one, other) = (drawn(2), drawn(2));
+        assert!(
+            !Arc::ptr_eq(one.entries.back().unwrap(), other.entries.back().unwrap()),
+            "reach: the receipts are separate allocations"
+        );
+        assert_eq!(one, other);
+        assert_ne!(one, drawn(5));
+        assert_eq!(one, one.clone());
     }
 
     #[test]
