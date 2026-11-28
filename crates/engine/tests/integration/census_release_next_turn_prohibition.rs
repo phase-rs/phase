@@ -21,6 +21,13 @@
 //! ([`card`]), so a paraphrased or drifted face fails first. Support cards are printed too;
 //! only the library fillers are synthetic no-rules cards.
 //!
+//! The "each opponent" bans and Taunt also run a three-player variant. A per-opponent fan-out
+//! that kept only the first opponent passes every two-player witness, so both opponents are
+//! measured on their OWN turn with the other opponent's cast as the positive control; Taunt's
+//! cast-time target offer is pinned to the exact player set rather than a membership check.
+//! The sequence of the two opponents' turns is read from the engine's projected turn order,
+//! never assumed from seat numbering.
+//!
 //! Every prompt is asserted and answered explicitly: target slots are compared against the
 //! exact offered set (`offered_targets`), optional effects are matched on their seat and
 //! source, and every negative assertion is paired with a positive control (the creating turn,
@@ -34,7 +41,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{GameRestriction, ProhibitedActivity, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -42,6 +50,10 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
+
+/// Third seat. Only `P0`/`P1` are exported by `game::scenario`; three-player witnesses name
+/// the third seat directly, as other integration suites do.
+const P2: PlayerId = PlayerId(2);
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
@@ -138,6 +150,16 @@ fn table() -> GameScenario {
     scenario
 }
 
+/// Three players, P0 acting in the precombat main phase with `pool()`. Same constructor and
+/// seed as [`two_opponent_turns`], so the order that helper derives is the order this game
+/// actually takes.
+fn table3() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool());
+    scenario
+}
+
 /// Textless library fillers for both players. The turn walks cross several draw steps; with
 /// empty libraries a player would lose by drawing from an empty library.
 fn stock(s: &mut GameScenario) {
@@ -165,6 +187,26 @@ fn stock(s: &mut GameScenario) {
             "P1 filler 6",
             "P1 filler 7",
             "P1 filler 8",
+        ],
+    );
+}
+
+/// Textless library fillers for the third seat. [`stock`] covers P0 and P1 only, and the
+/// three-player walks cross several more draw steps; a player who draws from an empty
+/// library loses, which would end the game under the witness.
+fn stock_three(s: &mut GameScenario) {
+    stock(s);
+    s.with_library_top(
+        P2,
+        &[
+            "P2 filler 1",
+            "P2 filler 2",
+            "P2 filler 3",
+            "P2 filler 4",
+            "P2 filler 5",
+            "P2 filler 6",
+            "P2 filler 7",
+            "P2 filler 8",
         ],
     );
 }
@@ -363,6 +405,38 @@ fn advance_to_player_main(r: &mut GameRunner, player: PlayerId, what: &str) {
     panic!("{what}: never reached {player:?}'s precombat main");
 }
 
+/// The two turns that follow the creating turn, in the order they will be taken, derived
+/// from the engine's own projection rather than assumed from seat numbering.
+///
+/// `projected_turn_order` slot 0 is the turn in progress (the creating turn), so slots 1 and
+/// 2 are the two opponents' "next turns". The probe state uses the same constructor and seed
+/// as [`table3`], so the order reported here is the order the witnesses actually drive; a
+/// seat reordering therefore cannot silently point both measured turns at one opponent.
+fn two_opponent_turns() -> (PlayerId, PlayerId) {
+    let state = GameState::new(FormatConfig::standard(), 3, 42);
+    let order = engine::game::turns::projected_turn_order(&state, 3);
+    assert_eq!(
+        order.len(),
+        3,
+        "three live seats project three turns: {order:?}"
+    );
+    assert_eq!(
+        order[0], P0,
+        "the scenario builder leaves P0 on the creating turn"
+    );
+    let (first, second) = (order[1], order[2]);
+    assert_ne!(first, P0, "the first turn after creation is an opponent's");
+    assert_ne!(
+        second, P0,
+        "the second turn after creation is an opponent's"
+    );
+    assert_ne!(
+        first, second,
+        "two distinct opponents take the two measured turns"
+    );
+    (first, second)
+}
+
 /// The attack-restriction legality probe on a state clone: can `player`'s `attacker` be
 /// declared against `target`? This runs the same production validator as the declare-attackers
 /// submission and leaves the runner untouched.
@@ -480,6 +554,31 @@ fn cast_at_player(
     target: PlayerId,
     what: &str,
 ) {
+    cast_at_player_inner(r, spell, caster, target, None, what);
+}
+
+/// [`cast_at_player`] for a cast whose ONLY target slot is the printed "target player":
+/// additionally pins the exact offered player set, so a slot builder that dropped the caster
+/// or one opponent cannot pass on a membership check.
+fn cast_at_player_offering(
+    r: &mut GameRunner,
+    spell: ObjectId,
+    caster: PlayerId,
+    offered_players: &[PlayerId],
+    target: PlayerId,
+    what: &str,
+) {
+    cast_at_player_inner(r, spell, caster, target, Some(offered_players), what);
+}
+
+fn cast_at_player_inner(
+    r: &mut GameRunner,
+    spell: ObjectId,
+    caster: PlayerId,
+    target: PlayerId,
+    offered_players: Option<&[PlayerId]>,
+    what: &str,
+) {
     fund(r, caster);
     assert_priority(r, caster, what);
     assert_eq!(
@@ -501,6 +600,19 @@ fn cast_at_player(
         match r.state().waiting_for.clone() {
             WaitingFor::TargetSelection { player, .. } => {
                 assert_eq!(player, caster, "{what}: the caster names the targets");
+                if let Some(offered_players) = offered_players {
+                    let mut expected: Vec<TargetRef> = offered_players
+                        .iter()
+                        .copied()
+                        .map(TargetRef::Player)
+                        .collect();
+                    expected.sort();
+                    assert_eq!(
+                        offered_targets(r),
+                        expected,
+                        "{what}: the exact offered player set"
+                    );
+                }
                 assert!(
                     offered_targets(r).contains(&TargetRef::Player(target)),
                     "{what}: {target:?} is offered: {:?}",
@@ -847,6 +959,235 @@ fn azor_etb_bans_each_opponents_next_turn_only() {
     );
 }
 
+/// Sphinx's Decree with two opponents: the ban is fanned out ONE restriction per opponent,
+/// each anchored on its own next turn. A resolver that kept only the first opponent passes the
+/// single-opponent witness, so each opponent is measured on its own turn while the other
+/// opponent casts during that same turn as the positive control.
+#[test]
+fn sphinxs_decree_bans_each_of_two_opponents_on_their_own_turn() {
+    let (first, second) = two_opponent_turns();
+    let mut scenario = table3();
+    let decree = card(&mut scenario, P0, SPHINXS_DECREE, Zone::Hand);
+    let first_blocked = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let first_control = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let first_free = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let second_control = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    let second_blocked = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    let second_free = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    stock_three(&mut scenario);
+    let mut r = scenario.build();
+
+    assert_priority(&r, P0, "Sphinx's Decree 3p: opening priority");
+    cast_and_settle(&mut r, decree, "Sphinx's Decree 3p: creating turn");
+    assert_eq!(
+        zone_of(&r, decree),
+        Zone::Graveyard,
+        "reach: the sorcery resolved"
+    );
+
+    // 1. The first opponent's next turn: that opponent is banned, the other one is not.
+    advance_to_player_main(&mut r, first, "Sphinx's Decree 3p: first opponent's turn");
+    // Funded outside `cast_rejected`, so the rejection is attributable to the ban.
+    fund(&mut r, first);
+    cast_rejected(
+        &mut r,
+        first_blocked,
+        first,
+        "Sphinx's Decree 3p: first opponent on the restricted turn",
+    );
+    pass_priority_to(
+        &mut r,
+        second,
+        "Sphinx's Decree 3p: second opponent's priority",
+    );
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        second_control,
+        second,
+        P0,
+        "Sphinx's Decree 3p: second opponent on the first opponent's turn",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the second opponent was not restricted during the first opponent's turn"
+    );
+
+    // 2. The second opponent's next turn: that opponent is banned, the first one is free
+    // again (its own one-turn window has already expired).
+    advance_to_player_main(&mut r, second, "Sphinx's Decree 3p: second opponent's turn");
+    fund(&mut r, second);
+    cast_rejected(
+        &mut r,
+        second_blocked,
+        second,
+        "Sphinx's Decree 3p: second opponent on the restricted turn",
+    );
+    pass_priority_to(
+        &mut r,
+        first,
+        "Sphinx's Decree 3p: first opponent's priority",
+    );
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        first_control,
+        first,
+        P0,
+        "Sphinx's Decree 3p: first opponent on the second opponent's turn",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the first opponent's one-turn window ended at its own cleanup"
+    );
+
+    // 3. Each opponent's following turn: both are free again on their own turn.
+    advance_to_player_main(
+        &mut r,
+        first,
+        "Sphinx's Decree 3p: first opponent's following turn",
+    );
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        first_free,
+        first,
+        P0,
+        "Sphinx's Decree 3p: first opponent after expiry",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the first opponent is legal again on its following turn"
+    );
+
+    advance_to_player_main(
+        &mut r,
+        second,
+        "Sphinx's Decree 3p: second opponent's following turn",
+    );
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        second_free,
+        second,
+        P0,
+        "Sphinx's Decree 3p: second opponent after expiry",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the second opponent is legal again on its following turn"
+    );
+}
+
+/// Azor, the Lawbringer — the same per-opponent fan-out through the real enters trigger. Both
+/// opponents are measured on their own next turn; the other opponent's cast on that turn is
+/// the positive control that the ban was not applied table-wide.
+#[test]
+fn azor_etb_bans_each_of_two_opponents_on_their_own_turn() {
+    let (first, second) = two_opponent_turns();
+    let mut scenario = table3();
+    let azor = card(&mut scenario, P0, AZOR, Zone::Hand);
+    let first_blocked = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let first_control = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let first_free = plain(&mut scenario, first, "Lightning Bolt", Zone::Hand);
+    let second_control = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    let second_blocked = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    let second_free = plain(&mut scenario, second, "Lightning Bolt", Zone::Hand);
+    stock_three(&mut scenario);
+    let mut r = scenario.build();
+
+    assert_priority(&r, P0, "Azor 3p: opening priority");
+    cast_and_settle(&mut r, azor, "Azor 3p");
+    assert_eq!(
+        zone_of(&r, azor),
+        Zone::Battlefield,
+        "reach: Azor resolved and its enters trigger settled"
+    );
+
+    // 1. The first opponent's next turn: that opponent is banned, the other one is not.
+    advance_to_player_main(&mut r, first, "Azor 3p: first opponent's turn");
+    fund(&mut r, first);
+    cast_rejected(
+        &mut r,
+        first_blocked,
+        first,
+        "Azor 3p: first opponent on the restricted turn",
+    );
+    pass_priority_to(&mut r, second, "Azor 3p: second opponent's priority");
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        second_control,
+        second,
+        P0,
+        "Azor 3p: second opponent on the first opponent's turn",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the second opponent was not restricted during the first opponent's turn"
+    );
+
+    // 2. The second opponent's next turn: that opponent is banned, the first one is free.
+    advance_to_player_main(&mut r, second, "Azor 3p: second opponent's turn");
+    fund(&mut r, second);
+    cast_rejected(
+        &mut r,
+        second_blocked,
+        second,
+        "Azor 3p: second opponent on the restricted turn",
+    );
+    pass_priority_to(&mut r, first, "Azor 3p: first opponent's priority");
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        first_control,
+        first,
+        P0,
+        "Azor 3p: first opponent on the second opponent's turn",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the first opponent's one-turn window ended at its own cleanup"
+    );
+
+    // 3. Each opponent's following turn: both are free again on their own turn.
+    advance_to_player_main(&mut r, first, "Azor 3p: first opponent's following turn");
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        first_free,
+        first,
+        P0,
+        "Azor 3p: first opponent after expiry",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the first opponent is legal again on its following turn"
+    );
+
+    advance_to_player_main(&mut r, second, "Azor 3p: second opponent's following turn");
+    let p0_life = life_of(&r, P0);
+    cast_at_player(
+        &mut r,
+        second_free,
+        second,
+        P0,
+        "Azor 3p: second opponent after expiry",
+    );
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 3,
+        "the second opponent is legal again on its following turn"
+    );
+}
+
 // =============================================================================================
 // "At the beginning of your end step, each player may create a tapped land token named
 // Sanctum ... Each opponent who does can't attack you during their next turn." — opt-in
@@ -1148,6 +1489,68 @@ fn taunt_forces_the_targets_creatures_to_attack_the_caster_next_turn() {
     advance_to_player_main(&mut r, P1, "Taunt: following turn");
     r.advance_to_phase(Phase::DeclareAttackers);
     expect_declare_prompt(&r, P1, "Taunt: following turn");
+    assert!(
+        !must_attack(&mut r, p1_bear),
+        "Taunt spans exactly the target player's next turn"
+    );
+    r.declare_attackers(&[])
+        .expect("P1 may decline to attack after Taunt expires");
+}
+
+/// Taunt with three players. The printed "target player" names every player, the caster
+/// included (the engine enumerates `TargetFilter::Player` without a controller exclusion in
+/// `game/targeting.rs::add_players`), so the cast-time offer is pinned to the exact set rather
+/// than checked for membership. With a second, unrestrained defender available, the forced
+/// attack must still be directed only at Taunt's controller: on the target's next turn an
+/// empty declaration is rejected, the attack on the other defender is rejected, and the attack
+/// on the caster is accepted.
+#[test]
+fn taunt_forces_the_targets_creature_to_attack_the_caster_among_three_players() {
+    let mut scenario = table3();
+    let taunt = card(&mut scenario, P0, TAUNT, Zone::Hand);
+    let p1_bear = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    stock_three(&mut scenario);
+    let mut r = scenario.build();
+
+    cast_at_player_offering(&mut r, taunt, P0, &[P0, P1, P2], P1, "Taunt 3p");
+    assert_eq!(zone_of(&r, taunt), Zone::Graveyard, "reach: Taunt resolved");
+
+    // P1's next turn: P2 is a legal defender in this game, so a must-attack that ignored
+    // "you" would accept the attack on P2 where the two-player witness had no alternative.
+    advance_to_player_main(&mut r, P1, "Taunt 3p: target's next turn");
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Taunt 3p: target's next turn");
+    assert!(
+        must_attack(&mut r, p1_bear),
+        "Taunt forces the target player's creatures to attack"
+    );
+    assert!(
+        r.declare_attackers(&[]).is_err(),
+        "an empty declaration is rejected while a creature must attack P0"
+    );
+    assert!(
+        !attack_legal(&r, P1, p1_bear, AttackTarget::Player(P2)),
+        "the forced attack is directed at the caster, not at any other defender"
+    );
+    assert!(
+        r.declare_attackers(&[(p1_bear, AttackTarget::Player(P2))])
+            .is_err(),
+        "the declare-attackers submission on the alternate defender is rejected"
+    );
+    let p0_life = life_of(&r, P0);
+    r.declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+        .expect("the required attack on the caster is accepted");
+    combat_without_blocks(&mut r, "Taunt 3p: forced attack");
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 2,
+        "the forced attack landed on the caster"
+    );
+
+    // P1's following turn: the requirement has expired.
+    advance_to_player_main(&mut r, P1, "Taunt 3p: following turn");
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Taunt 3p: following turn");
     assert!(
         !must_attack(&mut r, p1_bear),
         "Taunt spans exactly the target player's next turn"
