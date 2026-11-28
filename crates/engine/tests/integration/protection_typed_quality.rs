@@ -1,14 +1,17 @@
 //! Protection from a typed object quality: "protection from non-Spirit
-//! creatures", "from God creatures", "from legendary creatures", "from snow",
-//! "from non-Human creatures".
+//! creatures", "from God creatures", "from legendary creatures", "from snow".
 //!
 //! CR 702.16a: protection from a quality is protection from every object with
 //! that quality. CR 702.16f: a creature with protection from a quality can't be
 //! blocked by creatures with it; CR 702.16b: it can't be the target of spells or
 //! abilities from sources with it. These printed cards' qualities used to stay
 //! the parser's raw `ProtectionTarget::CardType(<text>)` catch-all, which the
-//! matcher cannot read, so each card protected from nothing. They now lower to a
+//! matcher cannot read, so each card protected nothing. They now lower to a
 //! typed `ProtectionTarget::Filter` the matcher reads from the protection source.
+//! Spare from Evil's GRANTED "non-Human creatures" quality is deliberately
+//! excluded (fenced): an embedded grant whose source can sit in a hidden zone
+//! with no exit last-known information keeps the raw quality, so coverage
+//! flags it instead of claiming a protection the matcher cannot evaluate.
 //!
 //! Every witness drives the public actions of printed cards from the committed
 //! card fixture (`add_real_card`): attackers are declared, blockers are offered
@@ -21,6 +24,7 @@
 
 use std::collections::HashMap;
 
+use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -32,13 +36,14 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
-/// The prompt P1 gets after P0 attacks: which of P1's creatures the engine
-/// offers as a blocker for which attacker.
-fn block_options(runner: &GameRunner) -> HashMap<ObjectId, Vec<ObjectId>> {
+/// The prompt the defending player gets after an attack: which of their
+/// creatures the engine offers as a blocker for which attacker.
+fn block_options(runner: &GameRunner, defender: PlayerId) -> HashMap<ObjectId, Vec<ObjectId>> {
     let WaitingFor::DeclareBlockers {
         player,
         valid_block_targets,
@@ -46,11 +51,11 @@ fn block_options(runner: &GameRunner) -> HashMap<ObjectId, Vec<ObjectId>> {
     } = runner.state().waiting_for.clone()
     else {
         panic!(
-            "P0's attack must open the declare-blockers prompt, got {}",
+            "the attack must open the declare-blockers prompt, got {}",
             runner.waiting_for_kind()
         );
     };
-    assert_eq!(player, P1, "the defending player declares blockers");
+    assert_eq!(player, defender, "the defending player declares blockers");
     valid_block_targets
 }
 
@@ -119,7 +124,7 @@ fn who_may_block(
             .act(GameAction::PassPriority)
             .expect("a player passes priority in the declare-attackers step");
     }
-    let options = block_options(&runner);
+    let options = block_options(&runner, P1);
     let may_block = blocker_ids
         .iter()
         .map(|blocker| {
@@ -339,27 +344,6 @@ fn ronom_hulk_takes_no_combat_damage_from_a_snow_creature() {
 }
 
 #[test]
-fn spare_from_evil_grants_protection_from_non_humans_to_each_creature() {
-    // "Creatures you control gain protection from non-Human creatures until end
-    // of turn." Thalia's Lieutenant is a Human Soldier: a Human in addition to
-    // other types is not a non-Human creature (the card's ruling), and Mistwalker
-    // is a Changeling, so both may block. Runeclaw Bear is no Human.
-    assert_protection_from_blockers(
-        "Grizzly Bears",
-        "Grizzly Bears",
-        &[
-            ("Runeclaw Bear", false),
-            ("Thalia's Lieutenant", true),
-            ("Mistwalker", true),
-        ],
-        &["Spare from Evil"],
-        |runner, spells| {
-            runner.cast(spells[0]).resolve();
-        },
-    );
-}
-
-#[test]
 fn harbinger_of_spring_cannot_be_targeted_by_a_non_spirit_creature() {
     // CR 702.16b: "Protection from non-Spirit creatures" — a creature that is no
     // Spirit may not target Harbinger of Spring. Prodigal Sorcerer ("{T}: This
@@ -491,7 +475,7 @@ fn harbinger_of_spring_can_be_hit_by_a_sorcerer_that_died_as_a_spirit() {
 #[test]
 fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
-    for response in [None, Some("Spare from Evil"), Some("Stave Off")] {
+    for response in [None, Some("Stave Off")] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let source = scenario.add_real_card(P0, "Spara's Adjudicators", Zone::Hand, db);
@@ -537,19 +521,13 @@ fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
 
         if let Some(spell) = spell {
             runner.act(GameAction::PassPriority).expect("P0 passes");
-            let cast = runner.cast(spell);
-            if response == Some("Stave Off") {
-                cast.target_object(arbor).commit();
-                runner.resolve_top();
-                runner
-                    .act(GameAction::ChooseOption {
-                        choice: "Blue".to_owned(),
-                    })
-                    .expect("choose protection from blue");
-            } else {
-                cast.commit();
-                runner.resolve_top();
-            }
+            runner.cast(spell).target_object(arbor).commit();
+            runner.resolve_top();
+            runner
+                .act(GameAction::ChooseOption {
+                    choice: "Blue".to_owned(),
+                })
+                .expect("choose protection from blue");
             assert_eq!(runner.state().stack.len(), 1);
             assert!(runner.state().objects[&arbor]
                 .keywords
@@ -558,7 +536,7 @@ fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
         }
 
         // CR 608.2b + CR 702.16b: the sole target is now illegal against
-        // the last-known source (a blue non-Human creature).
+        // the last-known source (a blue creature).
         runner.resolve_top();
         assert_settled(&runner);
         assert_eq!(
@@ -567,4 +545,330 @@ fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
             "unexpected mana ability grant after {response:?}"
         );
     }
+}
+
+/// The Black Market Connections "Hire a Mercenary" token (3/2 colorless
+/// Shapeshifter with changeling) created through the printed phase trigger's
+/// real mode choice (CR 603.1 + CR 603.3c). Returns the settled runner (P0
+/// priority in the precombat main) and the token.
+///
+/// The board also holds Unnatural Selection and a Grizzly Bears under P0, and
+/// Sigrid under P1: the token will block Sigrid on P1's following turn. Giant
+/// Growth sits in P0's hand so the damage witness can give the 3/2 Bear enough
+/// toughness to survive Sigrid's first-strike damage and hit back.
+fn hire_mercenary(db: &CardDatabase) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Draw);
+    scenario.with_library_top(P0, &["Forest", "Island", "Swamp", "Mountain"]);
+    scenario.with_library_top(P1, &["Forest", "Island", "Swamp", "Mountain"]);
+    scenario.add_real_card(P0, "Black Market Connections", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Unnatural Selection", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Sigrid, God-Favored", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut runner = scenario.build();
+    // CR 702.73a + CR 205.3m: GameScenario skips deck hydration, so seed the
+    // creature-type registry the Changeling expansion reads.
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    runner.state_mut().layers_dirty.mark_full();
+
+    let mut modes_chosen = 0;
+    for _ in 0..80 {
+        if modes_chosen == 1
+            && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && mercenary_token(&runner).is_some()
+        {
+            let token = mercenary_token(&runner).expect("the Mercenary token entered");
+            return (runner, token);
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::AbilityModeChoice { .. } => {
+                runner
+                    .act(GameAction::SelectModes { indices: vec![2] })
+                    .expect("choose Hire a Mercenary");
+                modes_chosen += 1;
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the triggers");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget { target: None })
+                    .expect("decline the optional trigger target");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline the optional effect");
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("a player passes priority");
+            }
+            other => panic!("unexpected prompt during the phase trigger: {other:?}"),
+        }
+    }
+    panic!("Black Market Connections' mode never resolved");
+}
+
+fn mercenary_token(runner: &GameRunner) -> Option<ObjectId> {
+    runner
+        .state()
+        .objects
+        .values()
+        .find(|object| {
+            object.is_token && object.zone == Zone::Battlefield && object.name == "Shapeshifter"
+        })
+        .map(|object| object.id)
+}
+
+fn object_named(runner: &GameRunner, name: &str) -> ObjectId {
+    runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == name && object.zone == Zone::Battlefield)
+        .map(|object| object.id)
+        .unwrap_or_else(|| panic!("{name} must be on the battlefield"))
+}
+
+fn card_in_hand(runner: &GameRunner, name: &str) -> ObjectId {
+    runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == name && object.zone == Zone::Hand)
+        .map(|object| object.id)
+        .unwrap_or_else(|| panic!("{name} must be in hand"))
+}
+
+/// Pass single-seat priority until `player` holds it (CR 117.3d).
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..8 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+            return;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("a player passes priority");
+    }
+    panic!(
+        "{player:?} never received priority: {}",
+        runner.waiting_for_kind()
+    );
+}
+
+/// Pass priority one seat at a time to `expected`'s precombat main; seats not
+/// under test declare no attackers and no blockers.
+fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
+    for _ in 0..400 {
+        let state = runner.state();
+        if state.active_player == expected
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            other => panic!("next_turn: unexpected {other:?}"),
+        }
+    }
+    panic!("{expected:?}'s turn never arrived");
+}
+
+/// Attack `defender` with `attacker` and return the declare-blockers offer map.
+fn attack_and_block_options(
+    runner: &mut GameRunner,
+    attacker: ObjectId,
+    defender: PlayerId,
+) -> HashMap<ObjectId, Vec<ObjectId>> {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(defender))])
+        .expect("the active player declares the attack");
+    for _ in 0..4 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("a player passes priority in the declare-attackers step");
+    }
+    block_options(runner, defender)
+}
+
+fn assert_changeling_god(runner: &GameRunner, token: ObjectId) {
+    let object = &runner.state().objects[&token];
+    assert!(
+        object.has_keyword(&Keyword::Changeling),
+        "the Mercenary token carries Changeling"
+    );
+    assert_eq!(object.power, Some(3), "printed 3/2");
+    assert_eq!(object.toughness, Some(2), "printed 3/2");
+    assert!(
+        object
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Shapeshifter"),
+        "printed Shapeshifter: {:?}",
+        object.card_types.subtypes
+    );
+    assert!(
+        object
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "God"),
+        "CR 702.73a: a Changeling is every creature type, so a God: {:?}",
+        object.card_types.subtypes
+    );
+}
+
+/// CR 702.73a + CR 604.3 + CR 613.3: a Changeling TOKEN must carry the same
+/// characteristic-defining "every creature type" ability a printed card does.
+/// Without it the keyword-only fixup re-expands every creature type after the
+/// layer pass, so Unnatural Selection's "becomes a Bear" never sticks and
+/// Sigrid's protection from God creatures keeps refusing the block.
+#[test]
+fn sigrid_refuses_a_changeling_token_blocker_until_it_becomes_a_bear() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+
+    // Unchanged: the token is a God, so Sigrid's protection refuses the block
+    // (CR 702.16f). The ordinary Grizzly Bears is the live-prompt control.
+    let (mut runner, token) = hire_mercenary(db);
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    assert_changeling_god(&runner, token);
+    next_turn(&mut runner, P1);
+    let sigrid = object_named(&runner, "Sigrid, God-Favored");
+    let offer = attack_and_block_options(&mut runner, sigrid, P0);
+    assert!(
+        !offer
+            .get(&token)
+            .is_some_and(|attackers| attackers.contains(&sigrid)),
+        "CR 702.16f: the God token cannot block Sigrid, offer {offer:?}"
+    );
+    let bears = object_named(&runner, "Grizzly Bears");
+    assert!(
+        offer
+            .get(&bears)
+            .is_some_and(|attackers| attackers.contains(&sigrid)),
+        "control: an ordinary blocker is offered, offer {offer:?}"
+    );
+    runner
+        .declare_blockers(&[(token, sigrid)])
+        .expect_err("a God token may not block Sigrid");
+    runner
+        .declare_blockers(&[(bears, sigrid)])
+        .expect("an ordinary blocker is accepted");
+
+    // Transformed: the printed Unnatural Selection makes the token a Bear, and
+    // the exact type line proves the CDA no longer re-expands after the change.
+    let (mut runner, token) = hire_mercenary(db);
+    next_turn(&mut runner, P1);
+    let sigrid = object_named(&runner, "Sigrid, God-Favored");
+    pass_priority_to(&mut runner, P0);
+    runner.state_mut().players[P0.0 as usize]
+        .mana_pool
+        .add(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    let selection = object_named(&runner, "Unnatural Selection");
+    runner
+        .activate(selection, 0)
+        .target_object(token)
+        .choose_option("Bear")
+        .resolve();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    {
+        let object = &runner.state().objects[&token];
+        assert!(
+            object.has_keyword(&Keyword::Changeling),
+            "CR 205.1a: the type change does not remove the ability"
+        );
+        assert_eq!(
+            object.card_types.subtypes,
+            ["Bear"],
+            "the layer-4 type change must replace the CDA's types, not add to them"
+        );
+        assert_eq!(object.power, Some(3), "the Bear keeps the printed P/T");
+        assert_eq!(object.toughness, Some(2), "the Bear keeps the printed P/T");
+    }
+
+    // CR 702.7b: Sigrid deals its 2 first-strike damage in a substep before the
+    // token's. A 3/2 Bear would die there and deal nothing, so give it +3/+3 (a
+    // 6/5): it survives that substep and its own damage lands in the regular
+    // one. The pump is the reach guard that the final witness really measures
+    // an opposing source's unprevented damage, not Sigrid's first strike.
+    let growth = card_in_hand(&runner, "Giant Growth");
+    runner.state_mut().players[P0.0 as usize]
+        .mana_pool
+        .add(ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]));
+    pass_priority_to(&mut runner, P0);
+    runner.cast(growth).target_object(token).resolve();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    {
+        let object = &runner.state().objects[&token];
+        assert_eq!(
+            object.power,
+            Some(6),
+            "reach guard: Giant Growth is applied"
+        );
+        assert_eq!(
+            object.toughness,
+            Some(5),
+            "reach guard: the Bear survives Sigrid's 2 first-strike damage"
+        );
+    }
+
+    let offer = attack_and_block_options(&mut runner, sigrid, P0);
+    assert!(
+        offer
+            .get(&token)
+            .is_some_and(|attackers| attackers.contains(&sigrid)),
+        "CR 205.1a + CR 613.3: the Bear may block Sigrid, offer {offer:?}"
+    );
+    runner
+        .declare_blockers(&[(token, sigrid)])
+        .expect("the Bear may block Sigrid");
+    runner.combat_damage();
+    runner.advance_until_stack_empty();
+    // CR 702.16e + CR 704.5g: the Bear is no longer a God, so its 6 combat
+    // damage is not prevented and is lethal to the 2/2 Sigrid.
+    assert_eq!(
+        runner.state().objects[&sigrid].zone,
+        Zone::Graveyard,
+        "the 6/5 Bear's combat damage is not prevented, so Sigrid dies"
+    );
+    assert_eq!(
+        runner.state().objects[&token].zone,
+        Zone::Battlefield,
+        "control: the pumped Bear survives Sigrid's 2 first-strike damage and dealt its own"
+    );
+    assert_eq!(
+        runner.state().objects[&token].damage_marked,
+        2,
+        "Sigrid's first-strike damage still reaches the token"
+    );
 }

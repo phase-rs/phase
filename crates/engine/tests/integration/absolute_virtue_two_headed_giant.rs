@@ -1,0 +1,295 @@
+//! CR 102.3 + CR 702.16b + CR 702.16e + CR 702.16k + CR 810.1: "You have
+//! protection from each of your opponents" (Absolute Virtue) is team-aware in
+//! Two-Headed Giant. A teammate's source is not an opponent's source, so a
+//! teammate may target and damage the protected player; an opposing team's
+//! spell may not target them and its damage is prevented.
+//!
+//! 2HG seating (`FormatConfig::two_headed_giant()`, 4 players): P0+P1 are team
+//! A, P2+P3 team B (see `game::topology::teammates`). Absolute Virtue is built
+//! from its pinned printing's verbatim Oracle text (MTGJSON, printing FIN);
+//! Shock and Manabarbs are printed cards from the committed integration
+//! fixture, and the tapped Forest is a plain basic land.
+
+use engine::game::players::team_life_total;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{ControllerRef, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::ProtectionTarget;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+
+/// The pinned printing's Oracle text (MTGJSON; printing FIN).
+const ABSOLUTE_VIRTUE: &str = "This spell can't be countered.\nFlying\nYou have protection from each of your opponents. (You can't be dealt damage, enchanted, or targeted by anything controlled by your opponents.)";
+
+fn board() -> GameScenario {
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 10834);
+    sc.at_phase(Phase::PreCombatMain);
+    sc
+}
+
+/// Absolute Virtue under `player`, from the real card's Oracle text.
+fn absolute_virtue(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+    sc.add_creature(player, "Absolute Virtue", 8, 8)
+        .from_oracle_text_with_keywords(&["Flying"], ABSOLUTE_VIRTUE)
+        .id()
+}
+
+fn red_mana(sc: &mut GameScenario, player: PlayerId) {
+    sc.with_mana_pool(
+        player,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+}
+
+/// Build and run one layers pass, so the static-presence index reflects the
+/// scenario board before any legality/prevention query reads it.
+fn build_layered(sc: GameScenario) -> GameRunner {
+    let mut runner = sc.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    runner
+}
+
+/// Announce `spell` with no targets yet, opening its target-selection prompt.
+fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is announced and reaches target selection");
+}
+
+fn legal_targets(runner: &GameRunner) -> Vec<TargetRef> {
+    let WaitingFor::TargetSelection { target_slots, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected a target-selection prompt, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(target_slots.len(), 1, "Shock has one target slot");
+    assert!(
+        !target_slots[0].legal_targets.is_empty(),
+        "reach guard: the spell offers at least one legal target"
+    );
+    target_slots[0].legal_targets.clone()
+}
+
+/// Pass priority until `player` holds it.
+///
+/// CR 805.5b: in Two-Headed Giant a team holds priority together, and the
+/// window parks on the team's representative. A single-seat `PassPriority`
+/// records only that seat's pass, leaving its team holding priority, so the
+/// driver must pass for the whole holding team (`pass_holding_team`) to hand
+/// priority to the next team (CR 117.3d).
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..8 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+            return;
+        }
+        runner
+            .pass_holding_team()
+            .expect("the holding team passes priority");
+    }
+    panic!(
+        "{player:?} never received priority: {}",
+        runner.waiting_for_kind()
+    );
+}
+
+/// Resolve the stack and any resolution prompt to an empty-stack priority
+/// window (CR 117.4 + CR 805.5b: the holding team passes together).
+fn settle(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the triggers");
+            }
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("choose the replacement");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("decide the optional effect");
+            }
+            other => panic!("unexpected resolution prompt {other:?}"),
+        }
+    }
+    panic!("the stack did not settle");
+}
+
+/// Reach guard: the card's printed statics parsed as typed abilities, so a
+/// refusal below is production behaviour and not a parse gap.
+#[test]
+fn absolute_virtue_parses_a_team_aware_player_protection() {
+    let mut sc = board();
+    let virtue = absolute_virtue(&mut sc, P1);
+    // `GameScenario::state` is `pub(crate)`; `build` moves that state verbatim
+    // into a `GameRunner`, whose `state()` is the public read accessor.
+    let runner = sc.build();
+    let object = &runner.state().objects[&virtue];
+    assert!(
+        object
+            .base_static_definitions
+            .iter()
+            .any(|definition| matches!(
+                &definition.mode,
+                StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(ControllerRef::Opponent))
+            )),
+        "Absolute Virtue must parse as PlayerProtection(FromPlayer(Opponent)), got {:?}",
+        object.base_static_definitions
+    );
+    assert!(
+        object
+            .base_static_definitions
+            .iter()
+            .any(|definition| matches!(&definition.mode, StaticMode::CantBeCountered)),
+        "reach guard: the printed spell static parsed too, so no line fell through to a gap"
+    );
+}
+
+/// CR 702.16b + CR 102.3: an opposing team's spell may not target the protected
+/// player, while the caster's own teammate is still targetable.
+#[test]
+fn an_opposing_teams_spell_cannot_target_the_protected_player() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut sc = board();
+    absolute_virtue(&mut sc, P1);
+    let shock = sc.add_real_card(P2, "Shock", Zone::Hand, db);
+    red_mana(&mut sc, P2);
+    let mut runner = build_layered(sc);
+
+    pass_priority_to(&mut runner, P2);
+    announce(&mut runner, shock);
+    let offered = legal_targets(&runner);
+    assert!(
+        !offered.contains(&TargetRef::Player(P1)),
+        "CR 702.16b: an opposing team's spell may not target the protected player, offered {offered:?}"
+    );
+    assert!(
+        offered.contains(&TargetRef::Player(P3)),
+        "control: the caster's teammate is a legal target, offered {offered:?}"
+    );
+
+    let life = team_life_total(runner.state(), P2);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P3)),
+        })
+        .expect("a teammate is a legal target");
+    settle(&mut runner);
+    assert_eq!(
+        team_life_total(runner.state(), P2),
+        life - 2,
+        "control: Shock resolved against the caster's teammate"
+    );
+}
+
+/// CR 102.3 + CR 702.16b: a teammate is not an opponent, so the protected
+/// player's teammate may target them and the damage is dealt.
+#[test]
+fn a_teammates_spell_can_target_and_damage_the_protected_player() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut sc = board();
+    absolute_virtue(&mut sc, P1);
+    let shock = sc.add_real_card(P0, "Shock", Zone::Hand, db);
+    red_mana(&mut sc, P0);
+    let mut runner = build_layered(sc);
+    let life = team_life_total(runner.state(), P1);
+
+    announce(&mut runner, shock);
+    let offered = legal_targets(&runner);
+    assert!(
+        offered.contains(&TargetRef::Player(P1)),
+        "CR 102.3: a teammate's spell may target the protected player, offered {offered:?}"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("a teammate's spell may target the protected player");
+    settle(&mut runner);
+    assert_eq!(
+        team_life_total(runner.state(), P1),
+        life - 2,
+        "the teammate's Shock dealt its 2 damage: a teammate is not an opponent"
+    );
+}
+
+/// CR 702.16e + CR 102.3: Manabarbs controlled by an opponent damages P0, and
+/// P0's protection from that opponent prevents it.
+#[test]
+fn an_opposing_teams_triggered_damage_is_prevented() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut sc = board();
+    absolute_virtue(&mut sc, P0);
+    sc.add_real_card(P2, "Manabarbs", Zone::Battlefield, db);
+    assert_eq!(
+        damage_from_tapping_forest(sc),
+        0,
+        "CR 702.16e: an opposing team's trigger deals no damage to the protected player"
+    );
+}
+
+/// CR 702.16e + CR 102.3: the same Manabarbs on P0's TEAMMATE is not an
+/// opponent's source, so its damage is dealt — the team-aware discriminator for
+/// the damage-prevention authority.
+#[test]
+fn a_teammates_triggered_damage_is_not_prevented() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut sc = board();
+    absolute_virtue(&mut sc, P0);
+    sc.add_real_card(P1, "Manabarbs", Zone::Battlefield, db);
+    assert_eq!(
+        damage_from_tapping_forest(sc),
+        1,
+        "a teammate is not an opponent, so the damage is dealt"
+    );
+}
+
+/// P0 taps a Forest for mana, firing Manabarbs' "this enchantment deals 1 damage
+/// to that player" trigger at P0; returns the protected team's life loss.
+fn damage_from_tapping_forest(mut sc: GameScenario) -> i32 {
+    let forest = sc.add_basic_land(P0, ManaColor::Green);
+    let mut runner = build_layered(sc);
+    let life = team_life_total(runner.state(), P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forest,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 taps the Forest for mana");
+    settle(&mut runner);
+    life - team_life_total(runner.state(), P0)
+}

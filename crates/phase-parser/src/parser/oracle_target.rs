@@ -28514,20 +28514,48 @@ mod zone_list_grammar {
 mod protection_quality_tests {
     use super::*;
 
-    /// The quality as the keyword-line hook reads it: the typed lookup keeps its
-    /// result unless that is the catch-all `CardType(raw)`, which is then lowered.
-    fn parse_protection_quality(quality: &str) -> ProtectionTarget {
+    /// The quality as the keyword-line hook reads it under `policy`: the typed
+    /// lookup keeps its result unless that is the catch-all `CardType(raw)`,
+    /// which is then lowered — except a grant fragment's negated-subtype
+    /// quality, which the hook fences (see
+    /// `oracle_keyword::protection_quality_is_non_subtype`).
+    fn parse_protection_quality(
+        quality: &str,
+        policy: crate::parser::oracle_keyword::KeywordRemainderPolicy,
+    ) -> ProtectionTarget {
+        use crate::parser::oracle_keyword::KeywordRemainderPolicy;
+
         let target = crate::types::keywords::parse_protection_target(quality);
         if let ProtectionTarget::CardType(raw) = &target {
             if let Some(lowered) = lower_protection_card_type(raw) {
-                return lowered;
+                let keep_raw = policy == KeywordRemainderPolicy::DiscardRemainder
+                    && matches!(
+                        &lowered,
+                        ProtectionTarget::Filter(filter)
+                            if crate::parser::oracle_keyword::protection_quality_is_non_subtype(
+                                filter
+                            )
+                    );
+                if !keep_raw {
+                    return lowered;
+                }
             }
         }
         target
     }
 
     fn lowered(text: &str) -> TypedFilter {
-        match parse_protection_quality(text) {
+        lowered_under(
+            text,
+            crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming,
+        )
+    }
+
+    fn lowered_under(
+        text: &str,
+        policy: crate::parser::oracle_keyword::KeywordRemainderPolicy,
+    ) -> TypedFilter {
+        match parse_protection_quality(text, policy) {
             ProtectionTarget::Filter(TargetFilter::Typed(typed)) => typed,
             other => panic!("{text:?} must lower to a typed filter, got {other:?}"),
         }
@@ -28608,7 +28636,10 @@ mod protection_quality_tests {
             "permanents that were cast this turn",
         ] {
             assert_eq!(
-                parse_protection_quality(text),
+                parse_protection_quality(
+                    text,
+                    crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming
+                ),
                 ProtectionTarget::CardType(text.to_string()),
                 "{text:?} must stay the raw CardType quality"
             );
@@ -28628,22 +28659,174 @@ mod protection_quality_tests {
             "wizards",
         ] {
             assert_eq!(
-                parse_protection_quality(text),
+                parse_protection_quality(
+                    text,
+                    crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming
+                ),
                 ProtectionTarget::CardType(text.to_string()),
                 "{text:?} is satisfiable and must not be lowered"
             );
         }
         assert_eq!(
-            parse_protection_quality("red"),
+            parse_protection_quality(
+                "red",
+                crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming
+            ),
             ProtectionTarget::Color(ManaColor::Red)
         );
         assert_eq!(
-            parse_protection_quality("everything"),
+            parse_protection_quality(
+                "everything",
+                crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming
+            ),
             ProtectionTarget::Everything
         );
         assert!(matches!(
-            parse_protection_quality("mana value 3 or less"),
+            parse_protection_quality(
+                "mana value 3 or less",
+                crate::parser::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming
+            ),
             ProtectionTarget::Filter(TargetFilter::Typed(_))
         ));
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: an EMBEDDED GRANT whose lowered
+    /// quality negates a subtype stays the raw text, because the subtype leg is
+    /// read from the protected source and a hidden-zone source with no exit
+    /// last-known information reaches the matcher as `NameOnly`. The printed
+    /// line of the same shape still lowers.
+    #[test]
+    fn granted_non_subtype_qualities_stay_raw_but_printed_lines_lower() {
+        use crate::parser::oracle_keyword::KeywordRemainderPolicy;
+
+        for text in ["non-human creatures", "non-spirit creatures"] {
+            assert_eq!(
+                parse_protection_quality(text, KeywordRemainderPolicy::DiscardRemainder),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?} is an embedded grant and must stay the raw quality"
+            );
+            assert!(
+                matches!(
+                    parse_protection_quality(text, KeywordRemainderPolicy::RequireAllConsuming),
+                    ProtectionTarget::Filter(TargetFilter::Typed(_))
+                ),
+                "{text:?} on a printed line must still lower"
+            );
+        }
+
+        // The gate keys on the negated SUBTYPE only; a negated core type and a
+        // positive subtype both lower in every policy.
+        assert!(matches!(
+            parse_protection_quality(
+                "noncreature permanents",
+                KeywordRemainderPolicy::DiscardRemainder
+            ),
+            ProtectionTarget::Filter(TargetFilter::Typed(_))
+        ));
+        assert!(matches!(
+            parse_protection_quality("god creatures", KeywordRemainderPolicy::DiscardRemainder),
+            ProtectionTarget::Filter(TargetFilter::Typed(_))
+        ));
+        assert!(matches!(
+            parse_protection_quality(
+                "legendary creatures",
+                KeywordRemainderPolicy::DiscardRemainder
+            ),
+            ProtectionTarget::Filter(TargetFilter::Typed(_))
+        ));
+    }
+
+    /// The production entry point: Harbinger of Spring's printed keyword line
+    /// lowers, and Spare from Evil's granted fragment keeps the raw quality
+    /// without leaving an `Unimplemented` gap on either card.
+    #[test]
+    fn oracle_text_keeps_the_grant_fence_and_the_printed_lowering() {
+        use crate::types::ability::{AbilityDefinition, ContinuousModification, Effect};
+        use crate::types::keywords::Keyword;
+
+        fn has_unimplemented(definition: &AbilityDefinition) -> bool {
+            matches!(*definition.effect, Effect::Unimplemented { .. })
+                || definition
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition
+                    .else_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition.mode_abilities.iter().any(has_unimplemented)
+        }
+
+        fn strings(names: &[&str]) -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        }
+
+        let harbinger = crate::parser::parse_oracle_text(
+            "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+            "Harbinger of Spring",
+            &strings(&["Protection", "Soulshift"]),
+            &strings(&["Creature"]),
+            &strings(&["Spirit"]),
+        );
+        assert!(
+            harbinger.extracted_keywords.iter().any(|keyword| matches!(
+                keyword,
+                Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(typed)))
+                    if typed.type_filters.contains(&TypeFilter::Non(Box::new(
+                        TypeFilter::Subtype("Spirit".to_string())
+                    )))
+            )),
+            "a printed non-Spirit keyword line must lower, got {:?}",
+            harbinger.extracted_keywords
+        );
+        assert!(
+            harbinger
+                .abilities
+                .iter()
+                .all(|definition| !has_unimplemented(definition)),
+            "the printed line must be claimed, not left as a gap: {:?}",
+            harbinger.abilities
+        );
+
+        let spare = crate::parser::parse_oracle_text(
+            "Creatures you control gain protection from non-Human creatures until end of turn.",
+            "Spare from Evil",
+            &[],
+            &strings(&["Instant"]),
+            &[],
+        );
+        assert!(
+            spare
+                .abilities
+                .iter()
+                .all(|definition| !has_unimplemented(definition)),
+            "the granted keyword must parse, not become a gap: {:?}",
+            spare.abilities
+        );
+        let mut granted = Vec::new();
+        for definition in &spare.abilities {
+            if let Effect::GenericEffect {
+                static_abilities,
+                duration: _,
+                target: _,
+                end_cost: _,
+            } = definition.effect.as_ref()
+            {
+                for static_definition in static_abilities {
+                    for modification in &static_definition.modifications {
+                        if let ContinuousModification::AddKeyword { keyword } = modification {
+                            granted.push(keyword.clone());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            granted,
+            vec![Keyword::Protection(ProtectionTarget::CardType(
+                "non-human creatures".to_string()
+            ))],
+            "Spare from Evil's embedded grant must stay the raw quality (the fence)"
+        );
     }
 }

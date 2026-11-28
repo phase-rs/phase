@@ -29760,8 +29760,9 @@ mod typed_protection_fence_tests {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
     }
 
-    /// The five printed cards whose quality is a typed object description are no
-    /// longer flagged; a card whose quality the matcher still cannot read is.
+    /// The four printed cards whose quality is a typed object description are no
+    /// longer flagged. Spare from Evil's granted quality is FENCED (asserted
+    /// below), as is a card whose quality the matcher still cannot read.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
         use crate::types::card_type::Supertype;
@@ -29782,7 +29783,7 @@ mod typed_protection_fence_tests {
             ],
             ..Default::default()
         };
-        let cases: [PrintedCard<'_>; 5] = [
+        let cases: [PrintedCard<'_>; 4] = [
             (
                 "Harbinger of Spring",
                 "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
@@ -29790,14 +29791,6 @@ mod typed_protection_fence_tests {
                 &["Creature"],
                 &["Spirit"],
                 non_type("Spirit"),
-            ),
-            (
-                "Spare from Evil",
-                "Creatures you control gain protection from non-Human creatures until end of turn.",
-                &[],
-                &["Instant"],
-                &[],
-                non_type("Human"),
             ),
             (
                 "Sigrid, God-Favored",
@@ -29841,25 +29834,8 @@ mod typed_protection_fence_tests {
         for (name, oracle, keywords, types, subtypes, expected) in cases {
             let face = parsed_face(name, oracle, keywords, types, subtypes);
             let protection = filter_keyword(expected);
-            let retained =
-                if name == "Spare from Evil" {
-                    face.abilities.iter().any(|ability| {
-                        match ability.effect.as_ref() {
-                    Effect::GenericEffect { static_abilities, .. } => static_abilities
-                        .iter()
-                        .flat_map(|definition| &definition.modifications)
-                        .any(|modification| {
-                            matches!(modification, ContinuousModification::AddKeyword { keyword }
-                                if keyword == &protection)
-                        }),
-                    _ => false,
-                }
-                    })
-                } else {
-                    face.keywords.contains(&protection)
-                };
             assert!(
-                retained,
+                face.keywords.contains(&protection),
                 "{name}: production parse must retain {protection:?}"
             );
             let features = features_of(&face);
@@ -29868,6 +29844,48 @@ mod typed_protection_fence_tests {
                 "{name}: a lowered typed protection quality must not be flagged inert"
             );
         }
+        // CR 702.16a + CR 400.7 + CR 608.2h: Spare from Evil's granted
+        // "non-Human creatures" quality is FENCED — the parser keeps it raw, so
+        // coverage keeps flagging it instead of claiming a protection the
+        // matcher cannot read from a hidden-zone source (the follow-up witness:
+        // a channeled hand-ability damage source through Pariah).
+        let spare = parsed_face(
+            "Spare from Evil",
+            "Creatures you control gain protection from non-Human creatures until end of turn.",
+            &[],
+            &["Instant"],
+            &[],
+        );
+        let fenced = Keyword::Protection(ProtectionTarget::CardType(
+            "non-human creatures".to_string(),
+        ));
+        let mut fenced_granted = false;
+        for ability in &spare.abilities {
+            if let Effect::GenericEffect {
+                static_abilities,
+                duration: _,
+                target: _,
+                end_cost: _,
+            } = ability.effect.as_ref()
+            {
+                for definition in static_abilities {
+                    fenced_granted |= definition.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddKeyword { keyword } if keyword == &fenced
+                        )
+                    });
+                }
+            }
+        }
+        assert!(
+            fenced_granted,
+            "Spare from Evil must keep the raw non-Human quality (the fence)"
+        );
+        assert!(
+            features_of(&spare).contains_key(TAG),
+            "the fenced grant must stay flagged {TAG}"
+        );
         // CR 810: "creatures your opponents control" needs the team topology the
         // protection check lacks, so Crypsis stays raw text and flagged.
         assert!(
