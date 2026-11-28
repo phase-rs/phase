@@ -1256,6 +1256,12 @@ pub(crate) fn eliminate_players(
         // the end of this function then places the dilemma observers queued at
         // its mode choice (CR 603.3b).
         drop_unanswerable_pending_trigger_target_prompt_after_departure(state);
+        // CR 601.2c + CR 800.4a: a cast still announcing targets has the same
+        // problem when the departure changed its legal set (a permanent
+        // reverted to its owner's control, or one left the game). Rebuild the
+        // prompt here — still before the dead-actor repoint below, which would
+        // otherwise discard it.
+        rebuild_cast_target_selection_prompt_after_departure(state);
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1681,7 +1687,18 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
     // put on the stack; the helper returns false if another path already took
     // it or if a legal complete assignment for its required targets remains.
     if !super::stack::top_pending_trigger_has_no_legal_required_targets(state, entry_id) {
-        return;
+        // CR 601.2c + CR 603.3d + CR 800.4a: a legal complete assignment still
+        // exists, but the live prompt still offers the pre-departure legal set.
+        // Rebuild its slots and replayed prefix from the current board so the
+        // chooser is not left with a dead target list. A prompt that cannot be
+        // rebuilt at all falls through to the removal below.
+        if super::engine::rebuild_pending_trigger_target_selection_prompt(state) {
+            return;
+        }
+        tracing::debug!(
+            "pending trigger target prompt survived the departure but could not be rebuilt; \
+             removing the half-built ability"
+        );
     }
     // CR 700.17 (edition effective 2026-11-06): the dilemma was faced at the
     // mode choice (CR 603.2), so removing the half-built ability does not undo
@@ -1729,6 +1746,76 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
     };
     state.waiting_for = WaitingFor::Priority {
         player: next_player,
+    };
+}
+
+/// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a
+/// departure changed which targets are legal. A departing player's control
+/// effects end and the objects it owns leave the game, so a cast still
+/// announcing targets can gain a target (a permanent reverts to its owner's
+/// control) or lose one. The prompt's slot set and its already-decided prefix
+/// are recomputed from the surviving board; the announcement itself, its
+/// chooser, and its per-slot mode labels (when the slot shape is unchanged)
+/// stay put.
+///
+/// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
+/// controller is alive — `abandon_pending_casts` already removed a departing
+/// caster's announcement. An ability whose slots cannot be rebuilt (an
+/// unresolved X, or no legal target) keeps the existing prompt; the
+/// zero-legal-target auto-cancel is a separate engine-owner decision.
+fn rebuild_cast_target_selection_prompt_after_departure(state: &mut GameState) {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        mode_labels,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    if !players::is_alive(state, pending_cast.ability.controller) {
+        return;
+    }
+    let ability = pending_cast.ability.clone();
+    let constraints = pending_cast.target_constraints.clone();
+    let selected_prefix = selection.selected_slots.clone();
+    let prompt_mode_labels = mode_labels.clone();
+    let player = *player;
+    let pending_cast = pending_cast.clone();
+
+    // CR 107.1b: an unresolved X cannot rebuild its slots (the builder reports
+    // it), so the existing prompt is kept rather than replaced with an empty
+    // or differently shaped one.
+    let rebuilt = super::ability_utils::rebuild_target_selection_progress(
+        state,
+        &ability,
+        &constraints,
+        &selected_prefix,
+    );
+    let (target_slots, selection) = match rebuilt {
+        Ok(pair) => pair,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "cast target prompt could not be rebuilt after a departure"
+            );
+            return;
+        }
+    };
+    // CR 700.2 / CR 601.2b: mode labels are display-only and parallel to the
+    // slots; keep the old labels only when the rebuilt slot shape matches.
+    let mode_labels = if prompt_mode_labels.len() == target_slots.len() {
+        prompt_mode_labels
+    } else {
+        Vec::new()
+    };
+    state.waiting_for = WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        mode_labels,
+        selection,
     };
 }
 

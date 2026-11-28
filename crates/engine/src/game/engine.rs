@@ -19162,6 +19162,122 @@ pub(super) fn begin_pending_trigger_target_selection(
     }))
 }
 
+/// CR 601.2c + CR 603.3d + CR 800.4a: Rebuild the live triggered-ability target
+/// prompt after a departure changed which targets are legal, instead of leaving
+/// the controller to answer from the pre-departure legal set. A departure
+/// removes the objects the leaving player owns and ends the control effects it
+/// gave, so the slots captured when the prompt opened can name objects that
+/// just left the game.
+///
+/// Preconditions: `waiting_for` is `TriggerTargetSelection`, the construction
+/// cursor names the topmost stack entry, and the pending trigger is present.
+/// Returns `false` (leaving the prompt untouched) when any precondition fails
+/// or the ability's slots cannot be rebuilt at all; the caller owns the
+/// removal fallback in that case.
+pub(super) fn rebuild_pending_trigger_target_selection_prompt(state: &mut GameState) -> bool {
+    let WaitingFor::TriggerTargetSelection {
+        target_constraints,
+        selection,
+        mode_labels,
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let Some(entry_id) = state.pending_trigger_entry else {
+        return false;
+    };
+    // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
+    // ability being put on the stack.
+    if state.stack.back().map(|entry| entry.id) != Some(entry_id) {
+        return false;
+    }
+    let Some(pending) = state.pending_trigger.as_ref() else {
+        return false;
+    };
+    let ability = pending.ability.clone();
+    let trigger_event = pending.trigger_event.clone();
+    let subject_match_count = pending.subject_match_count;
+    let trigger_events = if state.pending_trigger_event_batch.is_empty() {
+        trigger_event.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.pending_trigger_event_batch.clone()
+    };
+    let target_constraints = target_constraints.clone();
+    let selected_prefix = selection.selected_slots.clone();
+    let prompt_mode_labels = mode_labels.clone();
+
+    // CR 706.2 + CR 603.12: rebuild under the SAME event context the answer
+    // path re-establishes, so event-context target filters ("creature that
+    // player controls") resolve identically here and when the player answers.
+    super::engine_stack::restamp_pending_die_result(state);
+    let context_snapshot = super::triggers::push_trigger_event_context(
+        state,
+        trigger_event.as_ref(),
+        &trigger_events,
+        subject_match_count,
+    );
+    // CR 601.2c: the stack entry is the ability's identity, the pending trigger
+    // carries the live construction state (mode choice already applied). Build
+    // both when the entry has an ability and prefer the pending trigger's slots
+    // when they differ — the answer path validates against the pending
+    // trigger's ability, so its slot set is the one that must be offered.
+    let entry_ability = state
+        .stack
+        .iter()
+        .rev()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| entry.ability())
+        .cloned();
+    let entry_slots = entry_ability
+        .map(|entry_ability| super::ability_utils::build_target_slots(state, &entry_ability));
+    let rebuilt = super::ability_utils::rebuild_target_selection_progress(
+        state,
+        &ability,
+        &target_constraints,
+        &selected_prefix,
+    );
+    super::triggers::restore_trigger_event_context(state, context_snapshot);
+
+    let (target_slots, selection) = match rebuilt {
+        Ok(pair) => pair,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "pending trigger target prompt could not be rebuilt after a departure"
+            );
+            return false;
+        }
+    };
+    if matches!(&entry_slots, Some(Ok(entry_slots)) if *entry_slots != target_slots) {
+        tracing::debug!(
+            "pending trigger target prompt rebuild: stack entry slots differ from the \
+             pending trigger's; offering the pending trigger's slots"
+        );
+    }
+    // CR 700.2 / CR 601.2b: per-slot mode labels are display-only and parallel
+    // to the slots; keep them only when the rebuilt set still has that shape.
+    let mode_labels = if prompt_mode_labels.len() == target_slots.len() {
+        prompt_mode_labels
+    } else {
+        Vec::new()
+    };
+
+    let WaitingFor::TriggerTargetSelection {
+        target_slots: prompt_slots,
+        mode_labels: prompt_labels,
+        selection: prompt_selection,
+        ..
+    } = &mut state.waiting_for
+    else {
+        return false;
+    };
+    *prompt_slots = target_slots;
+    *prompt_labels = mode_labels;
+    *prompt_selection = selection;
+    true
+}
+
 /// CR 604.2 + CR 110.4: If a land was played from the graveyard via a
 /// frequency-bounded permission source, record the appropriate per-turn slot
 /// as used to prevent a second play/cast from the same source/slot this turn.

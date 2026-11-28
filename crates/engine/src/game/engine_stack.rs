@@ -220,7 +220,7 @@ fn place_trigger_targets(
 /// `EventContextAmount` ("where X is the result") resolves against the rolled
 /// number during the legality check or the step-by-step choose walk. The next
 /// `apply()` clears `die_result_this_resolution`, so this cannot leak.
-fn restamp_pending_die_result(state: &mut GameState) {
+pub(super) fn restamp_pending_die_result(state: &mut GameState) {
     state.die_result_this_resolution = state.pending_trigger.as_ref().and_then(|t| t.die_result);
 }
 

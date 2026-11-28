@@ -2147,6 +2147,73 @@ pub fn choose_target_for_ability(
     Ok(TargetSelectionAdvance::InProgress(next_progress))
 }
 
+/// CR 601.2c + CR 603.3d + CR 800.4a: Rebuild a live target-declaration prompt
+/// against the current board after a departure changed which targets are legal.
+/// A player leaving the game removes the objects it owns and ends the control
+/// effects that gave it control of others, so a prompt opened before the
+/// departure can name a legal set that no longer exists.
+///
+/// Returns the freshly built slot set alongside the progress replayed from the
+/// already-decided `selected_prefix`. A prefix that no longer validates (its
+/// target left the game) or that already covers every slot is stale prompt
+/// data, not a selection made on the current board: the walk restarts at the
+/// first slot rather than carrying an impossible assignment forward.
+pub(crate) fn rebuild_target_selection_progress(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    constraints: &[TargetSelectionConstraint],
+    selected_prefix: &[Option<TargetRef>],
+) -> Result<(Vec<TargetSelectionSlot>, TargetSelectionProgress), EngineError> {
+    let target_slots = build_target_slots(state, ability)?;
+    let selection = rebuild_target_selection_progress_for_slots(
+        state,
+        ability,
+        &target_slots,
+        constraints,
+        selected_prefix,
+    )?;
+    Ok((target_slots, selection))
+}
+
+/// `rebuild_target_selection_progress` with the slot set already in hand.
+fn rebuild_target_selection_progress_for_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    selected_prefix: &[Option<TargetRef>],
+) -> Result<TargetSelectionProgress, EngineError> {
+    if target_slots.is_empty() {
+        // A live prompt with no slots at all has nothing to offer; it is the
+        // caller's "no legal target combinations" case, not a fresh walk.
+        return Err(EngineError::ActionNotAllowed(
+            "No legal target combinations available".to_string(),
+        ));
+    }
+    // CR 601.2c: replay the prefix from the slot count the prompt had reached;
+    // `build_target_selection_progress_for_ability` also auto-advances slots
+    // that lost every legal target, so the rebuilt prompt can move forward but
+    // never back.
+    if !selected_prefix.is_empty() && selected_prefix.len() < target_slots.len() {
+        let replayed = build_target_selection_progress_for_ability(
+            state,
+            ability,
+            target_slots,
+            constraints,
+            selected_prefix.len(),
+            selected_prefix.to_vec(),
+        )
+        .ok()
+        .filter(|selection| selection.current_slot < target_slots.len());
+        if let Some(selection) = replayed {
+            return Ok(selection);
+        }
+    }
+    // CR 601.2c + CR 603.3d: stale prefix, or a prefix that already completed
+    // the walk — begin again at the first slot.
+    begin_target_selection_for_ability(state, ability, target_slots, constraints)
+}
+
 pub fn auto_select_targets(
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
@@ -32154,6 +32221,124 @@ mod tests {
                 .object_slots(|_| CoinObjectPresence::Certain)
                 .collect::<Vec<_>>(),
             vec![0]
+        );
+    }
+
+    /// CR 601.2c + CR 800.4a: a `TargetOnly` chain is the established
+    /// two-target lowering, so a source with two self-creature slots exercises
+    /// the rebuild against a real slot walk.
+    fn two_self_creature_target_slots(source: ObjectId, controller: PlayerId) -> ResolvedAbility {
+        let target = || Effect::TargetOnly {
+            target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+        };
+        let leaf = ResolvedAbility::new(target(), Vec::new(), source, controller);
+        let mut root = ResolvedAbility::new(target(), Vec::new(), source, controller);
+        root.sub_ability = Some(Box::new(leaf));
+        root
+    }
+
+    /// CR 601.2c: with no decided prefix the rebuild starts a fresh walk from
+    /// the current board's first slot.
+    #[test]
+    fn rebuild_target_selection_starts_fresh_without_a_prefix() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let second = create_creature(&mut state, PlayerId(0), CardId(3), "Second Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+
+        let (target_slots, selection) =
+            rebuild_target_selection_progress(&state, &ability, &[], &[])
+                .expect("a two-slot ability rebuilds");
+        assert_eq!(target_slots.len(), 2);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(first)));
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(second)));
+    }
+
+    /// CR 601.2c: a decided prefix whose target is still legal is replayed, so
+    /// the rebuilt prompt continues at the slot the player had reached.
+    #[test]
+    fn rebuild_target_selection_preserves_a_still_legal_prefix() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let second = create_creature(&mut state, PlayerId(0), CardId(3), "Second Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+        let prefix = vec![Some(TargetRef::Object(first))];
+
+        let (target_slots, selection) =
+            rebuild_target_selection_progress(&state, &ability, &[], &prefix)
+                .expect("a still-legal prefix rebuilds");
+        assert_eq!(target_slots.len(), 2);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, prefix);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(second)));
+    }
+
+    /// CR 603.3d + CR 800.4a: a prefix naming a target that no longer exists is
+    /// stale prompt data; the rebuild restarts at the first slot instead of
+    /// carrying an impossible selection forward.
+    #[test]
+    fn rebuild_target_selection_restarts_when_the_prefix_is_stale() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let first = create_creature(&mut state, PlayerId(0), CardId(2), "First Bear");
+        let ability = two_self_creature_target_slots(source, PlayerId(0));
+        let stale = vec![Some(TargetRef::Object(ObjectId(999_999)))];
+
+        let (_, selection) = rebuild_target_selection_progress(&state, &ability, &[], &stale)
+            .expect("a stale prefix restarts instead of failing");
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(first)));
+    }
+
+    /// CR 603.3d: an ability whose rebuilt slot set is empty has no prompt to
+    /// offer; the caller must treat it as "no legal target combinations"
+    /// rather than installing an empty selection.
+    #[test]
+    fn rebuild_target_selection_rejects_an_empty_slot_set() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, PlayerId(0));
+
+        assert!(
+            rebuild_target_selection_progress(&state, &ability, &[], &[]).is_err(),
+            "an empty rebuilt slot set is not a live prompt"
         );
     }
 }

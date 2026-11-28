@@ -1431,6 +1431,192 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
+/// F4-T — CR 601.2c + CR 603.3d + CR 800.4a: Grenzo, Havoc Raiser's
+/// combat-damage trigger chooses its Goad mode and is still choosing its target
+/// when P2 concedes. P1's two legal targets were Bears P1 controlled but P2
+/// owned (P1's two Control Magics); those leave the game with P2, while the
+/// third Bear — owned by P1 and controlled by P2 through P2's Control Magic —
+/// reverts to P1 and becomes the only legal choice. The live prompt must be
+/// rebuilt against the surviving board; at head it still offers the two dead
+/// Bears and rejects the returned one ("Illegal target selected"). Melkotian
+/// Adjudicator's observer puts exactly one +1/+1 counter on it.
+#[test]
+fn a_conceding_owner_rebuilds_the_trigger_target_prompt_around_the_returned_bear() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    // Every Aura below drives the real entry pipeline, so it must enter while
+    // exactly one creature is on the battlefield: CR 303.4f auto-attaches the
+    // sole legal host, whereas several hosts pause on a host choice that
+    // `scenario_db` refuses. All three Control Magics therefore enter before
+    // the second and third Bears; the intended pairings are rebuilt after
+    // `build`.
+    let foe_bear = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    // P1 controls two Bears owned by P2 through P1's two Control Magics; those
+    // are Grenzo's two legal Goad targets before the concession.
+    let control_foe_bear = scenario.add_real_card(P1, "Control Magic", Zone::Battlefield, db);
+    let control_foe_bear_two = scenario.add_real_card(P1, "Control Magic", Zone::Battlefield, db);
+    // The third Bear is owned by P1 and controlled by P2; it is not a legal
+    // Goad target before the concession and reverts to P1 when P2 leaves.
+    let control_returned = scenario.add_real_card(P2, "Control Magic", Zone::Battlefield, db);
+    let foe_bear_two = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let returned = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let grenzo = scenario.add_real_card(P0, "Grenzo, Havoc Raiser", Zone::Battlefield, db);
+    let melkotian = scenario.add_real_card(P0, "Melkotian Adjudicator", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        // The three Auras entered while `foe_bear` was the sole legal host, so
+        // CR 303.4f attached all of them to it. Drop those entry-time host
+        // lists, then wire the intended pairings in both directions.
+        for host in [foe_bear, foe_bear_two, returned] {
+            state.objects.get_mut(&host).unwrap().attachments.clear();
+        }
+        for (aura, creature) in [
+            (control_foe_bear, foe_bear),
+            (control_foe_bear_two, foe_bear_two),
+            (control_returned, returned),
+        ] {
+            state.objects.get_mut(&aura).unwrap().attached_to = Some(creature.into());
+            state
+                .objects
+                .get_mut(&creature)
+                .unwrap()
+                .attachments
+                .push(aura);
+        }
+        state.layers_dirty.mark_full();
+    }
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&foe_bear].controller, P1);
+    assert_eq!(runner.state().objects[&foe_bear_two].controller, P1);
+    assert_eq!(runner.state().objects[&returned].controller, P2);
+    assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(grenzo, AttackTarget::Player(P1))])
+        .expect("declare Grenzo as an attacker");
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::AbilityModeChoice { .. } | WaitingFor::ModeChoice { .. } => {
+                runner
+                    .act(GameAction::SelectModes { indices: vec![0] })
+                    .expect("select Grenzo's Goad mode");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    })
+                    .expect("no blocks");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward combat damage");
+            }
+            other => panic!("unexpected prompt before the Goad target: {other:?}"),
+        }
+    }
+    let legal_before = match runner.state().waiting_for.clone() {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(player, P0);
+            target_slots[selection.current_slot].legal_targets.clone()
+        }
+        other => panic!("REACH: Grenzo's Goad mode asks P0 for its target: {other:?}"),
+    };
+    assert!(legal_before.contains(&TargetRef::Object(foe_bear)));
+    assert!(legal_before.contains(&TargetRef::Object(foe_bear_two)));
+    assert_eq!(
+        legal_before.len(),
+        2,
+        "REACH: exactly the two P1-controlled Bears were legal"
+    );
+    assert_eq!(plus_counters(&runner, melkotian), 0);
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes while the target prompt is open");
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    for foe in [foe_bear, foe_bear_two] {
+        assert_ne!(
+            runner.state().objects[&foe].zone,
+            Zone::Battlefield,
+            "CR 800.4a: P2's Bears left the game with their owner"
+        );
+    }
+    assert_eq!(
+        runner.state().objects[&returned].controller,
+        P1,
+        "CR 800.4a: P2's control effect ended and the Bear reverted to its owner"
+    );
+    assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
+
+    let legal_after = match runner.state().waiting_for.clone() {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(player, P0, "the rebuilt prompt is still P0's");
+            target_slots[selection.current_slot].legal_targets.clone()
+        }
+        other => panic!("the rebuilt prompt must survive the concession: {other:?}"),
+    };
+    assert_eq!(
+        legal_after,
+        vec![TargetRef::Object(returned)],
+        "one legal choice does not auto-select; the returned Bear is the only legal target"
+    );
+    assert_eq!(
+        plus_counters(&runner, melkotian),
+        0,
+        "the dilemma observer has not resolved yet"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(returned)),
+        })
+        .expect("choose the returned Bear");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == grenzo),
+        "REACH: the rebuilt target completed the construction"
+    );
+    drive(&mut runner, Plan::default());
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        plus_counters(&runner, melkotian),
+        1,
+        "Melkotian Adjudicator's dilemma observer resolved exactly once"
+    );
+    assert_eq!(dilemmas(&runner, P0), 1);
+}
+
 /// F4 — CR 603.3d + CR 601.2c + CR 115.3: Vindictive Lich's death trigger
 /// chooses two modes, each "target opponent", and the chosen modes must target
 /// different players. P2 leaves the game while the trigger is still choosing
