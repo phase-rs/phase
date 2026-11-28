@@ -110,13 +110,18 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     _ => break,
                 }
             }
+            // CR 120.3a: the loss repeats its damage only when both amounts are exact and
+            // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss,
+            // so it hides nothing.
             matches!(
                 events.get(next_index),
                 Some(GameEvent::DamageDealt {
                     target: TargetRef::Player(damaged_player),
                     amount: damage,
                     ..
-                }) if damaged_player == player_id && *damage == amount.unsigned_abs()
+                }) if damaged_player == player_id
+                    && *damage == amount.unsigned_abs()
+                    && amount.unsigned_abs() < i32::MAX.unsigned_abs()
             )
         }
         Some(GameEvent::CombatDamageDealtToPlayer {
@@ -4422,6 +4427,41 @@ mod counter_count_log_tests {
         assert_eq!(
             format_segments(&one, &state)[3],
             text(" counter removed from ")
+        );
+    }
+
+    /// CR 120.3a: a life-loss row is redundant with its damage row only when both
+    /// amounts are exact and equal. A `LifeChanged` amount at the `i32` clamp may
+    /// stand for a larger loss, so its row survives beside equal damage; one below
+    /// the clamp still folds into the damage row.
+    #[test]
+    fn a_loss_at_the_i32_clamp_keeps_its_row_beside_equal_damage() {
+        let mut state = GameState::new_two_player(7);
+        let source = relic(&mut state);
+        let pair = |amount: i32| {
+            [
+                GameEvent::LifeChanged {
+                    player_id: PlayerId(1),
+                    amount: -amount,
+                    new_total: crate::types::events::LifeTotalReading::default(),
+                },
+                GameEvent::DamageDealt {
+                    source_id: source,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount: amount.unsigned_abs(),
+                    is_combat: false,
+                    excess: 0,
+                    source_incarnation: None,
+                },
+            ]
+        };
+        assert!(
+            !is_redundant_log_event(&pair(i32::MAX), 0),
+            "a loss at the clamp keeps its row"
+        );
+        assert!(
+            is_redundant_log_event(&pair(i32::MAX - 1), 0),
+            "an exact loss one below the clamp still folds into its damage row"
         );
     }
 }

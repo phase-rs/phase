@@ -21,6 +21,11 @@
 //! as a `u32` magnitude via `abs_diff`, and converted back once here:
 //! [`i64_to_i32_saturating`] for a signed reading, [`u32_to_i32_saturating`]
 //! for a magnitude.
+//!
+//! Life totals saturate at the `i32` limits through `saturating_life_total`,
+//! the one place a total is computed.
+
+use std::cmp::Ordering;
 
 /// Saturating add for power/toughness modifications in the layer system.
 ///
@@ -67,6 +72,25 @@ pub fn i64_to_i32_saturating(n: i64) -> i32 {
         Ok(value) => value,
         Err(_) if n.is_negative() => i32::MIN,
         Err(_) => i32::MAX,
+    }
+}
+
+/// Narrows a wide count to `u32`: a negative value floors at 0 and a value past `u32::MAX`
+/// stops there.
+pub(crate) fn i64_to_u32_saturating(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
+}
+
+/// CR 119.3: the total a life change of `delta` leaves from the exact total `current`. The
+/// rules set no maximum; life is stored as `i32`, so the total stops at the limit it moves
+/// toward. A total already past that limit (a shared total summed from several fields) is
+/// left where it is, and a change never pulls a total back toward a limit.
+pub(crate) fn saturating_life_total(current: i64, delta: i64) -> i64 {
+    let moved = current.saturating_add(delta);
+    match delta.cmp(&0) {
+        Ordering::Greater => current.max(moved.min(i64::from(i32::MAX))),
+        Ordering::Less => current.min(moved.max(i64::from(i32::MIN))),
+        Ordering::Equal => current,
     }
 }
 
@@ -129,6 +153,47 @@ mod tests {
         assert_eq!(i64_to_i32_saturating(i64::from(i32::MIN) - 1), i32::MIN);
         assert_eq!(i64_to_i32_saturating(i64::MAX), i32::MAX);
         assert_eq!(i64_to_i32_saturating(i64::MIN), i32::MIN);
+    }
+
+    #[test]
+    fn i64_to_u32_conversion_floors_negatives_and_saturates() {
+        assert_eq!(i64_to_u32_saturating(0), 0);
+        assert_eq!(i64_to_u32_saturating(-1), 0);
+        assert_eq!(i64_to_u32_saturating(i64::MIN), 0);
+        assert_eq!(i64_to_u32_saturating(4_294_967_294), 4_294_967_294);
+        assert_eq!(i64_to_u32_saturating(i64::from(u32::MAX)), u32::MAX);
+        assert_eq!(i64_to_u32_saturating(i64::from(u32::MAX) + 1), u32::MAX);
+    }
+
+    #[test]
+    fn saturating_life_total_stops_at_the_limit_it_moves_toward() {
+        let max = i64::from(i32::MAX);
+        let min = i64::from(i32::MIN);
+        let u32_max = i64::from(u32::MAX);
+        assert_eq!(saturating_life_total(max - 1, 2), max);
+        assert_eq!(saturating_life_total(min + 1, -2), min);
+        assert_eq!(saturating_life_total(max, 1), max);
+        assert_eq!(saturating_life_total(min, -1), min);
+        assert_eq!(saturating_life_total(5, -8), -3);
+        assert_eq!(saturating_life_total(min, u32_max), max);
+        assert_eq!(saturating_life_total(max, -u32_max), min);
+
+        // A current total outside `i32` is never pulled to the limit and
+        // never moved against the change.
+        assert_eq!(
+            saturating_life_total(4_294_967_294, 1),
+            4_294_967_294,
+            "a gain never lowers a total already past the top"
+        );
+        assert_eq!(saturating_life_total(4_294_967_294, -1), 4_294_967_293);
+        assert_eq!(saturating_life_total(-4_294_967_296, -1), -4_294_967_296);
+        assert_eq!(
+            saturating_life_total(4_000_000_000, -3_000_000_000),
+            1_000_000_000
+        );
+        for current in [min - 1, min, -3, 0, 7, max, max + 1] {
+            assert_eq!(saturating_life_total(current, 0), current);
+        }
     }
 
     #[test]

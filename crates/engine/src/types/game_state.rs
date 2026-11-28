@@ -12206,6 +12206,10 @@ pub struct PendingCounterAdditionQueue {
 /// simultaneous life-total assignment that paused on a replacement choice. The
 /// current gain/loss event is owned by `pending_replacement`; this record holds
 /// only the tail plus the completion work that runs after the full assignment.
+/// `remaining` stores each difference saturated to `i32`. An unparked assignment
+/// is exact; the one board this narrows is a set, exchange or redistribution
+/// whose difference is above `i32::MAX` in magnitude for a receiver that follows
+/// one parked on a replacement-ordering choice (CR 616.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingLifeTotalAssignment {
     pub completion_player: PlayerId,
@@ -30172,9 +30176,10 @@ declare_game_state! {
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
-    /// the replacement-choice handler resuming a `Reject` record). Any such
-    /// settlement inside it that is unrepresentable is recorded here and the
-    /// ingress caller rejects. Transient — never serialized.
+    /// the replacement-choice handler resuming a `Reject` record). A
+    /// player-counter or energy settlement inside it that is unrepresentable is
+    /// recorded here and the ingress caller rejects; a life change saturates
+    /// instead. Transient — never serialized.
     #[serde(skip)]
     pub(crate) ingress_life_window: Option<IngressLifeWindow>,
     /// CR 603.6a: the ledger rows of the battlefield entries in an entry cohort that included an
@@ -30185,11 +30190,12 @@ declare_game_state! {
     /// lifetime guard. Transient — never serialized, cleared per action.
     #[serde(skip)]
     pub(crate) released_entry_rows: Vec<usize>,
-    /// A replacement's computed life, player-counter or energy quantity
-    /// overflowed while the current event was being replaced (see
-    /// `ReplacementQuantityOverflow`). Recorded by the life and player/energy
-    /// counter appliers, taken by that event's settle step inside one
-    /// synchronous action. Transient — never serialized.
+    /// A replacement's computed player-counter or energy quantity overflowed
+    /// while the current event was being replaced (see
+    /// `ReplacementQuantityOverflow`). Recorded by the player/energy counter
+    /// applier, taken by that event's settle step inside one synchronous
+    /// action; a life applier saturates instead and records nothing.
+    /// Transient — never serialized.
     #[serde(skip)]
     pub(crate) replacement_quantity_overflow: Option<ReplacementQuantityOverflow>,
     /// CR 601.2g + CR 605.3b: the row policy of the automatic mana payment that
@@ -37194,8 +37200,9 @@ pub struct PendingReplacement {
     /// boundary methods below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_boundary: Option<Box<ProposedEvent>>,
-    /// Whether an engine-unrepresentable final player-resource edit (life,
-    /// player counter, energy) on resume rejects the
+    /// Whether an engine-unrepresentable player-counter or energy settlement on
+    /// resume (including one a resumed life event's substitute or continuation
+    /// reaches; a life change saturates instead) rejects the
     /// public action and restores its entry state (`Reject`), or uses the
     /// compatibility skip when no ingress window owns it (`IgnoreImpossible`).
     /// Older payloads omit this field and retain that compatibility policy.
@@ -37260,10 +37267,12 @@ pub(crate) struct DamageBatchLedger {
     pub(crate) split_portions: Vec<crate::types::ability::SplitDamagePortion>,
 }
 
-/// Who owns a player-resource change (life, player counter, energy) whose final
-/// result the engine cannot represent (final amount beyond an `i32` delta, life
-/// total overflow, per-turn gained/lost counter overflow, or counter/energy
-/// total overflow).
+/// Who owns a player-counter or energy change (on its own or nested under a
+/// life change) whose final result the engine cannot represent (an amount
+/// beyond an `i32` delta, a total past `u32::MAX`, or a replacement quantity
+/// that overflowed while the event was replaced). A life change is never
+/// unrepresentable: its total and per-turn gained/lost counters saturate at
+/// their limits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnrepresentablePolicy {
     /// Action ingress: return the typed error so the caller rejects the
@@ -37272,7 +37281,7 @@ pub enum UnrepresentablePolicy {
     /// Compatibility fallback for ordinary resolution outside a public action
     /// boundary and for older serialized payloads. This is an engine numeric
     /// capacity limit, not a rules outcome: the change cannot be recorded, so it
-    /// is logged once and skipped without a life mutation. An open ingress
+    /// is logged once and skipped without a mutation. An open ingress
     /// window instead records failure so the public boundary rejects the action
     /// and restores its entry state.
     #[default]
@@ -37287,30 +37296,31 @@ impl UnrepresentablePolicy {
 }
 
 /// State of the transient action-ingress window (see
-/// `GameState::ingress_life_window`): the first player whose player-resource
-/// (life, player counter, energy) settlement inside the window proved
-/// unrepresentable, if any.
+/// `GameState::ingress_life_window`): the first player whose player-counter or
+/// energy settlement inside the window, on its own or nested under a life
+/// change, proved unrepresentable, if any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IngressLifeWindow {
     pub(crate) failed_player: Option<PlayerId>,
 }
 
-/// A replacement's computed life, player-counter or energy quantity overflowed
-/// the engine's numeric range, so the modified event cannot be represented. This
+/// A replacement's computed player-counter or energy quantity overflowed the
+/// engine's numeric range, so the modified event cannot be represented. This
 /// is an engine capacity limit, NOT a CR 101.3 impossibility: the applier
 /// records the overflowing replacement's source (diagnostic) and that event's
 /// settle step takes the record and routes it through the existing
 /// unrepresentable-player-resource-change authority. A public action boundary
 /// rejects and restores; the ordinary fallback outside one skips the change for
-/// compatibility (never clamping, and never inventing a CR 119.3 amount).
+/// compatibility (never clamping). A life replacement quantity is never
+/// recorded: it saturates at `u32::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplacementQuantityOverflow {
     pub(crate) source: ObjectId,
 }
 
 impl GameState {
-    /// Record that a replacement's computed life, player-counter or energy
-    /// quantity overflowed. The first writer wins: the loop stops at the first
+    /// Record that a replacement's computed player-counter or energy quantity
+    /// overflowed. The first writer wins: the loop stops at the first
     /// overflow, so a later record can only be the same event.
     pub(crate) fn record_replacement_quantity_overflow(&mut self, source: ObjectId) {
         if self.replacement_quantity_overflow.is_none() {
@@ -41001,39 +41011,45 @@ impl GameState {
 
     /// Applies one final player-resource edit without replacements, quantity
     /// evaluation, or an implicit player selection.
+    ///
+    /// The life arm adjusts the total the change applies to (the player's own
+    /// life, or in a shared-life format the team's exact shared total,
+    /// `players::life_change_total`) and stops it at the `i32` limit the change
+    /// moves toward (`arithmetic::saturating_life_total`). It stores the result
+    /// across the team's fields, the acting player's own field first
+    /// (`players::spread_life_change`), and adds the rules amount to the acting
+    /// player's per-turn gained or lost counter, saturating at `u32::MAX`, so a
+    /// life change never fails here. Energy and player counters keep the
+    /// checked edit.
     pub fn apply_resolved_player_edit(
         &mut self,
         command: &ResolvedPlayerEditCommand,
     ) -> Result<(), ResolvedPlayerEditReplayInvariantError> {
-        let player = self
+        let index = self
             .players
-            .iter_mut()
-            .find(|candidate| candidate.id == command.player)
+            .iter()
+            .position(|candidate| candidate.id == command.player)
             .ok_or(ResolvedPlayerEditReplayInvariantError::UnknownPlayer(
                 command.player,
             ))?;
+        let player = &mut self.players[index];
 
         match &command.edit {
             ResolvedPlayerEdit::Life { delta } => {
                 let amount = nonzero_delta_magnitude(*delta)?;
-                let life = player
-                    .life
-                    .checked_add(*delta)
-                    .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                if *delta > 0 {
-                    let gained = player
-                        .life_gained_this_turn
-                        .checked_add(amount)
-                        .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                    player.life = life;
-                    player.life_gained_this_turn = gained;
+                // CR 119.3 + CR 810.9: the change adjusts the total it applies to, a shared team
+                // total in a shared-life format, and that total stops at the `i32` limit it moves
+                // toward.
+                let current = crate::game::players::life_change_total(self, command.player);
+                let total =
+                    crate::game::arithmetic::saturating_life_total(current, i64::from(*delta));
+                crate::game::players::spread_life_change(self, command.player, total - current);
+                let player = &mut self.players[index];
+                if delta.is_positive() {
+                    player.life_gained_this_turn =
+                        player.life_gained_this_turn.saturating_add(amount);
                 } else {
-                    let lost = player
-                        .life_lost_this_turn
-                        .checked_add(amount)
-                        .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                    player.life = life;
-                    player.life_lost_this_turn = lost;
+                    player.life_lost_this_turn = player.life_lost_this_turn.saturating_add(amount);
                 }
             }
             ResolvedPlayerEdit::Energy { delta } => {

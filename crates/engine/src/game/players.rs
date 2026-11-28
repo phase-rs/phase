@@ -573,6 +573,62 @@ pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
     super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
 }
 
+/// CR 810.4 + CR 810.9: The stored life fields a life change to `player`
+/// adjusts, in the order the change is stored: `player`'s own field first,
+/// then the other living members of its shared life total in
+/// `topology::shared_life_members` order. Outside a shared-life format this is
+/// `player` alone; `player` is always included, so a player outside every
+/// living team adjusts its own total.
+fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    std::iter::once(player)
+        .chain(
+            super::topology::shared_life_members(state, player)
+                .into_iter()
+                .filter(|&member| member != player),
+        )
+        .collect()
+}
+
+/// CR 810.4 + CR 810.9: The exact total a life change to `player` adjusts:
+/// the sum of the fields `life_change_fields` names. Outside a shared-life
+/// format it is the player's own life; in a shared-life format it is the
+/// team's shared total ([`team_life_sum`] for a living player). Only the
+/// writer's life arm (`GameState::apply_resolved_player_edit`) calls this.
+pub(crate) fn life_change_total(state: &GameState, player: PlayerId) -> i64 {
+    life_change_fields(state, player)
+        .into_iter()
+        .filter_map(|member| state.players.iter().find(|p| p.id == member))
+        .map(|p| i64::from(p.life))
+        .sum()
+}
+
+/// CR 810.9: Stores a change of the total a life change to `player` adjusts
+/// ([`life_change_total`]). The change lands on `player`'s own field first,
+/// and only the part that field cannot hold within the `i32` limits moves on
+/// to its teammates, each field saturating at its own limits. Only the
+/// writer's life arm (`GameState::apply_resolved_player_edit`) calls this.
+///
+/// CR 810.9a has a cost or effect that needs a player's life total use the
+/// team's, but these callers compute their amount from a member's own stored
+/// field: `effects::double::resolve_double_life`, `effects::exchange_life`,
+/// `effects::exchange_life_totals` and
+/// `effects::life::apply_life_totals_assignment`.
+pub(crate) fn spread_life_change(state: &mut GameState, player: PlayerId, change: i64) {
+    let mut remaining = change;
+    for member in life_change_fields(state, player) {
+        if remaining == 0 {
+            break;
+        }
+        let Some(field) = state.players.iter_mut().find(|p| p.id == member) else {
+            continue;
+        };
+        let before = i64::from(field.life);
+        field.life = super::arithmetic::i64_to_i32_saturating(before.saturating_add(remaining));
+        remaining -= i64::from(field.life) - before;
+    }
+    debug_assert_eq!(remaining, 0, "a saturated total always fits its fields");
+}
+
 /// CR 810.10 + CR 810.10a: A player's team's shared poison-counter total.
 /// Mirrors `team_life_total` — a pure derived sum over `Player::poison_counters`
 /// for the player and their (living) teammates. Non-team formats degenerate
