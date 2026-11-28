@@ -1671,10 +1671,9 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 /// unblocks `drain_or_clear_deferred_triggers_after_elimination`, which places
 /// those queued observers before the next priority (CR 603.3b).
 fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut GameState) {
-    let WaitingFor::TriggerTargetSelection { player, .. } = &state.waiting_for else {
+    let WaitingFor::TriggerTargetSelection { .. } = &state.waiting_for else {
         return;
     };
-    let player = *player;
     let Some(entry_id) = state.pending_trigger_entry else {
         return;
     };
@@ -1695,27 +1694,38 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
         super::ability_utils::record_face_dilemma_history(state, chooser);
     }
     super::engine::drop_mid_construction_pending_trigger(state);
-    // CR 117.3b + CR 117.5: the construction batch has ceased with the dropped
-    // entry, but the priority it interrupted is still owed to the player the
-    // batch was scheduled to return it to — not to the trigger's controller who
-    // was answering the target prompt. A recipient who has left is re-pointed by
-    // the same turn-order authority the live-recipient repair above uses.
+    // CR 117.3b + CR 117.3c + CR 117.5: the construction batch has ceased with
+    // the dropped entry, but the priority it interrupted is still owed to the
+    // player the batch was scheduled to return it to — the active player after a
+    // resolution's completion (117.3b), or the non-active player a settled
+    // convergence carried (117.3c) — not to the trigger's controller who was
+    // answering the target prompt. A recipient who has left is re-pointed by the
+    // same turn-order authority the live-recipient repair above uses.
     let recipient = state.pending_trigger_construction_priority_recipient;
-    // CR 117.3c: the batch this recipient was scheduled for has ceased with its
-    // tracked entry; clear it with the cursors so no stale carrier survives the
-    // departure (mirrors the dangling-cursor teardown in
+    // CR 117.3b + CR 117.3c + CR 117.5: the carrier names whichever grant the
+    // settled batch owed — a completed resolution's active-player priority
+    // (117.3b) or a non-active caster's own priority (117.3c). That batch has
+    // ceased with its tracked entry, so clear the carrier with the cursors
+    // (mirrors the dangling-cursor teardown in
     // `remove_stack_objects_controlled_by_leaving_players`).
     state.pending_trigger_construction_priority_recipient = None;
     let next_player = match recipient {
         Some(recipient) if players::is_alive(state, recipient) => recipient,
         Some(recipient) => players::next_player_in_turn_order(state, recipient),
-        // CR 117.3b + CR 117.5: with no recipient scheduled (an ordinary
-        // construction seam), the active player would have received priority;
-        // the established chooser/next-alive path covers a departed active
-        // player.
-        None if players::is_alive(state, state.active_player) => state.active_player,
-        None if players::is_alive(state, player) => player,
-        None => players::next_player(state, player),
+        // CR 117.3b + CR 117.5 + CR 800.4j: with no recipient scheduled the
+        // batch settles at an ordinary seam, where the priority the pass hands
+        // on is the active player's — or, once the active player has left the
+        // game, the next player in turn order still in it. `living_priority_seat`
+        // is that single authority; do not hand-roll the alive check here.
+        //
+        // CR 117.3c: a non-active CASTER's own grant is not recoverable from
+        // this state. No durable field records that the batch followed a cast
+        // at a priority window, and the pending trigger's `SpellCast` event
+        // proves only that the trigger fired on a cast: a spell cast during a
+        // resolution (cascade/discover) carries the same event but settles per
+        // CR 117.3b. Installing the carried recipient at the ordinary cast seam
+        // (`engine_priority`), not inference here, is the fix for that case.
+        None => super::engine::living_priority_seat(state),
     };
     state.waiting_for = WaitingFor::Priority {
         player: next_player,
