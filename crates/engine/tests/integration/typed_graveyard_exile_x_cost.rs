@@ -128,9 +128,8 @@ fn haunting_misery_offers_only_creature_cards_from_the_graveyard() {
         .act(GameAction::ChooseX { value: 2 })
         .expect("announce X = 2");
 
-    // CR 601.2c + CR 601.2h: the target declaration and the cost payment may
-    // surface in either order; answer the target prompt until the exile payment
-    // arrives, then inspect its offer.
+    // The driver answers any intervening target-selection prompt before
+    // inspecting the exile-payment prompt.
     let (choices, count) = loop {
         match runner.state().waiting_for.clone() {
             WaitingFor::TargetSelection { .. } => {
