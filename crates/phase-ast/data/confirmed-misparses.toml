@@ -795,7 +795,6 @@ face = [
   { key = "frie, displaced in time", class = "dropped_qualifier", clauses = ["Whenever a card is exiled because it was warped, put three time counters on it."] },
   { key = "frilled deathspitter", class = "target_wrong", clauses = ["Enrage — Whenever this creature is dealt damage, it deals 2 damage to target opponent or planeswalker."] },
   { key = "frodo, determined hero", class = "dropped_qualifier", clauses = ["During your turn, prevent all damage that would be dealt to Frodo."] },
-  { key = "frodo, sauron's bane", class = "missing_effect", clauses = ["{B}{B}{B}: If Frodo is a Scout, it becomes a Halfling Rogue with \"Whenever this creature deals combat damage to a player, that player loses the game if the Ring has tempted you four or more times this game. Otherwise, the Ring tempts you.\""] },
   { key = "from father to son", class = "extra_effect", clauses = ["Search your library for a Vehicle card, reveal it, and put it into your hand."] },
   { key = "frontier explorer", class = "dropped_qualifier", clauses = ["{3}, {T}: Until end of turn, you may play one basic Plains card from outside the game."] },
   { key = "frontline medic", class = "target_wrong", clauses = ["Sacrifice this creature: Counter target spell with {X} in its mana cost unless its controller pays {3}."] },

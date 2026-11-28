@@ -102116,6 +102116,46 @@ fn ring_saga_mill_reads_the_controller_bearer() {
     );
 }
 
+/// CR 113.10 + CR 701.54: a quoted ability the clause grants is not the
+/// clause's own instruction. Frodo, Sauron's Bane's {B}{B}{B} ability is a
+/// type change that grants a trigger; only that trigger tempts.
+#[test]
+fn quoted_ring_temptation_stays_in_the_granted_trigger() {
+    let frodo = parse_oracle_text(
+        "{W/B}{W/B}: If Frodo is a Citizen, it becomes a Halfling Scout with base power and toughness 2/3 and lifelink.\n{B}{B}{B}: If Frodo is a Scout, it becomes a Halfling Rogue with \"Whenever this creature deals combat damage to a player, that player loses the game if the Ring has tempted you four or more times this game. Otherwise, the Ring tempts you.\"",
+        "Frodo, Sauron's Bane",
+        &[],
+        &["Creature".to_string()],
+        &["Halfling".to_string(), "Citizen".to_string()],
+    );
+    let frodo = to_json(&frodo);
+    assert!(
+        serialized_effects(&frodo, "Unimplemented").is_empty(),
+        "{frodo}"
+    );
+    let rogue = &frodo["abilities"][1];
+    assert_eq!(rogue["effect"]["type"], "GenericEffect", "{frodo}");
+    assert_eq!(
+        serialized_effects(rogue, "GrantTrigger").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(serialized_effects(rogue, "LoseTheGame").len(), 1, "{frodo}");
+    // The only temptation is the granted trigger's otherwise branch.
+    let grant = serialized_effects(rogue, "GrantTrigger")[0];
+    assert_eq!(
+        serialized_effects(grant, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(
+        serialized_effects(rogue, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert!(rogue.to_string().contains("RingTemptCount"), "{frodo}");
+}
+
 #[test]
 fn frodo_uses_the_temptation_count_in_its_draw_gate() {
     let frodo = parse_oracle_text(

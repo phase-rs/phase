@@ -14106,8 +14106,13 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
-    // CR 701.54: "the ring tempts you" — Ring Tempts You effect.
-    if scan_contains_phrase(tp.lower, "the ring tempts you") {
+    // CR 701.54: "the ring tempts you" — Ring Tempts You effect. A quoted
+    // ability the clause grants (CR 113.10) is not this clause's instruction:
+    // Frodo, Sauron's Bane becomes a Rogue with a trigger that tempts.
+    if scan_contains_phrase(
+        &nom_primitives::mask_double_quoted_spans_preserving_len(tp.lower),
+        "the ring tempts you",
+    ) {
         return parsed_clause(Effect::RingTemptsYou);
     }
 
