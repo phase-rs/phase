@@ -1125,7 +1125,7 @@ fn battle_myrsphere_preserves_resolution_time_underfill_and_zero() {
         let tapped = board(&mut s, P0, "Invasion of Shandalar");
         let mut r = s.build();
         r.state_mut().objects.get_mut(&tapped).unwrap().tapped = true;
-        // CR 310.9b: These pre-existing Sieges already have their chosen protectors.
+        // CR 310.12a: These pre-existing Sieges already have their chosen protectors.
         for (battle, protector) in [(first, P1), (second, P1), (tapped, P1), (opposing, P0)] {
             r.state_mut()
                 .objects
@@ -1253,7 +1253,7 @@ fn hazel_resumes_a_parent_manual_mana_payment() {
         WaitingFor::ManaPayment { player: P0, .. }
     ));
     assert_eq!(r.state().pending_cast.as_ref().unwrap().object_id, parent);
-    // CR 605.3a: Hazel's mana ability uses no stack entry. The only entry is
+    // CR 605.3b: Hazel's mana ability uses no stack entry. The only entry is
     // the parent spell, which is on the stack while its costs are paid.
     assert_eq!(r.state().stack.len(), 1);
     assert!(matches!(
