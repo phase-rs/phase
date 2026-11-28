@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::game::arithmetic::{sum_saturating_i32, u32_to_i32_saturating, usize_to_i32_saturating};
+use crate::game::arithmetic::{
+    i64_to_i32_saturating, sum_saturating_i32, u32_to_i32_saturating, usize_to_i32_saturating,
+};
 use crate::game::filter::{
     matches_target_filter, matches_target_filter_on_attack_declaration_record,
     matches_target_filter_on_counter_added_record, matches_target_filter_on_damage_record_source,
@@ -3597,7 +3599,9 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
             divisor,
             rounding,
         } => divide_rounded(recurse(inner), *divisor, *rounding),
-        QuantityExpr::Offset { inner, offset } => recurse(inner) + offset,
+        // CR 107.1b: a game value may be negative, so an offset saturates at either
+        // i32 limit ("20 minus the highest life total" with every total near i32::MIN).
+        QuantityExpr::Offset { inner, offset } => recurse(inner).saturating_add(*offset),
         // CR 107.1b: effect-result calculations that would be negative use zero
         // instead. The lower bound is parameterized for non-zero floors, but
         // current Oracle users are the zero-floor "beyond the first" class.
@@ -3633,12 +3637,15 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         QuantityExpr::UpTo { max } => recurse(max),
         // "The difference between A and B" is an unsigned-magnitude Oracle
         // templating convention — it has no dedicated Comprehensive Rules
-        // number. `.abs()` implements that convention: the gap between the two
+        // number. `abs_diff` implements that convention: the gap between the two
         // operands regardless of operand order. (CR 107.1b is related but
         // distinct — it clamps a negative *result* to zero, which is not the
         // same operation as an absolute value; it confirms only that the
-        // resulting amount is non-negative.)
-        QuantityExpr::Difference { left, right } => (recurse(left) - recurse(right)).abs(),
+        // resulting amount is non-negative.) Two life totals can differ by up
+        // to `u32::MAX`; the distance saturates at `i32::MAX`.
+        QuantityExpr::Difference { left, right } => {
+            u32_to_i32_saturating(recurse(left).abs_diff(recurse(right)))
+        }
         // CR 107.1: the maximum of the computed integer operands. CR 120.4a /
         // CR 120.10 establish the in-rules "the greatest of the calculated
         // amounts" precedent for taking a maximum over multiple computed
@@ -5385,11 +5392,16 @@ fn resolve_ref(
         // (team total in 2HG, individual total elsewhere) minus the selected
         // controller's rules starting total. Single controller bind — no
         // double-count, and Archenemy's 40/20 baseline follows that controller.
+        // The difference is exact and saturates once.
         QuantityRef::LifeAboveStarting => player.map_or(0, |p| {
-            crate::game::players::team_life_total(state, p.id)
-                - state
-                    .format_config
-                    .starting_life_total_for_player(p.id, state.players.len())
+            i64_to_i32_saturating(
+                crate::game::players::team_life_sum(state, p.id)
+                    - i64::from(
+                        state
+                            .format_config
+                            .starting_life_total_for_player(p.id, state.players.len()),
+                    ),
+            )
         }),
         // CR 103.4 + CR 904.5: the rules starting total for the referenced
         // player or players selected by `scope`, including the archenemy's
@@ -11196,6 +11208,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::zones::create_object;
     use crate::types::ability::{
         card_type_set_source_recipient_read, quantity_expr_contains_scope,
@@ -11213,7 +11226,8 @@ mod tests {
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot, ZoneChangeRecord,
+        DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot, WaitingFor,
+        ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -11234,6 +11248,173 @@ mod tests {
             .unwrap()
             .mana_spent_source_snapshots
             .push(ManaSpentSourceSnapshot { source_id, lki });
+    }
+
+    const PLATINUM_ANGEL: &str =
+        "Flying\nYou can't lose the game and your opponents can't win the game.";
+
+    /// CR 107.1b: `Offset` and `Difference` saturate at the `i32` limits
+    /// instead of overflowing; in range they are unchanged.
+    #[test]
+    fn fold_compose_offset_and_difference_saturate_at_i32_limits() {
+        let state = GameState::new_two_player(42);
+        let resolve =
+            |expr: QuantityExpr| resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1));
+        let fixed = |value: i32| QuantityExpr::Fixed { value };
+        let offset = |value: i32, by: i32| QuantityExpr::Offset {
+            inner: Box::new(fixed(value)),
+            offset: by,
+        };
+        let difference = |left: i32, right: i32| QuantityExpr::Difference {
+            left: Box::new(fixed(left)),
+            right: Box::new(fixed(right)),
+        };
+
+        assert_eq!(resolve(offset(i32::MAX, 5)), i32::MAX);
+        assert_eq!(resolve(offset(i32::MIN, -5)), i32::MIN);
+        assert_eq!(resolve(difference(i32::MAX, -1)), i32::MAX);
+        assert_eq!(resolve(difference(-1, i32::MAX)), i32::MAX);
+        assert_eq!(resolve(difference(i32::MIN, i32::MAX)), i32::MAX);
+
+        // In-range controls.
+        assert_eq!(resolve(offset(3, 4)), 7);
+        assert_eq!(resolve(difference(3, 10)), 7);
+        assert_eq!(resolve(difference(10, 3)), 7);
+    }
+
+    /// CR 107.1b: Scourge of the Skyclaves reads "20 minus the highest life
+    /// total among players". With every total at `i32::MIN` (Platinum Angel,
+    /// "You can't lose the game and your opponents can't win the game.", keeps
+    /// both players in the game through the state-based-action check of
+    /// CR 704.3) that is 2^31 + 20, past the `i32` power/toughness range, so it
+    /// saturates at `i32::MAX`. Without the Angels the same check eliminates
+    /// both players (CR 704.5a), and the game is a draw (CR 104.4a).
+    #[test]
+    fn scourge_of_the_skyclaves_power_saturates_when_every_life_total_is_i32_min() {
+        const SCOURGE: &str = "Kicker {4}{B}\nWhen you cast this spell, if it was kicked, each player loses half their life, rounded up.\nScourge of the Skyclaves's power and toughness are each equal to 20 minus the highest life total among players.";
+
+        // Builds the board, applies the layers, then runs the CR 704.3
+        // state-based-action check a player getting priority would run.
+        let scourge_after_state_based_actions = |lives: [i32; 2], with_angels: bool| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_life(P0, lives[0]).with_life(P1, lives[1]);
+            if with_angels {
+                for player in [P0, P1] {
+                    scenario.add_creature_from_oracle(
+                        player,
+                        "Platinum Angel",
+                        4,
+                        4,
+                        PLATINUM_ANGEL,
+                    );
+                }
+            }
+            let scourge = scenario
+                .add_creature_from_oracle(P0, "Scourge of the Skyclaves", 0, 0, SCOURGE)
+                .id();
+            let mut runner = scenario.build();
+            crate::game::layers::flush_layers(runner.state_mut());
+            crate::game::sba::check_state_based_actions(runner.state_mut(), &mut Vec::new());
+            (runner.state().clone(), scourge)
+        };
+
+        // Reach guard / control: 20 minus the highest total (15) is 5.
+        let (state, scourge) = scourge_after_state_based_actions([12, 15], false);
+        let object = &state.objects[&scourge];
+        assert_eq!((object.power, object.toughness), (Some(5), Some(5)));
+
+        // Control: without the Platinum Angels the check eliminates both
+        // players, so the elimination assertion below can fail.
+        let (state, _) = scourge_after_state_based_actions([i32::MIN, i32::MIN], false);
+        assert!(state.players.iter().all(|player| player.is_eliminated));
+        assert!(
+            matches!(state.waiting_for, WaitingFor::GameOver { winner: None }),
+            "got {:?}",
+            state.waiting_for
+        );
+
+        let (state, scourge) = scourge_after_state_based_actions([i32::MIN, i32::MIN], true);
+        let object = &state.objects[&scourge];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert!(state.players.iter().all(|player| !player.is_eliminated));
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            (object.power, object.toughness),
+            (Some(i32::MAX), Some(i32::MAX))
+        );
+    }
+
+    /// CR 103.4 + CR 810.9a + CR 810.4: `LifeAboveStarting` is the life total
+    /// (in Two-Headed Giant the team's exact shared total) minus the starting
+    /// life total, computed exactly and saturated into `i32` instead of
+    /// overflowing at `i32::MIN`.
+    #[test]
+    fn life_above_starting_saturates_at_i32_limits() {
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::LifeAboveStarting,
+        };
+        let mut state = GameState::new_two_player(42);
+        let mut read = |life: i32| {
+            state.players[0].life = life;
+            resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1))
+        };
+        assert_eq!(read(25), 5);
+        assert_eq!(read(i32::MAX), i32::MAX - 20);
+        assert_eq!(read(i32::MIN), i32::MIN);
+
+        // Two-Headed Giant: both members at `i32::MIN` give a team total of
+        // -2^32; minus the team's starting total of 30 it saturates at `i32::MIN`.
+        let mut team = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        team.players[0].life = i32::MIN;
+        team.players[1].life = i32::MIN;
+        assert_eq!(
+            crate::game::players::team_life_total(&team, PlayerId(0)),
+            i32::MIN,
+            "players 0 and 1 share the team total"
+        );
+        assert_eq!(
+            team.format_config
+                .starting_life_total_for_player(PlayerId(0), team.players.len()),
+            30
+        );
+        assert_eq!(
+            resolve_quantity(&team, &expr, PlayerId(0), ObjectId(1)),
+            i32::MIN
+        );
+    }
+
+    /// CR 103.4: Righteous Valkyrie's "at least 7 life more than your starting
+    /// life total" reads `LifeAboveStarting`; at `i32::MIN` (Platinum Angel
+    /// keeps its controller in the game) the reading saturates and the bonus
+    /// does not apply.
+    #[test]
+    fn righteous_valkyrie_reads_life_above_starting_at_i32_min() {
+        const VALKYRIE: &str = "Flying\nWhenever another Angel or Cleric you control enters, you gain life equal to that creature's toughness.\nAs long as you have at least 7 life more than your starting life total, creatures you control get +2/+2.";
+
+        let valkyrie_after_layers = |life: i32| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_life(P0, life);
+            scenario.add_creature_from_oracle(P0, "Platinum Angel", 4, 4, PLATINUM_ANGEL);
+            let valkyrie = scenario
+                .add_creature_from_oracle(P0, "Righteous Valkyrie", 2, 4, VALKYRIE)
+                .id();
+            let mut runner = scenario.build();
+            crate::game::layers::flush_layers(runner.state_mut());
+            let object = &runner.state().objects[&valkyrie];
+            (object.power, object.toughness)
+        };
+
+        // Reach guard: 27 is 7 more than 20, so the bonus applies.
+        assert_eq!(valkyrie_after_layers(27), (Some(4), Some(6)));
+        assert_eq!(valkyrie_after_layers(26), (Some(2), Some(4)));
+        assert_eq!(valkyrie_after_layers(i32::MAX), (Some(4), Some(6)));
+        assert_eq!(valkyrie_after_layers(i32::MIN), (Some(2), Some(4)));
     }
 
     #[test]

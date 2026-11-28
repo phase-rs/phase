@@ -15,6 +15,12 @@
 //! semantics are rules-correct: clamping to `i32::MAX` / `i32::MIN` preserves
 //! the direction of the effect while preventing wrap, which is the only
 //! outcome consistent with the CR's intent.
+//!
+//! Life readings that combine `i32` life values (a shared life total,
+//! CR 810.4; the difference of two totals) are computed exactly in `i64`, or
+//! as a `u32` magnitude via `abs_diff`, and converted back once here:
+//! [`i64_to_i32_saturating`] for a signed reading, [`u32_to_i32_saturating`]
+//! for a magnitude.
 
 /// Saturating add for power/toughness modifications in the layer system.
 ///
@@ -48,6 +54,20 @@ pub fn usize_to_i32_saturating(n: usize) -> i32 {
 #[inline]
 pub fn u32_to_i32_saturating(n: u32) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+/// Convert an exact `i64` value (the sum of a Two-Headed Giant team's life
+/// fields, CR 810.4) to `i32`, saturating at `i32::MIN` / `i32::MAX`.
+///
+/// CR 107.1b: a game value such as a life total may be negative, so the bottom
+/// saturates as well as the top; saturation keeps the value's sign.
+#[inline]
+pub fn i64_to_i32_saturating(n: i64) -> i32 {
+    match i32::try_from(n) {
+        Ok(value) => value,
+        Err(_) if n.is_negative() => i32::MIN,
+        Err(_) => i32::MAX,
+    }
 }
 
 /// Sum `i32` amounts (counters removed, damage dealt, life gained or lost by
@@ -97,6 +117,18 @@ mod tests {
         assert_eq!(u32_to_i32_saturating(0), 0);
         assert_eq!(u32_to_i32_saturating(1_000), 1_000);
         assert_eq!(u32_to_i32_saturating(u32::MAX), i32::MAX);
+    }
+
+    #[test]
+    fn i64_to_i32_conversion_saturates_at_both_limits() {
+        assert_eq!(i64_to_i32_saturating(0), 0);
+        assert_eq!(i64_to_i32_saturating(-5), -5);
+        assert_eq!(i64_to_i32_saturating(i64::from(i32::MAX)), i32::MAX);
+        assert_eq!(i64_to_i32_saturating(i64::from(i32::MIN)), i32::MIN);
+        assert_eq!(i64_to_i32_saturating(i64::from(i32::MAX) + 1), i32::MAX);
+        assert_eq!(i64_to_i32_saturating(i64::from(i32::MIN) - 1), i32::MIN);
+        assert_eq!(i64_to_i32_saturating(i64::MAX), i32::MAX);
+        assert_eq!(i64_to_i32_saturating(i64::MIN), i32::MIN);
     }
 
     #[test]

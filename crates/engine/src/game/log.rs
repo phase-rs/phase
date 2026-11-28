@@ -859,6 +859,9 @@ fn num(n: i32) -> LogSegment {
 /// choose any number); the engine stores it as `u32`. A count that fits
 /// `i32` stays a `Number` chip; a larger count is carried exactly as text
 /// rather than saturated or wrapped, so the log never misreports the amount.
+/// The same chip carries the other `u32` amounts the log prints: damage dealt,
+/// damage prevented, a player's combat damage total, and the life lost to mana
+/// burn (a count of emptied mana units).
 fn exact_u32_segment(n: u32) -> LogSegment {
     match i32::try_from(n) {
         Ok(n) => num(n),
@@ -1486,7 +1489,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         GameEvent::ManaBurn { player_id, amount } => vec![
             player_seg(state, *player_id),
             text(" loses "),
-            num(*amount as i32),
+            exact_u32_segment(*amount),
             text(" life to mana burn"),
         ],
 
@@ -1525,7 +1528,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![
                 card_seg(state, *source_id),
                 text(" deals "),
-                num(*amount as i32),
+                exact_u32_segment(*amount),
                 text(combat_text),
                 target_seg,
             ]
@@ -1541,7 +1544,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                 TargetRef::Object(oid) => card_seg(state, *oid),
             };
             vec![
-                num(*amount as i32),
+                exact_u32_segment(*amount),
                 text(" damage to "),
                 target_seg,
                 text(" from "),
@@ -1643,7 +1646,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         } => vec![
             player_seg(state, *player_id),
             text(" is dealt "),
-            num(*total_damage as i32),
+            exact_u32_segment(*total_damage),
             text(" combat damage by "),
             num(source_amounts.len() as i32),
             text(if source_amounts.len() == 1 {
@@ -4308,6 +4311,80 @@ mod counter_count_log_tests {
         };
         let segments = format_segments(&stationed, &state);
         assert_eq!(segments[4], LogSegment::Text("2147483648".into()));
+    }
+
+    /// CR 107.1 + CR 120.1: no rule caps a damage amount; the engine stores
+    /// damage, prevented damage, a player's combat damage total and mana burn's
+    /// life loss as `u32`. An amount above `i32::MAX` logs its exact value as
+    /// text, never wrapped negative; an amount that fits `i32` stays a `Number`.
+    #[test]
+    fn damage_and_life_amounts_past_i32_max_log_exactly() {
+        let mut state = GameState::new_two_player(7);
+        let source = relic(&mut state);
+        let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            source_id: source,
+            target,
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+        };
+        let prevented = |amount: u32| GameEvent::DamagePrevented {
+            source_id: source,
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+        };
+        let combat_total = |total_damage: u32| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(1),
+            source_amounts: vec![(source, total_damage)],
+            total_damage,
+            source_incarnations: vec![],
+        };
+        let burn = |amount: u32| GameEvent::ManaBurn {
+            player_id: PlayerId(0),
+            amount,
+        };
+        // Each row with the index of its amount segment, read from its
+        // constructor in `format_segments`.
+        let rows = |wide: u32| {
+            [
+                (dealt(TargetRef::Object(source), wide), 2),
+                (dealt(TargetRef::Player(PlayerId(1)), wide), 2),
+                (prevented(wide), 0),
+                (combat_total(wide), 2),
+                (burn(wide), 2),
+            ]
+        };
+
+        for (event, at) in rows(3_000_000_000) {
+            let segments = format_segments(&event, &state);
+            assert_eq!(
+                segments[at],
+                LogSegment::Text("3000000000".into()),
+                "{event:?}"
+            );
+            assert!(
+                !segments
+                    .iter()
+                    .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0)),
+                "no negative amount: {segments:?}"
+            );
+        }
+        let segments = format_segments(&combat_total(4_000_000_000), &state);
+        assert_eq!(segments[2], LogSegment::Text("4000000000".into()));
+        assert_eq!(segments[3], text(" combat damage by "));
+        let segments = format_segments(&burn(2_147_483_648), &state);
+        assert_eq!(segments[2], LogSegment::Text("2147483648".into()));
+        assert_eq!(segments[3], text(" life to mana burn"));
+
+        // Boundary: `i32::MAX` is still a `Number` on every row.
+        for (event, at) in rows(i32::MAX as u32) {
+            assert_eq!(
+                format_segments(&event, &state)[at],
+                LogSegment::Number(i32::MAX),
+                "{event:?}"
+            );
+        }
     }
 
     /// CR 107.1c: a revealed "any number" choice above `i32::MAX` logs its

@@ -131,6 +131,13 @@ pub(super) fn max_phyrexian_life_payments_for_payment(
     u32::try_from((crate::game::players::team_life_total(state, player) / 2).max(0)).unwrap_or(0)
 }
 
+/// CR 119.4 + CR 119.4a: whether the player's life total (the team's shared
+/// total in a shared-life format) is at least `amount`. Compared in `i64`
+/// against the exact total, so an amount above `i32::MAX` is never narrowed.
+fn life_total_covers(state: &GameState, player: PlayerId, amount: u32) -> bool {
+    crate::game::players::team_life_sum(state, player) >= i64::from(amount)
+}
+
 /// CR 118.3 + CR 119.4b + CR 119.8: Pure predicate — can this player pay `amount` life?
 ///
 /// General cost-resource predicate. Cast/activation validation that must also
@@ -147,7 +154,7 @@ pub fn can_pay_life_cost(state: &GameState, player: PlayerId, amount: u32) -> bo
     }
     // CR 119.4a: in a team format affordability is bounded by the team's
     // shared life total (off-team this is the player's own life).
-    crate::game::players::team_life_total(state, player) >= amount as i32
+    life_total_covers(state, player, amount)
 }
 
 /// CR 118.3b + CR 119.4 + CR 119.8: Pay `amount` life from `player` as a cost.
@@ -198,7 +205,7 @@ pub(crate) fn pay_life_as_cost_with_prohibition_board(
     // shared total. The DEDUCTION below lands on the individual `Player::life`
     // (CR 810.9: life loss happens to each player individually) and may go
     // negative — only the affordability gate reads the team total.
-    let has_life = crate::game::players::team_life_total(state, player) >= amount as i32;
+    let has_life = life_total_covers(state, player, amount);
     if !has_life {
         return PayLifeCostResult::InsufficientLife;
     }
@@ -746,6 +753,119 @@ mod tests {
             crate::game::players::team_life_total(&state, PlayerId(0)),
             2
         );
+    }
+
+    /// CR 118.3 + CR 119.4 + CR 119.4a: affordability compares the exact (team)
+    /// life total with the whole `u32` amount, so an amount above `i32::MAX`
+    /// never narrows into an affordable negative, and a Two-Headed Giant team
+    /// above `i32::MAX` affords up to its exact total.
+    #[test]
+    fn can_pay_life_cost_compares_amounts_above_i32_max_exactly() {
+        let mut state = GameState::new_two_player(42);
+        state.players[0].life = 5;
+        assert!(can_pay_life_cost(&state, PlayerId(0), 5), "reach guard");
+        assert!(!can_pay_life_cost(&state, PlayerId(0), 6));
+        assert!(!can_pay_life_cost(&state, PlayerId(0), 2_147_483_649));
+        // CR 119.4b: 0 is always payable.
+        assert!(can_pay_life_cost(&state, PlayerId(0), 0));
+
+        state.players[0].life = i32::MAX;
+        assert!(can_pay_life_cost(&state, PlayerId(0), 2_147_483_647));
+        assert!(!can_pay_life_cost(&state, PlayerId(0), 2_147_483_648));
+
+        // 2HG (MAX, MAX): the team's exact total is 4,294,967,294.
+        let mut team = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        team.players[0].life = i32::MAX;
+        team.players[1].life = i32::MAX;
+        assert!(can_pay_life_cost(&team, PlayerId(0), 3_000_000_000));
+        assert!(!can_pay_life_cost(&team, PlayerId(0), u32::MAX));
+    }
+
+    /// CR 118.3 + CR 119.4: an unaffordable payment is refused on its
+    /// unreplaced amount, before any life-loss replacement sees it. CR 118.11
+    /// lets a replacement modify a cost's action, not make an unaffordable cost
+    /// payable. The amount is seeded at the payment function: no printed card
+    /// reaches it with an amount above `i32::MAX`. The nearest printed card is
+    /// Hatred ("As an additional cost to cast this spell, pay X life.\nTarget
+    /// creature gets +X/+0 until end of turn."), whose announced X is capped at
+    /// the payer's life total. The replacements below are synthetic fixtures,
+    /// not a card: no printed card adds to or halves a life loss. The only
+    /// printed life-loss modifiers double it, and two doublers give the same
+    /// result in either order, so the engine asks no ordering choice; (a) needs
+    /// two modifiers whose order matters, so a consulted replacement would show
+    /// as a parked choice, and (b) needs one that lowers the loss. The nearest
+    /// printed card is Bloodletter of Aclazotz ("If an opponent would lose life
+    /// during your turn, they lose twice that much life instead.").
+    #[test]
+    fn unaffordable_wide_life_payment_is_refused_before_any_replacement() {
+        let board_with = |replacements: Vec<ReplacementDefinition>| {
+            let mut state = GameState::new_two_player(42);
+            let source = create_object(
+                &mut state,
+                CardId(904),
+                PlayerId(0),
+                "Life-Loss Modifiers".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .replacement_definitions = replacements.into();
+            state
+        };
+
+        // (a) Two competing replacements: the wide payment never parks a choice.
+        let mut state = board_with(vec![
+            ReplacementDefinition::new(ReplacementEvent::LoseLife)
+                .quantity_modification(QuantityModification::DOUBLE)
+                .description("Double".to_string()),
+            ReplacementDefinition::new(ReplacementEvent::LoseLife)
+                .quantity_modification(QuantityModification::Plus { value: 1 })
+                .description("Plus one".to_string()),
+        ]);
+        let waiting_before = state.waiting_for.clone();
+        let mut events = Vec::new();
+        let result = pay_life_as_cost(&mut state, PlayerId(0), 3_000_000_000, &mut events);
+        assert_eq!(result, PayLifeCostResult::InsufficientLife);
+        assert_eq!(state.waiting_for, waiting_before);
+        assert!(state.pending_replacement.is_none());
+        assert_eq!(state.players[0].life, 20);
+        assert!(
+            events.is_empty(),
+            "no events for a refused payment: {events:?}"
+        );
+        assert_eq!(state.ingress_life_window, None);
+        // Reach guard: an affordable payment on the same board reaches the
+        // replacements and parks their ordering choice.
+        let result = pay_life_as_cost(&mut state, PlayerId(0), 3, &mut events);
+        assert_eq!(
+            result,
+            PayLifeCostResult::DeferredReplacementChoice {
+                amount: 3,
+                choice_player: PlayerId(0),
+            }
+        );
+
+        // (b) A halving replacement cannot make a wide payment affordable. At
+        // life 2,000,000,000 the halved 1,500,000,000 would be affordable, so a
+        // check made after halving would accept the payment.
+        let mut state = board_with(vec![ReplacementDefinition::new(ReplacementEvent::LoseLife)
+            .quantity_modification(QuantityModification::Half)]);
+        state.players[0].life = 2_000_000_000;
+        let mut events = Vec::new();
+        let result = pay_life_as_cost(&mut state, PlayerId(0), 3_000_000_000, &mut events);
+        assert_eq!(result, PayLifeCostResult::InsufficientLife);
+        assert_eq!(state.players[0].life, 2_000_000_000);
+        assert_eq!(state.players[0].life_lost_this_turn, 0);
+        assert!(
+            events.is_empty(),
+            "no events for a refused payment: {events:?}"
+        );
+        // Reach guard: an affordable payment on the same board is halved.
+        let result = pay_life_as_cost(&mut state, PlayerId(0), 10, &mut events);
+        assert_eq!(result, PayLifeCostResult::Paid { amount: 10 });
+        assert_eq!(state.players[0].life, 1_999_999_995);
     }
 
     fn opponent_recipient() -> TargetFilter {
