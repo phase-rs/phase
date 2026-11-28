@@ -21,8 +21,9 @@
 //! depth 0 (the call the stack resolver makes) and answers the real
 //! `GameAction`s. Rows C9, C11, C12 and C13 graft a synthetic instrument or
 //! branch onto the body (labelled at each row); every other row is the printed
-//! card unchanged. Shuffle events are never asserted (they are not part of the
-//! repeated process).
+//! card unchanged. The guard rows assert only that a shuffle happens iff a
+//! search happened this way (at least once / none), not how many shuffles run
+//! or where in the repeat body they land.
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
@@ -36,6 +37,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
     AutoMayChoice, GameState, MayTriggerAutoChoiceKey, MayTriggerAutoChoiceScope, MayTriggerOrigin,
     WaitingFor,
@@ -152,18 +154,37 @@ enum Graft {
     DeclineScry,
 }
 
+#[derive(Debug)]
 struct Outcome {
     plains: usize,
     trace: String,
     life_gained: i32,
     idle: bool,
+    shuffles: usize,
+}
+
+/// CR 701.24a: count the controller's library shuffles in an ordered event log.
+fn count_shuffles(events: &[GameEvent]) -> usize {
+    let mut count = 0;
+    for event in events {
+        if let GameEvent::PlayerPerformedAction {
+            player_id, action, ..
+        } = event
+        {
+            if *player_id == P0 && *action == PlayerActionKind::ShuffledLibrary {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// Drive every parked choice: answer each `OptionalEffectChoice` from `answers`
 /// (`'A'` accept / `'D'` decline; the last character repeats), select nothing at
-/// a scry and the first legal card at each search. Returns the ordered prompt
-/// trace (`O` optional, `S` search, `Y` scry).
-fn drive(runner: &mut GameRunner, answers: &str) -> String {
+/// a scry and the first legal card at each search. Every action's events are
+/// appended to `events`, so a shuffle emitted by a parked continuation is seen.
+/// Returns the ordered prompt trace (`O` optional, `S` search, `Y` scry).
+fn drive(runner: &mut GameRunner, answers: &str, events: &mut Vec<GameEvent>) -> String {
     let answers: Vec<char> = answers.chars().collect();
     let mut asked = 0usize;
     let mut trace = String::new();
@@ -192,9 +213,10 @@ fn drive(runner: &mut GameRunner, answers: &str) -> String {
         };
         match action {
             Some(a) => {
-                runner
+                let result = runner
                     .act(a)
                     .expect("search/optional/scry choice should resolve");
+                events.extend(result.events);
             }
             None => return trace,
         }
@@ -302,7 +324,8 @@ fn run(
     let life_before = runner.state().players[0].life;
     let mut events = Vec::new();
     resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0).unwrap();
-    let trace = drive(&mut runner, answers);
+    let trace = drive(&mut runner, answers, &mut events);
+    let shuffles = count_shuffles(&events);
     let state = runner.state();
     Outcome {
         plains: plains_on_battlefield(state),
@@ -310,6 +333,7 @@ fn run(
         life_gained: state.players[0].life - life_before,
         idle: state.resolution_stack.is_empty()
             && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        shuffles,
     }
 }
 
@@ -382,6 +406,31 @@ fn claim_jumper_decline_then_accept_fetches_one_plains() {
         let o = prompted(opp, 8, "DA");
         assert_outcome(&o, 1, "OOS", &format!("decline, accept at opponent {opp}"));
     }
+}
+
+#[test]
+fn claim_jumper_shuffle_happens_iff_a_search_happened_this_way() {
+    // CR 701.23a + CR 701.24a: "If you search your library this way, shuffle."
+    // The shuffle is gated on the controller's SearchedLibrary action, so it
+    // must survive the repeat/park boundary and must not fire when every
+    // optional search was declined. Count and placement are not asserted
+    // (shuffle placement inside the repeat body is a pre-existing issue,
+    // ticket 362).
+    let o = prompted(2, 3, "AD");
+    assert_outcome(&o, 1, "OSO", "search on pass 1, decline on pass 2");
+    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
+
+    let o = prompted(2, 3, "DA");
+    assert_outcome(&o, 1, "OOS", "decline on pass 1, search on pass 2");
+    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
+
+    let o = prompted(2, 3, "DD");
+    assert_outcome(&o, 0, "OO", "both passes declined");
+    assert_eq!(o.shuffles, 0, "no search this way, no shuffle: {o:?}");
+
+    let o = prompted(2, 3, "AA");
+    assert_outcome(&o, 2, "OSOS", "search on both passes");
+    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
 }
 
 #[test]
@@ -729,7 +778,8 @@ fn claim_jumper_real_etb_once_cap_and_decline_matrix() {
         assert_claim_idle(&runner);
     }
     let (mut equality, _) = real_claim_jumper(1, &["Plains", "Plains"]);
-    assert_eq!(drive(&mut equality, "A"), "OS");
+    let mut equality_events = Vec::new();
+    assert_eq!(drive(&mut equality, "A", &mut equality_events), "OS");
     assert_eq!(plains_on_battlefield(equality.state()), 1);
     assert_claim_idle(&equality);
     let (equal_initially, _) = real_claim_jumper(0, &["Plains", "Plains"]);
