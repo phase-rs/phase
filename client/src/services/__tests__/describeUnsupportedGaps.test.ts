@@ -16,6 +16,7 @@ describe("describeUnsupportedGaps", () => {
     expect(
       describeUnsupportedGaps(
         card({
+          name: "Zur the Enchanter",
           gaps: ["Misparse:wrong_object"],
           gap_details: [{ handler: "Misparse:wrong_object", source_text: ZUR_CLAUSE }],
         }),

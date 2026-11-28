@@ -133,7 +133,6 @@ describe("MoveList unsupported coverage lookup", () => {
     name: "Unholy Annex",
     gaps: ["Effect:Unimplemented"],
     copies: 1,
-    oracle_text: "Enchantment — Room",
     parse_details: [],
     gap_details: [{ handler: "Effect:Unimplemented", source_text: CLAUSE }],
     entry_names: ["Unholy Annex", "Unholy Annex // Ritual Chamber"],
@@ -143,7 +142,7 @@ describe("MoveList unsupported coverage lookup", () => {
     ["Unholy Annex // Ritual Chamber", annexCard],
   ]);
 
-  it("matches a composite entry to its front-face coverage entry", () => {
+  it("finds a composite entry's coverage through the engine-keyed map", () => {
     const { container } = render(
       <MoveList
         section="main"
