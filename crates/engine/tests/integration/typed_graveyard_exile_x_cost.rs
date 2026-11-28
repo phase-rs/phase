@@ -4,7 +4,8 @@
 //! exactly that many, and the spell's own X text reads the same announced X.
 //!
 //! Complement (CR 602.1a + CR 107.3a + CR 702.177a): an activated ability's
-//! pre-colon cost of the same printed shape announces no X, so the typed arm is
+//! pre-colon cost of the same printed shape is not yet announced by the engine
+//! (`cost_needs_activation_x_announcement` has no exile arm), so the typed arm is
 //! fenced to a spell's additional cost and Winter, Cursed Rider's Exhaust
 //! activation stays legal at X=0.
 //!
@@ -347,7 +348,8 @@ fn devastating_summons_sacrifices_x_lands_and_creates_two_x_x_elementals() {
 
 /// CR 602.1a + CR 107.3a + CR 702.177a: Winter's Exhaust cost is
 /// "{2}{U}{B}, {T}, Exile X artifact cards from your graveyard". An activated
-/// ability's pre-colon cost announces no X here — the typed arm in
+/// ability's pre-colon cost is not announced by the engine yet
+/// (`cost_needs_activation_x_announcement` has no exile arm) — the typed arm in
 /// `oracle_cost.rs` is fenced to a spell's additional cost — so the exile leg
 /// is a 0-card cost: the activation is legal, no artifact leaves the graveyard,
 /// the {T} cost is paid, and the once-per-game Exhaust restriction still

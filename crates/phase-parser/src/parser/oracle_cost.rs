@@ -1259,7 +1259,8 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         // count announced during casting (Harvest Pyre). One "x " head feeds two
         // forms: the unconditional bare-zone form, which has no filter to carry,
         // and the typed form below, which is scoped to a spell's additional cost
-        // because an activation's pre-colon cost (CR 602.1a) announces no X here.
+        // because the engine's activation path (`cost_needs_activation_x_announcement`)
+        // does not yet announce X for an activation's exile cost (CR 602.1a).
         if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
