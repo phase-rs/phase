@@ -130,7 +130,7 @@ export function TriggerTagLayer() {
   const events = useGameStore((s) => s.events);
   const stack = useGameStore((s) => s.gameState?.stack);
   const generation = useGameStore((s) => s.gameSessionGeneration);
-  const undoId = useGameStore((s) => s.pendingUndoId);
+  const rewindCount = useGameStore((s) => s.rewindCount);
   const reducedMotion = useReducedMotion() === true;
   const [tags, setTags] = useState<TriggerTag[]>(EMPTY_TAG_LIST);
 
@@ -199,16 +199,15 @@ export function TriggerTagLayer() {
     }
   }, [stack]);
 
-  // An undo takes the plays back: whatever was still waiting to be announced
-  // belongs to the state being undone. (A commit with no events says nothing of
-  // the kind: reordering a hand reports none either.)
+  // An undo or a restore takes the plays back: whatever was still waiting to be
+  // announced belongs to the state being left. (A commit with no events says
+  // nothing of the kind: reordering a hand reports none either.)
   useLayoutEffect(() => {
-    if (undoId == null) return;
     for (const cancel of waits.current) cancel();
     waits.current.clear();
     latestPush.current.clear();
     resolvedIds.current.clear();
-  }, [undoId]);
+  }, [rewindCount]);
 
   useLayoutEffect(() => {
     // A new session owns no tag and no timer from the previous one. Consuming the

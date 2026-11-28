@@ -333,7 +333,7 @@ describe("TriggerTagLayer", () => {
         buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] });
       commit(emptyStack(), [{ type: "StackResolved", data: { object_id: entry.id } }]);
       act(() => {
-        useGameStore.setState({ pendingUndoId: 1 });
+        useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
       });
       commit(emptyStack(), []);
       land();
