@@ -24,13 +24,49 @@ pub(super) fn run_post_action_pipeline(
     skip_trigger_scan: bool,
     skip_deferred_trigger_drain: bool,
 ) -> Result<WaitingFor, EngineError> {
-    run_post_action_pipeline_from(
+    run_post_action_pipeline_after_ordinary_action(
+        state,
+        events,
+        default_wf,
+        skip_trigger_scan,
+        skip_deferred_trigger_drain,
+        None,
+    )
+}
+
+/// CR 117.3c + CR 117.5: the ordinary pass of a priority-window action taken by
+/// a player who is not the active player.
+///
+/// `ordinary_action_actor` is the player who took the action while holding
+/// priority. If this pass grows the stack without opening any construction
+/// prompt, that player — not the active player — receives priority once the
+/// batch has been placed. If the pass does open a prompt, the named player is
+/// persisted so the construction finisher returns priority to them once the
+/// batch is fully announced. `None` is exactly `run_post_action_pipeline`.
+pub(super) fn run_post_action_pipeline_after_ordinary_action(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    default_wf: &WaitingFor,
+    skip_trigger_scan: bool,
+    skip_deferred_trigger_drain: bool,
+    ordinary_action_actor: Option<PlayerId>,
+) -> Result<WaitingFor, EngineError> {
+    run_post_action_pipeline_from_with_policy(
         state,
         events,
         0,
         default_wf,
         skip_trigger_scan,
-        skip_deferred_trigger_drain,
+        if skip_deferred_trigger_drain {
+            DeferredTriggerDrainPolicy::Skip
+        } else {
+            DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts
+        },
+        None,
+        SpellFinalPartBoundary::AtPassTop,
+        None,
+        None,
+        ordinary_action_actor,
     )
 }
 
@@ -60,6 +96,7 @@ pub(crate) fn run_post_action_pipeline_from(
         SpellFinalPartBoundary::AtPassTop,
         None,
         None,
+        None,
     )
 }
 
@@ -83,6 +120,7 @@ pub(crate) fn run_post_action_pipeline_for_canonical_tail(
         SpellFinalPartBoundary::AtPassTop,
         Some(continuation_event_start),
         completed_resolution,
+        None,
     )
 }
 
@@ -113,6 +151,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution(
         SpellFinalPartBoundary::AtPassTop,
         Some(0),
         Some(completed_resolution),
+        None,
     )
 }
 
@@ -158,6 +197,7 @@ pub(crate) fn run_post_action_pipeline_from_settled_priority(
         SpellFinalPartBoundary::AtPassTop,
         None,
         None,
+        None,
     )?;
     Ok(triggers::finish_trigger_construction_action(
         state, events, produced,
@@ -185,23 +225,27 @@ pub(super) fn run_post_action_pipeline_after_spell_final_part(
         SpellFinalPartBoundary::RanBeforePass,
         None,
         None,
+        None,
     )
 }
 
 /// The shared post-action settlement core. Every ordinary wrapper reaches it
-/// through the boolean form above, with `carried_priority_recipient == None`,
+/// through the wrappers above, with `carried_priority_recipient == None`,
 /// which preserves their current stack-growth fallback. CR 117.3b + CR 117.5:
-/// the one recipient an ordinary wrapper's pass can persist is the
-/// synchronized active player of an exact carrier this core itself retired
-/// (or, once that player has left the game, the next player in turn order
-/// still in it, CR 800.4j).
+/// an ordinary wrapper's pass can also persist the synchronized active player
+/// of an exact carrier this core itself retired (or, once that player has left
+/// the game, the next player in turn order still in it, CR 800.4j), and — via
+/// the dedicated wrapper — the non-active priority-window actor (CR 117.3c).
 ///
 /// `carried_priority_recipient` is `Some(player)` only for a settled-Priority
 /// convergence whose activator was not the active player (CR 117.3c + CR 117.5).
-/// It changes exactly two things: the wait computed at the no-choice
-/// stack-growth exit, and the fact that any ordering or construction prompt the
-/// pipeline opens persists that player so the construction finisher can hand
-/// priority back to them once the batch is fully announced.
+/// `ordinary_action_actor` is `Some(player)` only for a priority-window action
+/// taken by a player who is not the active player (CR 117.3c + CR 117.5). A
+/// carried recipient takes precedence; both change exactly two things: the wait
+/// computed at the no-choice stack-growth exit, and the fact that any ordering
+/// or construction prompt the pipeline opens persists that player so the
+/// construction finisher can hand priority back to them once the batch is fully
+/// announced.
 #[allow(clippy::too_many_arguments)]
 fn run_post_action_pipeline_from_with_policy(
     state: &mut GameState,
@@ -214,6 +258,7 @@ fn run_post_action_pipeline_from_with_policy(
     final_part_boundary: SpellFinalPartBoundary,
     delayed_event_start: Option<usize>,
     completed_resolution: Option<ObjectId>,
+    ordinary_action_actor: Option<PlayerId>,
 ) -> Result<WaitingFor, EngineError> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_post_action_pipeline_pass();
@@ -229,6 +274,7 @@ fn run_post_action_pipeline_from_with_policy(
         final_part_boundary,
         delayed_event_start,
         completed_resolution,
+        ordinary_action_actor,
     );
     // The pass scanned the buffer through its end; later announcement staging
     // in this action starts after it.
@@ -248,6 +294,7 @@ fn run_post_action_pipeline_core(
     final_part_boundary: SpellFinalPartBoundary,
     delayed_event_start: Option<usize>,
     completed_resolution: Option<ObjectId>,
+    ordinary_action_actor: Option<PlayerId>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 608.2c + CR 608.2n: an instant or sorcery whose instructions paused
     // is put into its owner's graveyard as the final part of its resolution,
@@ -269,14 +316,12 @@ fn run_post_action_pipeline_core(
     let completed_resolution_batch = completed_resolution.is_some();
     let payment_owned = state.payment_transaction.is_some() || state.payment_transaction_replay;
 
-    // CR 117.3c + CR 117.5: the wait a completed no-choice pass hands back. With
-    // no carried recipient this is exactly baseline's active-player wait.
-    // CR 800.4j: once the active player has left the game, the next player in
-    // turn order still in the game receives that priority instead.
-    let settled_priority_wait = WaitingFor::Priority {
-        player: carried_priority_recipient
-            .unwrap_or_else(|| super::engine::living_priority_seat(state)),
-    };
+    // CR 117.3c + CR 117.5: the player this pass is scheduled to hand priority
+    // back to, when one is explicitly known. A settled convergence's carried
+    // recipient takes precedence over the ordinary priority-window actor. The
+    // wait itself is computed at the exit below, so CR 800.4j sees a recipient
+    // this same pass eliminated.
+    let priority_recipient = carried_priority_recipient.or(ordinary_action_actor);
 
     // Capture stack depth before any trigger/SBA processing so we can detect
     // whether new triggered abilities were added during this pipeline pass.
@@ -817,11 +862,7 @@ fn run_post_action_pipeline_core(
         if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
             match_flow::handle_game_over_transition(state);
         }
-        persist_carried_recipient_across_prompt(
-            state,
-            carried_priority_recipient,
-            completion_recipient,
-        );
+        persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         state.consumed_before_priority_trigger_events.clear();
         return Ok(state.waiting_for.clone());
     }
@@ -836,7 +877,7 @@ fn run_post_action_pipeline_core(
                 state.waiting_for = waiting_for;
                 persist_carried_recipient_across_prompt(
                     state,
-                    carried_priority_recipient,
+                    priority_recipient,
                     completion_recipient,
                 );
             }
@@ -866,28 +907,22 @@ fn run_post_action_pipeline_core(
     // pending_trigger and is re-derived at begin_pending_trigger_target_selection)
     // is untouched.
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        persist_carried_recipient_across_prompt(
-            state,
-            carried_priority_recipient,
-            completion_recipient,
-        );
+        persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(state.waiting_for.clone());
     }
 
     if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
         state.waiting_for = waiting_for.clone();
-        persist_carried_recipient_across_prompt(
-            state,
-            carried_priority_recipient,
-            completion_recipient,
-        );
+        persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(waiting_for);
     }
 
     if state.stack.len() > stack_before {
         let outgoing = flush_pending_priority_intercepts(
             state,
-            settled_priority_wait.clone(),
+            WaitingFor::Priority {
+                player: priority_recipient_after_departure(state, priority_recipient),
+            },
             effective_default.acting_player(),
         );
         return Ok(outgoing);
@@ -1074,43 +1109,52 @@ fn sba_choice_requires_combined_trigger_batch(waiting_for: &WaitingFor) -> bool 
     )
 }
 
-/// CR 117.3c + CR 117.5: persist a carried priority recipient across any
-/// ordering or trigger-construction prompt this pipeline pass just installed, so
-/// the construction finisher can hand priority back to that player once the
-/// batch has finished announcing.
+/// CR 800.4j: re-point a named priority recipient who has left the game to the
+/// next player in turn order still in it. With no named recipient, the active
+/// player receives the priority — or, once the active player has left, the next
+/// player in turn order still in it (`living_priority_seat`).
+fn priority_recipient_after_departure(state: &GameState, recipient: Option<PlayerId>) -> PlayerId {
+    match recipient {
+        Some(player) if players::is_alive(state, player) => player,
+        Some(player) => players::next_player_in_turn_order(state, player),
+        None => super::engine::living_priority_seat(state),
+    }
+}
+
+/// CR 117.3c + CR 117.5: persist a priority recipient across any ordering or
+/// trigger-construction prompt this pipeline pass just installed, so the
+/// construction finisher can hand priority back to that player once the batch
+/// has finished announcing. The recipient is either a settled convergence's
+/// carried player or the ordinary priority-window actor of this pass.
 ///
 /// CR 117.3b + CR 117.5: a pass that retired its exact resolving carrier
 /// supplies that completion's synchronized active-player recipient here as
 /// well, so constructing the batch it completes cannot hand priority to the
 /// trigger controller instead. A carried recipient takes precedence.
 ///
-/// CR 800.4a + CR 800.4j: the completion recipient can name a player who has
-/// left the game: the early site reads it before this pass's state-based
-/// actions, and elimination re-points only an already installed recipient.
-/// If that player has since left the game, the next player in turn order
-/// still in the game receives priority instead, so it is the one persisted.
+/// CR 800.4a + CR 800.4j: either source can name a player who has left the
+/// game: the early sites read them before this pass's state-based actions, and
+/// elimination re-points only an already installed recipient. The persisted
+/// player is always re-pointed here, so a recipient this pass eliminated cannot
+/// be installed dead.
 ///
-/// With no recipient — every ordinary wrapper that retired no carrier — this is
-/// a no-op, and the existing active-player/controller fallbacks at each
-/// construction seam are untouched. When ordering opens, the same player is
-/// stored in both authorities: `PendingTriggerOrder::resume_after_ordering`
-/// (which `handle_order_triggers` consumes and then drops) and the durable
-/// recipient (which stays authoritative across every early return after that
-/// order carrier is taken).
+/// With no recipient — every ordinary wrapper that retired no carrier and had
+/// no non-active actor — this is a no-op, and the existing
+/// active-player/controller fallbacks at each construction seam are untouched.
+/// When ordering opens, the same player is stored in both authorities:
+/// `PendingTriggerOrder::resume_after_ordering` (which
+/// `handle_order_triggers` consumes and then drops) and the durable recipient
+/// (which stays authoritative across every early return after that order
+/// carrier is taken).
 fn persist_carried_recipient_across_prompt(
     state: &mut GameState,
-    carried_priority_recipient: Option<PlayerId>,
+    priority_recipient: Option<PlayerId>,
     completion_recipient: Option<PlayerId>,
 ) {
-    let Some(player) = carried_priority_recipient.or_else(|| {
-        completion_recipient.map(|player| {
-            if players::is_alive(state, player) {
-                player
-            } else {
-                players::next_player_in_turn_order(state, player)
-            }
-        })
-    }) else {
+    let Some(player) = priority_recipient
+        .or(completion_recipient)
+        .map(|player| priority_recipient_after_departure(state, Some(player)))
+    else {
         return;
     };
     if !triggers::is_trigger_construction_prompt(&state.waiting_for) {
@@ -1300,4 +1344,58 @@ fn pop_next_live_miracle_offer(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::format::FormatConfig;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+    const P2: PlayerId = PlayerId(2);
+
+    /// A wait in the closed construction-prompt census, so the persist function
+    /// takes the installing branch.
+    fn construction_prompt(player: PlayerId) -> WaitingFor {
+        WaitingFor::OptionalEffectChoice {
+            player,
+            decision_subject_id: None,
+            source_id: ObjectId(1),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        }
+    }
+
+    /// CR 800.4j: a carried recipient who left the game in the same pass is
+    /// re-pointed to the next player in turn order still in it before it is
+    /// installed across a construction prompt. Installing the dead player would
+    /// strand the batch, because elimination only repairs a field that is
+    /// already installed.
+    #[test]
+    fn a_dead_carried_recipient_is_repointed_across_a_construction_prompt() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 0x5A17);
+        state.waiting_for = construction_prompt(P1);
+        state.players[P1.0 as usize].is_eliminated = true;
+        persist_carried_recipient_across_prompt(&mut state, Some(P1), None);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(P2),
+            "CR 800.4j: the wait passes to the next player in turn order still in the game"
+        );
+    }
+
+    /// A live carried recipient is installed unchanged, so the settled
+    /// convergence's own validated recipient is never rewritten.
+    #[test]
+    fn a_live_carried_recipient_is_installed_unchanged() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 0x5A18);
+        state.waiting_for = construction_prompt(P0);
+        persist_carried_recipient_across_prompt(&mut state, Some(P0), None);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(P0)
+        );
+    }
 }

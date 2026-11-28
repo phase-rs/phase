@@ -26,7 +26,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
 use engine::types::game_state::{ActionResult, CastPaymentMode, StackEntryKind, WaitingFor};
@@ -3430,5 +3430,330 @@ fn a_dropped_non_active_casters_trigger_returns_priority_to_the_active_player() 
         "CR 117.3b + CR 117.5: priority returns to the active player P0, not \
          the trigger's controller P1: {:?}",
         runner.state().waiting_for
+    );
+}
+
+/// CR 117.3c + CR 117.5: the durable construction recipient the engine
+/// persists across a trigger-construction prompt, read from the authoritative
+/// state (the field is crate-private, so it is read through its serialized
+/// form, as the restore tests do).
+fn construction_recipient(runner: &GameRunner) -> Option<PlayerId> {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_trigger_construction_priority_recipient")
+        .and_then(serde_json::Value::as_u64)
+        .map(|seat| PlayerId(seat as u8))
+}
+
+/// `controller`'s printed Bothersome Quasit (fixture `b.jsonl`: "Whenever you
+/// cast a noncreature spell, goad target creature an opponent controls") plus an
+/// Opt in hand and one blue source, plus two vanilla creatures owned by
+/// `victim_owner` — the only creatures any opponent of `controller` controls.
+/// Two legal targets (not one) keep the engine from auto-selecting a lone
+/// creature, so the goad trigger opens the target prompt these tests observe.
+/// P0 is the active player.
+fn bothersome_quasit_board(
+    db: &CardDatabase,
+    controller: PlayerId,
+    victim_owner: PlayerId,
+) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+    let mut scenario = GameScenario::new_n_player(3, 0x5A17);
+    scenario.at_phase(Phase::PreCombatMain);
+    let quasit = scenario.add_real_card(controller, "Bothersome Quasit", Zone::Battlefield, db);
+    scenario.add_basic_land(controller, ManaColor::Blue);
+    let opt = scenario.add_real_card(controller, "Opt", Zone::Hand, db);
+    let victims = [
+        scenario.add_creature(victim_owner, "Foe Bear", 2, 2).id(),
+        scenario.add_creature(victim_owner, "Foe Wolf", 3, 1).id(),
+    ];
+    (scenario.build(), quasit, opt, victims)
+}
+
+/// Reach guard: the cast trigger asks `player` for its goad target, and the set
+/// of legal targets is exactly the two creatures `victims` names. Two legal
+/// targets prove the prompt is a real choice rather than an auto-selection.
+fn assert_quasit_goad_prompt(runner: &GameRunner, player: PlayerId, victims: [ObjectId; 2]) {
+    match runner.state().waiting_for.clone() {
+        WaitingFor::TriggerTargetSelection {
+            player: prompt_player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(
+                prompt_player, player,
+                "the trigger's controller answers its own target"
+            );
+            let [slot] = target_slots.as_slice() else {
+                panic!("REACH: goad declares one target slot, got {target_slots:?}");
+            };
+            assert_eq!(
+                slot.legal_targets.len(),
+                2,
+                "REACH: both creatures an opponent controls are legal goad targets: {slot:?}"
+            );
+            for victim in victims {
+                assert!(
+                    slot.legal_targets.contains(&TargetRef::Object(victim)),
+                    "REACH: {victim:?} is a legal goad target: {slot:?}"
+                );
+            }
+        }
+        other => panic!(
+            "REACH: Bothersome Quasit's cast trigger asks {player:?} for its target; got {other:?}"
+        ),
+    }
+}
+
+/// F5-T (drop path) — CR 117.3c + CR 117.5: P0 is the active player; P1 casts
+/// Opt on P0's turn. Bothersome Quasit's cast trigger asks P1 for a goad
+/// target; P2 controls both legal creatures and concedes at that prompt, so
+/// both leave and the half-built trigger is dropped. The priority the
+/// interrupted construction owed belongs to P1 — the non-active player who
+/// cast — not to the active player P0.
+///
+/// At head the prompt carries no recipient, so the drop settles at
+/// `Priority { player: P0 }`; this row discriminates the F5 carry for the drop
+/// path.
+#[test]
+fn a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, quasit, opt, victims) = bothersome_quasit_board(db, P1, P2);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "REACH: P1 holds priority on P0's turn: {:?}",
+        runner.state().waiting_for
+    );
+    cast(&mut runner, opt);
+    assert_quasit_goad_prompt(&runner, P1, victims);
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c: the cast's construction batch carries the non-active caster"
+    );
+
+    concede(&mut runner, P2);
+    for victim in victims {
+        assert_ne!(
+            runner.state().objects[&victim].zone,
+            Zone::Battlefield,
+            "CR 800.4a: P2's creature left the game with its owner"
+        );
+    }
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the unanswerable goad prompt must not survive: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == quasit
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3d: the half-built trigger is removed from the stack"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "CR 117.3c + CR 117.5: priority returns to the non-active caster P1, \
+         not to the active player P0: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// F5-Succ (success path) — CR 117.3c + CR 117.5: same board; P1 answers the
+/// goad target so the trigger reaches the stack. Once the batch has finished
+/// announcing, priority belongs to P1, the non-active caster. At head it
+/// settles at P0.
+#[test]
+fn a_completed_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, quasit, opt, victims) = bothersome_quasit_board(db, P1, P2);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    cast(&mut runner, opt);
+    assert_quasit_goad_prompt(&runner, P1, victims);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(victims[0])),
+        })
+        .expect("P1 goads one of P2's creatures");
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == quasit
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "the answered trigger is on the stack"
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "the finished batch consumed the construction recipient"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
+         cast earned, not the active player: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// F5-A (active-caster regression) — the active caster supplies no recipient:
+/// P0 controls Bothersome Quasit and casts Opt, so the prompt carries nothing
+/// and P2's concession at the goad prompt settles at P0, the active-player
+/// baseline.
+#[test]
+fn an_active_casters_cast_trigger_keeps_the_active_player_baseline() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, quasit, opt, victims) = bothersome_quasit_board(db, P0, P2);
+
+    cast(&mut runner, opt);
+    assert_quasit_goad_prompt(&runner, P0, victims);
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "an active caster supplies no recipient: the active-player baseline is correct"
+    );
+
+    concede(&mut runner, P2);
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == quasit
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3d: the dropped trigger left the stack"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "CR 117.3b: the active player's baseline is unchanged: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// F5-NEG (resolution-time cast) — CR 117.3b + CR 603.3: P0 is active; P1 casts
+/// Violent Outburst (an instant) and cascades into Vexing Devil, a power-4
+/// creature, while the cascade trigger resolves. That creature cast during a
+/// resolution triggers P1's printed Sarkhan's Unsealing, whose "deals 4 damage
+/// to any target" opens a target prompt.
+///
+/// Regression guard on the pre-action `Priority` anchor: a spell cast during a
+/// resolution supplies no priority-window actor, so no ordinary-action carrier
+/// is installed for P1. The settled priority after an answered target is the
+/// pre-existing `finalize_trigger_target_selection` value (the trigger's
+/// controller) and is out of scope here.
+#[test]
+fn a_resolution_time_cast_does_not_carry_the_casters_priority() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 0x5A19);
+    scenario.at_phase(Phase::PreCombatMain);
+    let unsealing = scenario.add_real_card(P1, "Sarkhan's Unsealing", Zone::Battlefield, db);
+    let outburst = scenario.add_real_card(P1, "Violent Outburst", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    scenario.add_basic_land(P1, ManaColor::Green);
+    let miss = scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let hit = scenario.add_real_card(P1, "Vexing Devil", Zone::Library, db);
+    let filler = scenario.add_real_card(P1, "Island", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.state_mut().players[P1.0 as usize].library = vec![miss, hit, filler].into();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    cast(&mut runner, outburst);
+
+    let mut offered = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer { .. } => {
+                offered = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the cascade offer");
+            }
+            other => panic!("unexpected prompt before the cascade offer: {other:?}"),
+        }
+    }
+    assert!(offered, "REACH: cascade offers Vexing Devil");
+
+    runner
+        .act(GameAction::CascadeChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("cast the cascaded Vexing Devil without paying its mana cost");
+
+    let mut prompted = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { player, .. } => {
+                assert_eq!(
+                    player, P1,
+                    "the trigger's controller answers its own target"
+                );
+                assert_ne!(
+                    construction_recipient(&runner),
+                    Some(P1),
+                    "CR 117.3b: a cast made during a resolution supplies no \
+                     priority-window actor"
+                );
+                prompted = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P0)),
+                    })
+                    .expect("Sarkhan's Unsealing deals 4 damage to the active player");
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the cast trigger");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("unexpected prompt before the cast trigger's target: {other:?}"),
+        }
+    }
+    assert!(
+        prompted,
+        "REACH: the resolution-time creature cast triggers Sarkhan's Unsealing"
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == unsealing
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "the answered trigger is on the stack"
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "CR 117.3b: a cast made during a resolution never installs an \
+         ordinary-action carrier for P1"
     );
 }

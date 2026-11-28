@@ -12980,6 +12980,71 @@ pub(super) fn auto_advance_settling_deferral(
     }
 }
 
+/// CR 117.3c + CR 117.5: the ordinary priority-window actor whose priority this
+/// pass must hand back when that actor is not the active player.
+///
+/// Returns `Some(actor)` only when all four hold:
+/// (a) the action settled into `actor`'s own `Priority` window — the pass handed
+///     priority back to the player who took the action;
+/// (b) the action itself was taken as the holder of that priority window, so a
+///     cast made during a resolution (cascade, discover, a free-cast window), a
+///     miracle/madness offer, or any other prompted step is excluded;
+/// (c) `actor` is not the active seat, so the active-player baseline is
+///     untouched (`living_priority_seat` already handles a departed active
+///     player, CR 800.4j);
+/// (d) the action is one of the ordinary priority actions with a direct
+///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
+///
+/// The multi-step-cast gap is deliberate: a cast whose last step ran under
+/// `TargetSelection`/`ManaPayment`/`ChooseXValue` no longer satisfies (b), so it
+/// supplies no actor and keeps the active-player baseline. A durable cast-origin
+/// discriminator is the deferred fix.
+fn ordinary_priority_actor(
+    action: &GameAction,
+    pre_action_waiting: &WaitingFor,
+    actor: PlayerId,
+    produced: &WaitingFor,
+    state: &GameState,
+) -> Option<PlayerId> {
+    // (a) CR 117.3c + CR 117.5: the pass handed priority back to the actor.
+    if !matches!(produced, WaitingFor::Priority { player } if *player == actor) {
+        return None;
+    }
+    // (b) CR 117.3c: the action answered that same player's priority window.
+    if !matches!(
+        pre_action_waiting,
+        WaitingFor::Priority { player } if *player == actor
+    ) {
+        return None;
+    }
+    // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
+    if actor == living_priority_seat(state) {
+        return None;
+    }
+    // (d) just the ordinary priority actions, all of which have a direct
+    // `(WaitingFor::Priority, ..)` arm and may grow the stack. Miracle and
+    // madness casts reach the reducer only from their offers (CR 608.2g), so
+    // they are enumerated nowhere here.
+    matches!(
+        action,
+        GameAction::CastSpell { .. }
+            | GameAction::CastSpellAsSneak { .. }
+            | GameAction::CastSpellAsWebSlinging { .. }
+            | GameAction::CastSpellForFree { .. }
+            | GameAction::Foretell { .. }
+            | GameAction::ActivateAbility { .. }
+            | GameAction::ActivateNinjutsu { .. }
+            | GameAction::Transform { .. }
+            | GameAction::PlayFaceDown { .. }
+            | GameAction::TurnFaceUp { .. }
+            | GameAction::UnlockRoomDoor { .. }
+            | GameAction::CompanionToHand
+            | GameAction::EndContinuousEffect { .. }
+            | GameAction::RollPlanarDie
+    )
+    .then_some(actor)
+}
+
 fn apply_non_priority_pass_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -12991,6 +13056,10 @@ fn apply_non_priority_pass_action(
     let mut completed_resolution = None;
     let skip_deferred_trigger_drain = false;
     let action_for_divergence = action.clone();
+    // CR 117.3c: the priority window this action answers, read before the match
+    // consumes the action and before any arm mutates the pre-action state. Only
+    // an action taken as the priority holder can hand that holder priority back.
+    let pre_action_waiting = state.waiting_for.clone();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -18103,12 +18172,25 @@ fn apply_non_priority_pass_action(
                 carrier,
             )?
         } else {
-            engine_priority::run_post_action_pipeline(
+            // CR 117.3c + CR 117.5: an ordinary priority action taken by a
+            // non-active player who is not the active seat hands that player
+            // the priority this pass settles back into. The predicate excludes
+            // every step that merely answers a prompt (and the resumed-
+            // resolution branch above).
+            let ordinary_action_actor = ordinary_priority_actor(
+                &action_for_divergence,
+                &pre_action_waiting,
+                actor,
+                &waiting_for,
+                state,
+            );
+            engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
                 &waiting_for,
                 triggers_processed_inline,
                 skip_deferred_trigger_drain,
+                ordinary_action_actor,
             )?
         };
         sync_waiting_for(state, &wf);

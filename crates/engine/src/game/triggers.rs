@@ -16754,10 +16754,11 @@ pub(crate) fn drain_deferred_triggers_after_trigger_construction(
 /// player is not the active player. CR 117.3b + CR 117.5: likewise record the
 /// active player a resolution completed in the same pass hands priority to.
 ///
-/// The recipient is installed only from the settled-Priority convergence core's
-/// own exhaustively validated `WaitingFor::Priority { player }`, or from the
+/// The recipient is installed from the settled-Priority convergence core's own
+/// exhaustively validated `WaitingFor::Priority { player }`, from the
 /// synchronized wait of an exact carrier that core just retired (past a player
-/// who has since left the game, CR 800.4j), before any
+/// who has since left the game, CR 800.4j), or for the ordinary pass of a
+/// priority-window action taken by a non-active player (CR 117.3c), before any
 /// ordered or singleton construction step can pause. Reinstalling the same
 /// player is idempotent; observing a *different* player while the field is live
 /// is an internal invariant error. The one carved-out rewrite is

@@ -329,7 +329,7 @@ fn jett_reno_leaving_after_a_pump_surveils_instead_of_drawing() {
     let jett = scenario.add_real_card(P0, "Jett Reno, Problem Solver", Zone::Battlefield, db);
     let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
     let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
-    // CR 500.4: mana in a pool empties as a step or phase ends, so mana seeded
+    // CR 500.5: mana in a pool empties as a step or phase ends, so mana seeded
     // during this precombat main would be gone by the combat step that casts the
     // responses. Untapped basics let the Auto payment route tap a source for
     // each printed cost: Forest for Giant Growth's {G}, Island for Unsummon's {U}.

@@ -33016,11 +33016,12 @@ declare_game_state! {
     pub(crate) pending_triggered_mana_resume: Option<Box<TriggeredManaResume>>,
 
     /// CR 117.3c + CR 117.5 + CR 605.4a: The player who must receive priority
-    /// once a settled-Priority trigger batch finishes announcing, when that
-    /// player is not the active player. Installed only by the settled-Priority
-    /// convergence wrapper from its own exhaustively validated
-    /// `WaitingFor::Priority { player }`, retained across every
-    /// trigger-construction prompt, and consumed by the construction finisher
+    /// once a settled trigger batch finishes announcing, when that player is not
+    /// the active player. Installed by the settled-Priority convergence wrapper
+    /// from its own exhaustively validated `WaitingFor::Priority { player }`, and
+    /// by the ordinary pass of a priority-window action taken by a non-active
+    /// player (CR 117.3c); in both cases it is retained across every
+    /// trigger-construction prompt and consumed by the construction finisher
     /// once the whole construction/deferred tail is exhausted.
     ///
     /// Deliberately **not** part of `resolution_completion_can_settle`: that
