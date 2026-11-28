@@ -24,7 +24,10 @@
 //! 1. the targeted permanent stays tapped through P1's next untap step;
 //! 2. it untaps in P1's following untap step;
 //! 3. an untargeted, tapped control permanent of P1's untaps in the first of those untap
-//!    steps — the lock is bound to the chosen object, not broadcast over the class.
+//!    steps — the lock is bound to the chosen object, not broadcast over the class;
+//! 4. two witnesses activate the lock during P1's turn after P1's untap step, so the lock must
+//!    outlive P0's untap step and expire at the affected permanent's controller's next untap
+//!    step (CR 502.3).
 //!
 //! Abilities that tap the target themselves (Frost Trickster, White Dragon, Stensia Innkeeper,
 //! Mana Skimmer) are asserted to have tapped it; abilities that only forbid
@@ -268,8 +271,10 @@ fn assert_settled(r: &GameRunner, what: &str) {
 /// Answer the pending target prompt (asserting the exact offered set) and pass priority until
 /// the stack is empty and priority returns. Every witness has two legal targets, so the engine
 /// cannot auto-select and the chosen recipient is exactly what the test names (CR 601.2c /
-/// CR 603.3d).
+/// CR 603.3d). The target prompt must actually have been shown before priority returns, so an
+/// engine path that resolves without asking fails here instead of passing vacuously.
 fn resolve_pending(r: &mut GameRunner, what: &str, offered: &[ObjectId], chosen: ObjectId) {
+    let mut chose = false;
     for _ in 0..40 {
         match r.state().waiting_for.clone() {
             WaitingFor::TargetSelection { player, .. }
@@ -281,6 +286,7 @@ fn resolve_pending(r: &mut GameRunner, what: &str, offered: &[ObjectId], chosen:
                     "{what}: the offered targets"
                 );
                 choose_object(r, chosen);
+                chose = true;
             }
             WaitingFor::OrderTriggers { triggers, .. } => {
                 r.act(GameAction::OrderTriggers {
@@ -288,7 +294,10 @@ fn resolve_pending(r: &mut GameRunner, what: &str, offered: &[ObjectId], chosen:
                 })
                 .unwrap_or_else(|err| panic!("{what}: ordering triggers: {err:?}"));
             }
-            WaitingFor::Priority { .. } if r.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } if r.state().stack.is_empty() => {
+                assert!(chose, "{what}: the target prompt was never shown");
+                return;
+            }
             WaitingFor::Priority { .. } => {
                 r.act(GameAction::PassPriority)
                     .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
@@ -385,6 +394,34 @@ fn advance_to_next_untap_of(r: &mut GameRunner, player: PlayerId, what: &str) {
         }
     }
     panic!("{what}: never reached {player:?}'s untap step");
+}
+
+/// Advance to P1's next untap step, then pass until P0 holds priority in that turn's upkeep. A
+/// lock made from here is made *after* the affected permanent's controller untapped, so it must
+/// survive P0's untap step and expire at P1's next one (CR 502.3).
+fn p0_priority_in_p1_upkeep(r: &mut GameRunner, what: &str) {
+    advance_to_next_untap_of(r, P1, what);
+    assert_eq!(
+        r.state().active_player,
+        P1,
+        "{what}: P1's untap step has just run"
+    );
+    for _ in 0..8 {
+        match r.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P0 && r.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => {
+                r.act(GameAction::PassPriority)
+                    .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
+            }
+            other => panic!("{what}: unexpected prompt {other:?} while reaching P0's priority"),
+        }
+        assert_eq!(
+            r.state().active_player,
+            P1,
+            "{what}: the pass stays in P1's turn"
+        );
+    }
+    panic!("{what}: P0 never held priority in P1's upkeep");
 }
 
 /// CR 502.3: the lock spans exactly the affected permanent's next untap step, and only that one
@@ -542,6 +579,86 @@ fn fifty_feet_of_rope_tie_up_locks_only_the_targeted_creature() {
 
     assert_locked_one_untap_step(&mut r, P1, target, control, "Fifty Feet of Rope");
     assert_settled(&r, "Fifty Feet of Rope");
+}
+
+// =============================================================================================
+// The same restriction made on the opponent's turn — the lock must outlive the activator's
+// untap step and expire at the affected permanent's controller's untap step
+// =============================================================================================
+
+/// Elvish Hunter activated by P0 during P1's turn, after P1's untap step: the lock is timed to
+/// the affected creature's controller (CR 502.3), so P0's intervening untap step must not clear
+/// it.
+#[test]
+fn elvish_hunter_lock_made_on_the_opponents_turn_expires_at_the_affected_controllers_untap() {
+    let mut scenario = table();
+    let hunter = card(&mut scenario, P0, ELVISH_HUNTER, Zone::Battlefield);
+    let target = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let control = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    stock(&mut scenario);
+    let mut r = scenario.build();
+    p0_priority_in_p1_upkeep(&mut r, "Elvish Hunter off-turn");
+    assert!(
+        !is_tapped(&r, hunter),
+        "the activator is untapped in P1's upkeep"
+    );
+    tap(&mut r, target);
+    tap(&mut r, control);
+    for unit in pool() {
+        let _ = r.state_mut().add_mana_to_pool(P0, unit);
+    }
+
+    let index = activated_index(&r, hunter, 0);
+    activate(&mut r, hunter, index);
+    resolve_pending(
+        &mut r,
+        "Elvish Hunter off-turn",
+        &[hunter, target, control],
+        target,
+    );
+    assert!(is_tapped(&r, hunter), "the {{T}} cost tapped Elvish Hunter");
+    assert!(is_tapped(&r, target), "the target is still tapped");
+    assert!(is_tapped(&r, control), "the control is still tapped");
+
+    assert_locked_one_untap_step(&mut r, P1, target, control, "Elvish Hunter off-turn");
+    assert_settled(&r, "Elvish Hunter off-turn");
+}
+
+/// House Guildmage's first ability activated by P0 during P1's turn, after P1's untap step: the
+/// lock is timed to the affected creature's controller (CR 502.3), so P0's intervening untap step
+/// must not clear it.
+#[test]
+fn house_guildmage_lock_made_on_the_opponents_turn_expires_at_the_affected_controllers_untap() {
+    let mut scenario = table();
+    let mage = card(&mut scenario, P0, HOUSE_GUILDMAGE, Zone::Battlefield);
+    let target = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let control = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    stock(&mut scenario);
+    let mut r = scenario.build();
+    p0_priority_in_p1_upkeep(&mut r, "House Guildmage off-turn");
+    assert!(
+        !is_tapped(&r, mage),
+        "the activator is untapped in P1's upkeep"
+    );
+    tap(&mut r, target);
+    tap(&mut r, control);
+    for unit in pool() {
+        let _ = r.state_mut().add_mana_to_pool(P0, unit);
+    }
+
+    let index = activated_index(&r, mage, 0);
+    activate(&mut r, mage, index);
+    resolve_pending(
+        &mut r,
+        "House Guildmage off-turn",
+        &[mage, target, control],
+        target,
+    );
+    assert!(is_tapped(&r, mage), "the {{T}} cost tapped House Guildmage");
+    assert!(is_tapped(&r, target) && is_tapped(&r, control));
+
+    assert_locked_one_untap_step(&mut r, P1, target, control, "House Guildmage off-turn");
+    assert_settled(&r, "House Guildmage off-turn");
 }
 
 // =============================================================================================
