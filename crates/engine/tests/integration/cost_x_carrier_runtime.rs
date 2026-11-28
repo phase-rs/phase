@@ -660,6 +660,7 @@ fn pending_repeat_iteration_order_fixed_loads_old_copy_order_fixed_key() {
         ability: Box::new(ability),
         tracked_members: vec![ObjectId(1), ObjectId(2)],
         iterated_counter_kinds: vec![],
+        iterated_created_objects: vec![],
         next_iteration: 1,
         total_iterations: 2,
         order_fixed: Some(1),

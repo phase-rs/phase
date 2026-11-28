@@ -58460,6 +58460,7 @@ mod tests {
             ability: Box::new(template),
             tracked_members: vec![],
             iterated_counter_kinds: vec![],
+            iterated_created_objects: vec![],
             next_iteration: 1,
             total_iterations: 2,
             order_fixed: None,
@@ -78742,7 +78743,7 @@ mod created_object_pairing_tests {
             iterated_created_objects: vec![first_token, second_token],
             next_iteration: 0,
             total_iterations: 2,
-            copy_order_fixed: None,
+            order_fixed: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);
