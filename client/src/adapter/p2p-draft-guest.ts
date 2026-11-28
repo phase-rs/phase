@@ -11,6 +11,11 @@
 
 import type { DraftPlayerView, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import {
+  classifyDraft27Compatibility,
+  type Draft27CompatibilityError,
+  Draft27IncompatibilityError,
+} from "./draft-compatibility";
+import {
   createDraftPeerSession,
   type DraftPeerSession,
 } from "../network/draftPeerSession";
@@ -35,10 +40,18 @@ import type {
 import {
   saveDraftGuestSession,
   clearDraftGuestRecovery,
-  saveActiveDraftGuest,
   clearDraftDeckSubmission,
   loadDraftDeckSubmission,
+  loadDraftGuestCapability,
   saveDraftDeckSubmission,
+  withActiveDraftPointer,
+  ActiveDraftPointerUnavailableError,
+} from "../services/draftPersistence";
+import type {
+  ActiveDraftGuestMeta,
+  ActiveDraftPointerTxn,
+  DraftGuestCapability,
+  DraftGuestCapabilityOwner,
 } from "../services/draftPersistence";
 import type {
   DraftIntergameCommand,
@@ -51,14 +64,24 @@ import {
 
 // ── Types ──────────────────────────────────────────────────────────────
 
+/**
+ * The public pointer to a committed private recovery record. Only the
+ * lifecycle owner publishes it; the guest hands it over, with the
+ * recovery-pointer transaction it holds, and never writes it.
+ */
+export type DraftGuestRecoveryPointer = Readonly<Pick<ActiveDraftGuestMeta, "roomCode" | "displayName" | "hostPeerId">> & {
+  readonly capabilityId: string;
+};
+
 export type DraftGuestEvent =
+  | { type: "recoveryCommitted"; pointer: DraftGuestRecoveryPointer; recovery: ActiveDraftPointerTxn }
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
   | { type: "viewUpdated"; view: DraftPlayerView }
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
-  | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; view: DraftPlayerView }
+  | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }
   | { type: "lobbyUpdate"; seats: SeatPublicView[]; joined: number; total: number }
   | { type: "draftPaused"; reason: DraftPauseReason }
   | { type: "draftResumed" }
@@ -86,7 +109,7 @@ export type DraftGuestEvent =
  */
 export type DraftGuestRecoveryFailure =
   | { kind: "retryable"; message: string }
-  | { kind: "incompatible"; message: string }
+  | { kind: "incompatible"; message: string; code?: Draft27CompatibilityError["code"] }
   | { kind: "invalid"; message: string };
 
 /** First contact is intentionally an exclusive choice, never token fallback. */
@@ -107,6 +130,15 @@ type DraftGuestEventListener = (event: DraftGuestEvent) => void;
 
 /** Whether a deck-submission send is the awaited caller action or a reconnect's durable replay. */
 type DeckSubmissionOrigin = "caller" | "replay";
+
+/**
+ * What a handshake rejection does with its session: retire it, or leave it to
+ * a caller that retires it after settling the work the session still carries.
+ */
+type HandshakeSessionAction = "retire" | "callerRetires";
+
+/** Which host message admitted the guest's durable records. */
+type RecoveryAdmission = "welcome" | "reconnect";
 
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000];
 const RECONNECT_STEADY_STATE_MS = 60_000;
@@ -137,9 +169,39 @@ function reconnectFailureForRejection(
 
 interface DraftHandshake {
   session: DraftPeerSession;
+  route: GuestRecoveryRoute;
   resolve: () => void;
   reject: (reason: Error) => void;
   cleanup: () => void;
+}
+
+interface OwnedRetryWait {
+  timer: ReturnType<typeof setTimeout>;
+  resolve: () => void;
+  reject: (reason: Error) => void;
+  cleanup: () => void;
+  settled: boolean;
+}
+
+interface GuestRecoveryRoute {
+  generation: number;
+  state: "active" | "cancelled";
+  session: DraftPeerSession | null;
+  retryWait: OwnedRetryWait | null;
+}
+
+interface DraftDeckSubmissionWaiter {
+  acknowledgement: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+  activeAttempts: number;
+  mainDeck: string[];
+  commanders: string[];
+  companion?: string | null;
+  callerAttempts: number;
+  acknowledged: boolean;
+  sessions: Set<DraftPeerSession>;
+  routes: Set<GuestRecoveryRoute>;
 }
 
 // ── P2PDraftGuest ──────────────────────────────────────────────────────
@@ -158,23 +220,15 @@ export class P2PDraftGuest {
    * transport attempt but should retain recovery for a refreshed client.
    */
   private recoveryRevoked = false;
+  /** The one capability this guest's durable records belong to, bound once its private record is written. */
+  private capability: DraftGuestCapability | null = null;
   private currentView: DraftPlayerView | null = null;
   private handshake: DraftHandshake | null = null;
   private reconnecting = false;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private deckSubmissionWaiters = new Map<
-    string,
-    {
-      acknowledgement: Promise<void>;
-      resolve: () => void;
-      reject: (error: Error) => void;
-      activeAttempts: number;
-      mainDeck: string[];
-      commanders: string[];
-      callerAttempts: number;
-      acknowledged: boolean;
-    }
-  >();
+  /** One route owns both the admitted session and any reconnect continuation. */
+  private recoveryRoute: GuestRecoveryRoute | null = null;
+  private nextRecoveryGeneration = 0;
+  private deckSubmissionWaiters = new Map<string, DraftDeckSubmissionWaiter>();
   private landSuggestionWaiters = new Map<
     string,
     {
@@ -222,57 +276,86 @@ export class P2PDraftGuest {
   // ── Initialization ─────────────────────────────────────────────────
 
   async initialize(signal?: AbortSignal, reconnectAttemptLimit = Number.POSITIVE_INFINITY): Promise<void> {
+    const route = this.beginRecoveryRoute();
     // A new guest gets exactly one join attempt. Only a persisted capability
     // may use retry, and every retry waits for a complete host acknowledgement.
     if (this.connection.kind === "new") {
-      await this.handshakeOn(this.initialConn, signal, false);
+      await this.handshakeOn(this.initialConn, signal, false, route);
       return;
     }
 
     let conn = this.initialConn;
-    for (let attempt = 0; !this.terminated && attempt < reconnectAttemptLimit; attempt++) {
+    for (let attempt = 0; this.isCurrentRoute(route) && !this.terminated && attempt < reconnectAttemptLimit; attempt++) {
       try {
-        await this.handshakeOn(conn, signal, true);
+        await this.handshakeOn(conn, signal, true, route);
         return;
       } catch (err) {
-        if (this.terminated || signal?.aborted) throw asError(err);
+        if (!this.isCurrentRoute(route) || this.terminated || signal?.aborted) throw asError(err);
         if (attempt + 1 >= reconnectAttemptLimit) throw asError(err);
         this.emit({ type: "reconnecting", attempt: attempt + 1 });
-        await this.waitForRetry(attempt, signal);
-        if (this.terminated || signal?.aborted) throw abortError();
-        conn = await this.openReconnectConnection(signal);
+        await this.waitForRetry(route, attempt, signal);
+        if (!this.isCurrentRoute(route) || this.terminated || signal?.aborted) throw abortError();
+        conn = await this.openReconnectConnection(signal, route);
       }
     }
     throw abortError();
   }
 
-  private attachSession(conn: TransportConnection): DraftPeerSession {
+  private beginRecoveryRoute(): GuestRecoveryRoute {
+    const previous = this.recoveryRoute;
+    if (previous) this.cancelRecoveryRoute(previous, abortError());
+    const route: GuestRecoveryRoute = {
+      generation: this.nextRecoveryGeneration++,
+      state: "active",
+      session: null,
+      retryWait: null,
+    };
+    this.recoveryRoute = route;
+    return route;
+  }
+
+  private isCurrentRoute(route: GuestRecoveryRoute): boolean {
+    return this.recoveryRoute === route && route.state === "active";
+  }
+
+  private attachSession(conn: TransportConnection, route: GuestRecoveryRoute): DraftPeerSession {
     const session = createDraftPeerSession(conn, {
       onSessionEnd: () => {
-        this.handleSessionEnd(session);
+        this.handleSessionEnd(session, route);
       },
     });
     this.session = session;
+    route.session = session;
     session.onMessage((msg) => {
       // A timed-out or superseded connection must never promote a later
       // reconnect attempt with its delayed acknowledgement.
-      if (this.session === session) return this.handleHostMessage(msg, session);
+      if (this.session === session && this.isCurrentRoute(route) && route.session === session) {
+        return this.handleHostMessage(msg, session);
+      }
     });
     return session;
   }
 
-  private async handshakeOn(conn: TransportConnection, signal?: AbortSignal, reconnect = true): Promise<void> {
+  private async handshakeOn(
+    conn: TransportConnection,
+    signal?: AbortSignal,
+    reconnect = true,
+    route: GuestRecoveryRoute = this.recoveryRoute ?? this.beginRecoveryRoute(),
+  ): Promise<void> {
     if (signal?.aborted) throw abortError();
+    if (!this.isCurrentRoute(route)) throw abortError();
     if (this.session) this.retireSession(this.session);
-    const session = this.attachSession(conn);
+    if (!this.isCurrentRoute(route)) throw abortError();
+    const session = this.attachSession(conn, route);
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.rejectHandshake(session, new Error("Draft host did not acknowledge connection"));
+        this.rejectHandshake(session, new Error("Draft host did not acknowledge connection"), "retire");
       }, FIRST_CONTACT_TIMEOUT_MS);
-      const onAbort = () => this.rejectHandshake(session, abortError());
+      const onAbort = () => this.rejectHandshake(session, abortError(), "retire");
       signal?.addEventListener("abort", onAbort, { once: true });
       this.handshake = {
         session,
+        route,
         resolve,
         reject,
         cleanup: () => {
@@ -281,7 +364,7 @@ export class P2PDraftGuest {
         },
       };
       void this.sendFirstContact(session, reconnect)
-        .catch((err: unknown) => this.rejectHandshake(session, asError(err)));
+        .catch((err: unknown) => this.rejectHandshake(session, asError(err), "retire"));
     });
   }
 
@@ -303,39 +386,46 @@ export class P2PDraftGuest {
 
   private resolveHandshake(session: DraftPeerSession): void {
     const handshake = this.handshake;
-    if (!handshake || handshake.session !== session) return;
+    if (
+      !handshake
+      || handshake.session !== session
+      || !this.isCurrentRoute(handshake.route)
+      || handshake.route.session !== session
+    ) return;
     this.handshake = null;
     handshake.cleanup();
     handshake.resolve();
   }
 
-  private rejectHandshake(session: DraftPeerSession, reason: Error): void {
+  private rejectHandshake(session: DraftPeerSession, reason: Error, action: HandshakeSessionAction): void {
     const handshake = this.handshake;
     if (!handshake || handshake.session !== session) return;
     this.handshake = null;
     handshake.cleanup();
-    this.retireSession(session);
+    if (action === "retire") this.retireSession(session);
     handshake.reject(reason);
   }
 
   private retireSession(session: DraftPeerSession): void {
     if (this.session === session) this.session = null;
     this.failLandSuggestionWaiters("Draft connection retired", session);
+    if (this.recoveryRoute?.session === session) this.recoveryRoute.session = null;
     session.close("Draft reconnect attempt retired");
   }
 
-  private handleSessionEnd(session: DraftPeerSession): void {
-    if (this.session !== session) return;
+  private handleSessionEnd(session: DraftPeerSession, route: GuestRecoveryRoute): void {
+    if (this.session !== session || !this.isCurrentRoute(route) || route.session !== session) return;
     this.session = null;
     this.failLandSuggestionWaiters("Draft host disconnected", session);
+    route.session = null;
     if (this.handshake?.session === session) {
-      this.rejectHandshake(session, new Error("Draft host disconnected before acknowledging"));
+      this.rejectHandshake(session, new Error("Draft host disconnected before acknowledging"), "retire");
     } else {
       if (this.leaveAcknowledgement?.session === session) {
         this.leaveAcknowledgement.reject(new Error("Draft host disconnected before acknowledging leave"));
         this.leaveAcknowledgement = null;
       }
-      this.handleHostDisconnect();
+      this.handleHostDisconnect(route);
     }
   }
 
@@ -391,9 +481,9 @@ export class P2PDraftGuest {
     });
   }
 
-  submitDeck(mainDeck: string[], commanders: string[]): Promise<void> {
+  submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<void> {
     if (this.pendingDeckSubmission) return this.pendingDeckSubmission;
-    const submission = this.submitDeckInner(mainDeck, commanders);
+    const submission = this.submitDeckInner(mainDeck, commanders, companion);
     this.pendingDeckSubmission = submission;
     void submission.then(
       () => {
@@ -406,7 +496,7 @@ export class P2PDraftGuest {
     return submission;
   }
 
-  private async submitDeckInner(mainDeck: string[], commanders: string[]): Promise<void> {
+  private async submitDeckInner(mainDeck: string[], commanders: string[], companion?: string | null): Promise<void> {
     const identity = this.deckSubmissionIdentity();
     if (!identity) throw new Error("Draft identity is unavailable");
     const existing = await loadDraftDeckSubmission(this.hostPeerId, identity);
@@ -416,13 +506,15 @@ export class P2PDraftGuest {
     // replay the STORED designation, discarding the player's change.
     const samePayload = existing !== null
       && deckSubmissionFingerprint(existing.mainDeck) === deckSubmissionFingerprint(mainDeck)
-      && deckSubmissionFingerprint(existing.commanders) === deckSubmissionFingerprint(commanders);
+      && deckSubmissionFingerprint(existing.commanders) === deckSubmissionFingerprint(commanders)
+      && (existing.companion ?? null) === (companion ?? null);
     if (existing && !samePayload) {
       throw new Error("A deck submission is still awaiting host confirmation");
     }
     const submissionId = existing?.submissionId ?? crypto.randomUUID();
     const payload = existing?.mainDeck ?? mainDeck;
     const designation = existing?.commanders ?? commanders;
+    const companionDesignation = existing ? existing.companion : companion;
     if (!existing) {
       await saveDraftDeckSubmission(this.hostPeerId, {
         ...identity,
@@ -430,18 +522,22 @@ export class P2PDraftGuest {
         submissionId,
         mainDeck: payload,
         commanders: designation,
+        companion: companionDesignation,
       });
     }
-    await this.sendDeckSubmission(submissionId, payload, designation, "caller");
+    await this.sendDeckSubmission(submissionId, payload, designation, companionDesignation, "caller");
   }
 
   private async sendDeckSubmission(
     submissionId: string,
     mainDeck: string[],
     commanders: string[],
+    companion: string | null | undefined,
     origin: DeckSubmissionOrigin,
   ): Promise<void> {
-    if (!this.session) throw new Error("Not connected to draft host");
+    const session = this.session;
+    if (!session) throw new Error("Not connected to draft host");
+    const route = this.recoveryRoute;
     let waiter = this.deckSubmissionWaiters.get(submissionId);
     if (!waiter) {
       let resolve!: () => void;
@@ -452,16 +548,25 @@ export class P2PDraftGuest {
       });
       waiter = {
         acknowledgement, resolve, reject, activeAttempts: 0,
-        mainDeck, commanders, callerAttempts: 0, acknowledged: false,
+        mainDeck, commanders, companion, callerAttempts: 0, acknowledged: false,
+        sessions: new Set(), routes: new Set(),
       };
       this.deckSubmissionWaiters.set(submissionId, waiter);
     }
     waiter.activeAttempts += 1;
     if (origin === "caller") waiter.callerAttempts += 1;
+    waiter.sessions.add(session);
+    if (route) waiter.routes.add(route);
     try {
       // Observe the receipt even if the session closes while encoding the send.
       await Promise.all([
-        this.session.send({ type: "draft_submit_deck", submissionId, mainDeck, commanders }),
+        session.send({
+          type: "draft_submit_deck",
+          submissionId,
+          mainDeck,
+          commanders,
+          ...(companion !== undefined ? { companion } : {}),
+        }),
         waiter.acknowledgement,
       ]);
     } catch (error) {
@@ -473,17 +578,25 @@ export class P2PDraftGuest {
       if (origin === "caller") waiter.callerAttempts -= 1;
       // A failed replay must not remove the receipt route used by other attempts.
       waiter.activeAttempts -= 1;
+      waiter.sessions.delete(session);
+      if (route) waiter.routes.delete(route);
       if (waiter.activeAttempts === 0 && this.deckSubmissionWaiters.get(submissionId) === waiter) {
         this.deckSubmissionWaiters.delete(submissionId);
       }
     }
   }
 
-  private failDeckSubmissionWaiters(reason: string): void {
+  private failDeckSubmissionWaiters(
+    reason: Error,
+    session?: DraftPeerSession,
+    route?: GuestRecoveryRoute,
+  ): void {
     for (const waiter of this.deckSubmissionWaiters.values()) {
-      waiter.reject(new Error(reason));
+      if (!session || waiter.sessions.has(session) || (route !== undefined && waiter.routes.has(route))) {
+        waiter.reject(reason);
+      }
     }
-    this.deckSubmissionWaiters.clear();
+    if (!session) this.deckSubmissionWaiters.clear();
   }
 
   private failLandSuggestionWaiters(reason: string, session?: DraftPeerSession): void {
@@ -502,7 +615,7 @@ export class P2PDraftGuest {
     if (!pending || !this.session) return;
     // Do not await here: the reconnect handshake must finish before normal
     // state consumers run, while its durable submission can wait for its ack.
-    void this.sendDeckSubmission(pending.submissionId, pending.mainDeck, pending.commanders, "replay")
+    void this.sendDeckSubmission(pending.submissionId, pending.mainDeck, pending.commanders, pending.companion, "replay")
       .catch((error: unknown) => this.emit({
         type: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -549,6 +662,52 @@ export class P2PDraftGuest {
 
   // ── Message handling ───────────────────────────────────────────────
 
+  /** Returns true when the raw draft27 view was rejected before any carrier effects. */
+  private rejectIncompatibleView(rawView: unknown, session: DraftPeerSession): boolean {
+    const admission = classifyDraft27Compatibility(rawView);
+    if (admission.ok) return false;
+    this.rejectIncompatibleDelivery(session, new Draft27IncompatibilityError(admission.error));
+    return true;
+  }
+
+  /**
+   * Compatibility refusal is route-local: it invalidates this session and its
+   * continuations before any rejected promise can resume a reconnect catch.
+   */
+  private rejectIncompatibleDelivery(session: DraftPeerSession, reason: Draft27IncompatibilityError): void {
+    const route = this.recoveryRoute;
+    if (
+      !route
+      || !this.isCurrentRoute(route)
+      || this.session !== session
+      || route.session !== session
+    ) return;
+
+    // Make the route non-current before settling anything that can resume an
+    // asynchronous continuation. A late frame from this session then cannot
+    // close or mutate a newer recovery route.
+    route.state = "cancelled";
+    this.recoveryRoute = null;
+    route.session = null;
+    this.session = null;
+    this.reconnecting = false;
+
+    if (route.retryWait) this.settleRetryWait(route, route.retryWait, { kind: "reject", reason });
+    this.rejectHandshake(session, reason, "callerRetires");
+    this.failDeckSubmissionWaiters(reason, session, route);
+    if (this.leaveAcknowledgement?.session === session) {
+      const leave = this.leaveAcknowledgement;
+      this.leaveAcknowledgement = null;
+      leave.reject(reason);
+    }
+    this.retireSession(session);
+
+    // The typed recovery event is deliberately first; the ordinary error is
+    // the established bridge that settles an existing store pending pick.
+    this.emit({ type: "reconnectFailed", failure: { kind: "incompatible", message: reason.message, code: reason.code } });
+    this.emit({ type: "error", message: reason.message });
+  }
+
   private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
     // Protocol version check on first-contact messages
     if (msg.type === "draft_welcome" || msg.type === "draft_reconnect_ack") {
@@ -556,7 +715,7 @@ export class P2PDraftGuest {
         const reason = `Draft protocol mismatch: host v${msg.draftProtocolVersion}, client v${DRAFT_PROTOCOL_VERSION}. Refresh both windows.`;
         console.error("[P2PDraftGuest]", reason);
         this.terminated = true;
-        this.rejectHandshake(session, new Error(reason));
+        this.rejectHandshake(session, new Error(reason), "retire");
         this.emit({
           type: "reconnectFailed",
           failure: { kind: "incompatible", message: reason },
@@ -567,21 +726,25 @@ export class P2PDraftGuest {
 
     switch (msg.type) {
       case "draft_welcome": {
+        if (this.rejectIncompatibleView(msg.view, session)) break;
         this.seatIndex = msg.seatIndex;
         this.draftToken = msg.draftToken;
         this.draftCode = msg.draftCode;
         this.currentView = msg.view;
 
         try {
-          // The IDB capability must commit before its local-storage locator is
-          // published; otherwise a reload can observe a dead recovery route.
-          await this.persistRecoveryIdentity({
+          // The pointer to the committed record goes to the lifecycle owner
+          // inside the admission, so a refused publication fails it exactly
+          // like a refused private write.
+          const pointer = await this.persistRecoveryIdentity({
             draftToken: msg.draftToken,
             seatIndex: msg.seatIndex,
             draftCode: msg.draftCode,
-          });
+          }, "welcome", session);
+          if (pointer === null || this.session !== session) return;
+          if (!(await this.handOverRecoveryPointer(pointer, session))) return;
         } catch (err) {
-          this.rejectHandshake(session, asError(err));
+          this.rejectHandshake(session, asError(err), "retire");
           this.emit({ type: "error", message: "Could not save draft recovery details" });
           break;
         }
@@ -597,19 +760,22 @@ export class P2PDraftGuest {
       }
 
       case "draft_reconnect_ack": {
+        if (this.rejectIncompatibleView(msg.view, session)) break;
         this.seatIndex = msg.seatIndex;
         this.draftCode = msg.draftCode;
         this.currentView = msg.view;
 
         if (this.draftToken) {
           try {
-            await this.persistRecoveryIdentity({
+            const pointer = await this.persistRecoveryIdentity({
               draftToken: this.draftToken,
               seatIndex: msg.seatIndex,
               draftCode: msg.draftCode,
-            });
+            }, "reconnect", session);
+            if (pointer === null || this.session !== session) return;
+            if (!(await this.handOverRecoveryPointer(pointer, session))) return;
           } catch (err) {
-            this.rejectHandshake(session, asError(err));
+            this.rejectHandshake(session, asError(err), "retire");
             this.emit({ type: "error", message: "Could not save draft recovery details" });
             break;
           }
@@ -625,7 +791,7 @@ export class P2PDraftGuest {
       }
 
       case "draft_reconnect_rejected": {
-        this.rejectHandshake(session, new Error(msg.reason));
+        this.rejectHandshake(session, new Error(msg.reason), "retire");
         if (msg.kind === "Kicked" || msg.kind === "UnknownToken") {
           this.terminated = true;
           await this.revokeRecovery();
@@ -647,20 +813,24 @@ export class P2PDraftGuest {
       }
 
       case "draft_state_update": {
+        if (this.rejectIncompatibleView(msg.view, session)) break;
         this.currentView = msg.view;
         this.emit({ type: "viewUpdated", view: msg.view });
         break;
       }
 
       case "draft_pick_ack": {
+        if (this.rejectIncompatibleView(msg.view, session)) break;
         this.currentView = msg.view;
         this.emit({ type: "pickAcknowledged", view: msg.view });
         break;
       }
 
       case "draft_deck_submit_ack": {
+        if (this.rejectIncompatibleView(msg.view, session)) break;
         this.currentView = msg.view;
-        await clearDraftDeckSubmission(this.hostPeerId, msg.submissionId);
+        const outboxOwner = this.recoveryOwner();
+        if (outboxOwner) await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
         const ackWaiter = this.deckSubmissionWaiters.get(msg.submissionId);
         ackWaiter?.resolve();
         if (ackWaiter && !ackWaiter.acknowledged) {
@@ -671,6 +841,7 @@ export class P2PDraftGuest {
               type: "recoveredDeckSubmissionAccepted",
               mainDeck: ackWaiter.mainDeck,
               commanders: ackWaiter.commanders,
+              companion: ackWaiter.companion,
               view: msg.view,
             });
           }
@@ -704,7 +875,8 @@ export class P2PDraftGuest {
           const waiter = this.deckSubmissionWaiters.get(msg.submissionId);
           if (waiter) {
             if (msg.submissionDisposition !== "Retryable") {
-              await clearDraftDeckSubmission(this.hostPeerId, msg.submissionId);
+              const outboxOwner = this.recoveryOwner();
+              if (outboxOwner) await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
             }
             waiter.reject(new Error(msg.reason));
           }
@@ -717,7 +889,7 @@ export class P2PDraftGuest {
         this.terminated = true;
         this.resolveLeaveAcknowledgement(session);
         await this.revokeRecovery();
-        this.failDeckSubmissionWaiters(msg.reason);
+        this.failDeckSubmissionWaiters(new Error(msg.reason));
         this.failLandSuggestionWaiters(msg.reason, session);
         this.emit({ type: "kicked", reason: msg.reason });
         break;
@@ -796,7 +968,7 @@ export class P2PDraftGuest {
         this.terminated = true;
         this.resolveLeaveAcknowledgement(session);
         await this.revokeRecovery();
-        this.failDeckSubmissionWaiters(msg.reason);
+        this.failDeckSubmissionWaiters(new Error(msg.reason));
         this.failLandSuggestionWaiters(msg.reason, session);
         this.emit({ type: "hostLeft", reason: msg.reason });
         break;
@@ -861,27 +1033,39 @@ export class P2PDraftGuest {
 
   // ── Disconnect / Reconnect ─────────────────────────────────────────
 
-  private handleHostDisconnect(): void {
-    if (this.terminated || this.reconnecting || this.leaveAcknowledgement || !this.draftToken) return;
+  private handleHostDisconnect(route: GuestRecoveryRoute): void {
+    if (
+      !this.isCurrentRoute(route)
+      || this.terminated
+      || this.reconnecting
+      || this.leaveAcknowledgement
+      || !this.draftToken
+    ) return;
     this.reconnecting = true;
-    void this.attemptReconnect(0);
+    void this.attemptReconnect(route, 0);
   }
 
-  private async attemptReconnect(attemptIndex: number): Promise<void> {
-    if (this.terminated || !this.draftToken) return;
+  private async attemptReconnect(route: GuestRecoveryRoute, attemptIndex: number): Promise<void> {
+    if (!this.isCurrentRoute(route) || this.terminated || !this.draftToken) return;
 
     this.emit({ type: "reconnecting", attempt: attemptIndex + 1 });
-    await this.waitForRetry(attemptIndex);
-
-    if (this.terminated || !this.draftToken) return;
-
     try {
-      const conn = await this.openReconnectConnection();
-      await this.handshakeOn(conn, undefined, true);
+      await this.waitForRetry(route, attemptIndex);
+      if (!this.isCurrentRoute(route) || this.terminated || !this.draftToken) return;
+      const conn = await this.openReconnectConnection(undefined, route);
+      if (!this.isCurrentRoute(route) || this.terminated || !this.draftToken) {
+        try { conn.close(); } catch { /* best-effort */ }
+        return;
+      }
+      await this.handshakeOn(conn, undefined, true, route);
+      if (!this.isCurrentRoute(route)) return;
       this.reconnecting = false;
     } catch (err) {
+      // Incompatibility and route replacement invalidate before rejecting the
+      // handshake/wait, so neither can recursively schedule another dial.
+      if (!this.isCurrentRoute(route) || this.terminated || !this.draftToken) return;
       console.warn(`[P2PDraftGuest] reconnect attempt ${attemptIndex + 1} failed:`, err);
-      void this.attemptReconnect(attemptIndex + 1);
+      void this.attemptReconnect(route, attemptIndex + 1);
     }
   }
 
@@ -889,11 +1073,10 @@ export class P2PDraftGuest {
 
   dispose(): void {
     this.terminated = true;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
-    this.failDeckSubmissionWaiters("Draft connection disposed");
+    if (this.recoveryRoute) this.cancelRecoveryRoute(this.recoveryRoute, abortError());
+    this.failDeckSubmissionWaiters(new Error("Draft connection disposed"));
     this.failLandSuggestionWaiters("Draft connection disposed");
-    if (this.handshake) this.rejectHandshake(this.handshake.session, abortError());
+    if (this.handshake) this.rejectHandshake(this.handshake.session, abortError(), "retire");
     if (this.session) {
       this.retireSession(this.session);
       this.session = null;
@@ -976,55 +1159,180 @@ export class P2PDraftGuest {
     return this.draftToken;
   }
 
+  /** Whether no session can carry a leave to the host right now. */
+  get hasNoLeaveSession(): boolean {
+    return !this.session || !this.draftToken;
+  }
+
   /** Whether the host has durably revoked this guest's reconnect capability. */
   get isRecoveryRevoked(): boolean {
     return this.recoveryRevoked;
   }
 
   private async revokeRecovery(): Promise<void> {
+    const owner = this.recoveryOwner();
+    let capability = this.capability;
+    if (!capability && owner) {
+      // Only a revocation that arrives before any admission was persisted holds
+      // no capability; its token then names the record it owns, if any.
+      try {
+        capability = (await loadDraftGuestCapability(owner)) ?? null;
+      } catch {
+        capability = null;
+      }
+    }
     await Promise.allSettled([
-      clearDraftGuestRecovery(this.hostPeerId),
-      clearDraftDeckSubmission(this.hostPeerId),
+      capability ? clearDraftGuestRecovery(capability) : Promise.resolve(),
+      owner ? clearDraftDeckSubmission(owner) : Promise.resolve(),
     ]);
     this.recoveryRevoked = true;
   }
 
-  private async persistRecoveryIdentity(data: { draftToken: string; seatIndex: number; draftCode: string }): Promise<void> {
-    await saveDraftGuestSession(this.hostPeerId, {
-      ...data,
-      roomCode: this.connection.roomCode,
-      displayName: this.connection.displayName,
-    });
-    saveActiveDraftGuest({
-      roomCode: this.connection.roomCode,
-      displayName: this.connection.displayName,
+  /** The owner of this guest's durable records, once it holds a token for a parseable room. */
+  private recoveryOwner(): DraftGuestCapabilityOwner | null {
+    if (!this.draftToken || !parseRoomCode(this.connection.roomCode)) return null;
+    return {
       hostPeerId: this.hostPeerId,
-    });
+      draftToken: this.draftToken,
+      roomCode: this.connection.roomCode,
+      displayName: this.connection.displayName,
+    };
   }
 
-  private waitForRetry(attemptIndex: number, signal?: AbortSignal): Promise<void> {
+  private async admissionCapabilityId(
+    owner: DraftGuestCapabilityOwner,
+    admission: RecoveryAdmission,
+  ): Promise<string> {
+    switch (admission) {
+      case "welcome":
+        return crypto.randomUUID();
+      case "reconnect": {
+        const held = this.capability;
+        if (held?.draftToken === owner.draftToken && held.capabilityId !== null) return held.capabilityId;
+        // A record written before records carried a name gains one here, once.
+        return (await loadDraftGuestCapability(owner))?.capabilityId ?? crypto.randomUUID();
+      }
+    }
+  }
+
+  /**
+   * Commits the private record and returns the pointer the owner publishes; writes no pointer.
+   * Returns null, writing nothing, when the admitting session was retired or this guest was
+   * terminated while it looked up its capability's name.
+   */
+  private async persistRecoveryIdentity(
+    data: { draftToken: string; seatIndex: number; draftCode: string },
+    admission: RecoveryAdmission,
+    session: DraftPeerSession,
+  ): Promise<DraftGuestRecoveryPointer | null> {
+    const owner: DraftGuestCapabilityOwner = {
+      hostPeerId: this.hostPeerId,
+      draftToken: data.draftToken,
+      roomCode: this.connection.roomCode,
+      displayName: this.connection.displayName,
+    };
+    const capabilityId = await this.admissionCapabilityId(owner, admission);
+    if (this.session !== session || this.terminated) return null;
+    await saveDraftGuestSession(this.hostPeerId, {
+      ...data,
+      roomCode: owner.roomCode,
+      displayName: owner.displayName,
+      capabilityId,
+    });
+    this.capability = { ...owner, capabilityId };
+    return {
+      roomCode: owner.roomCode,
+      displayName: owner.displayName,
+      hostPeerId: owner.hostPeerId,
+      capabilityId,
+    };
+  }
+
+  /**
+   * Hands the committed pointer to the lifecycle owner inside one
+   * recovery-pointer transaction this guest holds, so the owner's publication
+   * is ordered against every other tab's pointer step. A session retired while
+   * the transaction waited hands over nothing and returns false. A transaction
+   * that cannot run, or whose result cannot be recorded, throws, as a refused
+   * write does.
+   */
+  private async handOverRecoveryPointer(pointer: DraftGuestRecoveryPointer, session: DraftPeerSession): Promise<boolean> {
+    const handedOver = await withActiveDraftPointer((recovery) => {
+      if (this.session !== session) return false;
+      this.emit({ type: "recoveryCommitted", pointer, recovery });
+      return true;
+    });
+    if (handedOver.status === "skipped") throw new ActiveDraftPointerUnavailableError(handedOver.reason);
+    if (handedOver.status === "reverted") throw new ActiveDraftPointerUnavailableError("result-unrecorded");
+    return handedOver.value;
+  }
+
+  private cancelRecoveryRoute(route: GuestRecoveryRoute, reason: Error): void {
+    if (route.state === "cancelled") return;
+    route.state = "cancelled";
+    if (this.recoveryRoute === route) this.recoveryRoute = null;
+    this.reconnecting = false;
+    const session = route.session;
+    route.session = null;
+    if (this.session === session) this.session = null;
+    if (route.retryWait) this.settleRetryWait(route, route.retryWait, { kind: "reject", reason });
+    if (this.handshake?.route === route) {
+      this.rejectHandshake(this.handshake.session, reason, "retire");
+    } else if (session) {
+      session.close("Draft recovery route cancelled");
+    }
+  }
+
+  private settleRetryWait(
+    route: GuestRecoveryRoute,
+    wait: OwnedRetryWait,
+    outcome: { kind: "resolve" } | { kind: "reject"; reason: Error },
+  ): void {
+    if (wait.settled) return;
+    wait.settled = true;
+    clearTimeout(wait.timer);
+    wait.cleanup();
+    if (route.retryWait === wait) route.retryWait = null;
+    if (outcome.kind === "resolve") wait.resolve();
+    else wait.reject(outcome.reason);
+  }
+
+  private waitForRetry(
+    route: GuestRecoveryRoute,
+    attemptIndex: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.isCurrentRoute(route)) return Promise.reject(abortError());
+    if (signal?.aborted) return Promise.reject(abortError());
     const delay = attemptIndex < RECONNECT_BACKOFF_MS.length
       ? RECONNECT_BACKOFF_MS[attemptIndex]
       : RECONNECT_STEADY_STATE_MS;
     return new Promise((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
+      const onTimer = () => this.settleRetryWait(route, wait, { kind: "resolve" });
       const onAbort = () => {
-        if (timer) clearTimeout(timer);
-        this.retryTimer = null;
-        reject(abortError());
+        this.settleRetryWait(route, wait, { kind: "reject", reason: abortError() });
       };
       signal?.addEventListener("abort", onAbort, { once: true });
-      timer = setTimeout(() => {
-        this.retryTimer = null;
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, delay);
-      this.retryTimer = timer;
+      const wait: OwnedRetryWait = {
+        timer: setTimeout(onTimer, delay),
+        resolve,
+        reject,
+        cleanup: () => signal?.removeEventListener("abort", onAbort),
+        settled: false,
+      };
+      route.retryWait = wait;
+      if (!this.isCurrentRoute(route)) {
+        this.settleRetryWait(route, wait, { kind: "reject", reason: abortError() });
+      }
     });
   }
 
-  private openReconnectConnection(signal?: AbortSignal): Promise<TransportConnection> {
+  private openReconnectConnection(
+    signal?: AbortSignal,
+    route: GuestRecoveryRoute = this.recoveryRoute ?? this.beginRecoveryRoute(),
+  ): Promise<TransportConnection> {
     if (signal?.aborted) return Promise.reject(abortError());
+    if (!this.isCurrentRoute(route)) return Promise.reject(abortError());
     // Ordered delivery is not the default: without `reliable: true` PeerJS
     // builds this channel with `ordered: false`, which a TURN relay will
     // actually exercise.
@@ -1035,7 +1343,14 @@ export class P2PDraftGuest {
         RECONNECT_DIAL_TIMEOUT_MS,
       );
       const onAbort = () => finish(() => reject(abortError()));
-      const onOpen = () => finish(() => resolve(conn));
+      const onOpen = () => finish(() => {
+        if (!this.isCurrentRoute(route)) {
+          try { conn.close(); } catch { /* best-effort */ }
+          reject(abortError());
+          return;
+        }
+        resolve(conn);
+      });
       const onError = (err: Error) => finish(() => reject(err));
       const finish = (complete: () => void) => {
         clearTimeout(timeout);
