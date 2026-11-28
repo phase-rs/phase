@@ -3437,13 +3437,6 @@ enum ManaAbilityPaymentProgress {
     Paused,
 }
 
-/// CR 602.2a + CR 605.3b: the mana ability being activated, as bound when it was
-/// announced. The announcement snapshot is authoritative: once a cost moves the
-/// source (resetting its abilities) or a granted ability is removed, the live
-/// index may name a different ability, and production, completion and the
-/// activation's kind must all read the one definition the player activated.
-/// Only a pending restored from before the snapshot existed (`None`) falls back
-/// to the live index.
 /// CR 601.2h + CR 605.3c: the sources of the mana abilities this activation is
 /// paying for whose own cost taps that source. Their {T} is still owed, so an
 /// announced tap count can't spend them. Any other parent source stays
@@ -3462,6 +3455,13 @@ fn ancestors_owing_their_own_tap(state: &GameState, pending: &PendingManaAbility
         .collect()
 }
 
+/// CR 602.2a + CR 605.3b: the mana ability being activated, as bound when it was
+/// announced. The announcement snapshot is authoritative: once a cost moves the
+/// source (resetting its abilities) or a granted ability is removed, the live
+/// index may name a different ability, and production, completion and the
+/// activation's kind must all read the one definition the player activated.
+/// Only a pending restored from before the snapshot existed (`None`) falls back
+/// to the live index.
 fn mana_ability_definition(
     state: &GameState,
     pending: &PendingManaAbility,
