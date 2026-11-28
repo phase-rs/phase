@@ -296,6 +296,8 @@ fn nine_ringed_bo_exile_rider_lapses_at_cleanup() {
 
 #[test]
 fn nine_ringed_bo_targets_only_spirits_and_an_unactivated_bo_exiles_nothing() {
+    // CR 601.2c + CR 602.2b: an activated ability announces its targets as a spell does, so a
+    // creature that is not a Spirit is never a legal target for the Bo.
     // The Bo's only target class is Spirit creatures. With a non-Spirit as the
     // only creature, the activation has no legal target and the engine refuses
     // it before cost payment, leaving the source untapped (the same contract
@@ -436,6 +438,8 @@ fn bramblewood_paragon_does_not_counter_an_opponents_warrior() {
 
 #[test]
 fn oonas_blackguard_counters_only_your_rogues() {
+    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
+    // creature enters.
     let mut s = table();
     let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
     let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
@@ -452,6 +456,8 @@ fn oonas_blackguard_counters_only_your_rogues() {
 
 #[test]
 fn oonas_blackguard_does_not_counter_an_opponents_rogue() {
+    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
+    // creature enters.
     let mut s = table();
     let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
     let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
