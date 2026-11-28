@@ -24,8 +24,9 @@ use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
+use engine::types::actions::GameAction;
 use engine::types::counter::{parse_counter_type, CounterType};
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -189,6 +190,9 @@ fn treasure_map_board(prior: u32) -> (GameRunner, ObjectId, usize) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let map = scenario.add_real_card(P0, "Treasure Map", Zone::Battlefield, db());
+    // Synthetic fictional card: Scry 1 needs a library card to look at, otherwise
+    // it completes silently and never raises `WaitingFor::ScryChoice`.
+    scenario.add_card_to_library_top(P0, "Synthetic Scry Fodder");
     scenario.with_counter(map, landmark_counter(), prior);
     scenario.with_mana_pool(
         P0,
@@ -209,16 +213,58 @@ fn treasure_map_board(prior: u32) -> (GameRunner, ObjectId, usize) {
     (runner, map, ability)
 }
 
+/// CR 701.22a: drive the activation to its conclusion, answering the Scry 1
+/// prompt and returning how many times the engine offered
+/// `WaitingFor::ScryChoice`. The answer submits the looked-at cards as the
+/// keep-on-top set, so the seeded library card stays on top.
+fn resolve_activation_answering_scry(
+    runner: &mut GameRunner,
+    map: ObjectId,
+    ability: usize,
+) -> usize {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: map,
+            ability_index: ability,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Treasure Map's {1}, {T} activation must be payable");
+    let mut scry_prompts = 0;
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must be accepted");
+            }
+            WaitingFor::ScryChoice { cards, .. } => {
+                let cards = cards.clone();
+                scry_prompts += 1;
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("the looked-at card is kept on top");
+            }
+            other => panic!("unexpected prompt while resolving Treasure Map: {other:?}"),
+        }
+    }
+    scry_prompts
+}
+
 /// CR 608.2c + CR 701.22a: with two prior landmark counters, the activation's
 /// own counter makes three and the gate holds as the clause begins. Removing
 /// those counters (the first gated instruction) must not make "transform this
 /// artifact, and create three Treasure tokens" re-read the now-empty total and
-/// skip themselves. The Scry is answered by the shared resolution driver, which
-/// keeps the looked-at card on top.
+/// skip themselves. The seeded library card makes the leading Scry 1 raise a
+/// `ScryChoice` prompt, which the driver below answers.
 #[test]
 fn treasure_map_third_landmark_counter_transforms_and_makes_treasures() {
     let (mut runner, map, ability) = treasure_map_board(2);
-    runner.activate(map, ability).resolve();
+    let scry_prompts = resolve_activation_answering_scry(&mut runner, map, ability);
+    assert_eq!(
+        scry_prompts, 1,
+        "the seeded library card must force the Scry 1 to prompt"
+    );
 
     {
         let object = &runner.state().objects[&map];
@@ -246,7 +292,11 @@ fn treasure_map_third_landmark_counter_transforms_and_makes_treasures() {
 #[test]
 fn treasure_map_second_landmark_counter_does_not_transform() {
     let (mut runner, map, ability) = treasure_map_board(1);
-    runner.activate(map, ability).resolve();
+    let scry_prompts = resolve_activation_answering_scry(&mut runner, map, ability);
+    assert_eq!(
+        scry_prompts, 1,
+        "the seeded library card must force the Scry 1 to prompt"
+    );
 
     let object = &runner.state().objects[&map];
     assert!(!object.transformed, "two counters are below the threshold");
