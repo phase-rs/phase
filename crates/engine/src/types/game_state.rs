@@ -12489,6 +12489,8 @@ pub enum DeferredSpellSacrifice {
 pub struct DeferredSpellTap {
     pub object_ids: Vec<ObjectId>,
     pub cost: AbilityCost,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicate_ordinal: Option<u32>,
 }
 
 impl DeferredSpellSacrifice {
@@ -12829,7 +12831,7 @@ pub struct PendingCast {
     /// resource (damage, counters, life) among the chosen targets via DistributeAmong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribute: Option<DistributionUnit>,
-    /// CR 601.2a + CR 601.2i: Zone the spell was in before announcement. The spell
+    /// CR 601.2a + CR 733.1: Zone the spell was in before announcement. The spell
     /// moves to the stack at announcement time; if the cast is aborted at any step
     /// (modal/target/cost), the object is returned to this zone and all choices
     /// are reversed. Defaults to `Zone::Hand` — the common case — so legacy
@@ -12927,13 +12929,16 @@ pub struct PendingCast {
     /// held for that payment until then (`holds_tap_reservation`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_tapped_permanents: Vec<DeferredSpellTap>,
+    /// Energy already declared for Replicate, held until spell payment.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub unpaid_replicate_energy: u32,
     /// CR 118.3a: Player-directed pin hints recorded during
     /// `WaitingFor::ManaPayment`. Each id names a pool `ManaUnit` the caster
     /// prefers to spend first; pins are priority hints, not removals — the unit
     /// stays in the pool and is consumed by the normal finalize spend.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_pool_units: Vec<ManaPipId>,
-    /// CR 601.2i + CR 722.3c: Optional source permanent to re-mark as
+    /// CR 601.2 + CR 733.1 + CR 722.3c: Optional source permanent to re-mark as
     /// prepared if this cast is cancelled and rolled back. Used by the
     /// prepared-copy special action to restore pre-cast state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14022,6 +14027,7 @@ impl PendingCast {
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
+            unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
             cancel_restore_prepared_source: None,
             payment_mode: CastPaymentMode::Auto,
@@ -14101,6 +14107,12 @@ impl PendingCast {
         self.deferred_tap_ids().any(|held| held == id)
     }
 
+    pub(crate) fn holds_replicate_tap_reservation(&self, id: ObjectId) -> bool {
+        self.deferred_tapped_permanents
+            .iter()
+            .any(|tap| tap.replicate_ordinal.is_some() && tap.object_ids.contains(&id))
+    }
+
     /// Every permanent held for this spell's deferred tap costs.
     pub fn deferred_tap_ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
         self.deferred_tapped_permanents
@@ -14115,6 +14127,7 @@ impl PendingCast {
         !self.deferred_sacrificed_permanents.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
+            || self.unpaid_replicate_energy != 0
     }
 }
 
@@ -27286,7 +27299,7 @@ impl WaitingFor {
             )
     }
 
-    /// CR 601.2i + CR 602.2b: Whether the current prompt permits withdrawing
+    /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
     /// the pending spell-cast or a pre-cost keyword-activation announcement.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
@@ -30300,7 +30313,7 @@ declare_game_state! {
     pub has_pending_cast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) foreign_library_look_snapshot: Option<Box<ForeignLibraryLookSnapshot>>,
-    /// CR 601.2i: display-only authority for whether the current pending cast
+    /// CR 733.1: display-only authority for whether the current pending cast
     /// may be withdrawn. Separate from `has_pending_cast` so choice prompts
     /// can expose an in-flight cast without encouraging an illegal cancel.
     #[serde(skip_deserializing, default)]
@@ -33096,10 +33109,14 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) announcement_event_scope: AnnouncementEventScope,
 
-    /// CR 701.54: Per-player ring level (0-3, 4 levels total).
+    /// CR 701.54: Per-player Ring emblem tier (0 before the first temptation, capped at 4).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub ring_level: HashMap<PlayerId, u8>,
+    /// CR 701.54d: Per-player count of completed Ring temptations.
+    #[serde(default)]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub ring_tempt_count: HashMap<PlayerId, u32>,
     /// CR 701.54: Per-player ring-bearer (the creature the Ring is on).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
@@ -35726,9 +35743,37 @@ impl GameStateDecode {
     }
 
     pub(crate) fn materialize_prepared(value: serde_json::Value) -> Result<GameState, String> {
+        let legacy = value.get("ring_tempt_count").is_none();
         let raw = serde_json::from_value::<RawGameStateFields>(value)
             .map_err(|error| error.to_string())?;
-        Ok(GameState::from(raw))
+        let mut state = GameState::from(raw);
+        if legacy {
+            // CR 701.54c + CR 701.54d: old saves stored only the emblem tier.
+            // It advances before the bearer choice completes, and it stops at
+            // the cap, so it gives the completed count only below the cap.
+            let pending_player =
+                if let WaitingFor::ChooseRingBearer { player, .. } = &state.waiting_for {
+                    Some(*player)
+                } else {
+                    None
+                };
+            let mut completed_counts = HashMap::new();
+            for (&player, &level) in &state.ring_level {
+                if level >= crate::game::effects::ring::RING_LEVEL_CAP {
+                    return Err(format!(
+                        "save predates the Ring temptation count and has Ring level {level} \
+                         for player {}; the number of completed temptations is unknown",
+                        player.0
+                    ));
+                }
+                let completed = level.saturating_sub(u8::from(pending_player == Some(player)));
+                if completed > 0 {
+                    completed_counts.insert(player, u32::from(completed));
+                }
+            }
+            state.ring_tempt_count = completed_counts;
+        }
+        Ok(state)
     }
 }
 
@@ -42420,6 +42465,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
+            ring_tempt_count: HashMap::new(),
             ring_bearer: HashMap::new(),
             dungeon_progress: HashMap::new(),
             planar_deck: im::Vector::new(),
@@ -46526,6 +46572,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
+            ring_tempt_count: _,
             ring_bearer: _,
             dungeon_progress: _,
             planar_deck: _,
@@ -48224,6 +48271,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
+        ring_tempt_count: _,
         ring_bearer: _,
         dungeon_progress: _,
         planar_deck: _,
@@ -48771,6 +48819,7 @@ impl PartialEq for GameState {
             && self.spells_cast_this_game == other.spells_cast_this_game
             && self.spells_cast_this_game_by_player == other.spells_cast_this_game_by_player
             && self.cycles_completed_this_game_by_player == other.cycles_completed_this_game_by_player
+            && self.ring_tempt_count == other.ring_tempt_count
             && self.spells_cast_this_turn_by_player == other.spells_cast_this_turn_by_player
             && self.lands_played_this_turn_by_player == other.lands_played_this_turn_by_player
             && self.players_who_searched_library_this_turn
@@ -69305,6 +69354,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 delved_cards: Vec::new(),
                 deferred_sacrificed_permanents: Vec::new(),
                 deferred_tapped_permanents: Vec::new(),
+                unpaid_replicate_energy: 0,
                 pinned_pool_units: Vec::new(),
                 cancel_restore_prepared_source: None,
                 payment_mode: CastPaymentMode::Auto,
@@ -70011,6 +70061,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
+            unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
             cancel_restore_prepared_source: None,
             payment_mode: CastPaymentMode::Auto,

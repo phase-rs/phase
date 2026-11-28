@@ -16,7 +16,7 @@ use crate::types::ability::{
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::{CompanionCondition, Keyword};
+use crate::types::keywords::{CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy};
 use crate::types::phase::{PhaseGroup, TurnSegment};
 use crate::types::triggers::AttackTargetFilter;
 
@@ -31808,6 +31808,161 @@ fn t123_kicker_family_valid_lines_still_route() {
     );
 }
 
+#[test]
+fn printed_non_mana_replicate_extracts_the_cost_and_keeps_the_spell() {
+    let reminder = "(When you cast this spell, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)";
+    for (name, subtype, effect, expected_effects) in [
+        (
+            "Exterminate!",
+            Some("Dalek"),
+            "Destroy target creature. Its controller loses 3 life.",
+            &["Destroy", "LoseLife"][..],
+        ),
+        (
+            "Psionic Ritual",
+            Some("Horror"),
+            "Exile target instant or sorcery card from a graveyard and copy it. You may cast the copy without paying its mana cost.\nExile Psionic Ritual.",
+            &["ChangeZone", "CastCopyOfCard", "ChangeZone"][..],
+        ),
+        (
+            "Reiterating Bolt",
+            None,
+            "Reiterating Bolt deals 3 damage to target creature or planeswalker.",
+            &["DealDamage"][..],
+        ),
+    ] {
+        let (cost_text, expected) = match subtype {
+            Some(subtype) => (
+                format!("Tap an untapped {subtype} you control"),
+                ReplicateCost::TapOne(Box::new(TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Subtype(subtype.into()))
+                        .controller(ControllerRef::You),
+                ))),
+            ),
+            None => (
+                "Pay {E}{E}{E}".into(),
+                ReplicateCost::PayEnergy(ReplicateEnergy::new(3).unwrap()),
+            ),
+        };
+        let text = format!("Replicate—{cost_text}. {reminder}\n{effect}");
+        let parsed =
+            parse_oracle_text(&text, name, &["replicate".into()], &["Sorcery".into()], &[]);
+        assert_eq!(parsed.extracted_keywords, [Keyword::Replicate(expected)], "{name}");
+        let effects: Vec<_> = parsed
+            .abilities
+            .iter()
+            .flat_map(|ability| std::iter::successors(Some(ability), |def| def.sub_ability.as_deref()))
+            .map(|ability| crate::types::ability::effect_variant_name(&ability.effect))
+            .collect();
+        assert!(!effects.contains(&"Unimplemented"), "{name}: {parsed:#?}");
+        assert_eq!(effects, expected_effects, "{name}");
+    }
+}
+
+#[test]
+fn unsupported_replicate_costs_stay_strict_gaps_even_with_keyword_metadata() {
+    for declaration in [
+        "Replicate",
+        "Replicate—Tap an untapped Dalek you control, Discard a card.",
+        "Replicate—Tap X untapped Daleks you control.",
+        "Replicate—Tap two untapped Daleks you control.",
+        "Replicate—Tap an untapped Wug you control.",
+        "Replicate—Tap an untapped Dalek you control if it attacked.",
+        "Replicate—Pay X {E}.",
+        "Replicate—Pay three energy {E}.",
+        "Replicate—Pay {E}{E}{E} and discard a card.",
+        "Replicate {1}{R} and discard a card.",
+        "Replicate {4294967295}{1}",
+    ] {
+        let parsed = t123_parse(declaration, &["replicate"], &["Sorcery"]);
+        t123_assert_not_swallowed(declaration, &parsed);
+        assert!(parsed.extracted_keywords.is_empty(), "{declaration}");
+    }
+}
+
+#[test]
+fn printed_and_granted_mana_replicate_keep_their_individual_prices() {
+    for (name, oracle, keywords, types, subtypes, printed, granted) in [
+        (
+            "Pyromatics",
+            "Replicate {1}{R} (When you cast this spell, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)\nPyromatics deals 1 damage to any target.",
+            &[][..],
+            &["Instant"][..],
+            &[][..],
+            Some("{1}{R}"),
+            None,
+        ),
+        (
+            "Djinn Illuminatus",
+            "({U/R} can be paid with either {U} or {R}.)\nFlying\nEach instant and sorcery spell you cast has replicate. The replicate cost is equal to its mana cost. (When you cast it, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)",
+            &[Keyword::Flying][..],
+            &["Creature"][..],
+            &["Djinn"][..],
+            None,
+            Some(ManaCost::SelfManaCost),
+        ),
+        (
+            "Hatchery Sliver",
+            "Replicate {1}{G} (When you cast this spell, copy it for each time you paid its replicate cost.)\nEach Sliver spell you cast has replicate. The replicate cost is equal to its mana cost. (A copy of a permanent spell becomes a token.)",
+            &[][..],
+            &["Creature"][..],
+            &["Sliver"][..],
+            Some("{1}{G}"),
+            Some(ManaCost::SelfManaCost),
+        ),
+        (
+            "Hugh, First of Many",
+            "Artifact spells you cast have replicate {2}{U}. (Whenever you cast an artifact spell, copy it for each time you paid its replicate cost. Each copy becomes a token.)",
+            &[][..],
+            &["Creature"][..],
+            &["Human"][..],
+            None,
+            Some(crate::types::mana::parse_mtgjson_mana_cost("{2}{U}")),
+        ),
+        (
+            "Threefold Signal",
+            "When this artifact enters, scry 3.\nEach spell you cast that's exactly three colors has replicate {3}. (When you cast it, copy it for each time you paid its replicate cost. You may choose new targets for the copies. A copy of a permanent spell becomes a token.)",
+            &[][..],
+            &["Artifact"][..],
+            &[][..],
+            None,
+            Some(crate::types::mana::parse_mtgjson_mana_cost("{3}")),
+        ),
+    ] {
+        let parsed = parse(oracle, name, keywords, types, subtypes);
+        assert_eq!(t123_unimplemented_count(&parsed), 0, "{name}: {parsed:#?}");
+        let prices: Vec<_> = parsed
+            .extracted_keywords
+            .iter()
+            .filter_map(|keyword| {
+                let Keyword::Replicate(ReplicateCost::Mana(price)) = keyword else {
+                    return None;
+                };
+                Some(price.clone())
+            })
+            .collect();
+        assert_eq!(
+            prices,
+            printed.map(crate::types::mana::parse_mtgjson_mana_cost).as_slice(),
+            "{name}"
+        );
+        let grants: Vec<_> = parsed
+            .statics
+            .iter()
+            .filter_map(|definition| {
+                let StaticMode::CastWithKeyword {
+                    keyword: Keyword::Replicate(ReplicateCost::Mana(price)),
+                } = &definition.mode
+                else {
+                    return None;
+                };
+                Some(price.clone())
+            })
+            .collect();
+        assert_eq!(grants, granted.as_slice(), "{name}");
+    }
+}
+
 /// THE SHADOW witness (priority 1b). This is the finding the census did not
 /// record: priority 1b runs LONG before the strict routers at priority 9/13, so
 /// whenever MTGJSON names the keyword — the common case — it is 1b, not those,
@@ -38971,4 +39126,208 @@ fn fling_damage_equal_to_sacrificed_power() {
         }
     );
     assert_eq!(*target, TargetFilter::Any);
+}
+
+/// Every `Effect::Token` reachable through each trigger's `execute` chain, in
+/// trigger order.
+fn created_token_effects(parsed: &ParsedAbilities) -> Vec<&Effect> {
+    let mut tokens = Vec::new();
+    for trigger in &parsed.triggers {
+        let mut link = trigger.execute.as_deref();
+        while let Some(definition) = link {
+            if matches!(definition.effect.as_ref(), Effect::Token { .. }) {
+                tokens.push(definition.effect.as_ref());
+            }
+            link = definition.sub_ability.as_deref();
+        }
+    }
+    tokens
+}
+
+/// SHAPE — Volo, Itinerant Scholar stays unsupported (its `{2}, {T}` ability
+/// and the note mechanic are unimplemented), so this is parser-level. CR 111.4:
+/// the ETB's preamble head names the token "Volo's Journal". Restoring the
+/// printed possessive also removes the stray `"` chunk the `~'s` apostrophe
+/// used to split off, so the quoted note trigger now reaches the token as a
+/// granted trigger, and that trigger's note effect must stay honestly
+/// unimplemented.
+#[test]
+fn volo_itinerant_scholar_names_volos_journal() {
+    let parsed = parse_oracle_text(
+        "When Volo enters, create Volo's Journal, a legendary colorless Book artifact token with hexproof and \"Whenever you cast a creature spell, note one of its creature types that hasn't been noted for Volo's Journal.\"\n{2}, {T}: Draw a card for each creature type noted for target permanent you control named Volo's Journal.\nChoose a Background",
+        "Volo, Itinerant Scholar",
+        &["Choose a background".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let etb = parsed
+        .triggers
+        .first()
+        .and_then(|trigger| trigger.execute.as_deref())
+        .expect("Volo's ETB trigger has an execute body");
+    let Effect::Token {
+        name,
+        keywords,
+        supertypes,
+        types,
+        static_abilities,
+        ..
+    } = etb.effect.as_ref()
+    else {
+        panic!("expected the ETB to create a token, got {:?}", etb.effect);
+    };
+    assert_eq!(name, "Volo's Journal");
+    assert!(keywords.contains(&Keyword::Hexproof), "got {keywords:?}");
+    assert!(
+        supertypes.contains(&crate::types::card_type::Supertype::Legendary),
+        "got {supertypes:?}"
+    );
+    assert!(
+        types.iter().any(|t| t == "Artifact") && types.iter().any(|t| t == "Book"),
+        "got {types:?}"
+    );
+
+    // Reach guard: no clause of the ETB chain is the stray `"` chunk.
+    let mut link = Some(etb);
+    while let Some(definition) = link {
+        assert!(
+            !matches!(
+                definition.effect.as_ref(),
+                Effect::Unimplemented { description: Some(text), .. } if text.trim() == "\""
+            ),
+            "the ETB chain must not split off a bare quote: {etb:#?}"
+        );
+        link = definition.sub_ability.as_deref();
+    }
+
+    // The note trigger is granted to the token, and its body stays red.
+    let granted: Vec<&TriggerDefinition> = static_abilities
+        .iter()
+        .flat_map(|static_def| static_def.modifications.iter())
+        .filter_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => Some(trigger.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        granted.len(),
+        1,
+        "the token must carry the note trigger: {static_abilities:#?}"
+    );
+    assert_eq!(granted[0].mode, TriggerMode::SpellCast);
+    let note = granted[0]
+        .execute
+        .as_deref()
+        .expect("the granted note trigger has a body");
+    assert!(
+        has_unimplemented(note),
+        "the note mechanic has no engine model and must stay unimplemented: {note:#?}"
+    );
+}
+
+/// SHAPE — Planechase planeswalk runtime is out of scope and the card's chaos
+/// ability is unimplemented, so this is parser-level. CR 111.4: the preamble
+/// head names the token "Li'l Giri", a word prefix of the plane's own name.
+#[test]
+fn lil_giri_saves_the_day_names_lil_giri() {
+    let parsed = parse_oracle_text(
+        "Legendary Food tokens you control have hexproof and indestructible.\nWhen you planeswalk to this plane, create Li'l Giri, a legendary 1/1 colorless Food Warrior artifact creature token.\nWhenever chaos ensues, put X +1/+1 counters on target legendary artifact creature you control, where X is the number of times you've rolled the planar die this turn.",
+        "Li'l Giri Saves the Day",
+        &["Food".to_string()],
+        &["Plane".to_string()],
+        &["Secret Lair".to_string()],
+    );
+    let tokens = created_token_effects(&parsed);
+    assert_eq!(tokens.len(), 1, "got {tokens:#?}");
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        supertypes,
+        ..
+    } = tokens[0]
+    else {
+        unreachable!("created_token_effects yields only tokens");
+    };
+    assert_eq!(name, "Li'l Giri");
+    assert_eq!((power, toughness), (&PtValue::Fixed(1), &PtValue::Fixed(1)));
+    assert!(
+        supertypes.contains(&crate::types::card_type::Supertype::Legendary),
+        "got {supertypes:?}"
+    );
+    for expected in ["Artifact", "Creature", "Food", "Warrior"] {
+        assert!(
+            types.iter().any(|t| t == expected),
+            "missing {expected} in {types:?}"
+        );
+    }
+}
+
+/// SHAPE — CR 111.4: in the descriptor form ("create a Black Lotus artifact
+/// token") the word before the types names the token, even when it is a word
+/// prefix of the creating card's name. Black Lotus Lounge is a Plane (no
+/// planeswalk runtime here) and Windmill Slam's reflexive damage misreads its
+/// source (tracked misparse), so both stay parser-level. Their subtype vectors
+/// have no rules-defined reading (neither word is an artifact type, CR 205.3g)
+/// and are not asserted; only the name and the absence of `~` are.
+#[test]
+fn descriptor_head_keeps_fallback_name_word() {
+    let lounge = parse_oracle_text(
+        "When you planeswalk here and at the beginning of your upkeep, create a Black Lotus artifact token.\nWhenever Chaos ensues, each player draws a card for each artifact token they control.",
+        "Black Lotus Lounge",
+        &[],
+        &["Plane".to_string()],
+        &["MagicCon".to_string()],
+    );
+    let lounge_tokens = created_token_effects(&lounge);
+    assert_eq!(
+        lounge_tokens.len(),
+        2,
+        "both the planeswalk and the upkeep trigger create the token: {lounge_tokens:#?}"
+    );
+    for token in lounge_tokens {
+        let Effect::Token { name, types, .. } = token else {
+            unreachable!("created_token_effects yields only tokens");
+        };
+        assert_eq!(name, "Black Lotus");
+        assert!(types.iter().all(|t| !t.contains('~')), "got {types:?}");
+        assert!(types.iter().any(|t| t == "Artifact"), "got {types:?}");
+    }
+
+    let slam = parse_oracle_text(
+        "Create a 4/4 Windmill artifact creature token with defender. When you do, it deals damage equal to its power to any target.\nMiracle {0} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)",
+        "Windmill Slam",
+        &["Miracle".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let root = slam
+        .abilities
+        .first()
+        .expect("Windmill Slam's spell ability");
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        keywords,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!(
+            "expected the spell to create a token, got {:?}",
+            root.effect
+        );
+    };
+    assert_eq!(name, "Windmill");
+    assert_eq!((power, toughness), (&PtValue::Fixed(4), &PtValue::Fixed(4)));
+    assert!(keywords.contains(&Keyword::Defender), "got {keywords:?}");
+    assert!(types.iter().all(|t| !t.contains('~')), "got {types:?}");
+    for expected in ["Artifact", "Creature"] {
+        assert!(
+            types.iter().any(|t| t == expected),
+            "missing {expected} in {types:?}"
+        );
+    }
 }
