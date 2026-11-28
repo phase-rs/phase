@@ -7092,10 +7092,61 @@ fn grown_objects_are_inert(current: &GameState, grown: &HashSet<ObjectId>) -> bo
         .all(|id| current.objects.get(id).is_some_and(grown_object_is_inert))
 }
 
+/// CR 707.2 + CR 111.1: whether `effect` creates a token copy of its own source.
+pub(crate) fn copies_own_source(effect: &crate::types::ability::Effect) -> bool {
+    use crate::types::ability::{Effect, TargetFilter};
+    matches!(
+        effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::SelfRef,
+            source_filter: None,
+            ..
+        }
+    )
+}
+
+/// CR 707.2: a token on the battlefield whose every trigger cannot fire as it leaves, reads no
+/// sibling's mutable state, and creates a copy of its own source, directly or as the
+/// `ConditionInstead` swap, so each firing makes one more member of its own class.
+fn grown_token_multiplies_itself(o: &GameObject) -> bool {
+    use crate::types::ability::{AbilityCondition, AbilityDefinition};
+    let executes_copy = |execute: &AbilityDefinition| {
+        copies_own_source(&execute.effect)
+            || execute.sub_ability.as_deref().is_some_and(|swap| {
+                matches!(
+                    swap.condition,
+                    Some(AbilityCondition::ConditionInstead { .. })
+                ) && copies_own_source(&swap.effect)
+            })
+    };
+    o.is_token
+        && o.zone == Zone::Battlefield
+        && object_is_inert_except_triggers(o)
+        && o.trigger_definitions.iter_all().all(|entry| {
+            let def = &entry.definition;
+            !crate::game::trigger_matchers::trigger_can_fire_as_its_object_leaves(def)
+                && !def
+                    .condition
+                    .as_ref()
+                    .is_some_and(crate::game::ability_scan::trigger_condition_reads_sibling_mutable)
+                && def.execute.as_deref().is_some_and(executes_copy)
+        })
+}
+
+/// CR 707.2: `o` is a grown object the cover admits only because it multiplies itself.
+pub(crate) fn admitted_only_as_self_multiplying(o: &GameObject) -> bool {
+    grown_token_multiplies_itself(o)
+        && !(object_is_inert(o)
+            || grown_token_is_inert_after_its_entry(o)
+            || grown_token_triggers_only_on_itself(o))
+}
+
 fn grown_object_is_inert(o: &GameObject) -> bool {
     object_is_inert(o)
         || grown_token_is_inert_after_its_entry(o)
         || grown_token_triggers_only_on_itself(o)
+        // CR 707.2: a copy of its own source mints one more member of the grown class.
+        || grown_token_multiplies_itself(o)
 }
 
 /// CR 602.2: [`grown_objects_are_inert`], except that a grown token untapped in `current`, and in
@@ -28784,6 +28835,63 @@ mod tests {
         object.is_token = is_token;
         object.trigger_definitions = vec![trigger].into();
         grown_objects_are_inert(&state, &HashSet::from([id]))
+    }
+
+    /// CR 707.2: only a trigger that copies its own source is the self-copy leaf, and a grown
+    /// token is admitted only as self-multiplying when no other arm admits it.
+    #[test]
+    fn only_a_copy_of_its_own_source_multiplies_itself() {
+        let triggers = |name: &str, text: &str| {
+            crate::parser::parse_oracle_text(text, name, &[], &["Creature".to_string()], &[])
+                .triggers
+        };
+        let scute = triggers(
+            "Scute Swarm",
+            "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature \
+             token. If you control six or more lands, create a token that's a copy of this \
+             creature instead.",
+        );
+        let polyraptor = triggers(
+            "Polyraptor",
+            "Enrage — Whenever this creature is dealt damage, create a token that's a copy of \
+             this creature.",
+        );
+        let donatello = triggers(
+            "Donatello, Gadget Master",
+            "Sneak {1}{U} (You may cast this spell for {1}{U} if you also return an unblocked \
+             attacker you control to hand during the declare blockers step. He enters tapped and \
+             attacking.)\nWhenever Donatello deals combat damage to a player, create a token \
+             that's a copy of target artifact you control.",
+        );
+        let copies = |defs: &[TriggerDefinition]| {
+            let [def] = defs else {
+                panic!("one trigger: {defs:?}")
+            };
+            let execute = def.execute.as_deref().expect("an effect");
+            copies_own_source(&execute.effect)
+                || execute
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(|swap| copies_own_source(&swap.effect))
+        };
+        assert!(copies(&scute));
+        assert!(copies(&polyraptor));
+        assert!(!copies(&donatello));
+
+        let grown = |defs: &[TriggerDefinition]| {
+            let mut state = GameState::new_two_player(7);
+            let id = inert_token(&mut state, 800, 0, "Copy");
+            let object = state.objects.get_mut(&id).unwrap();
+            object.is_token = true;
+            object.trigger_definitions = defs.to_vec().into();
+            (
+                admitted_only_as_self_multiplying(object),
+                grown_object_is_inert(object),
+            )
+        };
+        assert_eq!(grown(&scute), (true, true));
+        assert_eq!(grown(&polyraptor), (false, true));
+        assert_eq!(grown(&donatello), (false, false));
     }
 
     /// CR 603.6a + CR 111.8: a grown token whose only trigger is its own entry is inert once it

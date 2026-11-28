@@ -17,17 +17,17 @@ use crate::analysis::decision_template::{
 };
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
-    certify_instructed_library_departure, driving_resources_non_decreasing_carried, frame_without,
-    survived_repetitions, CertifiedInstructedDeparture, CleanupPair, CounterClass, CoveredGrowth,
-    ExecutedSources, ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover,
-    ResourceVector,
+    admitted_only_as_self_multiplying, certify_instructed_library_departure,
+    driving_resources_non_decreasing_carried, frame_without, survived_repetitions,
+    CertifiedInstructedDeparture, CleanupPair, CounterClass, CoveredGrowth, ExecutedSources,
+    ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
 };
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
-    clear_frame_bookkeeping, counted_offer, has_no_loss_axis, minted_battlefield_ids,
-    object_decision_source, period_sign_check, pinnable_mana_color, pinned_decisions_to_points,
-    proliferate_pins, relieved_period_delta, replay_bounded_offer, PeriodSign, PublicFinalizeMode,
-    SimulationProbeGuard,
+    clear_frame_bookkeeping, counted_offer, derived_fodder_class, has_no_loss_axis,
+    minted_battlefield_ids, object_decision_source, period_sign_check, pinnable_mana_color,
+    pinned_decisions_to_points, proliferate_pins, relieved_period_delta, replay_bounded_offer,
+    PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
@@ -75,6 +75,9 @@ pub enum OfferRefusal {
     /// an engine limit, not a rules outcome: the replay propagates it so the public shortcut
     /// entry can reject the take instead of silently stopping the repetition.
     LifeChangeUnrepresentable { player: PlayerId },
+    /// CR 732.2a: the period's growth copies its own trigger's source, and only the unbounded
+    /// road certifies such a period; any other road would perform its count.
+    UncertifiedMultiplier,
 }
 
 /// One recorded play or answer of a period, as the replay makes it.
@@ -94,6 +97,9 @@ pub(crate) struct PeriodItem {
     /// The decision point the answer was made at, which the every-option proof enumerates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     point: Option<ChoicePoint>,
+    /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<Label>>,
 }
 
 /// CR 732.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
@@ -526,13 +532,19 @@ fn period_items(
                     minted_since: entry.next_object_id,
                     cost_move: None,
                     point: None,
+                    order: None,
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
-            let (action, play, cost_move, mandatory_answer, point) = match &entry.kind {
-                EntryKind::Play { action, .. } => {
-                    (action, Some((entry.depth, entry.prompt)), None, false, None)
-                }
+            let (action, play, cost_move, mandatory_answer, point, order) = match &entry.kind {
+                EntryKind::Play { action, .. } => (
+                    action,
+                    Some((entry.depth, entry.prompt)),
+                    None,
+                    false,
+                    None,
+                    None,
+                ),
                 EntryKind::Answer {
                     action: GameAction::PassPriority,
                     ..
@@ -542,6 +554,7 @@ fn period_items(
                     cost_move,
                     optional,
                     point,
+                    order,
                     ..
                 } => (
                     action,
@@ -549,6 +562,7 @@ fn period_items(
                     cost_move.clone(),
                     *optional == AnswerOptionality::Mandatory,
                     *point,
+                    order.clone(),
                 ),
                 // The replay keeps the stored preferences, which answer it again.
                 EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
@@ -562,6 +576,7 @@ fn period_items(
                 minted_since,
                 cost_move,
                 point,
+                order,
             })
         })
         .collect()
@@ -645,8 +660,8 @@ fn renamed(
 }
 
 /// CR 603.2c: one occurrence of a triggered ability, by its source and text.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Occurrence {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Occurrence {
     source_name: String,
     description: Option<String>,
 }
@@ -1408,7 +1423,7 @@ fn replay_cycle(
 type Declared<'a> = Option<(&'a DecisionTemplate, u32)>;
 
 /// An occurrence and its rank among the equal occurrences at one ordering point, in prompt order.
-type Label = (Occurrence, usize);
+pub type Label = (Occurrence, usize);
 
 /// CR 603.2c: labels `occurrences` by their rank among equal ones, so equal occurrences stay
 /// distinct triggered abilities to order.
@@ -1425,7 +1440,7 @@ fn ranked(occurrences: Vec<Occurrence>) -> Vec<Label> {
 }
 
 /// CR 603.3b: the occurrences the ordering prompt at `replay` asks about, in prompt order.
-fn point_labels(replay: &GameState) -> Option<Vec<Label>> {
+pub(crate) fn point_labels(replay: &GameState) -> Option<Vec<Label>> {
     let WaitingFor::OrderTriggers { triggers, .. } = &replay.waiting_for else {
         return None;
     };
@@ -1443,6 +1458,42 @@ fn point_labels(replay: &GameState) -> Option<Vec<Label>> {
         })
         .collect();
     Some(ranked(occurrences))
+}
+
+/// CR 603.3b: the triggers `order` places at the ordering prompt at `state`, in the order it
+/// places them.
+pub(crate) fn ordered_labels(state: &GameState, order: &[usize]) -> Option<Vec<Label>> {
+    let labels = point_labels(state)?;
+    order.iter().map(|&at| labels.get(at).cloned()).collect()
+}
+
+/// CR 603.3b + CR 732.2a: at a prompt holding every trigger `recorded` placed and more equal ones
+/// of the same classes, the prompt indices that place the recorded triggers as the record did,
+/// each further trigger directly after the last recorded one of its class, in prompt order.
+/// `None` at any other prompt, which the recorded indices answer.
+fn grown_order(recorded: &[Label], prompt: &[Label]) -> Option<Vec<usize>> {
+    fn classes(labels: &[Label]) -> BTreeSet<&Occurrence> {
+        labels.iter().map(|(class, _)| class).collect()
+    }
+    if prompt.len() <= recorded.len()
+        || !recorded.iter().all(|label| prompt.contains(label))
+        || classes(recorded) != classes(prompt)
+    {
+        return None;
+    }
+    let mut order: Vec<Label> = Vec::with_capacity(prompt.len());
+    for (at, label) in recorded.iter().enumerate() {
+        order.push(label.clone());
+        if !recorded[at + 1..].iter().any(|later| later.0 == label.0) {
+            order.extend(
+                prompt
+                    .iter()
+                    .filter(|unheld| unheld.0 == label.0 && !recorded.contains(unheld))
+                    .cloned(),
+            );
+        }
+    }
+    order_indices(prompt, &order)
 }
 
 /// The prompt index of each label of `order`, an order of the prompt's `labels`.
@@ -2298,7 +2349,22 @@ fn answer(
             .cost_move
             .as_ref()
             .map_or(&[][..], |recorded| recorded.chosen.as_slice());
-        let action = rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay);
+        // CR 603.3b + CR 732.2a: at a grown prompt the record's order answers by the triggers it
+        // placed, an equal trigger it never saw following its class; any other prompt takes the
+        // recorded indices, as today. The keyed answer submits no preference.
+        let keyed = match &item.order {
+            Some(recorded) => {
+                let Some(prompt) = point_labels(replay) else {
+                    continue;
+                };
+                grown_order(recorded, &prompt).map(|order| GameAction::OrderTriggers { order })
+            }
+            None => None,
+        };
+        let bypass_saved_orders = keyed.is_some();
+        let action = keyed.unwrap_or_else(|| {
+            rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay)
+        });
         let action = if end.departed(replay) {
             reaimed_attack(action, replay)
         } else {
@@ -2315,13 +2381,17 @@ fn answer(
                 .map(|keys| order.iter().filter_map(|&i| keys.get(i).cloned()).collect()),
             _ => None,
         };
-        match step(
-            replay,
-            item.seat,
-            action,
-            OfferRefusal::UnanswerablePrompt,
-            events,
-        ) {
+        let stepped = {
+            let _bypass = bypass_saved_orders.then(crate::game::triggers::SavedOrdersBypass::enter);
+            step(
+                replay,
+                item.seat,
+                action,
+                OfferRefusal::UnanswerablePrompt,
+                events,
+            )
+        };
+        match stepped {
             Ok(()) => {}
             Err(OfferRefusal::UnanswerablePrompt) => continue,
             Err(refusal) => return Err(refusal),
@@ -2906,6 +2976,14 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         (sign, _) => sign,
     };
+    // CR 732.2a: only the unbounded road certifies a self-multiplying period; elsewhere its count
+    // would be performed.
+    if matches!(sign, Ok(PeriodSign::Spend | PeriodSign::LossAxis(_)))
+        && derived_fodder_class(&s_n, &s_n1)
+            .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
+    {
+        return Err(OfferRefusal::UncertifiedMultiplier);
+    }
     // Only a spend, or a loss period a seat left in, reads past a period that stopped after one
     // repetition.
     if let (Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)) | Err(_), Some(stopped)) =
@@ -4787,6 +4865,53 @@ mod tests {
         assert_eq!(applied.len(), 6, "{applied:?}");
     }
 
+    /// CR 603.3b + CR 732.2a: a recorded order answers a grown prompt by placing each further
+    /// equal trigger beside its class, as the record placed that class, and no other prompt.
+    #[test]
+    fn a_recorded_order_places_unrecorded_equal_triggers_beside_their_class() {
+        let occurrence = |name: &str, text: &str| Occurrence::of(name, Some(&text.to_string()));
+        let scute = occurrence(
+            "Scute Swarm",
+            "Whenever a land you control enters, create a 1/1 green Insect creature token. If you \
+             control six or more lands, create a token that's a copy of ~ instead.",
+        );
+        let retreat = occurrence("Retreat to Coralhelm", "Whenever a land you control enters");
+        let chancery = occurrence(
+            "Azorius Chancery",
+            "When ~ enters, return a land you control to its owner's hand.",
+        );
+        let carnival = occurrence(
+            "Carnival of Souls",
+            "Whenever a creature enters, you lose 1 life and add {B}.",
+        );
+        let labels =
+            |occurrences: &[&Occurrence]| ranked(occurrences.iter().map(|&o| o.clone()).collect());
+        let recorded = |prompt: &[Label], order: &[usize]| -> Vec<Label> {
+            order.iter().map(|&at| prompt[at].clone()).collect()
+        };
+        let small = labels(&[&scute, &retreat, &chancery]);
+        let grown = labels(&[&scute, &retreat, &chancery, &scute, &scute]);
+        let record = recorded(&small, &[1, 0, 2]);
+        assert_eq!(grown_order(&record, &grown), Some(vec![1, 0, 3, 4, 2]));
+        // Larger, with the record's classes, but lacking its second Scute.
+        let larger = labels(&[&scute, &retreat, &chancery, &scute]);
+        let retreats = labels(&[&scute, &retreat, &chancery, &retreat, &retreat]);
+        assert_eq!(
+            grown_order(&recorded(&larger, &[1, 0, 3, 2]), &retreats),
+            None
+        );
+        // Larger, holding every recorded trigger, but of a class the record never ordered.
+        let mixed = labels(&[&scute, &carnival, &retreat, &chancery]);
+        assert_eq!(grown_order(&record, &mixed), None);
+        // No larger than the record, even where its indices differ from the record's labels.
+        let reprinted = labels(&[&chancery, &scute, &retreat]);
+        for prompt in [&small, &reprinted] {
+            for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+                assert_eq!(grown_order(&recorded(&small, &order), prompt), None);
+            }
+        }
+    }
+
     /// CR 603.3b: an order sequence that ends the loop is found though every repeated order
     /// continues; with that sequence returning instead, the closure continues.
     #[test]
@@ -4989,6 +5114,7 @@ mod tests {
             minted_since: 0,
             cost_move: None,
             point: None,
+            order: None,
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -5090,6 +5216,7 @@ mod tests {
             minted_since: 0,
             cost_move: None,
             point: None,
+            order: None,
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -5382,6 +5509,7 @@ mod tests {
                 asked_by: Some(0),
                 cost_move: None,
                 point: None,
+                order: None,
             },
         );
         assert_eq!(
