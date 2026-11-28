@@ -2131,7 +2131,7 @@ function GamePageContent({
               canActForWaitingState && <AssistPaymentUI />}
             {waitingFor?.type === "ReplacementChoice" &&
               canActForWaitingState && <ReplacementModal />}
-            {canActForWaitingState && <ResolveAllConsentModal playerId={playerId} />}
+            <ResolveAllConsentModal />
             {waitingFor?.type === "OrderTriggers" &&
               canActForWaitingState && <TriggerOrderModal />}
             {waitingFor?.type === "OrderCostReductions" &&
