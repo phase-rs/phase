@@ -7,15 +7,17 @@
 //! searched. A `CantSearchLibrary` effect (printed Mindlock Orb) leaves a graveyard find without a
 //! library search, so no shuffle. Every ability-bearing card is built from its verbatim MTGJSON
 //! Oracle text and driven through the production cast / activate / trigger path; the found card is
-//! a textless filler, or the printed Rune of Sustenance / Arachnus Web where the found card's own
-//! text matters. Not asserted: a shuffle after a graveyard or hand find with the library
-//! searchable. The engine pools the zones into one search and has no action for the printed zone
-//! election (CR 608.2d: the player announces the choice while applying the effect), so the 41
+//! a real printed card loaded from the card database by name, a textless filler, or the printed
+//! Rune of Sustenance / Arachnus Web where the found card's own text matters. Not asserted: a
+//! shuffle after a graveyard or hand find with the library searchable. The engine pools the zones
+//! into one search and has no action for the printed zone election (CR 608.2d: the player announces
+//! the choice while applying the effect), so the 41
 //! cards keep their `confirmed-misparses.toml` rows and stay unsupported; this file proves the
 //! guard, not the election. For the three peers, as for the 41 cards, a graveyard-only election is
 //! not proven here; they are not claimed beyond their existing coverage status.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -25,6 +27,8 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -54,6 +58,7 @@ enum Flow {
 
 #[derive(Clone, Copy)]
 enum Found {
+    /// A printed card loaded from the card database with its own text, types and cost.
     Named(&'static str),
     Filler {
         name: &'static str,
@@ -749,7 +754,12 @@ fn pool() -> Vec<ManaUnit> {
 
 fn add_found(scn: &mut GameScenario, f: Found) -> ObjectId {
     match f {
-        Found::Named(n) => scn.add_creature_to_hand(P0, n, 1, 1).id(),
+        Found::Named(n) => scn.add_real_card(
+            P0,
+            n,
+            Zone::Hand,
+            shared_card_db().expect("integration card fixture"),
+        ),
         Found::Filler {
             name,
             artifact,

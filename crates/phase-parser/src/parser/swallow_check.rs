@@ -7618,10 +7618,11 @@ mod tests {
     }
 
     /// CONSTRUCTED, and deliberately so: no corpus card exercises this path, because the
-    /// exemption works. The outer text is Land Aid '04 (UNH; it fires `Condition_If` at base)
-    /// with the sentence "If you search your library this way, shuffle." inserted before its
-    /// sang-a-song guard. The rung lowers that sentence to a `ScopedPlayerMatches` Shuffle
-    /// gate; the gate represents only the stripped sentence, and
+    /// exemption works. The outer text is a synthetic spell (not a printed card) made of a
+    /// search-and-shuffle sentence, the "If you search your library this way, shuffle."
+    /// sentence, and a sang-a-song guard borrowed from an unrelated printed card's wording.
+    /// Its first `if` fires `Condition_If` at base. The rung lowers that sentence to a
+    /// `ScopedPlayerMatches` Shuffle gate; the gate represents only the stripped sentence, and
     /// `has_condition_slot_besides_search_gate` keeps it from vouching for the surviving
     /// sang-a-song guard, which must still be reported. The COMPOSITION is synthetic.
     ///
@@ -7645,7 +7646,11 @@ that land.";
 
     #[test]
     fn condition_if_swallow_reports_the_guard_that_survives_the_past_tense_exemption() {
-        let parsed = parse_named(EXEMPTED_FIRST_IF_PAST_TENSE, "Land Aid '04", &["Sorcery"]);
+        let parsed = parse_named(
+            EXEMPTED_FIRST_IF_PAST_TENSE,
+            "Synthetic Search Spell",
+            &["Sorcery"],
+        );
         let warning = only_swallow(&parsed, "Condition_If");
 
         assert_eq!(
@@ -7689,7 +7694,7 @@ that land.";
     /// rather than the other guard.
     #[test]
     fn condition_if_swallow_reports_the_guard_that_survives_the_exemptions() {
-        let parsed = parse_named(EXEMPTED_FIRST_IF, "Land Aid '04", &["Sorcery"]);
+        let parsed = parse_named(EXEMPTED_FIRST_IF, "Synthetic Search Spell", &["Sorcery"]);
         let warning = only_swallow(&parsed, "Condition_If");
 
         assert_eq!(
