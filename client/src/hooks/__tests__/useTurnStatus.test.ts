@@ -132,7 +132,7 @@ describe("useTurnStatus", () => {
       state: { active_player: 0, turn_decision_controller: 1 },
     });
     const { result } = renderHook(() => useTurnStatus());
-    expect(result.current.waitingSeatId).toBe(0);
+    expect(result.current.waitingSeatId).toBeNull();
     expect(result.current.canIActNow).toBe(false);
     expect(result.current.waitingOnOpponent).toBe(false);
   });

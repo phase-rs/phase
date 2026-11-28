@@ -7,7 +7,8 @@ import { useCanActForWaitingState, usePlayerId, waitingPlayer } from "./usePlaye
 export interface TurnStatus {
   /** Whose turn it is (raw `active_player`), or null before the game starts. */
   activePlayerId: PlayerId | null;
-  /** The seat that must act next (semantic actor), or null when nothing is pending. */
+  /** The seat that must act next (semantic actor), or null when nothing is pending
+   *  or that seat is the local one and it cannot answer. */
   waitingSeatId: PlayerId | null;
   /** True when it is the local player's turn (raw seat compare; NO perspective remap). */
   isMyTurn: boolean;
@@ -41,12 +42,12 @@ export function useTurnStatus(): TurnStatus {
 
   const spectating = isSpectator || gameMode === "spectate";
   const activePlayerId = gameState?.active_player ?? null;
-  const waitingSeatId = waitingPlayer(waitingFor);
-  const isMyTurn = !spectating && activePlayerId != null && activePlayerId === playerId;
+  const actor = waitingPlayer(waitingFor);
   // A controlled representative is named by the consent prompt but cannot answer
-  // it (CR 723.5); that seat is not waiting on an opponent.
-  const waitingOnOpponent =
-    waitingSeatId != null && waitingSeatId !== playerId && !canIActNow && !spectating;
+  // it (CR 723.5). Narrate nothing rather than "waiting for" the local seat.
+  const waitingSeatId = !spectating && actor === playerId && !canIActNow ? null : actor;
+  const isMyTurn = !spectating && activePlayerId != null && activePlayerId === playerId;
+  const waitingOnOpponent = waitingSeatId != null && !canIActNow && !spectating;
   const reason = waitingForReason(waitingFor, gameState ?? null);
 
   return { activePlayerId, waitingSeatId, isMyTurn, canIActNow, waitingOnOpponent, reason };
