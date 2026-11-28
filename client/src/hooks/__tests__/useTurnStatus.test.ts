@@ -124,15 +124,22 @@ describe("useTurnStatus", () => {
     expect(result.current.reason).toBeNull();
   });
 
-  it.each([0, 1])("names no consent responder to seat %i when it cannot answer", (seat) => {
-    // CR 723.5: the representative (seat 0) need not be the seat that answers.
+  it.each([
+    ["holds no answer", false],
+    ["holds the answers", true],
+  ])("narrates no seat for the consent prompt when the client %s", (_label, answers) => {
     setup({
-      seat,
+      seat: 0,
       waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
     });
+    useGameStore.setState({
+      legalActions: answers
+        ? [{ type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } }]
+        : [],
+    });
     const { result } = renderHook(() => useTurnStatus());
+    expect(result.current.canIActNow).toBe(answers);
     expect(result.current.waitingSeatId).toBeNull();
-    expect(result.current.canIActNow).toBe(false);
     expect(result.current.waitingOnOpponent).toBe(false);
   });
 

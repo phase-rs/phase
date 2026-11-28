@@ -8,7 +8,7 @@ export interface TurnStatus {
   /** Whose turn it is (raw `active_player`), or null before the game starts. */
   activePlayerId: PlayerId | null;
   /** The seat that must act next (semantic actor), or null when nothing is pending
-   *  or the client cannot tell which seat that is. */
+   *  or the pending decision is not narrated by seat. */
   waitingSeatId: PlayerId | null;
   /** True when it is the local player's turn (raw seat compare; NO perspective remap). */
   isMyTurn: boolean;
@@ -43,11 +43,10 @@ export function useTurnStatus(): TurnStatus {
   const spectating = isSpectator || gameMode === "spectate";
   const activePlayerId = gameState?.active_player ?? null;
   const actor = waitingPlayer(waitingFor);
-  // The consent prompt's representative need not be the seat that answers it
-  // (CR 723.5), and the client is not told which seat is. Narrate it only to
-  // the client that can answer.
-  const unnamedResponder = waitingFor?.type === "ResolveAllConsent" && !canIActNow;
-  const waitingSeatId = unnamedResponder ? null : actor;
+  // The status surfaces narrate nothing for Resolve All consent: its dialog is
+  // the prompt, it is not a priority window, and its representative need not be
+  // the seat that answers (CR 723.5), which the client is not told.
+  const waitingSeatId = waitingFor?.type === "ResolveAllConsent" ? null : actor;
   const isMyTurn = !spectating && activePlayerId != null && activePlayerId === playerId;
   const waitingOnOpponent = waitingSeatId != null && !canIActNow && !spectating;
   const reason = waitingForReason(waitingFor, gameState ?? null);

@@ -61,29 +61,25 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
-  // CR 723.5: the representative need not be the seat that answers the consent
-  // prompt; the engine-issued answers say whether this client is.
-  const consent: WaitingFor = { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } };
-
+  // The consent dialog is the prompt; calling it priority, or naming the
+  // representative as who is awaited (CR 723.5), would both be wrong.
   it.each([
-    ["the representative", { seat: 0 }],
-    ["another seat", { seat: 1 }],
-    ["a spectator", { seat: 0, spectate: true }],
-  ])("names no consent responder to %s when it cannot answer", (_who, viewer) => {
-    setup({ ...viewer, waitingFor: consent });
-    render(<TurnStatusLine />);
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
-
-  it("tells the client holding the consent answers that the decision is theirs", () => {
-    setup({ seat: 1, waitingFor: consent });
+    ["the representative", { seat: 0 }, false],
+    ["another seat", { seat: 1 }, false],
+    ["a spectator", { seat: 0, spectate: true }, false],
+    ["the client holding the answers", { seat: 1 }, true],
+  ])("shows %s no status line for the consent prompt", (_who, viewer, answers) => {
+    setup({
+      ...viewer,
+      waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
+    });
     useGameStore.setState({
-      legalActions: [
-        { type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } },
-      ],
+      legalActions: answers
+        ? [{ type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } }]
+        : [],
     });
     render(<TurnStatusLine />);
-    expect(screen.getByRole("status")).toHaveTextContent("Your priority");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("announces the local player's own priority with the phase reason", () => {
