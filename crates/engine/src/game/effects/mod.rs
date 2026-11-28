@@ -29533,10 +29533,11 @@ fn resolve_chain_body(
             // read an action that never happened.
             | Effect::CollectEvidence { .. }
     );
-    // CR 608.2d + CR 118.12: an optional sacrifice with no legal full selection
-    // is a declined option. Falling through would let the resolver sacrifice the
-    // short pool and run the "If you do" rider on a cost never paid in full
-    // ("you may sacrifice two Blood tokens" with one Blood on the battlefield).
+    // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
+    // (no legal selection of the printed count) is a declined option. Falling
+    // through would let the resolver sacrifice the short pool and run the
+    // "If you do" rider on a cost never paid in full ("you may sacrifice two
+    // Blood tokens" with one Blood on the battlefield).
     // CR 608.2d + CR 101.4: an "any player may" sacrifice is judged per seat by
     // the APNAP fan-out below, which binds each seat's own pool
     // (`opponent_may_selection_pool`). This probe reads only the ability

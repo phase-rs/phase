@@ -3613,10 +3613,11 @@ mod tests {
         );
     }
 
-    /// CR 608.2d + CR 118.12: "You may sacrifice two nonland permanents. If you
-    /// do, you gain 1 life." with ONE legal permanent is an impossible option.
-    /// The printed cost cannot be paid in full, so no prompt opens, the short
-    /// pool is left untouched, and the gated "If you do" rider does not run.
+    /// CR 608.2d + CR 118.3: "You may sacrifice two nonland permanents. If you
+    /// do, you gain 1 life." with ONE legal permanent is an impossible option:
+    /// the printed cost cannot be paid in full (CR 118.3), so no prompt opens,
+    /// the short pool is left untouched, and the gated "If you do" rider does
+    /// not run.
     /// Two legal permanents keep the ordinary offer: the choice window opens
     /// and nothing is sacrificed before it is answered.
     #[test]
