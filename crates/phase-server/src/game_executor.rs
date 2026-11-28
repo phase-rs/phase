@@ -810,7 +810,7 @@ mod tests {
                     main_deck: vec!["Network Test Land".to_string(); 60],
                     ..Default::default()
                 };
-                let deck = crate::resolve_deck(&app.db, &names).unwrap();
+                let deck = crate::resolve_deck(&app.db, &app.combos, &names).unwrap();
                 let choice = Some(DeckChoice::DeckList(Box::new(names)));
                 let mut manager = app.sessions.lock().await;
                 let (code, _) = manager
@@ -829,6 +829,7 @@ mod tests {
                     .join_with_reservation(deck, choice, "human".to_string(), None)
                     .unwrap();
                 session.start_game(&app.db).unwrap();
+                crate::socket_test_hooks::elect_contest_winner_to_play(session);
                 session.ai_seats.insert(PlayerId(0));
                 session.ai_configs.insert(
                     PlayerId(0),
@@ -947,7 +948,8 @@ mod tests {
             main_deck: vec!["Network Test Land".to_string(); 60],
             ..Default::default()
         };
-        let deck = crate::resolve_deck(&db, &names).unwrap();
+        let deck =
+            crate::resolve_deck(&db, &engine::database::ComboTable::default(), &names).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let game_db = Arc::new(
             crate::persistence::GameDb::open(
@@ -980,6 +982,7 @@ mod tests {
                 )
                 .unwrap();
             session.start_game(&db).unwrap();
+            crate::socket_test_hooks::elect_contest_winner_to_play(session);
             for &player in roster {
                 session.ai_seats.insert(player);
                 session.ai_configs.insert(
@@ -1105,6 +1108,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let drafts = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let submit = |code: String, token: String, started: oneshot::Sender<()>| {
                 let executor = executor.clone();
                 let state = state.clone();
@@ -1113,6 +1120,8 @@ mod tests {
                 let connections = connections.clone();
                 let spectators = spectators.clone();
                 let drafts = drafts.clone();
+                let lobby = lobby.clone();
+                let tournament_hosting = tournament_hosting.clone();
                 async move {
                     let (tx, mut messages) = crate::socket_mailbox::channel();
                     connections
@@ -1131,6 +1140,8 @@ mod tests {
                         &state,
                         &db,
                         &drafts,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,
@@ -1208,7 +1219,12 @@ mod tests {
                     .unwrap();
                 let snapshot = snapshots.swap_remove(index);
                 assert_eq!(snapshot.mutation_revision, revision);
-                let restored = GameSession::from_persisted(snapshot.persisted, &db).unwrap();
+                let restored = GameSession::from_persisted(
+                    snapshot.persisted,
+                    &db,
+                    &engine::database::ComboTable::default(),
+                )
+                .unwrap();
                 let WaitingFor::MulliganDecision { pending, .. } = restored.state.waiting_for
                 else {
                     panic!("the durable game did not retain the other human's pending decision");
@@ -1242,6 +1258,7 @@ mod tests {
                 (1..=count)
                     .map(|seq| GameLogEntry {
                         seq,
+                        game_number: 1,
                         turn: 1,
                         phase: Phase::PreCombatMain,
                         category: LogCategory::Game,
@@ -1473,6 +1490,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let draft_state = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let mut identity = empty_identity();
             identity.set_session(code_b, PlayerId(0), token_b);
             let (queued, waiting) = oneshot::channel();
@@ -1489,6 +1510,8 @@ mod tests {
                         &state,
                         &db,
                         &draft_state,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,

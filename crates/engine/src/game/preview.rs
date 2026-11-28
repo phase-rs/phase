@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai_support::legal_actions_for_viewer;
 use crate::game::engine::{
-    action_rejection_for_engine_error, apply_for_simulation, explicit_debug_permission_rejection,
-    preflight_debug_action_with_rejection, EngineError,
+    action_rejection_for_engine_error, apply_for_simulation, check_actor_authorization,
+    explicit_debug_permission_rejection, preflight_debug_action_with_rejection, shortcut_step,
+    EngineError, ShortcutEvidence,
 };
 use crate::game::visibility::filter_action_rejection_for_viewer;
 use crate::types::action_rejection::ActionRejection;
@@ -44,6 +45,7 @@ pub struct ZoneChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LifeDelta {
     pub player: PlayerId,
+    /// A move wider than `i32` saturates and keeps its sign.
     pub delta: i32,
 }
 
@@ -97,11 +99,7 @@ pub fn compute_preview_diff(before: &GameState, after: &GameState) -> PreviewDif
             if a.life != b.life {
                 life_deltas.push(LifeDelta {
                     player: a.id,
-                    // Two `i32` totals can differ by more than `i32` holds; the
-                    // reported delta saturates at the field's limits.
-                    delta: crate::game::arithmetic::i64_to_i32_saturating(
-                        i64::from(a.life) - i64::from(b.life),
-                    ),
+                    delta: a.life.saturating_sub(b.life),
                 });
             }
         }
@@ -164,6 +162,12 @@ pub fn preview_action(
     actor: PlayerId,
     action: &GameAction,
 ) -> Result<PreviewDiff, EngineError> {
+    // A loop-shortcut answer is read from the offer's measured evidence, never performed or
+    // taken, so its preview carries no public delta.
+    if let Some(step) = shortcut_step(state, action, ShortcutEvidence::Measured) {
+        check_actor_authorization(state, actor, action)?;
+        return step.map(|_| PreviewDiff::default());
+    }
     let before = crate::game::visibility::filter_state_for_viewer(state, actor);
     let mut projected = state.clone();
     apply_for_simulation(&mut projected, actor, action.clone())?;
@@ -287,8 +291,12 @@ fn mana_source_ids_before_spell_cast(events: &[GameEvent], object_id: ObjectId) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::combat::AttackTarget;
     use crate::game::game_object::GameObject;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::counter::CounterType;
     use crate::types::identifiers::CardId;
+    use crate::types::phase::Phase;
 
     fn obj(id: u64, owner: u8, name: &str, zone: Zone) -> GameObject {
         GameObject::new(
@@ -340,24 +348,24 @@ mod tests {
     /// holds; the reported delta saturates at the limit in the change's
     /// direction instead of overflowing.
     #[test]
-    fn life_delta_between_opposite_i32_limits_saturates() {
+    fn life_delta_saturates_across_the_i32_range() {
         let mut low = GameState::new_two_player(1);
         let mut high = low.clone();
         low.players[0].life = i32::MIN;
         high.players[0].life = i32::MAX;
 
         assert_eq!(
-            compute_preview_diff(&low, &high).life_deltas,
-            vec![LifeDelta {
-                player: PlayerId(0),
-                delta: i32::MAX,
-            }]
-        );
-        assert_eq!(
             compute_preview_diff(&high, &low).life_deltas,
             vec![LifeDelta {
                 player: PlayerId(0),
                 delta: i32::MIN,
+            }]
+        );
+        assert_eq!(
+            compute_preview_diff(&low, &high).life_deltas,
+            vec![LifeDelta {
+                player: PlayerId(0),
+                delta: i32::MAX,
             }]
         );
     }
@@ -370,11 +378,6 @@ mod tests {
     /// power saturates at `i32::MAX`.
     #[test]
     fn combat_preview_life_delta_past_i32_saturates() {
-        use crate::game::combat::AttackTarget;
-        use crate::game::scenario::{GameScenario, P0, P1};
-        use crate::types::counter::CounterType;
-        use crate::types::phase::Phase;
-
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario.with_life(P1, i32::MAX);

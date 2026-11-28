@@ -74,7 +74,9 @@ pub fn resolve(
         return Ok(());
     }
 
-    // CR 701.12a: capture BOTH previous values before any mutation.
+    // CR 701.12a: capture BOTH previous values before any mutation. Computes
+    // from each member's own stored field (CR 810.9a calls for the team's
+    // total).
     let life_a = state
         .players
         .iter()

@@ -52,8 +52,12 @@ struct DefilerPaymentWitness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OptionalAdditionalCostBranch {
     OptionalAccepted,
-    ChoicePreferred,
-    ChoiceFallback,
+    /// CR 601.2b: the selected option index of an `AdditionalCost::Choice`
+    /// prompt. The index, not a preferred/fallback label, identifies the
+    /// branch: a Choice may present any number of alternatives.
+    Choice {
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,40 +137,51 @@ fn is_complete_generated_candidate(state: &GameState, candidate: &CandidateActio
             })
 }
 
+/// CR 119.4 + CR 118.11: whether paying `cost` is a direct life payment whose
+/// actual, post-replacement loss this preview judges.
+///
+/// This is the single authority for which additional-cost branches arm a
+/// receipt root. The casting pipeline consults it too: a `Choice` branch it
+/// names is always decided through the `OptionalCostChoice` prompt and never
+/// committed automatically, because an effect may change how much life the
+/// payment actually costs and only an answered prompt reaches this preview.
+pub(crate) fn is_receipt_rooted_life_cost(cost: &AbilityCost) -> bool {
+    matches!(cost, AbilityCost::PayLife { .. })
+}
+
 fn selected_optional_life_branch(
     cost: &AdditionalCost,
-    pay: bool,
+    index: usize,
 ) -> Option<(OptionalAdditionalCostBranch, AbilityCost)> {
-    match (cost, pay) {
-        (
-            AdditionalCost::Optional {
-                cost: AbilityCost::PayLife { .. },
-                ..
-            },
-            true,
-        ) => Some((
-            OptionalAdditionalCostBranch::OptionalAccepted,
-            match cost {
-                AdditionalCost::Optional { cost, .. } => cost.clone(),
-                AdditionalCost::Kicker { .. }
-                | AdditionalCost::Choice(_, _)
-                | AdditionalCost::Required(_) => unreachable!("matched Optional above"),
-            },
-        )),
-        (AdditionalCost::Choice(preferred @ AbilityCost::PayLife { .. }, _), true) => Some((
-            OptionalAdditionalCostBranch::ChoicePreferred,
-            preferred.clone(),
-        )),
-        (AdditionalCost::Choice(_, fallback @ AbilityCost::PayLife { .. }), false) => Some((
-            OptionalAdditionalCostBranch::ChoiceFallback,
-            fallback.clone(),
-        )),
-        (AdditionalCost::Optional { .. }, false)
-        | (AdditionalCost::Optional { .. }, true)
-        | (AdditionalCost::Choice(_, _), true)
-        | (AdditionalCost::Choice(_, _), false)
-        | (AdditionalCost::Kicker { .. }, true | false)
-        | (AdditionalCost::Required(_), true | false) => None,
+    match cost {
+        // Only accepting (index 0) pays the optional cost; index 1 declines and
+        // pays nothing.
+        AdditionalCost::Optional {
+            cost: materialized, ..
+        } => (index == 0 && is_receipt_rooted_life_cost(materialized)).then(|| {
+            (
+                OptionalAdditionalCostBranch::OptionalAccepted,
+                materialized.clone(),
+            )
+        }),
+        AdditionalCost::Kicker { .. } | AdditionalCost::Required(_) => None,
+        // CR 601.2b: the selected option *is* the branch. Reading the option
+        // list (rather than searching every alternative for a life cost) is
+        // what lets any index count — Dusk Mangler's index 2 pay-life option is
+        // a direct life cost, while its index 0/1 alternatives are not.
+        AdditionalCost::Choice(_) => {
+            match crate::game::casting_costs::optional_cost_options(cost).get(index)? {
+                crate::game::casting_costs::OptionalCostOption::Pay(materialized)
+                    if is_receipt_rooted_life_cost(materialized) =>
+                {
+                    Some((
+                        OptionalAdditionalCostBranch::Choice { index },
+                        materialized.clone(),
+                    ))
+                }
+                _ => None,
+            }
+        }
     }
 }
 
@@ -182,7 +197,7 @@ fn optional_additional_cost_path(pending: &PendingCast) -> OptionalAdditionalCos
             repeatability: *repeatability,
         },
         Some(AdditionalCost::Kicker { .. })
-        | Some(AdditionalCost::Choice(_, _))
+        | Some(AdditionalCost::Choice(_))
         | Some(AdditionalCost::Required(_))
         | None => OptionalAdditionalCostPath::Direct,
     }
@@ -224,7 +239,7 @@ fn extract_life_cost_root(
                 pending_cast,
                 ..
             },
-            GameAction::DecideOptionalCost { pay: true },
+            GameAction::DecideOptionalCost { index: 0 },
         ) if *player == semantic_owner => Some(ArmedLifeCostRoot::DefilerPayment(Box::new(
             DefilerPaymentWitness {
                 player: *player,
@@ -243,9 +258,9 @@ fn extract_life_cost_root(
                 gift_kind,
                 pending_cast,
             },
-            GameAction::DecideOptionalCost { pay },
+            GameAction::DecideOptionalCost { index },
         ) if *player == semantic_owner => {
-            let (branch, materialized_cost) = selected_optional_life_branch(cost, *pay)?;
+            let (branch, materialized_cost) = selected_optional_life_branch(cost, *index)?;
             let path = optional_additional_cost_path(pending_cast);
             Some(ArmedLifeCostRoot::OptionalAdditionalCost(Box::new(
                 OptionalAdditionalCostWitness {
@@ -370,20 +385,16 @@ impl LifeSafetyProbe {
         else {
             return;
         };
-        // CR 119.4: paying life is losing it. The committed loss is read in `i64`, where the
-        // difference of two `i32` totals is exact.
-        let committed = i64::from(before) - i64::from(after);
-        // CR 704.5a + CR 810.8c: a payment that leaves the total at 0 or less loses the game
-        // even where the `i32` limit held part of the loss back (an engine limit, not a rule),
-        // so the receipt records what was committed rather than refusing for falling short.
-        let held_back = after <= 0 && committed < i64::from(loss_amount);
-        let Ok(committed) = u32::try_from(committed) else {
+        let Some(committed) = before
+            .checked_sub(after)
+            .and_then(|delta| u32::try_from(delta).ok())
+        else {
             self.attempt = Some(AttemptState::Invalid);
             return;
         };
         if expected_payer != payer
             || committed == 0
-            || (committed != loss_amount && !held_back)
+            || committed != loss_amount
             || self.receipt.is_some()
         {
             self.attempt = Some(AttemptState::Invalid);
@@ -446,7 +457,7 @@ pub(crate) fn begin_defiler_payment_attempt(
             && *waiting_life_cost == life_cost
             && waiting_reduction == mana_reduction
             && waiting_pending.as_ref() == pending_cast
-            && witness.candidate.action == GameAction::DecideOptionalCost { pay: true }
+            && witness.candidate.action == GameAction::DecideOptionalCost { index: 0 }
             && witness.candidate.metadata.semantic_owner == Some(player)
             && witness.candidate.metadata.actor
                 == Some(authorized_submitter_for_player(state, player))
@@ -470,7 +481,7 @@ pub(crate) fn begin_optional_additional_cost_attempt(
     player: PlayerId,
     pending_before: &PendingCast,
     additional_cost: &AdditionalCost,
-    pay: bool,
+    index: usize,
     materialized_cost: &AbilityCost,
     pending_after: &PendingCast,
 ) {
@@ -486,14 +497,14 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                 pending_cast: waiting_pending,
             },
         ) => {
-            let selected = selected_optional_life_branch(additional_cost, pay);
+            let selected = selected_optional_life_branch(additional_cost, index);
             let matches_selected = selected.is_some_and(|(branch, cost)| {
                 branch == witness.branch
                     && cost == witness.materialized_cost
                     && &cost == materialized_cost
             });
             let matches_prompt = witness.player == player
-                && witness.candidate.action == GameAction::DecideOptionalCost { pay }
+                && witness.candidate.action == GameAction::DecideOptionalCost { index }
                 && witness.candidate.metadata.semantic_owner == Some(player)
                 && witness.candidate.metadata.actor
                     == Some(authorized_submitter_for_player(state, player))
@@ -531,7 +542,7 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                                 repeatability: AdditionalCostRepeatability::Once,
                                 ..
                             }
-                            | AdditionalCost::Choice(_, _)
+                            | AdditionalCost::Choice(_)
                             | AdditionalCost::Kicker { .. }
                             | AdditionalCost::Required(_) => {
                                 pending_after.additional_cost_queue
@@ -636,7 +647,7 @@ mod tests {
                 ManaCost::zero(),
             ),
             candidate: CandidateAction {
-                action: GameAction::DecideOptionalCost { pay: true },
+                action: GameAction::DecideOptionalCost { index: 0 },
                 metadata: ActionMetadata::for_actor(Some(player), TacticalClass::Selection),
             },
         }))
@@ -674,60 +685,6 @@ mod tests {
         );
     }
 
-    /// CR 119.4 + CR 704.5a + CR 810.8c: a life payment that leaves the total at 0 or less binds
-    /// a lethal receipt, read in `i64` so a difference past `i32` is exact, also where the `i32`
-    /// limit held part of the loss back; a saturated reading that leaves the total positive binds
-    /// none.
-    #[test]
-    fn lethal_receipt_survives_a_loss_the_i32_limit_holds_back() {
-        let player = PlayerId(0);
-        let unsafe_receipt =
-            |before: i32, after: i32, committed: u32| CandidateLifeSafety::Unsafe {
-                before,
-                after,
-                committed,
-            };
-        // (name, before, after, the loss paid, the receipt)
-        let rows: [(&str, i32, i32, u32, CandidateLifeSafety); 5] = [
-            (
-                "(a) a loss whose difference passes i32, committed whole",
-                2_000_000_000,
-                -1_000_000_000,
-                3_000_000_000,
-                unsafe_receipt(2_000_000_000, -1_000_000_000, 3_000_000_000),
-            ),
-            (
-                "(b) a difference past i32, held at i32::MIN",
-                1_000_000_000,
-                i32::MIN,
-                u32::MAX,
-                unsafe_receipt(1_000_000_000, i32::MIN, 3_147_483_648),
-            ),
-            (
-                "(c) held at i32::MIN, the difference within i32",
-                -10,
-                i32::MIN,
-                u32::MAX,
-                unsafe_receipt(-10, i32::MIN, 2_147_483_638),
-            ),
-            (
-                "(d) a saturated reading that leaves the total positive",
-                i32::MAX,
-                i32::MAX - 4,
-                10,
-                CandidateLifeSafety::NotUnsafe,
-            ),
-            ("(e) control", 3, -1, 4, unsafe_receipt(3, -1, 4)),
-        ];
-        for (name, before, after, loss, receipt) in rows {
-            let mut probe = LifeSafetyProbe::default();
-            probe.arm(defiler_root(player));
-            activate_attempt(&mut probe, player);
-            probe.record_mutation(player, before, after, loss);
-            assert_eq!(probe.take_lethal_receipt(), receipt, "{name}");
-        }
-    }
-
     #[test]
     fn optional_additional_cost_witness_arms_only_selected_direct_life_branches() {
         let life = AbilityCost::PayLife {
@@ -743,7 +700,7 @@ mod tests {
                     cost: life.clone(),
                     repeatability: AdditionalCostRepeatability::Once,
                 },
-                true,
+                0,
             ),
             Some((
                 OptionalAdditionalCostBranch::OptionalAccepted,
@@ -755,26 +712,29 @@ mod tests {
                 cost: life.clone(),
                 repeatability: AdditionalCostRepeatability::Once,
             },
-            false,
+            1,
         )
         .is_none());
         assert!(matches!(
-            selected_optional_life_branch(&AdditionalCost::Choice(life, mana), true),
+            selected_optional_life_branch(
+                &AdditionalCost::Choice(vec![mana.clone(), life.clone(), mana.clone()]),
+                1
+            ),
             Some((
-                OptionalAdditionalCostBranch::ChoicePreferred,
+                OptionalAdditionalCostBranch::Choice { index: 1 },
                 AbilityCost::PayLife { .. }
             ))
         ));
+        // Index 0 of the same prompt is a mana cost, not a life cost.
         assert!(selected_optional_life_branch(
-            &AdditionalCost::Choice(
-                AbilityCost::Mana {
-                    cost: ManaCost::zero(),
-                },
-                AbilityCost::Mana {
-                    cost: ManaCost::zero(),
-                },
-            ),
-            false,
+            &AdditionalCost::Choice(vec![mana.clone(), life.clone(), mana.clone()]),
+            0,
+        )
+        .is_none());
+        // An out-of-domain index has no branch at all.
+        assert!(selected_optional_life_branch(
+            &AdditionalCost::Choice(vec![life.clone(), mana.clone()]),
+            2,
         )
         .is_none());
     }
@@ -819,7 +779,7 @@ mod tests {
             .find(|candidate| {
                 matches!(
                     candidate.action,
-                    GameAction::DecideOptionalCost { pay: true }
+                    GameAction::DecideOptionalCost { index: 0 }
                 )
             })
             .expect("the optional-life prompt must emit its accepted decision");
@@ -835,7 +795,7 @@ mod tests {
             player,
             &pending_before,
             &additional_cost,
-            true,
+            0,
             &life_cost,
             &pending_after,
         );
@@ -967,7 +927,7 @@ mod tests {
             .find(|candidate| {
                 matches!(
                     candidate.action,
-                    GameAction::DecideOptionalCost { pay: true }
+                    GameAction::DecideOptionalCost { index: 0 }
                 )
             })
             .expect("the generated candidate set must contain the accepted Defiler decision");

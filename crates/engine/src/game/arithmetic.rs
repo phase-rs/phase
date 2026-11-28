@@ -16,20 +16,14 @@
 //! the direction of the effect while preventing wrap, which is the only
 //! outcome consistent with the CR's intent.
 //!
-//! Life readings that combine `i32` life values — a shared life total (a
-//! Two-Headed Giant team's, CR 810.4; the Archenemy Commander heroes',
-//! CR 904.13b; a Horde game's survivors', `topology::has_shared_life`), the
-//! difference of two totals, a sum of life-change amounts — are computed
-//! exactly in a wider type (`i64`, or a `u32` magnitude
-//! via `unsigned_abs` / `abs_diff`, which holds `i32::MIN`'s magnitude) and
-//! converted back once here: [`i64_to_i32_saturating`] for a reading,
-//! [`i64_to_u32_saturating`] for a payable-life budget or an unsigned delta,
-//! [`u32_to_i32_saturating`] for a magnitude.
+//! Life readings that combine `i32` life values (a shared life total,
+//! CR 810.4; the difference of two totals) are computed exactly in `i64`, or
+//! as a `u32` magnitude via `abs_diff`, and converted back once here:
+//! [`i64_to_i32_saturating`] for a signed reading, [`u32_to_i32_saturating`]
+//! for a magnitude.
 //!
-//! Life totals saturate at the `i32` limits through [`saturating_life_total`],
-//! the one place a total is computed. A capped change still reports its rules
-//! amount, and [`life_changed_amount`] converts that to the `LifeChanged` event
-//! field.
+//! Life totals saturate at the `i32` limits through `saturating_life_total`,
+//! the one place a total is computed.
 
 use std::cmp::Ordering;
 
@@ -67,8 +61,8 @@ pub fn u32_to_i32_saturating(n: u32) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-/// Convert an exact `i64` value — e.g. the sum of a Two-Headed Giant team's
-/// life fields (CR 810.4) — to `i32`, saturating at `i32::MIN` / `i32::MAX`.
+/// Convert an exact `i64` value (the sum of a Two-Headed Giant team's life
+/// fields, CR 810.4) to `i32`, saturating at `i32::MIN` / `i32::MAX`.
 ///
 /// CR 107.1b: a game value such as a life total may be negative, so the bottom
 /// saturates as well as the top; saturation keeps the value's sign.
@@ -81,44 +75,17 @@ pub fn i64_to_i32_saturating(n: i64) -> i32 {
     }
 }
 
-/// Convert an exact `i64` value to `u32`: a negative value reads 0 and a value
-/// past `u32::MAX` saturates. Used for payable-life budgets, where a life total
-/// of 0 or less affords no positive payment (CR 119.4) and 0 is always payable
-/// (CR 119.4b).
-#[inline]
-pub fn i64_to_u32_saturating(n: i64) -> u32 {
-    match u32::try_from(n) {
-        Ok(value) => value,
-        Err(_) if n.is_negative() => 0,
-        Err(_) => u32::MAX,
-    }
+/// Narrows a wide count to `u32`: a negative value floors at 0 and a value past `u32::MAX`
+/// stops there.
+pub(crate) fn i64_to_u32_saturating(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
 }
 
-/// Convert a `u64` magnitude to `u32`, saturating at `u32::MAX`.
-#[inline]
-pub fn u64_to_u32_saturating(n: u64) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-/// CR 119.3: which way a life change moves a life total.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LifeDirection {
-    Gain,
-    Loss,
-}
-
-/// The new life total after `current` changes by `delta`.
-///
-/// CR 119.3 + CR 107.1b: a gain or loss adjusts the life total, which may be
-/// negative; the total is stored as `i32`, so the result stops at the limit
-/// the change moves toward and never moves against the change. This is the one
-/// place a life total is computed. `current` is the total the change adjusts:
-/// the player's own life, or in a shared-life format the exact shared total (a
-/// Two-Headed Giant team's, CR 810.4; the Archenemy Commander heroes',
-/// CR 904.13b; a Horde game's survivors', `topology::has_shared_life`),
-/// which a state this function never wrote may hold outside `i32`.
-#[inline]
-pub fn saturating_life_total(current: i64, delta: i64) -> i64 {
+/// CR 119.3: the total a life change of `delta` leaves from the exact total `current`. The
+/// rules set no maximum; life is stored as `i32`, so the total stops at the limit it moves
+/// toward. A total already past that limit (a shared total summed from several fields) is
+/// left where it is, and a change never pulls a total back toward a limit.
+pub(crate) fn saturating_life_total(current: i64, delta: i64) -> i64 {
     let moved = current.saturating_add(delta);
     match delta.cmp(&0) {
         Ordering::Greater => current.max(moved.min(i64::from(i32::MAX))),
@@ -127,17 +94,16 @@ pub fn saturating_life_total(current: i64, delta: i64) -> i64 {
     }
 }
 
-/// CR 119.3 + CR 119.9: the `LifeChanged` event amount for a life change of this
-/// rules amount, whatever the total moved, so a gain held at the cap is still a
-/// life gain event and "whenever you gain life" triggers fire: a gain clamps at
-/// `i32::MAX`, a loss at `i32::MIN`.
+/// Sum `i32` amounts (counters removed, damage dealt, life gained or lost by
+/// one effect), saturating at `i32::MIN` / `i32::MAX` instead of wrapping.
+///
+/// CR 107.1: The only numbers the Magic game uses are integers, and no rule
+/// bounds them, so an aggregate of many large amounts (two permanents that
+/// each lose 2^31 counters) can exceed `i32`. Saturating at the engine's
+/// numeric limit keeps the direction of the total; it is not a rules cap.
 #[inline]
-pub fn life_changed_amount(direction: LifeDirection, magnitude: u64) -> i32 {
-    let magnitude = i64::try_from(magnitude).unwrap_or(i64::MAX);
-    i64_to_i32_saturating(match direction {
-        LifeDirection::Gain => magnitude,
-        LifeDirection::Loss => -magnitude,
-    })
+pub fn sum_saturating_i32(amounts: impl IntoIterator<Item = i32>) -> i32 {
+    amounts.into_iter().fold(0, i32::saturating_add)
 }
 
 #[cfg(test)]
@@ -231,42 +197,16 @@ mod tests {
     }
 
     #[test]
-    fn life_changed_amount_clamps_a_gain_at_max_and_a_loss_at_min() {
-        let two_pow_31 = 1_u64 << 31;
-        assert_eq!(life_changed_amount(LifeDirection::Gain, 2), 2);
-        assert_eq!(
-            life_changed_amount(LifeDirection::Gain, u64::from(i32::MAX.unsigned_abs())),
-            i32::MAX
-        );
-        assert_eq!(
-            life_changed_amount(LifeDirection::Gain, two_pow_31),
-            i32::MAX
-        );
-        assert_eq!(life_changed_amount(LifeDirection::Gain, u64::MAX), i32::MAX);
-        assert_eq!(life_changed_amount(LifeDirection::Loss, 2), -2);
-        assert_eq!(
-            life_changed_amount(LifeDirection::Loss, two_pow_31 - 1),
-            -i32::MAX
-        );
-        assert_eq!(
-            life_changed_amount(LifeDirection::Loss, two_pow_31),
-            i32::MIN
-        );
-        assert_eq!(
-            life_changed_amount(LifeDirection::Loss, u64::from(u32::MAX)),
-            i32::MIN
-        );
-        assert_eq!(life_changed_amount(LifeDirection::Loss, u64::MAX), i32::MIN);
-        assert_eq!(life_changed_amount(LifeDirection::Gain, 0), 0);
-        assert_eq!(life_changed_amount(LifeDirection::Loss, 0), 0);
+    fn saturating_sum_preserves_normal_math() {
+        assert_eq!(sum_saturating_i32(Vec::<i32>::new()), 0);
+        assert_eq!(sum_saturating_i32([3, 4, -2]), 5);
     }
 
     #[test]
-    fn u64_to_u32_conversion_saturates() {
-        assert_eq!(u64_to_u32_saturating(0), 0);
-        assert_eq!(u64_to_u32_saturating(7), 7);
-        assert_eq!(u64_to_u32_saturating(u64::from(u32::MAX)), u32::MAX);
-        assert_eq!(u64_to_u32_saturating(u64::from(u32::MAX) + 1), u32::MAX);
-        assert_eq!(u64_to_u32_saturating(u64::MAX), u32::MAX);
+    fn saturating_sum_clamps_both_directions() {
+        assert_eq!(sum_saturating_i32([i32::MAX, i32::MAX]), i32::MAX);
+        assert_eq!(sum_saturating_i32([i32::MAX, 1, 1]), i32::MAX);
+        assert_eq!(sum_saturating_i32([i32::MIN, -1]), i32::MIN);
+        assert_eq!(sum_saturating_i32([-i32::MAX, -i32::MAX]), i32::MIN);
     }
 }

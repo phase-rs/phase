@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::life::{self, PlayerResourceChangeUnrepresentable};
+use super::life::{self, LifeChangeUnrepresentable};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
@@ -9,7 +9,7 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, UnrepresentablePolicy,
 };
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{CounterPlacement, ProposedEvent};
+use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolved_commands::ResolvedPlayerEdit;
 
 /// Adds energy through the replacement pipeline under the compatibility
@@ -23,6 +23,7 @@ pub(crate) fn add_energy_with_replacement(
     actor: PlayerId,
     player_id: PlayerId,
     amount: u32,
+    cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     life::ordinary_settlement(
@@ -31,6 +32,7 @@ pub(crate) fn add_energy_with_replacement(
             actor,
             player_id,
             amount,
+            cause,
             UnrepresentablePolicy::IgnoreImpossible,
             events,
         ),
@@ -52,10 +54,11 @@ pub(crate) fn try_add_energy_with_replacement(
     actor: PlayerId,
     player_id: PlayerId,
     amount: u32,
+    cause: CounterCause,
     events: &mut Vec<GameEvent>,
-) -> Result<bool, PlayerResourceChangeUnrepresentable> {
+) -> Result<bool, LifeChangeUnrepresentable> {
     life::within_rejecting_ingress_window(state, |state, policy| {
-        add_energy_core(state, actor, player_id, amount, policy, events)
+        add_energy_core(state, actor, player_id, amount, cause, policy, events)
     })
 }
 
@@ -67,9 +70,10 @@ fn add_energy_core(
     actor: PlayerId,
     player_id: PlayerId,
     amount: u32,
+    cause: CounterCause,
     policy: UnrepresentablePolicy,
     events: &mut Vec<GameEvent>,
-) -> Result<bool, PlayerResourceChangeUnrepresentable> {
+) -> Result<bool, LifeChangeUnrepresentable> {
     if amount == 0 {
         return Ok(true);
     }
@@ -78,7 +82,11 @@ fn add_energy_core(
     // gaining energy passes through the counter-placement pipeline before the
     // dedicated player energy field is mutated.
     let proposed = ProposedEvent::AddCounter {
-        placement: CounterPlacement::Energy { actor, player_id },
+        placement: CounterPlacement::Energy {
+            actor,
+            player_id,
+            cause,
+        },
         count: amount,
         applied: HashSet::new(),
     };
@@ -102,19 +110,19 @@ fn add_energy_core(
 
 /// CR 122.1 + CR 107.14: Settle a post-replacement energy gain: the one place
 /// the final edit is made and its representability decided, for the add path
-/// and the CR 616.1 resume alike. It opens as `life::settle_life_gain` does (a
+/// and the CR 616.1 resume alike. Same order as `life::settle_life_gain`: a
 /// recorded replacement-quantity overflow, then an already-failed ingress
-/// window); then, where a life gain saturates, the amount must fit an `i32`
-/// delta and the edit is checked. An unrepresentable result is an engine
-/// numeric limit, not a CR 101.3 / CR 609.3 impossibility, and is handled per
-/// `policy` (`life::settle_unrepresentable`).
+/// window, then the amount must fit an `i32` delta, then the checked edit. An
+/// unrepresentable result is an engine numeric limit, not a CR 101.3 /
+/// CR 609.3 impossibility, and is handled per `policy`
+/// (`life::settle_unrepresentable`).
 pub(crate) fn apply_energy_addition(
     state: &mut GameState,
     player_id: PlayerId,
     amount: u32,
     policy: UnrepresentablePolicy,
     events: &mut Vec<GameEvent>,
-) -> Result<(), PlayerResourceChangeUnrepresentable> {
+) -> Result<(), LifeChangeUnrepresentable> {
     if let Some(settled) = life::settle_quantity_overflow(state, player_id, policy, "energy gain") {
         return settled.map(|_| ());
     }
@@ -122,7 +130,7 @@ pub(crate) fn apply_energy_addition(
         return Ok(());
     }
     let edit = i32::try_from(amount)
-        .map_err(|_| PlayerResourceChangeUnrepresentable { player: player_id })
+        .map_err(|_| LifeChangeUnrepresentable { player: player_id })
         .and_then(|delta| {
             life::apply_final_player_resource_edit(
                 state,
@@ -164,6 +172,8 @@ pub fn resolve_gain(
         ability.controller,
         ability.controller,
         amount,
+        // CR 614.16: resolving-effect placements are eligible.
+        CounterCause::ResolvingEffect,
         events,
     ) {
         super::counters::stash_pending_counter_additions(
@@ -364,8 +374,14 @@ mod tests {
         add_source(&mut state, QuantityModification::Plus { value: u32::MAX });
         let mut events = Vec::new();
 
-        let completed =
-            add_energy_with_replacement(&mut state, PlayerId(0), PlayerId(0), 1, &mut events);
+        let completed = add_energy_with_replacement(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            1,
+            CounterCause::ResolvingEffect,
+            &mut events,
+        );
 
         assert!(completed);
         assert_eq!(state.players[0].energy, 0);
@@ -381,7 +397,14 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         add_source(&mut state, QuantityModification::Plus { value: 1 });
         let mut events = Vec::new();
-        add_energy_with_replacement(&mut state, PlayerId(0), PlayerId(0), 1, &mut events);
+        add_energy_with_replacement(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            1,
+            CounterCause::ResolvingEffect,
+            &mut events,
+        );
         assert_eq!(state.players[0].energy, 2);
     }
 }

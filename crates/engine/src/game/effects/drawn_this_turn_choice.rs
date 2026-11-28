@@ -138,12 +138,9 @@ pub(crate) fn handle_topdeck_choice(
 /// only after every selected Library placement has settled. The pre-batch
 /// affordability check makes an unaffordable payment here an internal
 /// inconsistency; preserve the legacy event-free failure shape in release
-/// builds while asserting it in debug builds. A payment whose deduction is
-/// affordable but not representable (only a nested player-counter or energy
-/// settlement that overflows; a deduction of any `u32` amount is carried
-/// exactly, a life replacement quantity saturates at `u32::MAX`, and the life
-/// total and the lost-this-turn counter saturate instead) takes the same
-/// event-free return.
+/// builds while asserting it in debug builds. A payment that is affordable but
+/// whose nested player-counter or energy settlement is not representable takes
+/// the same event-free return.
 pub(crate) fn complete_topdeck_choice(
     state: &mut GameState,
     player: PlayerId,
