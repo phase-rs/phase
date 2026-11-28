@@ -274,8 +274,9 @@ interface GameStoreState {
    * Transient: `reset` clears it.
    */
   pendingUndoId: number | null;
-  /** Counts the rewinds begun (an undo, or a restore of a saved state), so a
-   * presentation still waiting on an earlier play can drop it. Transient. */
+  /** Counts rewinds (an undo, a restore of a saved state, or an approved
+   * takeback), so a presentation still waiting on an earlier play can drop it.
+   * Transient. */
   rewindCount: number;
   /** Debug rewind targets: trusted envelopes for the same reason. */
   turnCheckpoints: PersistedGameState[];
