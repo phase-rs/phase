@@ -3,10 +3,10 @@
 //! controller's next untap step" class.
 //!
 //! The census read the parsed `PlayerScope::Controller` as the effect's controller. At runtime
-//! the scope is the *affected permanent's* controller (CR 502.3: only its controller's untap
-//! step untaps it, and the engine prunes the lock at that same untap step —
-//! `game/layers.rs::prune_controller_untap_step_effects`, called from
-//! `game/turns.rs::untap_permanents`). Each witness below pins that reading at runtime.
+//! the scope is the *affected permanent's* controller: the restriction applies during that
+//! controller's next untap step (CR 502.3), and the engine prunes the lock at that same untap
+//! step — `game/layers.rs::prune_controller_untap_step_effects`, called from
+//! `game/turns.rs::untap_permanents`. Each witness below pins that reading at runtime.
 //!
 //! The existing evidence is narrower: `announced_counter_recipient_set.rs` pins only the
 //! recipient of Stensia Innkeeper's restriction (on a synthetic board),
@@ -308,9 +308,10 @@ fn resolve_pending(r: &mut GameRunner, what: &str, offered: &[ObjectId], chosen:
     panic!("{what}: the stack did not settle");
 }
 
-/// Pass priority until the stack empties without ever asking for a target. Used where the
-/// trigger's referent is an untargeted event object (CR 608.2k), so a target prompt here would
-/// itself be the defect.
+/// Pass priority until the stack empties without ever asking for a target. Used after the
+/// trigger's land target has been chosen: the trigger resolves without asking for another
+/// target, because "that land" refers to the same target already chosen, so a target prompt
+/// here would itself be the defect.
 fn settle(r: &mut GameRunner, what: &str) {
     for _ in 0..40 {
         match r.state().waiting_for.clone() {
@@ -763,6 +764,9 @@ fn stensia_innkeeper_etb_taps_and_locks_only_the_targeted_land() {
     let innkeeper = card(&mut scenario, P0, STENSIA_INNKEEPER, Zone::Hand);
     let target = plain(&mut scenario, P1, "Forest", Zone::Battlefield);
     let control = plain(&mut scenario, P1, "Forest", Zone::Battlefield);
+    // A P0 land is the wrong controller for "land an opponent controls"; the exact offered
+    // set below proves it is excluded.
+    let _own_land = plain(&mut scenario, P0, "Forest", Zone::Battlefield);
     stock(&mut scenario);
     let mut r = scenario.build();
     tap(&mut r, control);
@@ -792,7 +796,8 @@ fn stensia_innkeeper_etb_taps_and_locks_only_the_targeted_land() {
 // =============================================================================================
 
 /// Kefnet's Monument: casting a printed creature spell fires the cast trigger, which locks the
-/// chosen opponent creature. The cast creature is P0's, so only P1's bears are offered.
+/// chosen opponent creature. The cast creature and the pre-existing bear are P0's, so only P1's
+/// bears are offered.
 #[test]
 fn kefnets_monument_cast_trigger_locks_only_the_targeted_creature() {
     let mut scenario = table();
@@ -800,6 +805,9 @@ fn kefnets_monument_cast_trigger_locks_only_the_targeted_creature() {
     let bears = plain(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let target = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
     let control = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    // A P0 creature is the wrong controller for "creature an opponent controls"; the exact
+    // offered set below proves it is excluded.
+    let _own_bear = plain(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
     stock(&mut scenario);
     let mut r = scenario.build();
     tap(&mut r, target);
@@ -836,11 +844,32 @@ fn kefnets_monument_cast_trigger_locks_only_the_targeted_creature() {
 /// then skips P1's next untap step. The pre-tapped control land untaps in that same step.
 #[test]
 fn mana_skimmer_damage_trigger_taps_and_locks_only_the_targeted_land() {
-    let mut scenario = table();
+    let third = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool());
     let skimmer = card(&mut scenario, P0, MANA_SKIMMER, Zone::Battlefield);
     let target = plain(&mut scenario, P1, "Forest", Zone::Battlefield);
     let control = plain(&mut scenario, P1, "Forest", Zone::Battlefield);
+    // "That player" is the damaged player (P1): neither P0's land nor the third player's land
+    // may be offered, and the exact offered set below proves both are excluded.
+    let _own_land = plain(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let _third_player_land = plain(&mut scenario, third, "Forest", Zone::Battlefield);
     stock(&mut scenario);
+    // The turn walk passes through the third seat's draw step.
+    scenario.with_library_top(
+        third,
+        &[
+            "P2 filler 1",
+            "P2 filler 2",
+            "P2 filler 3",
+            "P2 filler 4",
+            "P2 filler 5",
+            "P2 filler 6",
+            "P2 filler 7",
+            "P2 filler 8",
+        ],
+    );
     let mut r = scenario.build();
     tap(&mut r, control);
 
