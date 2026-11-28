@@ -22335,6 +22335,8 @@ pub enum PersistedRestoreError {
     /// during it, so the order the rule requires cannot be rebuilt.
     #[error("RESTORE_INCOMPATIBLE_TRIGGER_PLACEMENT: This saved game was paused while triggered abilities were being put on the stack, and it was made by an earlier version of the game that did not record which of them belong to that step. Their order cannot be rebuilt as the rules require, so it cannot be continued.")]
     LegacyTriggerPlacementNotRestorable,
+    #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
+    LegacyEscapeEntryNotRestorable,
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks
@@ -22688,6 +22690,9 @@ impl PersistedGameState {
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         state.restore_legacy_battlefield_entry_token_status()?;
+        if crate::game::replacement::has_ambiguous_legacy_escape_entry(&state) {
+            return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
+        }
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -22698,6 +22703,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
+            if crate::game::replacement::has_ambiguous_legacy_escape_entry(&checkpoint.state) {
+                return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
+            }
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -26479,6 +26487,8 @@ pub enum PayableResource {
     },
     /// CR 107.1c + CR 122.1: Choose how many counters to remove.
     Counters,
+    /// CR 107.3a: Announce X for the written tap cost of a mana ability.
+    TapCountX,
     /// CR 119.4: Pay any amount of life — N is deducted as life loss via
     /// life_costs::pay_life_as_cost (life-loss replacement pipeline + CantLoseLife).
     Life,
@@ -33115,10 +33125,14 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) announcement_event_scope: AnnouncementEventScope,
 
-    /// CR 701.54: Per-player ring level (0-3, 4 levels total).
+    /// CR 701.54: Per-player Ring emblem tier (0 before the first temptation, capped at 4).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub ring_level: HashMap<PlayerId, u8>,
+    /// CR 701.54d: Per-player count of completed Ring temptations.
+    #[serde(default)]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub ring_tempt_count: HashMap<PlayerId, u32>,
     /// CR 701.54: Per-player ring-bearer (the creature the Ring is on).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
@@ -35553,6 +35567,96 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
+/// A historical activated tap selection never announced an exact tap count.
+/// It cannot be resumed by trusting X from some other leg of its proposal.
+fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+
+    fn has_legacy_tap_count(cost: &Value) -> bool {
+        crate::types::ability::is_legacy_tap_count_x(cost)
+            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
+                && cost["costs"]
+                    .as_array()
+                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
+    }
+
+    fn visit(value: &Value, path: &str, owns_tap_rider: bool) -> Result<(), String> {
+        match value {
+            Value::Object(fields) => {
+                if value["type"] == "PayCost" && value["data"]["kind"]["type"] == "TapCreatures" {
+                    let data = &value["data"];
+                    let resume = data["resume"]["type"].as_str();
+                    match data["kind"]["mode"].as_str() {
+                        Some("VariableX") if resume == Some("TeamTapPayment") => {}
+                        Some("VariableX")
+                            if owns_tap_rider
+                                && resume == Some("Resolution")
+                                && data["min_count"].as_u64() == Some(0)
+                                && data["choices"].as_array().is_some_and(|choices| {
+                                    data["count"].as_u64() == Some(choices.len() as u64)
+                                }) => {}
+                        Some("VariableX") => {
+                            return Err(format!(
+                                "{path}: tap X prompt has no compatible payment authority"
+                            ));
+                        }
+                        None if !data["kind"]["mode"].is_object() => {
+                            return Err(format!(
+                                "{path}: tap prompt has no selection `mode` (pre-mode wire shape)"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+
+                if has_legacy_tap_count(&value["activation_cost"])
+                    || (fields.contains_key("ability_snapshot")
+                        && fields.contains_key("source_id")
+                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
+                {
+                    return Err(format!(
+                        "{path}: legacy tap X activation did not lock an exact count"
+                    ));
+                }
+
+                let resolution = value
+                    .get("resolution_frames")
+                    .unwrap_or(&value["resolution_stack"]);
+                let has_local_tap_rider = resolution["frames"].as_array().is_some_and(|frames| {
+                    frames
+                        .iter()
+                        .filter(|frame| {
+                            frame["type"] == "AbilityContinuation"
+                                && frame["data"]["pending"]["x_announcement"] == "TappedCount"
+                        })
+                        .count()
+                        == 1
+                });
+                for (key, child) in fields {
+                    if child.is_array() || child.is_object() {
+                        visit(
+                            child,
+                            &format!("{path}.{key}"),
+                            key == "waiting_for" && has_local_tap_rider,
+                        )?;
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    if child.is_array() || child.is_object() {
+                        visit(child, &format!("{path}[{index}]"), false)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    visit(value, "$", false)
+}
+
 impl GameStateDecode {
     pub(crate) fn decode_persisted_resolution_state(
         mut value: serde_json::Value,
@@ -35564,6 +35668,7 @@ impl GameStateDecode {
         // Collected before any part of the value is split off or consumed:
         // `ResolutionStateWire` removes `resolution_frames` before the state
         // materializes, and a frame can carry a state-arena handle.
+        validate_serialized_tap_x_payments(&value)?;
         let state_handles = collect_serialized_state_handles(&value);
         crate::types::resolution::reject_wire_projection_marker(&value)?;
         match mode {
@@ -35745,9 +35850,37 @@ impl GameStateDecode {
     }
 
     pub(crate) fn materialize_prepared(value: serde_json::Value) -> Result<GameState, String> {
+        let legacy = value.get("ring_tempt_count").is_none();
         let raw = serde_json::from_value::<RawGameStateFields>(value)
             .map_err(|error| error.to_string())?;
-        Ok(GameState::from(raw))
+        let mut state = GameState::from(raw);
+        if legacy {
+            // CR 701.54c + CR 701.54d: old saves stored only the emblem tier.
+            // It advances before the bearer choice completes, and it stops at
+            // the cap, so it gives the completed count only below the cap.
+            let pending_player =
+                if let WaitingFor::ChooseRingBearer { player, .. } = &state.waiting_for {
+                    Some(*player)
+                } else {
+                    None
+                };
+            let mut completed_counts = HashMap::new();
+            for (&player, &level) in &state.ring_level {
+                if level >= crate::game::effects::ring::RING_LEVEL_CAP {
+                    return Err(format!(
+                        "save predates the Ring temptation count and has Ring level {level} \
+                         for player {}; the number of completed temptations is unknown",
+                        player.0
+                    ));
+                }
+                let completed = level.saturating_sub(u8::from(pending_player == Some(player)));
+                if completed > 0 {
+                    completed_counts.insert(player, u32::from(completed));
+                }
+            }
+            state.ring_tempt_count = completed_counts;
+        }
+        Ok(state)
     }
 }
 
@@ -35757,6 +35890,7 @@ impl<'de> Deserialize<'de> for GameState {
         D: serde::Deserializer<'de>,
     {
         let value = serde_json::Value::deserialize(deserializer)?;
+        validate_serialized_tap_x_payments(&value).map_err(serde::de::Error::custom)?;
         GameStateDecode::decode(value, GameStateDecodeMode::DirectCurrentRaw)
             .map_err(serde::de::Error::custom)
     }
@@ -42450,6 +42584,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
+            ring_tempt_count: HashMap::new(),
             ring_bearer: HashMap::new(),
             dungeon_progress: HashMap::new(),
             planar_deck: im::Vector::new(),
@@ -46556,6 +46691,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
+            ring_tempt_count: _,
             ring_bearer: _,
             dungeon_progress: _,
             planar_deck: _,
@@ -48254,6 +48390,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
+        ring_tempt_count: _,
         ring_bearer: _,
         dungeon_progress: _,
         planar_deck: _,
@@ -48801,6 +48938,7 @@ impl PartialEq for GameState {
             && self.spells_cast_this_game == other.spells_cast_this_game
             && self.spells_cast_this_game_by_player == other.spells_cast_this_game_by_player
             && self.cycles_completed_this_game_by_player == other.cycles_completed_this_game_by_player
+            && self.ring_tempt_count == other.ring_tempt_count
             && self.spells_cast_this_turn_by_player == other.spells_cast_this_turn_by_player
             && self.lands_played_this_turn_by_player == other.lands_played_this_turn_by_player
             && self.players_who_searched_library_this_turn
