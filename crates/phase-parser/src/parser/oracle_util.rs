@@ -2255,7 +2255,7 @@ fn created_token_noun_word(input: &str) -> OracleResult<'_, ()> {
 /// Parse the `create ` / `creates ` verb that opens a token-creating
 /// instruction's head, on the lowercase shadow.
 ///
-/// CR 111.4 + CR 201.5c: what a token-creating instruction prints between the
+/// CR 111.4 + CR 201.5 / CR 201.5c: what a token-creating instruction prints between the
 /// verb and the noun `token` is the token's count, its status and the
 /// characteristics the effect sets, its name included, so a shortened or full
 /// card name there is the token's name, not a reference to the creating card: Stangg's "create Stangg Twin, a legendary 3/4 …
