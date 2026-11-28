@@ -1342,6 +1342,100 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
     Some(sub)
 }
 
+/// CR 608.2c + CR 609.3: Load migration for a look-and-split continuation
+/// saved before "exile one of them" chose from the looked-at remainder. That
+/// save carries the bottom step followed by `ChangeZone { Exile, ParentTarget }`
+/// and a bare tracked-set play grant; resumed as is, an exhausted remainder
+/// would exile the card put into hand. Rewrite it to the current shape: choose
+/// one card from the remainder still in the library, exile it, and grant play
+/// only to a card that actually reached exile. A save paused past the bottom
+/// step no longer shows its predecessor and stays on the runtime library
+/// redirect in `resolve`.
+pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        migrate_look_and_split_exile_chain(&mut frame.pending.chain);
+    }
+}
+
+fn migrate_look_and_split_exile_chain(node: &mut ResolvedAbility) {
+    let is_bottom_of_looked_at_pile = matches!(
+        node.effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet { .. },
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    );
+    if is_bottom_of_looked_at_pile {
+        if let Some(exile) = node.sub_ability.as_deref_mut() {
+            if is_legacy_remainder_exile(exile) {
+                let mut exile = node.sub_ability.take().expect("checked above");
+                if let Effect::ChangeZone { origin, .. } = &mut exile.effect {
+                    *origin = Some(Zone::Library);
+                }
+                if let Some(Effect::GrantCastingPermission { target, .. }) = exile
+                    .sub_ability
+                    .as_deref_mut()
+                    .map(|grant| &mut grant.effect)
+                {
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                        filter: Box::new(TargetFilter::Any),
+                        caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                    };
+                }
+                let mut choose = (*exile).clone();
+                choose.effect = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Library,
+                    additional_zones: Vec::new(),
+                    zone_owner: Default::default(),
+                    filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                        vec![FilterProp::InZone {
+                            zone: Zone::Library,
+                        }],
+                    ))),
+                    chooser: Default::default(),
+                    candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Tracked,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: Default::default(),
+                    constraint: None,
+                };
+                choose.sub_ability = Some(exile);
+                node.sub_ability = Some(Box::new(choose));
+                return;
+            }
+        }
+    }
+    if let Some(sub) = node.sub_ability.as_deref_mut() {
+        migrate_look_and_split_exile_chain(sub);
+    }
+}
+
+/// The pre-migration exile step: an origin-less `ParentTarget` exile followed
+/// by a play grant over the bare chain set.
+fn is_legacy_remainder_exile(exile: &ResolvedAbility) -> bool {
+    matches!(
+        exile.effect,
+        Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Exile,
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && exile.sub_ability.as_deref().is_some_and(|grant| {
+        matches!(
+            grant.effect,
+            Effect::GrantCastingPermission {
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    })
+}
+
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,

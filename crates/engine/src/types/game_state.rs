@@ -22599,6 +22599,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
             crate::game::combat::migrate_restored_entering_block_history(&mut state);
         }
@@ -22610,6 +22611,9 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
+                &mut checkpoint.state,
+            );
             if repair_legacy_history {
                 crate::game::combat::migrate_restored_entering_block_history(&mut checkpoint.state);
             }
