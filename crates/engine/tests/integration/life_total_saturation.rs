@@ -52,11 +52,12 @@ fn psychic_transfer_between(p0_life: i32, p1_life: i32) -> (i32, i32, bool) {
     (state.players[0].life, state.players[1].life, life_changed)
 }
 
-/// CR 701.12c: Psychic Transfer ("If the difference between your life total
-/// and target player's life total is 5 or less, exchange life totals with that
-/// player.") compares the distance between two totals. Between `i32::MAX` and
-/// -1 that distance is 2,147,483,648, more than 5, so nothing is exchanged;
-/// the reading is exact across the whole `i32` range instead of overflowing.
+/// Psychic Transfer ("If the difference between your life total and target
+/// player's life total is 5 or less, exchange life totals with that player.")
+/// compares the distance between two totals. Between `i32::MAX` and -1 that
+/// distance is 2,147,483,648, more than 5, so nothing is exchanged; the reading
+/// is exact across the whole `i32` range instead of overflowing. At a
+/// difference of 3 the totals are exchanged (CR 701.12c).
 #[test]
 fn psychic_transfer_reads_the_difference_across_the_i32_range() {
     // Reach guard on the same board shape: a difference of 3 exchanges.
