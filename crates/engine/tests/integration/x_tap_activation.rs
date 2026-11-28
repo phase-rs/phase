@@ -1366,3 +1366,134 @@ fn secluded_starforge_cap_counts_a_tapped_pili_pala_that_can_untap_for_mana() {
     // can untap it during the mana window, so it can still pay for X = 1.
     assert_x(&r, source, 1, 1);
 }
+
+#[test]
+fn necron_overlord_keeps_x_one_when_springleaf_drum_leaves_the_plan_inconclusive() {
+    let mut s = table();
+    let source = board(&mut s, P0, "Necron Overlord");
+    let thopter = board(&mut s, P0, "Ornithopter");
+    let drum = board(&mut s, P0, "Springleaf Drum");
+    let plains = board(&mut s, P0, "Plains");
+    let mut r = s.build();
+    activate(&mut r, source, 0, CastPaymentMode::Auto);
+    // CR 107.3a + CR 601.2h: Springleaf Drum's "Tap an untapped creature you
+    // control" is outside the automatic planner, so the probe is inconclusive
+    // and doesn't lower the ceiling. Plains pays {1} for X = 1.
+    let WaitingFor::ChooseXValue { max, .. } = r.state().waiting_for else {
+        panic!("expected ChooseXValue, got {:?}", r.state().waiting_for);
+    };
+    assert!(max >= 1, "X = 1 is payable, got max {max}");
+    announce(&mut r, 1);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    r.act(mana_source(&r, plains)).unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    exact(&r, 1, &[thopter, drum]);
+    select(&mut r, &[thopter]);
+    on_stack(&r, source, 1, 1);
+    resolve_top(&mut r);
+    finished(&r);
+    assert_eq!(r.life(P1), 19);
+    assert!(r.state().objects[&thopter].tapped && r.state().objects[&plains].tapped);
+    assert!(!r.state().objects[&drum].tapped);
+}
+
+#[test]
+fn necron_overlord_with_no_mana_for_x_still_caps_at_zero() {
+    let mut s = table();
+    let source = board(&mut s, P0, "Necron Overlord");
+    board(&mut s, P0, "Ornithopter");
+    let mut r = s.build();
+    activate(&mut r, source, 0, CastPaymentMode::Auto);
+    // CR 118.3: with no mana source the planner conclusively rejects every
+    // X above 0, so the ceiling is 0.
+    assert_x(&r, source, 0, 0);
+    fail(&mut r, GameAction::ChooseX { value: 1 });
+}
+
+#[test]
+fn hazel_taps_the_prismite_token_whose_payment_window_she_is_paying_for() {
+    let mut s = table();
+    let hazel = board(&mut s, P0, "Hazel of the Rootbloom");
+    let forest = board(&mut s, P0, "Forest");
+    let prismite = board(&mut s, P0, "Prismite");
+    let counterpart = real(&mut s, P0, "Cackling Counterpart", Zone::Hand);
+    fund(
+        &mut s,
+        P0,
+        &[
+            (ManaType::Blue, forest),
+            (ManaType::Blue, forest),
+            (ManaType::Colorless, forest),
+        ],
+    );
+    let mut r = s.build();
+    let _ = r.cast(counterpart).target_object(prismite).commit();
+    resolve_top(&mut r);
+    let token = r
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| *id != prismite && r.state().objects[id].name == "Prismite")
+        .expect("Cackling Counterpart makes a Prismite token");
+    assert!(r.state().players[0].mana_pool.is_empty());
+    r.act(GameAction::ActivateAbility {
+        source_id: token,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaAbilityManaPayment { player: P0, .. }
+    ));
+    // CR 605.3c: the Prismite token's ability can't be activated again until
+    // it has resolved.
+    assert!(GameRunner::from_state(r.state().clone())
+        .act(GameAction::ActivateAbility {
+            source_id: token,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .is_err());
+    // CR 601.2g + CR 605.3a: inside Prismite's {2} payment window, Hazel taps
+    // the untapped Prismite token for X = 1. Its source owes no {T}.
+    r.act(mana_source(&r, hazel)).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::PayAmountChoice { player: P0, source_id, max: 1, .. } if source_id == hazel
+    ));
+    r.act(GameAction::SubmitPayAmount { amount: 1 }).unwrap();
+    exact(&r, 1, &[token]);
+    select(&mut r, &[token]);
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::Combination(vec![ManaType::Green]),
+        count: 1,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaAbilityManaPayment { player: P0, .. }
+    ));
+    r.act(mana_source(&r, forest)).unwrap();
+    assert_eq!(r.state().players[0].mana_pool.total(), 2);
+    r.act(GameAction::PassPriority).unwrap();
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Red),
+        count: 1,
+    })
+    .unwrap();
+    finished(&r);
+    // Hazel's green and the Forest's mana paid Prismite's {2}; it added red.
+    let pool = &r.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 1);
+    assert_eq!(pool.count_color(ManaType::Red), 1);
+    assert_eq!(r.life(P0), 18);
+    for id in [hazel, token, forest] {
+        assert!(r.state().objects[&id].tapped);
+    }
+    assert!(!r.state().objects[&prismite].tapped);
+}

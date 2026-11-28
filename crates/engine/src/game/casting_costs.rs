@@ -2263,13 +2263,43 @@ fn tighten_activation_tap_x_max(
         let mut mana = pending.cost.clone();
         mana.concretize_x(x);
         quote.activation_cost = Some(bind_activation_tap_count(residual, x));
-        if activation_tap_mana_exclusions(state, player, &quote, &mana, exclusions, &mut explored)
-            .is_some()
-        {
-            return x;
+        // CR 107.3a + CR 601.2h: only a conclusive rejection lowers the
+        // ceiling. An inconclusive probe keeps X offered; submission and the
+        // payment itself validate the actual total.
+        match activation_tap_mana_exclusions(
+            state,
+            player,
+            &quote,
+            &mana,
+            exclusions,
+            &mut explored,
+        ) {
+            TapManaPlan::Plan(_) | TapManaPlan::Inconclusive => return x,
+            TapManaPlan::Rejected => {}
         }
     }
     max
+}
+
+/// The outcome of searching for an automatic plan that pays the mana while a
+/// disjoint assignment stays reserved for the written taps.
+enum TapManaPlan {
+    /// The members to exclude from automatic mana-source use.
+    Plan(HashSet<ObjectId>),
+    /// The planner can't model the payer's mana abilities, or the search ran
+    /// out of budget: the payment may still be legal.
+    Inconclusive,
+    /// No assignment pays the total.
+    Rejected,
+}
+
+impl TapManaPlan {
+    fn into_plan(self) -> Option<HashSet<ObjectId>> {
+        match self {
+            Self::Plan(plan) => Some(plan),
+            Self::Inconclusive | Self::Rejected => None,
+        }
+    }
 }
 
 /// When an automatic plan is known, reserve a disjoint assignment for the
@@ -2281,8 +2311,10 @@ fn activation_tap_mana_exclusions(
     mana: &ManaCost,
     source_excluded: &HashSet<ObjectId>,
     explored: &mut usize,
-) -> Option<HashSet<ObjectId>> {
-    let residual = pending.activation_cost.as_ref()?;
+) -> TapManaPlan {
+    let Some(residual) = pending.activation_cost.as_ref() else {
+        return TapManaPlan::Rejected;
+    };
     let legs = match residual {
         AbilityCost::Composite { costs } => costs.as_slice(),
         leaf => std::slice::from_ref(leaf),
@@ -2290,7 +2322,7 @@ fn activation_tap_mana_exclusions(
     let reservable =
         super::cost_payability::reservable_battlefield_legs(state, player, pending.object_id, legs);
     if reservable.is_empty() {
-        return Some(source_excluded.clone());
+        return TapManaPlan::Plan(source_excluded.clone());
     }
     let mana_sources: HashSet<_> =
         super::mana_sources::activatable_mana_source_selections(state, player)
@@ -2317,14 +2349,14 @@ fn activation_tap_mana_exclusions(
     )
     .is_ok_and(|(_, life)| life.is_empty());
     if all_interact && !pool_can_pay {
-        return None;
+        return TapManaPlan::Inconclusive;
     }
     let mut held: Vec<_> = source_excluded
         .iter()
         .map(|id| (*id, super::casting::ReservedUse::Untapped))
         .collect();
     let witness = std::cell::RefCell::new(None);
-    assign_reserved_legs(
+    let verdict = assign_reserved_legs(
         &reservable,
         &|id| !all_interact && !mana_sources.contains(&id),
         &mut held,
@@ -2348,7 +2380,11 @@ fn activation_tap_mana_exclusions(
             true
         },
     );
-    witness.into_inner()
+    match (witness.into_inner(), verdict) {
+        (Some(plan), _) => TapManaPlan::Plan(plan),
+        (None, None) => TapManaPlan::Inconclusive,
+        (None, Some(_)) => TapManaPlan::Rejected,
+    }
 }
 
 /// The most assignments a search over an additional cost's hand and graveyard
@@ -22102,7 +22138,8 @@ fn finalize_mana_payment_with_resume(
                         pay_cost,
                         &excluded_sources,
                         &mut 0,
-                    ) else {
+                    )
+                    .into_plan() else {
                         // CR 601.2g: the automatic planner need not understand every
                         // legal sequence of mana abilities. Keep the mana window open.
                         if mana_payment::native_phyrexian_shards(pay_cost).is_empty() {

@@ -2913,11 +2913,7 @@ fn mana_ability_x_announcement(
                         .granting_object,
                     cost,
                     super::casting_costs::TapCountEligibility {
-                        excluded: &pending
-                            .suspended_chain()
-                            .skip(1)
-                            .map(|begun| begun.source_id)
-                            .collect::<Vec<_>>(),
+                        excluded: &ancestors_owing_their_own_tap(state, pending),
                         ..Default::default()
                     },
                 )?,
@@ -3079,8 +3075,8 @@ pub(super) fn advance_mana_ability_activation(
     // CR 107.3a + CR 601.2h: surface the exact written tap cost only after
     // X is announced. A cost bound to zero skips this prompt.
     if pending.chosen_tappers.is_none() {
-        // CR 107.3a + CR 601.2h: a tap count bound from an announced X can't
-        // be paid with the source of a parent activation still being paid. A
+        // CR 601.2h: a parent activation that still owes its own {T} needs
+        // its source untapped, so an announced tap count can't spend it. A
         // written fixed tap cost keeps its existing eligibility, so Pili-Pala
         // can tap for Grand Architect inside its own payment window.
         let suspended_sources: Vec<ObjectId> = if ability_def
@@ -3088,11 +3084,7 @@ pub(super) fn advance_mana_ability_activation(
             .as_ref()
             .is_some_and(super::casting_costs::activation_has_announced_tap_count)
         {
-            pending
-                .suspended_chain()
-                .skip(1)
-                .map(|begun| begun.source_id)
-                .collect()
+            ancestors_owing_their_own_tap(state, &pending)
         } else {
             Vec::new()
         };
@@ -3452,6 +3444,24 @@ enum ManaAbilityPaymentProgress {
 /// activation's kind must all read the one definition the player activated.
 /// Only a pending restored from before the snapshot existed (`None`) falls back
 /// to the live index.
+/// CR 601.2h + CR 605.3c: the sources of the mana abilities this activation is
+/// paying for whose own cost taps that source. Their {T} is still owed, so an
+/// announced tap count can't spend them. Any other parent source stays
+/// eligible: CR 605.3c only stops the parent ability from being activated
+/// again (enforced where activation begins), not its source from paying
+/// another cost.
+fn ancestors_owing_their_own_tap(state: &GameState, pending: &PendingManaAbility) -> Vec<ObjectId> {
+    pending
+        .suspended_chain()
+        .skip(1)
+        .filter(|begun| {
+            mana_ability_definition(state, begun)
+                .is_ok_and(|definition| cost_has_source_tap_component(&definition.cost))
+        })
+        .map(|begun| begun.source_id)
+        .collect()
+}
+
 fn mana_ability_definition(
     state: &GameState,
     pending: &PendingManaAbility,
