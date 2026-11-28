@@ -1898,13 +1898,14 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 }
             }
             // A sentence-ending period closes the clause (text-structure rule;
-            // no governing CR). Real quoted ability text in Oracle text always
-            // uses DOUBLE quotes, so a dangling single-quote here can only have
-            // been opened by an unanchored apostrophe that is not a recognized
-            // possessive (e.g. "gains '…'" — Bloodrage Alpha). Such a "quote"
-            // must not swallow a sentence boundary: split here and reset the
-            // phantom single-quote state. A self-reference possessive (`~'s`)
-            // never opens one (see `classify_apostrophe`).
+            // no governing CR). Top-level quoted ability text uses DOUBLE
+            // quotes, so an open single quote here is either an apostrophe
+            // `classify_apostrophe` reads as a quote mark or an unanchored
+            // nested ability quote (Bloodrage Alpha's "it gains 'When this
+            // creature enters, …'"). Either way the period splits here and the
+            // single-quote state resets; splitting inside such a nested quote
+            // is a known gap. A self-reference possessive (`~'s`) never opens
+            // a quote (see `classify_apostrophe`).
             // `in_double_quote` (a genuine quoted ability) still suppresses the
             // split.
             // CR 111.3 (issue #4605): inside a genuine nested ability quote
@@ -13497,9 +13498,13 @@ mod tests {
         );
     }
 
-    /// CR 111.4: double quotes after `~'s` are tracked, so a granted ability's
-    /// period inside them does not cut a stray `"` chunk (Tamiyo, Compleated
-    /// Sage's −7 shape).
+    /// Building block: double quotes after `~'s` are tracked, so a period
+    /// inside a granted ability's quotes does not cut a stray `"` chunk. No
+    /// printed card reaches the splitter with this shape: the created-token
+    /// head span keeps the printed name in the nearest printed card, Tamiyo,
+    /// Compleated Sage's −7 ("Create Tamiyo's Notebook, … with "Spells you
+    /// cast cost {2} less to cast" and "{T}: Draw a card.""), and Volo,
+    /// Itinerant Scholar's `~'s` sits inside a double-quoted grant.
     #[test]
     fn self_reference_possessive_keeps_double_quote_tracking() {
         let chunks = clause_texts(
