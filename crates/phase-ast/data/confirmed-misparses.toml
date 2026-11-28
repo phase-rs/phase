@@ -2339,6 +2339,7 @@ face = [
   { key = "the book of vile darkness", class = "missing_effect", clauses = ["{T}, Exile The Book of Vile Darkness and artifacts you control named Eye of Vecna and Hand of Vecna:", "Create Vecna, a legendary 8/8 black Zombie God creature token with indestructible and all triggered abilities of the exiled cards."] },
   { key = "the brewing chef", class = "dropped_qualifier", clauses = ["You may reveal a card from among them that creates a token and put it into your hand."] },
   { key = "the capitoline triad", class = "cost_wrong", clauses = ["Exile any number of historic cards from your graveyard with total mana value 30 or greater:"] },
+  { key = "the caretaker", class = "other", clauses = ["You may cast that card without paying its mana cost."] },
   { key = "the city on the edge of forever", class = "condition_wrong", clauses = ["If you do, you gain 5 life."] },
   { key = "the colossal dreadmaw", class = "missing_effect", clauses = ["You may cast creature cards from your hand as though they were the card Colossal Dreadmaw."] },
   { key = "the coming of galactus", class = "extra_effect", clauses = ["IV — Create Galactus, a legendary 16/16 black Elder Alien creature token with flying, trample, and \"Whenever Galactus attacks, destroy target land.\""] },

@@ -250,17 +250,17 @@ fn jett_reno_at_power_three_still_surveils() {
     assert_eq!(drawn, 0, "power 3: no draw");
 }
 
-/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko is
-/// the only one reported unsupported, through its typed confirmed-misparse row
-/// (`other`: the activated ability's free-cast window never projects a
-/// prototype card's alternative mana value, CR 718.3a + CR 702.160a). The
-/// other eight printed cards have no coverage gap; Tell Me What You See's
-/// `condition_wrong` row was deleted with the draw-allowance fix. Paired
-/// reach-guard: Palantir of Orthanc, a separate marked card in the same
-/// database, still reports its own `wrong_object` gap, so the gap query
-/// reaches marked faces.
+/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko and
+/// The Caretaker are reported unsupported, each through its typed
+/// confirmed-misparse row (`other`: Sisko's activated ability and The
+/// Caretaker's resolution-cast never offer a prototype card's alternative mana
+/// value, CR 718.3a + CR 702.160a). The other seven printed cards have no
+/// coverage gap; Tell Me What You See's `condition_wrong` row was deleted with
+/// the draw-allowance fix. Paired reach-guard: Palantir of Orthanc, a separate
+/// marked card in the same database, still reports its own `wrong_object` gap,
+/// so the gap query reaches marked faces.
 #[test]
-fn only_sisko_and_palantir_of_the_dilemma_class_report_a_gap() {
+fn only_sisko_the_caretaker_and_palantir_of_the_dilemma_class_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
     let gaps_of = |name: &str| {
         card_face_gaps(
@@ -279,6 +279,12 @@ fn only_sisko_and_palantir_of_the_dilemma_class_report_a_gap() {
         vec!["Misparse:other".to_string()],
         "Sisko is unsupported through the prototype-admission gap"
     );
+    assert_eq!(
+        gaps_of("The Caretaker"),
+        vec!["Misparse:other".to_string()],
+        "The Caretaker is unsupported through the prototype free-cast election gap \
+         (CR 702.160a, CR 718.3a)"
+    );
     for name in [
         "Tell Me What You See",
         "Elim Garak, Simple Tailor",
@@ -287,7 +293,6 @@ fn only_sisko_and_palantir_of_the_dilemma_class_report_a_gap() {
         "Melkotian Adjudicator",
         "Obsidian Order Operative",
         "Seven of Nine",
-        "The Caretaker",
     ] {
         assert!(
             gaps_of(name).is_empty(),
