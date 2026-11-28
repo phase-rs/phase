@@ -49189,7 +49189,17 @@ fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
                         qty: QuantityRef::SelfManaValue,
                     },
                 }),
-                ..normal_cost_grant(player, ManaCost::zero())
+                source_id: None,
+                cast_transformed: false,
+                constraint: None,
+                granted_to: Some(player),
+                resolution_cleanup: None,
+                duration: None,
+                graveyard_replacement: None,
+                enters_with_counter: None,
+                enters_with_modifications: Default::default(),
+                mana_spend_permission: None,
+                cast_cost_modifier: None,
             });
         obj.casting_permissions
             .push(normal_cost_grant(player, ManaCost::generic(4)));

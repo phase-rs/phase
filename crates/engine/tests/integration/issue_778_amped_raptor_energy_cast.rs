@@ -196,6 +196,37 @@ fn raptor_offers_the_energy_cast_while_its_trigger_resolves() {
     );
 }
 
+/// CR 118.9 + CR 202.3: the energy paid is the cast spell's own mana value, not
+/// Amped Raptor's and not all the energy the player has: Llanowar Elves (mana
+/// value 1) costs {E} and leaves one of the two.
+#[test]
+fn raptor_energy_cast_pays_the_spells_own_mana_value() {
+    let mut table = table("Llanowar Elves");
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert_eq!(
+        open_offer(&table.runner).map(|(card, _)| card),
+        Some(table.hit),
+        "reach: the offer opens for the exiled card"
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    assert_eq!(
+        energy(&table.runner),
+        1,
+        "the cast pays {{E}} equal to its mana value 1"
+    );
+    table.runner.advance_until_stack_empty();
+    assert_eq!(
+        table.runner.state().objects[&table.hit].zone,
+        Zone::Battlefield
+    );
+}
+
 /// CR 608.2g: declining leaves the card in exile with nothing that lets it be
 /// cast later, this turn or any other (the #778 report: still castable on
 /// turn 4).
@@ -320,4 +351,54 @@ fn raptor_not_cast_from_hand_exiles_nothing() {
         .battlefield
         .iter()
         .any(|id| table.runner.state().objects[id].name == "Amped Raptor"));
+}
+
+/// CR 118.9 + CR 608.2g: the alternative cost is charged wherever the offered
+/// card is, not only in exile. A stand-in sorcery (the Conduit of Worlds shape
+/// with Bismuth Mindrender's life cost) casts a graveyard card by paying life
+/// equal to its mana value, and the cast is not free.
+#[test]
+fn alternative_cost_cast_from_a_graveyard_pays_the_alternative_cost() {
+    const STAND_IN: &str = "Choose target creature card in your graveyard. You may cast \
+        that card by paying life equal to its mana value rather than paying its mana cost.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Graveyard Life Cast", false, STAND_IN)
+        .id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db());
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+
+    runner.cast(spell).target_object(bears).commit();
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer { .. } => break,
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.pass_holding_team().expect("pass priority");
+            }
+            _ => break,
+        }
+    }
+    let (offered, cost) = open_offer(&runner).expect("reach: the graveyard cast is offered");
+    assert_eq!(offered, bears);
+    assert!(
+        matches!(cost, Some(AbilityCost::PayLife { .. })),
+        "reach: the offer carries the life cost, got {cost:?}"
+    );
+
+    let life_before = runner.state().players[0].life;
+    runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the life cast");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().players[0].life,
+        life_before - 2,
+        "a graveyard card cast this way pays life equal to its mana value"
+    );
 }

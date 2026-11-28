@@ -11367,8 +11367,9 @@ pub(super) fn committed_required_cast_cost(
 }
 
 /// CR 118.9 + CR 401.5 + CR 601.2a: Active alternative ability cost granted by an
-/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile) or on
-/// the top of the library (Bolas's Citadel). Single-authority extraction for the
+/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile), by
+/// the elected during-resolution permission in any zone, or on the top of the
+/// library (Bolas's Citadel). Single-authority extraction for the
 /// additional-cost authority.
 pub(super) fn elected_cast_alternative_ability_cost(
     state: &GameState,
@@ -11378,21 +11379,26 @@ pub(super) fn elected_cast_alternative_ability_cost(
     casting_permission_index: Option<CastingPermissionIndex>,
 ) -> Option<AbilityCost> {
     let obj = state.objects.get(&object_id)?;
+    let selected_permission = casting_permission_index
+        .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
+    // CR 118.9 + CR 608.2g: a cast made while the granting ability resolves,
+    // paying a non-mana alternative cost. The offer admits a card in exile, a
+    // graveyard, a hand or a library, and the permission's mana cost is zero
+    // wherever it is, so the cost is read for every zone.
+    if let Some(crate::types::ability::CastingPermission::ExileWithAltCost {
+        alt_ability_cost: Some(cost),
+        granted_to,
+        ..
+    }) = selected_permission
+    {
+        return (granted_to.is_none() || *granted_to == Some(player)).then(|| cost.clone());
+    }
     if obj.zone == Zone::Exile {
-        let selected_permission = casting_permission_index
-            .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
         selected_permission
             .into_iter()
             .find_map(|p| match p {
                 crate::types::ability::CastingPermission::ExileWithAltAbilityCost {
                     cost,
-                    granted_to,
-                    ..
-                } if granted_to.is_none() || *granted_to == Some(player) => Some(cost.clone()),
-                // CR 118.9 + CR 608.2g: a cast made while the granting ability
-                // resolves, paying a non-mana alternative cost.
-                crate::types::ability::CastingPermission::ExileWithAltCost {
-                    alt_ability_cost: Some(cost),
                     granted_to,
                     ..
                 } if granted_to.is_none() || *granted_to == Some(player) => Some(cost.clone()),

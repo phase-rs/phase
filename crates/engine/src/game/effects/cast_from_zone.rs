@@ -1265,9 +1265,10 @@ pub fn resolve(
     // armed by the resolution-cast cleanup marker).
     //
     // Nashi/Jeleva-style "you may cast [other] exiled cards" (target != source,
-    // `ExiledBySource` filter, or an `alt_ability_cost`) are also
+    // an `ExiledBySource` filter, or a stated duration) are also
     // `LingeringPermission`: the controller casts them during the granting
-    // effect's own priority window.
+    // effect's own priority window. A duration-free paid cast with a non-mana
+    // alternative cost (Amped Raptor) is `DuringResolution` and is offered below.
     //
     // CR 701.18b + CR 608.2g + CR 305.2a: a free, no-duration single-card PLAY
     // instruction (Hideaway's "you may play the exiled card without paying its
@@ -1399,6 +1400,16 @@ pub fn resolve(
                 },
             )
         }) {
+            return Ok(());
+        }
+        // CR 118.9d + CR 601.2f: `ResolutionCastCost::Alternative` has no slot for
+        // an additional cost or a mana concession, so an offer pairing either with
+        // a non-mana alternative cost would cast for less than the card says. No
+        // printed card prints the pair; such an offer fails closed rather than
+        // dropping a cost.
+        if paid_alternative_cost.is_some()
+            && (additional_cost.is_some() || mana_spend_permission.is_some())
+        {
             return Ok(());
         }
         // Mint before publishing the offer. The ID is cleanup authority, not a
@@ -2194,8 +2205,14 @@ fn private_resolution_cast_request(
                 },
             )?
         }
-        // CR 118.9: any other alternative cost is paid as printed.
-        Some(cost) => crate::types::ability::ResolutionCastCost::Alternative { cost: cost.clone() },
+        // CR 118.9: any other alternative cost is paid in place of the mana
+        // cost (`elected_cast_alternative_ability_cost` reads it in every zone).
+        // CR 118.9d: `Alternative` carries no additional cost or mana concession,
+        // so a pick pairing either with it is refused rather than cast for less.
+        Some(cost) if additional_cost.is_none() && mana_spend_permission.is_none() => {
+            crate::types::ability::ResolutionCastCost::Alternative { cost: cost.clone() }
+        }
+        Some(_) => return None,
         // CR 601.2f + CR 609.4b: a paid pick (`open_linked_exile_cast_selection`)
         // pays the card's total cost; an any-type rider changes only how.
         None if !without_paying => crate::types::ability::ResolutionCastCost::FullCost {

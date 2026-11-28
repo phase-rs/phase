@@ -162,7 +162,6 @@ function CascadeChoiceContent({
           ? t("cascadeChoice.subtitleAlternativePaid", {
               name: obj.name,
               cost: altCostText,
-              extra: paidExtra,
             })
           : promptKind === "GraveyardPaidCast"
           ? t("cascadeChoice.subtitleGraveyardPaid", {
@@ -209,7 +208,6 @@ function CascadeChoiceContent({
             {promptKind === "GraveyardPaidCast" && altCostText
               ? t("cascadeChoice.castAlternativeSuffix", {
                   cost: altCostText,
-                  extra: paidExtra,
                 })
               : promptKind === "GraveyardPaidCast"
               ? t("cascadeChoice.castPaidSuffix", {

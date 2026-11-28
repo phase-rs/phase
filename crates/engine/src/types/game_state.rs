@@ -21031,13 +21031,20 @@ fn migrate_legacy_coin_flip_effect(effect: &mut serde_json::Value) {
     effect.insert("flips".to_string(), flips);
 }
 
-/// CR 608.2g + CR 118.9: drop the retired `ExileWithEnergyCost` casting
-/// permission at the persisted-state boundary. It was Amped Raptor's lasting
-/// grant, a defect: the card is cast while the ability resolves or not at all,
-/// so a saved grant authorizes nothing the card's text allows, and removing it
-/// leaves the card where the ruling leaves it ("that card will remain in
-/// exile"). Only `casting_permissions` lists are touched; every other
-/// permission keeps its place and order.
+/// CR 608.2g + CR 118.9: retire the `ExileWithEnergyCost` casting permission at
+/// the persisted-state boundary. It was Amped Raptor's lasting grant, a defect:
+/// the card is cast while the ability resolves or not at all.
+///
+/// Two shapes carry the tag:
+/// - A granted permission in a `casting_permissions` list is dropped. It
+///   authorizes nothing the card's text allows, and removing it leaves the card
+///   where the ruling leaves it ("that card will remain in exile"). Every other
+///   permission keeps its place and order.
+/// - The `GrantCastingPermission` effect that granted it (Raptor's printed
+///   trigger, on the object or on the stack) becomes exactly the effect a fresh
+///   parse produces: a paid `CastFromZone` of the parent target, cast during
+///   resolution, paying energy equal to the spell's mana value instead of its
+///   mana cost.
 ///
 /// Idempotent: a current state never carries the tag.
 fn migrate_legacy_energy_casting_permissions(value: &mut serde_json::Value) {
@@ -21048,13 +21055,34 @@ fn migrate_legacy_energy_casting_permissions(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Object(object) => {
+            let is_energy_permission = |permission: &serde_json::Value| {
+                permission.get("type").and_then(serde_json::Value::as_str)
+                    == Some("ExileWithEnergyCost")
+            };
+            if object.get("type").and_then(serde_json::Value::as_str)
+                == Some("GrantCastingPermission")
+                && object.get("permission").is_some_and(is_energy_permission)
+            {
+                let target = object
+                    .remove("target")
+                    .unwrap_or_else(|| serde_json::json!({ "type": "ParentTarget" }));
+                *value = serde_json::json!({
+                    "type": "CastFromZone",
+                    "target": target,
+                    "without_paying_mana_cost": false,
+                    "mode": "Cast",
+                    "alt_ability_cost": {
+                        "type": "PayEnergy",
+                        "amount": { "type": "Ref", "qty": { "type": "SelfManaValue" } }
+                    },
+                    "driver": "DuringResolution"
+                });
+                return;
+            }
             if let Some(serde_json::Value::Array(permissions)) =
                 object.get_mut("casting_permissions")
             {
-                permissions.retain(|permission| {
-                    permission.get("type").and_then(serde_json::Value::as_str)
-                        != Some("ExileWithEnergyCost")
-                });
+                permissions.retain(|permission| !is_energy_permission(permission));
             }
             for value in object.values_mut() {
                 migrate_legacy_energy_casting_permissions(value);
@@ -52488,6 +52516,100 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 608.2g + CR 118.9 (issue #778): a save made before the fix carries
+    /// Amped Raptor's old lasting grant twice, as the trigger's
+    /// `GrantCastingPermission { ExileWithEnergyCost }` effect and as the granted
+    /// permission on the exiled card. Both envelopes decode, the effect becomes
+    /// the fresh parse's during-resolution energy cast, and the grant is gone.
+    #[test]
+    fn saved_legacy_amped_raptor_grant_decodes_as_the_resolution_cast() {
+        const CAST: &str = "Exile cards from the top of your library until you exile a \
+            nonland card. You may cast that card by paying an amount of {E} equal to its \
+            mana value rather than paying its mana cost.";
+        let fresh = crate::parser::oracle_effect::parse_effect_chain(CAST, AbilityKind::Spell);
+        let fresh_cast = fresh
+            .sub_ability
+            .as_deref()
+            .expect("the cast chains after the exile")
+            .effect
+            .as_ref()
+            .clone();
+
+        let mut state = GameState::new_two_player(42);
+        let raptor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Amped Raptor".to_string(),
+            Zone::Battlefield,
+        );
+        let exiled = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Exile,
+        );
+        Arc::make_mut(&mut state.objects.get_mut(&raptor).unwrap().abilities).push(fresh.clone());
+
+        fn downgrade(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Array(values) => values.iter_mut().for_each(downgrade),
+                serde_json::Value::Object(object) => {
+                    if object.get("type").and_then(serde_json::Value::as_str)
+                        == Some("CastFromZone")
+                    {
+                        *value = serde_json::json!({
+                            "type": "GrantCastingPermission",
+                            "permission": { "type": "ExileWithEnergyCost" },
+                            "target": { "type": "ParentTarget" }
+                        });
+                        return;
+                    }
+                    if object.get("name").and_then(serde_json::Value::as_str)
+                        == Some("Grizzly Bears")
+                    {
+                        object.insert(
+                            "casting_permissions".to_string(),
+                            serde_json::json!([{ "type": "ExileWithEnergyCost" }]),
+                        );
+                    }
+                    object.values_mut().for_each(downgrade);
+                }
+                _ => {}
+            }
+        }
+
+        let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
+            .expect("serialize raw fixture");
+        let trusted = serde_json::to_value(PersistedGameState::capture(state))
+            .expect("serialize trusted fixture");
+        for mut persisted in [raw, trusted] {
+            downgrade(&mut persisted);
+            assert!(
+                persisted.to_string().contains("ExileWithEnergyCost"),
+                "reach guard: the fixture carries the retired tag"
+            );
+            let restored = serde_json::from_value::<PersistedGameState>(persisted)
+                .expect("a save with the retired energy grant decodes")
+                .into_game_state()
+                .expect("a save with the retired energy grant restores");
+            let ability = &restored.objects[&raptor].abilities[0];
+            assert_eq!(
+                ability
+                    .sub_ability
+                    .as_deref()
+                    .map(|cast| cast.effect.as_ref()),
+                Some(&fresh_cast),
+                "the old grant becomes the fresh parse's during-resolution energy cast"
+            );
+            assert!(
+                restored.objects[&exiled].casting_permissions.is_empty(),
+                "the lasting energy grant is dropped"
+            );
+        }
     }
 
     #[test]
