@@ -40,7 +40,8 @@ function setLocalSeat(
     gameState: buildGameState({
       active_player: 1,
       players: buildPlayers([0, 1, 2]),
-      priority_player: turnController ?? 1,
+      // Priority stays with the proposer while consent is pending.
+      priority_player: 0,
       turn_decision_controller: turnController,
       waiting_for: CONSENT,
     }),
@@ -102,6 +103,14 @@ describe("useCanActForWaitingState — Resolve All consent routing", () => {
     expect(canAct()).toBe(false);
     const { container } = render(<Prompt />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("does not let a seat that was only offered a revocation act", () => {
+    // What a seat that already granted, such as the proposer, receives.
+    setLocalSeat(0, [
+      { type: "RevokeResolveAllConsent", data: { epoch: 4, representative: 0 } },
+    ]);
+    expect(canAct()).toBe(false);
   });
 
   it("ignores answers issued for an earlier proposal", () => {

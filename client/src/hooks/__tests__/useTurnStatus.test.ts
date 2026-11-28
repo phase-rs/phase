@@ -124,6 +124,19 @@ describe("useTurnStatus", () => {
     expect(result.current.reason).toBeNull();
   });
 
+  it("does not tell a controlled representative it is waiting on its own seat", () => {
+    // CR 723.5: seat 1 controls the turn, so the engine issues seat 0 no answer.
+    setup({
+      seat: 0,
+      waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
+      state: { active_player: 0, turn_decision_controller: 1 },
+    });
+    const { result } = renderHook(() => useTurnStatus());
+    expect(result.current.waitingSeatId).toBe(0);
+    expect(result.current.canIActNow).toBe(false);
+    expect(result.current.waitingOnOpponent).toBe(false);
+  });
+
   it("resolves the semantic actor for delegated decisions (Assist helper, not caster)", () => {
     // CR 702.132a: the chosen helper acts, not the caster. waitingPlayer routes
     // this; useTurnStatus must surface the helper as the waiting seat.

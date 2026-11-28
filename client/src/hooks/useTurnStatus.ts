@@ -43,7 +43,10 @@ export function useTurnStatus(): TurnStatus {
   const activePlayerId = gameState?.active_player ?? null;
   const waitingSeatId = waitingPlayer(waitingFor);
   const isMyTurn = !spectating && activePlayerId != null && activePlayerId === playerId;
-  const waitingOnOpponent = waitingSeatId != null && !canIActNow && !spectating;
+  // A controlled representative is named by the consent prompt but cannot answer
+  // it (CR 723.5); that seat is not waiting on an opponent.
+  const waitingOnOpponent =
+    waitingSeatId != null && waitingSeatId !== playerId && !canIActNow && !spectating;
   const reason = waitingForReason(waitingFor, gameState ?? null);
 
   return { activePlayerId, waitingSeatId, isMyTurn, canIActNow, waitingOnOpponent, reason };
