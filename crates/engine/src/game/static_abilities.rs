@@ -2368,7 +2368,9 @@ fn player_protection_from_source(
 /// player-scope protection ability sheltering `player_id` from `source`.
 /// First-match-wins like the object path: the damage gate claims each event
 /// for this ability, and the batch tally keys by this quality plus the
-/// recipient, so disjoint abilities publish separate applications.
+/// recipient, so disjoint abilities publish separate applications. CR 702.16i:
+/// "protection from each of your opponents" resolves to the CONCRETE opponent,
+/// so simultaneous hits from two opponents are two applications.
 pub fn preventing_player_protection_quality(
     state: &GameState,
     player_id: PlayerId,
@@ -2388,8 +2390,10 @@ pub fn preventing_player_protection_quality(
 }
 
 /// CR 616.1 (Matt R10-F1): EVERY resolved quality sheltering `player_id`
-/// from `source`, in scan order, deduplicated. Same-quality grants collapse
-/// to one entry (unobservable distinction — both key the same tally entry).
+/// from `source`, in scan order, deduplicated. Same-quality grants from the
+/// SAME opponent collapse to one entry (unobservable distinction — both key
+/// the same tally entry); CR 702.16i resolves different opponents to distinct
+/// `Player` keys, so their simultaneous hits stay separate applications.
 /// The single-match fns delegate to this enumeration's head.
 pub fn all_preventing_player_protection_qualities(
     state: &GameState,
@@ -2403,7 +2407,9 @@ pub fn all_preventing_player_protection_qualities(
 
 /// Collecting authority behind the single-match fns: every resolved
 /// quality, `Everything` first, then granting statics in scan order,
-/// deduplicated.
+/// deduplicated. CR 702.16i: a player-level opponent protection emits the
+/// concrete opposing controller, never a shared scope, so the batch tally can
+/// distinguish two opponents.
 fn all_matching_player_protections(
     state: &GameState,
     player_id: PlayerId,
@@ -2546,11 +2552,12 @@ fn all_matching_player_protections(
                         ProtectionSourceRef::NameOnly => None,
                     };
                     controller.and_then(|controller| match scope {
+                        // CR 702.16i: "protection from each of your opponents"
+                        // resolves to the concrete opponent per application, so
+                        // two opponents' simultaneous hits stay distinct.
                         ControllerRef::Opponent => {
                             crate::game::players::is_opponent(state, player_id, controller)
-                                .then_some(MatchedProtectionQuality::FromPlayer(
-                                    ProtectionPlayerScope::Opponent,
-                                ))
+                                .then_some(MatchedProtectionQuality::Player(controller))
                         }
                         ControllerRef::You => (controller == player_id).then_some(
                             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
@@ -4422,6 +4429,98 @@ mod tests {
         assert!(
             !player_protection_from(&state, PlayerId(1), Some(own_source)),
             "the opponent gains no protection — affected is the controller only"
+        );
+    }
+
+    /// CR 702.16i: "protection from each of your opponents" keys the prevention
+    /// application by the CONCRETE opponent. Two opponents resolve to distinct
+    /// keys, two sources of one opponent share a key, and a 2HG teammate
+    /// resolves to nothing.
+    #[test]
+    fn opponent_player_protection_keys_each_opponent_separately() {
+        use crate::types::keywords::MatchedProtectionQuality;
+
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Absolute Virtue".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(
+                    crate::types::keywords::ProtectionTarget::FromPlayer(ControllerRef::Opponent),
+                ))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+
+        let p2_source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(2),
+            "Opponent Two".to_string(),
+            Zone::Battlefield,
+        );
+        let p2_second_source = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(2),
+            "Opponent Two's Second".to_string(),
+            Zone::Battlefield,
+        );
+        let p3_source = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(3),
+            "Opponent Three".to_string(),
+            Zone::Battlefield,
+        );
+        let teammate_source = create_object(
+            &mut state,
+            CardId(5),
+            PlayerId(1),
+            "Teammate".to_string(),
+            Zone::Battlefield,
+        );
+
+        let qualities = |source: ObjectId| {
+            all_preventing_player_protection_qualities(
+                &state,
+                PlayerId(0),
+                Some(source),
+                None,
+                None,
+            )
+        };
+        assert_eq!(
+            qualities(p2_source),
+            vec![MatchedProtectionQuality::Player(PlayerId(2))]
+        );
+        assert_eq!(
+            qualities(p3_source),
+            vec![MatchedProtectionQuality::Player(PlayerId(3))],
+            "a second opponent is a distinct application key"
+        );
+        assert_eq!(
+            qualities(p2_second_source),
+            qualities(p2_source),
+            "two sources of one opponent share the application key"
+        );
+        assert!(
+            qualities(teammate_source).is_empty(),
+            "a 2HG teammate is not an opponent"
         );
     }
 

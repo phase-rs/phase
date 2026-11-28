@@ -383,7 +383,7 @@ fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
         }
 
         // CR 608.2b + CR 702.16b: the sole target is now illegal against
-        // the last-known source (a blue creature).
+        // the live exile object, which is still blue.
         runner.resolve_top();
         assert_settled(&runner);
         assert_eq!(

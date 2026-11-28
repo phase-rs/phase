@@ -10,11 +10,14 @@
 //! Shock and Manabarbs are printed cards from the committed integration
 //! fixture, and the tapped Forest is a plain basic land.
 
+use engine::game::combat::AttackTarget;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ControllerRef, TargetRef};
+use engine::types::ability::{ControllerRef, Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -23,6 +26,7 @@ use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -292,4 +296,214 @@ fn damage_from_tapping_forest(mut sc: GameScenario) -> i32 {
         .expect("P0 taps the Forest for mana");
     settle(&mut runner);
     life - team_life_total(runner.state(), P0)
+}
+
+/// Verbatim Selfless Squire (Scryfall); its second line is the trigger that
+/// counts prevention applications.
+const SELFLESS_SQUIRE_TEXT: &str = "Flash\nWhen this creature enters, prevent all damage that would be dealt to you this turn.\nWhenever damage that would be dealt to you is prevented, put that many +1/+1 counters on this creature.";
+
+/// Verbatim Hardened Scales (Scryfall): one application of N yields N + 1
+/// counters, so two 1-damage applications yield 4 and one 2-damage application
+/// yields 3.
+const HARDENED_SCALES_TEXT: &str = "If one or more +1/+1 counters would be put on a creature you control, put that many plus one +1/+1 counters on it instead.";
+
+/// CR 805.10a: make team B (P2 active, P3 teammate) the active team at its
+/// precombat main, so both teammates' creatures can attack in one combat.
+fn make_team_b_active(runner: &mut GameRunner) {
+    runner.state_mut().active_player = P2;
+    runner.state_mut().priority_player = P2;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P2 };
+}
+
+/// Selfless Squire on P0's battlefield from its verbatim Oracle text.
+fn add_squire(sc: &mut GameScenario) -> ObjectId {
+    sc.add_creature(P0, "Selfless Squire", 1, 1)
+        .from_oracle_text_with_keywords(&["Flash"], SELFLESS_SQUIRE_TEXT)
+        .id()
+}
+
+fn prevented_pairs(events: &[GameEvent]) -> Vec<(TargetRef, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { target, amount, .. } => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn counters_on(runner: &GameRunner, obj: ObjectId) -> u32 {
+    runner
+        .state()
+        .objects
+        .get(&obj)
+        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .unwrap_or(0)
+}
+
+/// Drive one combat in which the active team's creatures attack the named
+/// defending players, with no blockers, collecting every emitted event.
+/// CR 805.5b: a shared team passes priority together, so every priority window
+/// uses `pass_holding_team`.
+#[must_use = "combat must be asserted to have actually run — see doc comment"]
+fn run_combat_two_team(
+    runner: &mut GameRunner,
+    attacks: &[(ObjectId, PlayerId)],
+) -> (bool, Vec<GameEvent>) {
+    let mut attacked = false;
+    let mut reached_end_of_combat = false;
+    let mut log = Vec::new();
+    for _ in 0..200 {
+        if matches!(
+            runner.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ) {
+            reached_end_of_combat = true;
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } if !attacked => {
+                attacked = true;
+                let declaration: Vec<_> = attacks
+                    .iter()
+                    .map(|(attacker, defender)| (*attacker, AttackTarget::Player(*defender)))
+                    .collect();
+                let result = runner
+                    .declare_attackers(&declaration)
+                    .expect("declaring the intended attackers must succeed");
+                log.extend(result.events);
+            }
+            WaitingFor::DeclareAttackers { .. } => match runner.declare_attackers(&[]) {
+                Ok(result) => log.extend(result.events),
+                Err(_) => break,
+            },
+            WaitingFor::DeclareBlockers { .. } => match runner.declare_blockers(&[]) {
+                Ok(result) => log.extend(result.events),
+                Err(_) => break,
+            },
+            WaitingFor::Priority { .. } => match runner.pass_holding_team() {
+                Ok(events) => log.extend(events),
+                Err(_) => break,
+            },
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                match runner.act(GameAction::OrderTriggers { order }) {
+                    Ok(result) => log.extend(result.events),
+                    Err(_) => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    (attacked && reached_end_of_combat, log)
+}
+
+/// CR 702.16i + CR 615.13: simultaneous combat damage from two opponents is two
+/// prevention applications, not one. P0 controls the real-text Absolute Virtue
+/// and Selfless Squire, and P2 and P3 each attack P0 with an unblocked 1/1. The
+/// batch publishes one `DamagePrevented` per opponent, so P0's team loses no
+/// life and the Squire triggers twice.
+#[test]
+fn two_opponents_simultaneous_attacks_are_two_prevention_applications() {
+    let mut sc = board();
+    let virtue = absolute_virtue(&mut sc, P0);
+    let squire = add_squire(&mut sc);
+    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT);
+    let teammate_creature = sc.add_creature(P1, "Teammate Bear", 1, 1).id();
+    let p2_attacker = sc.add_creature(P2, "Opponent Two Bear", 1, 1).id();
+    let p3_attacker = sc.add_creature(P3, "Opponent Three Bear", 1, 1).id();
+    let mut runner = build_layered(sc);
+    make_team_b_active(&mut runner);
+
+    let virtue_obj = &runner.state().objects[&virtue];
+    assert!(
+        virtue_obj
+            .base_static_definitions
+            .iter()
+            .any(|definition| matches!(
+                &definition.mode,
+                StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(ControllerRef::Opponent))
+            )),
+        "reach guard: Absolute Virtue parses its player protection"
+    );
+    assert!(
+        virtue_obj
+            .abilities
+            .iter()
+            .all(|ability| !matches!(&*ability.effect, Effect::Unimplemented { .. })),
+        "reach guard: Absolute Virtue parses with zero Unimplemented"
+    );
+    assert!(
+        runner.state().objects[&squire]
+            .base_trigger_definitions
+            .iter()
+            .any(|definition| definition.mode == TriggerMode::DamagePreventedOnce),
+        "reach guard: Selfless Squire's prevention trigger parses"
+    );
+    assert!(
+        !engine::game::static_abilities::player_protection_from(
+            runner.state(),
+            P0,
+            Some(teammate_creature),
+        ),
+        "CR 102.3: a teammate's creature is not an opponent's source"
+    );
+
+    let life_before = team_life_total(runner.state(), P0);
+    runner.advance_to_combat();
+    let (ran, log) = run_combat_two_team(&mut runner, &[(p2_attacker, P0), (p3_attacker, P0)]);
+    assert!(ran, "stall guard: combat must actually have run");
+
+    assert_eq!(
+        team_life_total(runner.state(), P0),
+        life_before,
+        "both opponents' damage must be prevented"
+    );
+    assert_eq!(
+        prevented_pairs(&log),
+        vec![(TargetRef::Player(P0), 1), (TargetRef::Player(P0), 1)],
+        "CR 702.16i: two opponents publish two applications of 1; the old \
+         shared Opponent key merged them into one application of 2"
+    );
+    assert_eq!(
+        counters_on(&runner, squire),
+        4,
+        "two triggers of 1 each, plus 1 per trigger from Hardened Scales"
+    );
+}
+
+/// CR 702.16i + CR 615.13: two attackers from the SAME opponent resolve to the
+/// same concrete controller key, so the batch publishes ONE application of 2
+/// and the Squire triggers once.
+#[test]
+fn two_attackers_from_one_opponent_are_one_prevention_application() {
+    let mut sc = board();
+    absolute_virtue(&mut sc, P0);
+    let squire = add_squire(&mut sc);
+    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT);
+    let attacker_a = sc.add_creature(P2, "Opponent Two Bear A", 1, 1).id();
+    let attacker_b = sc.add_creature(P2, "Opponent Two Bear B", 1, 1).id();
+    let mut runner = build_layered(sc);
+    make_team_b_active(&mut runner);
+
+    let life_before = team_life_total(runner.state(), P0);
+    runner.advance_to_combat();
+    let (ran, log) = run_combat_two_team(&mut runner, &[(attacker_a, P0), (attacker_b, P0)]);
+    assert!(ran, "stall guard: combat must actually have run");
+
+    assert_eq!(
+        team_life_total(runner.state(), P0),
+        life_before,
+        "both attackers' damage must be prevented"
+    );
+    assert_eq!(
+        prevented_pairs(&log),
+        vec![(TargetRef::Player(P0), 2)],
+        "two sources of one opponent share one application"
+    );
+    assert_eq!(
+        counters_on(&runner, squire),
+        3,
+        "one trigger of 2, plus 1 from Hardened Scales"
+    );
 }
