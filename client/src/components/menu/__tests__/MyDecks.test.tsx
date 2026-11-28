@@ -439,7 +439,10 @@ describe("MyDecks", () => {
   });
 
   it("describes an unsupported card with the engine's gap clause and handler in the coverage tooltip", async () => {
-    saveDeck("Coverage Deck", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    saveDeck("Coverage Deck", {
+      main: [{ name: "Arcane Adaptation", count: 2 }, { name: "Island", count: 58 }],
+      sideboard: [],
+    });
 
     const fullResult: DeckCompatibilityResult = {
       standard: { compatible: true, reasons: [] },
@@ -451,8 +454,8 @@ describe("MyDecks", () => {
       color_identity: ["U"],
       color_distribution: [],
       coverage: {
-        total_unique: 1,
-        supported_unique: 0,
+        total_unique: 2,
+        supported_unique: 1,
         unsupported_cards: [{
           name: "Arcane Adaptation",
           gaps: ["Replacement:as_enters_projection"],

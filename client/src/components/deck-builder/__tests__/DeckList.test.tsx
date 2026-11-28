@@ -453,46 +453,56 @@ describe("DeckList unsupported card reasons", () => {
   });
 
   it("keeps a card's own reason when another card aliases its exact name", () => {
-    // Two-pass unsupportedMap: every exact name is keyed before any entry_names
-    // spelling, so a face name is never handed another card's gap. Lim-Dûl's
-    // Paladin (B) lists Unholy Annex's exact name as an alias; with B listed
-    // first, a first-write single pass over the cards would key "Unholy Annex"
-    // to the Paladin. The mirrored order below pins the other naive shape,
-    // last-write, which would let B's alias overwrite A when B is listed second.
-    const annexCard = {
-      name: "Unholy Annex",
-      gaps: [annexGap.handler],
-      gap_details: [annexGap],
-      entry_names: ["Unholy Annex"],
+    // Synthetic cards: these names and clauses are invented, not real Magic
+    // cards. Two-pass unsupportedMap: every exact name is keyed before any
+    // entry_names spelling, so a card's own name is never handed another
+    // card's gap. Synthetic Card Beta (B) lists Synthetic Card Alpha's exact
+    // name as an alias; with B listed first, a first-write single pass over
+    // the cards would key "Synthetic Card Alpha" to Beta. The mirrored order
+    // below pins the other naive shape, last-write, which would let B's alias
+    // overwrite Alpha when B is listed second.
+    const alphaGap = {
+      handler: "Misparse:wrong_player",
+      source_text: "Synthetic clause alpha.",
     };
-    const paladinCard = {
-      name: "Lim-Dûl's Paladin",
-      gaps: [paladinGap.handler],
-      gap_details: [paladinGap],
-      entry_names: ["Unholy Annex", "Lim-Dul's Paladin", "Lim-Dûl's Paladin"],
+    const betaGap = {
+      handler: "Misparse:missing_effect",
+      source_text: "Synthetic clause beta.",
     };
-    const names = ["Unholy Annex", "Lim-Dûl's Paladin"];
+    const alphaCard = {
+      name: "Synthetic Card Alpha",
+      gaps: [alphaGap.handler],
+      gap_details: [alphaGap],
+      entry_names: ["Synthetic Card Alpha"],
+    };
+    const betaCard = {
+      name: "Synthetic Card Beta",
+      gaps: [betaGap.handler],
+      gap_details: [betaGap],
+      entry_names: ["Synthetic Card Alpha", "Synthetic Card Beta"],
+    };
+    const names = ["Synthetic Card Alpha", "Synthetic Card Beta"];
 
-    const paladinFirst = renderWithCompatibility(
+    const betaFirst = renderWithCompatibility(
       compatibilityResult({
         total_unique: 2,
         supported_unique: 0,
-        unsupported_cards: [paladinCard, annexCard],
+        unsupported_cards: [betaCard, alphaCard],
       }),
       names,
     );
-    expectReasons(paladinFirst, "Unholy Annex", /each opponent loses 2 life/i);
-    expectReasons(paladinFirst, "Lim-Dûl's Paladin", /assigns no combat damage/i);
+    expectReasons(betaFirst, "Synthetic Card Alpha", /synthetic clause alpha/i);
+    expectReasons(betaFirst, "Synthetic Card Beta", /synthetic clause beta/i);
 
-    const annexFirst = renderWithCompatibility(
+    const alphaFirst = renderWithCompatibility(
       compatibilityResult({
         total_unique: 2,
         supported_unique: 0,
-        unsupported_cards: [annexCard, paladinCard],
+        unsupported_cards: [alphaCard, betaCard],
       }),
       names,
     );
-    expectReasons(annexFirst, "Unholy Annex", /each opponent loses 2 life/i);
-    expectReasons(annexFirst, "Lim-Dûl's Paladin", /assigns no combat damage/i);
+    expectReasons(alphaFirst, "Synthetic Card Alpha", /synthetic clause alpha/i);
+    expectReasons(alphaFirst, "Synthetic Card Beta", /synthetic clause beta/i);
   });
 });
