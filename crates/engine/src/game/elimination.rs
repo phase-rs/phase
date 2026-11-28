@@ -1257,6 +1257,12 @@ pub(crate) fn eliminate_players(
         // the end of this function then places the dilemma observers queued at
         // its mode choice (CR 603.3b).
         drop_unanswerable_pending_trigger_target_prompt_after_departure(state);
+        // CR 603.3d + CR 800.4a: a prompt whose required slots survive may still
+        // offer the target set cached before the departure. Recomputing it here
+        // makes a permanent returned to its owner (the departure ended the
+        // control effect, CR 800.4a) choosable instead of rejecting it against
+        // the stale cached offer.
+        rebuild_surviving_pending_trigger_target_prompt_after_departure(state);
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1709,6 +1715,86 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
     state.waiting_for = WaitingFor::Priority {
         player: next_player,
     };
+}
+
+/// CR 603.3d + CR 800.4a: A targeted triggered ability still being put on the
+/// stack keeps the target offer computed when its prompt opened. A departure
+/// can change that offer without emptying a required slot: CR 800.4a ends the
+/// effects that gave the departing player control of objects, so a permanent
+/// owned by a surviving player returns to them and becomes a legal choice. The
+/// cached `current_legal_targets` predates that, and
+/// `choose_target_for_ability` checks it before live legality, so the prompt
+/// would reject the returned permanent and could never finish. Recompute the
+/// offer with the pending trigger's own firing context (the same save/restore
+/// the prompt and its choose-target handler use), keeping the chosen prefix
+/// when it still validates and restarting the announcement when it does not.
+fn rebuild_surviving_pending_trigger_target_prompt_after_departure(state: &mut GameState) {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        target_constraints,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let target_slots = target_slots.clone();
+    let target_constraints = target_constraints.clone();
+    let previous = selection.clone();
+    // CR 603.3d: the ability being put on the stack is the pending trigger's,
+    // and its firing batch is the event context that resolved the announced
+    // slots. Without it, a dynamic slot count or an event-relative filter
+    // would recompute differently from the prompt it is refreshing.
+    let Some(pending) = state.pending_trigger.as_ref() else {
+        return;
+    };
+    let ability = pending.ability.clone();
+    let trigger_event = pending.trigger_event.clone();
+    let subject_match_count = pending.subject_match_count;
+    let trigger_events = if state.pending_trigger_event_batch.is_empty() {
+        trigger_event.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.pending_trigger_event_batch.clone()
+    };
+
+    let context_snapshot = super::triggers::push_trigger_event_context(
+        state,
+        trigger_event.as_ref(),
+        &trigger_events,
+        subject_match_count,
+    );
+    let rebuilt = super::ability_utils::build_target_selection_progress_for_ability(
+        state,
+        &ability,
+        &target_slots,
+        &target_constraints,
+        previous.current_slot,
+        previous.selected_slots,
+    )
+    .or_else(|_| {
+        // CR 603.3d: the departure also invalidates a chosen prefix when its
+        // target changed control or a cross-slot constraint no longer holds.
+        // Restart the announcement from the first slot rather than strand it.
+        super::ability_utils::build_target_selection_progress_for_ability(
+            state,
+            &ability,
+            &target_slots,
+            &target_constraints,
+            0,
+            Vec::new(),
+        )
+    });
+    super::triggers::restore_trigger_event_context(state, context_snapshot);
+
+    // No legal announcement at all: leave the prompt to the other departure
+    // reconcilers rather than install an empty progress.
+    let Ok(progress) = rebuilt else {
+        return;
+    };
+    let WaitingFor::TriggerTargetSelection { selection, .. } = &mut state.waiting_for else {
+        return;
+    };
+    *selection = progress;
 }
 
 /// CR 603.3b: If prune collapsed an ordering pass into `deferred_triggers`

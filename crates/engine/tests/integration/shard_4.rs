@@ -542,6 +542,7 @@ mod payment_surplus_certificate;
 mod peer_into_the_abyss;
 mod peerless_recycling_gift_recipient;
 mod pelt_collector_intervening_if;
+mod pending_trigger_target_rebuild_after_departure;
 mod pendrell_flux_unless_pay_own_cost;
 mod per_acquisition_usage_budgets;
 mod per_opponent_binder_autofill;
