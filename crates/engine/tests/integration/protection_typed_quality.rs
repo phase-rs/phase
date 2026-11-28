@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 
 use engine::game::combat::AttackTarget;
+use engine::game::mana_abilities::is_mana_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -485,4 +486,85 @@ fn harbinger_of_spring_can_be_hit_by_a_sorcerer_that_died_as_a_spirit() {
     runner.resolve_top();
     assert_settled(&runner);
     assert_eq!(runner.state().objects[&harbinger].zone, Zone::Graveyard);
+}
+
+#[test]
+fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for response in [None, Some("Spare from Evil"), Some("Stave Off")] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_real_card(P0, "Spara's Adjudicators", Zone::Hand, db);
+        let arbor = scenario.add_real_card(P1, "Dryad Arbor", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        let spell = response.map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 2],
+        );
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2],
+        );
+        let mut runner = scenario.build();
+        let mana_ability_count = |runner: &GameRunner| {
+            runner.state().objects[&arbor]
+                .abilities
+                .iter()
+                .filter(|ability| is_mana_ability(ability))
+                .count()
+        };
+        let before = mana_ability_count(&runner);
+        let ability_index = runner.state().objects[&source]
+            .abilities
+            .iter()
+            .position(|ability| ability.activation_zone == Some(Zone::Hand))
+            .expect("Adjudicators can activate from hand");
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce the ability");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(arbor)),
+            })
+            .expect("Dryad Arbor is a legal target before gaining protection");
+        assert_eq!(runner.state().objects[&source].zone, Zone::Exile);
+        assert_eq!(runner.state().stack.len(), 1);
+
+        if let Some(spell) = spell {
+            runner.act(GameAction::PassPriority).expect("P0 passes");
+            let cast = runner.cast(spell);
+            if response == Some("Stave Off") {
+                cast.target_object(arbor).commit();
+                runner.resolve_top();
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: "Blue".to_owned(),
+                    })
+                    .expect("choose protection from blue");
+            } else {
+                cast.commit();
+                runner.resolve_top();
+            }
+            assert_eq!(runner.state().stack.len(), 1);
+            assert!(runner.state().objects[&arbor]
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Protection(_))));
+        }
+
+        // CR 608.2b + CR 702.16b: the sole target is now illegal against
+        // the last-known source (a blue non-Human creature).
+        runner.resolve_top();
+        assert_settled(&runner);
+        assert_eq!(
+            mana_ability_count(&runner),
+            before + usize::from(spell.is_none()),
+            "unexpected mana ability grant after {response:?}"
+        );
+    }
 }

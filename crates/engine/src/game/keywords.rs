@@ -1025,7 +1025,7 @@ pub(crate) fn protection_prevents_from_source(
 /// scan arm before it reaches this matcher).
 pub enum ProtectionBearer<'a> {
     Object(&'a GameObject),
-    Player(PlayerId),
+    Player { state: &'a GameState, id: PlayerId },
 }
 
 /// CR 702.16 + CR 608.2h: the source a protection quality is matched against.
@@ -1145,14 +1145,21 @@ impl<'a> ProtectionBearer<'a> {
     fn controller(&self) -> PlayerId {
         match self {
             Self::Object(object) => object.controller,
-            Self::Player(player) => *player,
+            Self::Player { id, .. } => *id,
+        }
+    }
+
+    fn is_opponent(&self, player: PlayerId) -> bool {
+        match self {
+            Self::Object(object) => player != object.controller,
+            Self::Player { state, id } => super::players::is_opponent(state, *id, player),
         }
     }
 
     fn object(&self) -> Option<&'a GameObject> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Player(_) => None,
+            Self::Player { .. } => None,
         }
     }
 }
@@ -1180,13 +1187,17 @@ pub fn source_matches_protection_target(
 /// Frolicker) are read against a source without a protected `GameObject`.
 /// Like the object path, this skips construction of the prevention key.
 pub fn source_matches_protection_target_for_player(
+    state: &GameState,
     protection: &ProtectionTarget,
     player_id: PlayerId,
     source: &GameObject,
 ) -> bool {
     protection_quality_matches(
         protection,
-        ProtectionBearer::Player(player_id),
+        ProtectionBearer::Player {
+            state,
+            id: player_id,
+        },
         ProtectionSourceRef::Live(source),
         None,
         None,
@@ -1344,8 +1355,7 @@ fn matching_protection_quality_with_controller<'a>(
         // CR 702.16k: "Protection from [a player]" — the source matches if it is
         // controlled by the scoped player(s) relative to the protected side,
         // regardless of the source's characteristics. "Each of your opponents"
-        // (CR 702.16i) is captured by `Opponent`: any controller other than the
-        // protected side is an opponent in 1v1 and free-for-all multiplayer.
+        // (CR 702.16i) uses the bearer player's team relation (CR 102.3).
         // `SpecificPlayer` is the resolution-time binding of a declared-target
         // anaphor ("protection from that player", CR 608.2c/608.2h). Player
         // references with no static context fail closed, as does a source
@@ -1353,11 +1363,11 @@ fn matching_protection_quality_with_controller<'a>(
         ProtectionTarget::FromPlayer(scope) => {
             let controller = controller?;
             match scope {
-                crate::types::ability::ControllerRef::Opponent => {
-                    (controller != bearer.controller()).then_some(
-                        MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
-                    )
-                }
+                crate::types::ability::ControllerRef::Opponent => bearer
+                    .is_opponent(controller)
+                    .then_some(MatchedProtectionQuality::FromPlayer(
+                        ProtectionPlayerScope::Opponent,
+                    )),
                 crate::types::ability::ControllerRef::You => (controller == bearer.controller())
                     .then_some(MatchedProtectionQuality::FromPlayer(
                         ProtectionPlayerScope::You,
@@ -2546,6 +2556,7 @@ mod tests {
     /// controls (or, off the battlefield, owns) it.
     #[test]
     fn player_bearer_from_player_specific_player_matches_controller_or_owner() {
+        let state = GameState::new_two_player(1);
         let mut owned_source = make_obj();
         owned_source.zone = Zone::Graveyard;
         owned_source.controller = PlayerId(0);
@@ -2554,13 +2565,18 @@ mod tests {
         let protection =
             ProtectionTarget::FromPlayer(ControllerRef::SpecificPlayer { id: PlayerId(1) });
         assert!(
-            source_matches_protection_target_for_player(&protection, PlayerId(0), &owned_source),
+            source_matches_protection_target_for_player(
+                &state,
+                &protection,
+                PlayerId(0),
+                &owned_source,
+            ),
             "CR 702.16k: a source owned by the named player matches"
         );
         let mut other = owned_source.clone();
         other.owner = PlayerId(0);
         assert!(
-            !source_matches_protection_target_for_player(&protection, PlayerId(0), &other),
+            !source_matches_protection_target_for_player(&state, &protection, PlayerId(0), &other),
             "a source neither controlled nor owned by the named player does not match"
         );
     }
@@ -2569,20 +2585,24 @@ mod tests {
     /// quality arms are inert for it; a concrete color still matches.
     #[test]
     fn player_bearer_reads_concrete_colors_and_ignores_chosen_attributes() {
+        let state = GameState::new_two_player(1);
         let mut red_source = make_obj();
         red_source.color = vec![ManaColor::Red];
 
         assert!(source_matches_protection_target_for_player(
+            &state,
             &ProtectionTarget::Color(ManaColor::Red),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
+            &state,
             &ProtectionTarget::Color(ManaColor::Blue),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
+            &state,
             &ProtectionTarget::ChosenColor,
             PlayerId(0),
             &red_source,
@@ -4829,6 +4849,7 @@ mod typed_protection_quality_tests {
     /// control" is relative to that player.
     #[test]
     fn typed_quality_applies_to_a_player_bearer() {
+        let state = GameState::new_two_player(1);
         let own_creatures = quality(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
             controller: Some(ControllerRef::You),
@@ -4836,11 +4857,13 @@ mod typed_protection_quality_tests {
         });
         let source = object(2, OWNER, &[CoreType::Creature], &["Goblin"]);
         assert!(source_matches_protection_target_for_player(
+            &state,
             &own_creatures,
             OWNER,
             &source
         ));
         assert!(!source_matches_protection_target_for_player(
+            &state,
             &own_creatures,
             OPPONENT,
             &source

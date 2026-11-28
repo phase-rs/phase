@@ -1973,7 +1973,10 @@ fn transient_player_protection_from(
             };
             if crate::game::keywords::protection_quality_matches(
                 quality,
-                crate::game::keywords::ProtectionBearer::Player(player_id),
+                crate::game::keywords::ProtectionBearer::Player {
+                    state,
+                    id: player_id,
+                },
                 source,
                 None,
                 stack_ability_controller,
@@ -2344,7 +2347,10 @@ fn player_protection_from_source(
                 | ProtectionTarget::FromPlayer(_)
                 | ProtectionTarget::EachColor(_) => protection_quality_matches(
                     target,
-                    ProtectionBearer::Player(player_id),
+                    ProtectionBearer::Player {
+                        state,
+                        id: player_id,
+                    },
                     source,
                     source_name,
                     stack_ability_controller,
@@ -2455,7 +2461,10 @@ fn all_matching_player_protections(
             };
             if let Some(resolved) = crate::game::keywords::matching_protection_quality(
                 quality,
-                crate::game::keywords::ProtectionBearer::Player(player_id),
+                crate::game::keywords::ProtectionBearer::Player {
+                    state,
+                    id: player_id,
+                },
                 source_ref,
                 source_name,
             ) {
@@ -2527,10 +2536,8 @@ fn all_matching_player_protections(
                     }),
                 // CR 702.16k: "Protection from [a player]" at the player level — the
                 // protected player has protection from each object the specified
-                // player(s) control. "Each of your opponents" (CR 702.16i) → the
-                // `Opponent` scope: any source NOT controlled by the protected
-                // player is an opponent's object in 1v1 and free-for-all. Mirrors the
-                // object-level arm in `game/keywords.rs::source_matches_protection_target`.
+                // player(s) control. CR 702.16i + CR 102.3: "each of your
+                // opponents" excludes teammates.
                 ProtectionTarget::FromPlayer(scope) => {
                     // CR 608.2h: live controller, else last-known; unknown fails closed.
                     let controller = match source_ref {
@@ -2539,9 +2546,12 @@ fn all_matching_player_protections(
                         ProtectionSourceRef::NameOnly => None,
                     };
                     controller.and_then(|controller| match scope {
-                        ControllerRef::Opponent => (controller != player_id).then_some(
-                            MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
-                        ),
+                        ControllerRef::Opponent => {
+                            crate::game::players::is_opponent(state, player_id, controller)
+                                .then_some(MatchedProtectionQuality::FromPlayer(
+                                    ProtectionPlayerScope::Opponent,
+                                ))
+                        }
                         ControllerRef::You => (controller == player_id).then_some(
                             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
                         ),

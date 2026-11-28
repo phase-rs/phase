@@ -4831,6 +4831,34 @@ impl<'a> TargetingProtectionSource<'a> {
         use crate::game::keywords::protection_source;
         use crate::types::game_state::TriggerSourceRead;
 
+        // A source-less ability can still carry trigger provenance (a one-time
+        // boon's creator). It is not a source for CR 702.16b protection.
+        if id == ObjectId(0) {
+            return Self {
+                stack_ability_controller: None,
+                characteristics: ProtectionSourceRef::NameOnly,
+                name: None,
+            };
+        }
+
+        let read_unpinned = || {
+            let live = state.objects.get(&id);
+            let name = if live.is_none() {
+                state.lki_by_incarnation.get(&id).and_then(|history| {
+                    history
+                        .iter()
+                        .max_by_key(|(&inc, _)| inc)
+                        .map(|(_, exit)| exit.name.as_str())
+                })
+            } else {
+                None
+            };
+            (
+                live.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+                name,
+            )
+        };
+
         // CR 608.2b + CR 608.2h + CR 400.7: A departed ability source is
         // read as it last was in its original zone, not at its current ID.
         // Prefer the activation epoch: paying the cost can itself move the source.
@@ -4851,33 +4879,35 @@ impl<'a> TargetingProtectionSource<'a> {
                     }
                 };
                 (characteristics, None, Some(controller))
-            } else if let Some(incarnation) = context.ability.and_then(|ability| {
+            } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
                 ability
                     .announced_source_incarnation
                     .or(ability.source_incarnation)
+                    .map(|incarnation| (ability, incarnation))
             }) {
-                (
-                    protection_source(state, Some(id), Some(incarnation)),
-                    None,
-                    Some(controller),
-                )
+                let (characteristics, name) =
+                    match protection_source(state, Some(id), Some(incarnation)) {
+                        ProtectionSourceRef::NameOnly => {
+                            // CR 602.2a + CR 608.2b: activating from hand reveals the
+                            // source. The pre-payment record preserves those facts
+                            // when the zone move did not record exit LKI.
+                            ability
+                                .activation_record
+                                .as_deref()
+                                .filter(|record| {
+                                    record.source == id
+                                        && ability.announced_source_incarnation == Some(incarnation)
+                                })
+                                .map_or_else(read_unpinned, |record| {
+                                    (ProtectionSourceRef::Lki(&record.source_lki), None)
+                                })
+                        }
+                        source => (source, None),
+                    };
+                (characteristics, name, Some(controller))
             } else {
-                let live = state.objects.get(&id);
-                let name = if live.is_none() {
-                    state.lki_by_incarnation.get(&id).and_then(|history| {
-                        history
-                            .iter()
-                            .max_by_key(|(&inc, _)| inc)
-                            .map(|(_, exit)| exit.name.as_str())
-                    })
-                } else {
-                    None
-                };
-                (
-                    live.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
-                    name,
-                    None,
-                )
+                let (characteristics, name) = read_unpinned();
+                (characteristics, name, None)
             };
         Self {
             stack_ability_controller,
