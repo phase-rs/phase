@@ -19596,7 +19596,9 @@ fn named_cycling_split_commits_at_the_first_structural_suffix() {
 /// "spell" noun keeps the target binding.
 #[test]
 fn its_a_subtype_spell_in_a_cast_trigger_binds_the_event_spell() {
-    // Dathon, His Heart Open's complete printed Oracle text; only the rider's noun varies.
+    // Dathon, His Heart Open — printed {G}{U}{R}, Legendary Creature —
+    // Tamarian Officer, 3/3 (integration fixture `d.jsonl`). Its complete
+    // printed Oracle text; only the rider's noun varies.
     fn dathon(rider_phrase: &str) -> crate::parser::oracle::ParsedAbilities {
         let oracle = format!(
             "Whenever you cast an enchantment spell, draw a card. If it's a {rider_phrase}, Dathon deals 2 damage to each opponent.\n{{2}}: Choose a counter on target enchantment you control. Put another counter of that kind on it. Activate only as a sorcery."
@@ -19607,6 +19609,21 @@ fn its_a_subtype_spell_in_a_cast_trigger_binds_the_event_spell() {
             &[],
             &["Creature".to_string()],
             &["Tamarian".to_string(), "Officer".to_string()],
+        )
+    }
+    // Synthetic card (not a real card): the printed rider with the noun
+    // mutated to "Saga" alone, to pin the parser's subject when "spell" is
+    // absent. It intentionally does not reuse a real card name.
+    fn synthetic_rider(rider_phrase: &str) -> crate::parser::oracle::ParsedAbilities {
+        let oracle = format!(
+            "Whenever you cast an enchantment spell, draw a card. If it's a {rider_phrase}, this creature deals 2 damage to each opponent.\n{{2}}: Choose a counter on target enchantment you control. Put another counter of that kind on it. Activate only as a sorcery."
+        );
+        crate::parser::oracle::parse_oracle_text(
+            &oracle,
+            "Synthetic Cast Rider",
+            &[],
+            &["Creature".to_string()],
+            &[],
         )
     }
     fn rider(parsed: &crate::parser::oracle::ParsedAbilities) -> &AbilityDefinition {
@@ -19647,8 +19664,9 @@ fn its_a_subtype_spell_in_a_cast_trigger_binds_the_event_spell() {
             .count(),
         1
     );
-    // Without the "spell" noun the referent stays the target (mutated control).
-    let control = dathon("Saga");
+    // Without the "spell" noun the referent stays the target (mutated control
+    // on the synthetic card, not on a real card's text).
+    let control = synthetic_rider("Saga");
     assert_eq!(rider_subject(rider(&control)), ObjectScope::Target);
     assert!(names_spell_phrase("saga spell"));
     assert!(!names_spell_phrase("saga"));

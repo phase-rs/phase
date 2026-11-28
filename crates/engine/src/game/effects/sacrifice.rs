@@ -249,21 +249,25 @@ pub(crate) fn can_sacrifice_for_ability(
 /// The candidate pool is consulted only for filters [`sacrifice_candidates`]
 /// can enumerate correctly: classes of battlefield permanents (`Any`, `Typed`,
 /// `SelfRef`) and a `SpecificObject` bound by a tracked-set / combat-damage
-/// anaphor (CR 510.2), which the pool admits by identity. The remaining referent
-/// filters (`ParentTarget`, `CostPaidObject`, …) name one bound object and are
-/// resolved by [`resolve`]'s targeted path, not the pool; enumerating the
-/// battlefield under them matches nothing, so treating an empty pool as
-/// infeasible would suppress a sacrifice the resolver would perform (Ogre-Head
-/// Helm). Those keep failing open.
+/// anaphor (CR 510.2), which the pool admits by identity.
 ///
-/// CR 608.2d + CR 608.2k: `TriggeringSource` is the one referent this gate can
-/// judge without the pool. `resolve` takes the event-context object directly
-/// ("equipped creature deals combat damage … you may sacrifice it"), so when
-/// that object is on the battlefield under the chooser's control the option is
-/// impossible exactly when the sacrifice bar refuses it (Foot Chopper under
-/// Quark, Humble Proprietor). Every other resolution of the referent —
-/// nothing, a non-battlefield object, or a different controller — keeps the
-/// fail-open behavior.
+/// CR 608.2d + CR 608.2k + CR 701.21a: every other filter is a REFERENT — one
+/// object this resolution has already bound (the trigger event's source, an
+/// inherited parent target, the cost-paid object, the granting object, an
+/// attached host, …) rather than a class. `resolve` takes those through its
+/// targeted path instead of the pool, so enumerating the battlefield under the
+/// filter would match nothing; the gate therefore resolves them through
+/// `crate::game::targeting::resolved_targets`, the shared referent authority,
+/// and asks [`can_sacrifice_for_ability`] for the instructed sacrificer. When
+/// that authority binds a live battlefield permanent under the sacrificer, the
+/// option is impossible exactly when the sacrifice bar refuses it (Foot
+/// Chopper under Quark, Humble Proprietor; Star Athlete's chosen permanent
+/// under Quark; Gorbag of Minas Morgul under Assault Suit). Every other
+/// resolution — no referent, a non-battlefield object, or a different
+/// controller than the sacrificer — keeps the historical fail-open behavior:
+/// the resolver's own guards own that shape
+/// (Ogre-Head Helm's attached-host referent resolves live and stays
+/// sacrificeable).
 pub(crate) fn optional_sacrifice_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -289,37 +293,58 @@ pub(crate) fn optional_sacrifice_is_infeasible(
         return true;
     }
     if !sacrifice_filter_is_battlefield_population(&filter) {
-        // CR 608.2d + CR 608.2k: a non-population referent this resolver takes
-        // from event context ("you may sacrifice it" on a combat-damage
-        // trigger — Foot Chopper's equipped creature) names exactly one bound
-        // object. `resolve` sacrifices that referent directly rather than
-        // consulting the pool, so the option is impossible exactly when the
-        // bar stops the chooser from sacrificing it. Other referents stay
-        // fail-open: a pool built for them matches nothing, and their resolver
-        // path has its own guards.
-        // `resolve` reads the event-context referent only when the chain
-        // carries no chosen targets; with chosen targets it sacrifices those
-        // instead, so leave that shape fail-open here too.
-        if !matches!(filter, TargetFilter::TriggeringSource) || !ability.targets.is_empty() {
-            return false;
-        }
+        // CR 608.2d + CR 608.2k + CR 701.21a: a referent names an object this
+        // resolution has already bound. `resolve` sacrifices it directly
+        // rather than consulting the pool, so the option is impossible exactly
+        // when the bar stops the instructed sacrificer from sacrificing every
+        // such object. CR 701.21a: `resolve` asks this chooser (its
+        // `affected[0]`), falling back to the ability controller when no scope
+        // resolves.
         let chooser = resolve_sacrifice_scope(state, ability, &filter)
             .first()
             .copied()
             .unwrap_or(ability.controller);
-        return crate::game::targeting::resolved_targets(ability, &filter, state)
+        // CR 608.2c: with chosen targets `resolve`'s targeted path sacrifices
+        // THOSE objects, not a re-read of the event/parent referent; judge the
+        // same list. `CostPaidObject` and the positional `ParentTargetSlot`
+        // keep their own binding authorities (`resolved_targets` reads the
+        // cost-paid ladder and the declared chain respectively).
+        let referent_refs: Vec<TargetRef> = if !ability.targets.is_empty()
+            && !matches!(
+                filter,
+                TargetFilter::CostPaidObject | TargetFilter::ParentTargetSlot { .. }
+            ) {
+            ability.live_object_targets(state)
+        } else {
+            crate::game::targeting::resolved_targets(ability, &filter, state)
+        };
+        let referents: Vec<ObjectId> = referent_refs
             .into_iter()
-            .find_map(|target| match target {
+            .filter_map(|target| match target {
                 TargetRef::Object(id) => Some(id),
                 TargetRef::Player(_) => None,
             })
-            .filter(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.zone == Zone::Battlefield && obj.controller == chooser)
-            })
-            .is_some_and(|id| !can_sacrifice_for_ability(state, ability, id, chooser));
+            .collect();
+        if referents.is_empty() {
+            return false;
+        }
+        let mut judged = Vec::with_capacity(referents.len());
+        for id in referents {
+            // CR 701.21a: only a permanent on the battlefield under the
+            // sacrificer's control is that player's to sacrifice. A referent
+            // outside that set keeps the pre-existing fail-open answer (the
+            // resolver's authorization and staleness guards own it).
+            let Some(obj) = state.objects.get(&id) else {
+                return false;
+            };
+            if obj.zone != Zone::Battlefield || obj.controller != chooser {
+                return false;
+            }
+            judged.push(id);
+        }
+        return judged
+            .iter()
+            .all(|&id| !can_sacrifice_for_ability(state, ability, id, chooser));
     }
     // CR 115.1: `resolve` takes its targeted path whenever the chain still
     // carries a live object target on the battlefield; that path sacrifices the
@@ -415,7 +440,7 @@ pub(crate) fn optional_sacrifice_is_infeasible(
 /// stay `false`: `resolve` handles them through its targeted path, and a pool
 /// built for them matches nothing, so treating the empty pool as infeasible
 /// would suppress a sacrifice the resolver would perform (Ogre-Head Helm).
-/// The optional-offer gate judges `TriggeringSource` separately through
+/// The optional-offer gate judges those referents separately through
 /// [`crate::game::targeting::resolved_targets`] instead of widening this
 /// pool-enumerability predicate.
 pub(crate) fn sacrifice_filter_is_battlefield_population(filter: &TargetFilter) -> bool {
@@ -3192,8 +3217,14 @@ mod tests {
         );
     }
 
-    /// Quark, Humble Proprietor's "You can't sacrifice Treasure tokens." as a
-    /// player-scoped static on a battlefield source controlled by P0.
+    /// Quark, Humble Proprietor — printed {2}{R}, Legendary Creature — Ferengi
+    /// Rogue, 1/2 (integration fixture `q.jsonl`). Full printed Oracle text:
+    /// "You can't sacrifice Treasure tokens.
+    /// At the beginning of each upkeep, create a Treasure token. (It's an
+    /// artifact with "{T}, Sacrifice this token: Add one mana of any color.")"
+    ///
+    /// Only the player-scoped static is modeled; these tests resolve a
+    /// constructed sacrifice against it, not Quark's own upkeep trigger.
     fn quark_cant_sacrifice_treasure(state: &mut GameState) -> ObjectId {
         let quark = create_object(
             state,
@@ -3205,6 +3236,14 @@ mod tests {
         {
             let obj = state.objects.get_mut(&quark).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
+            obj.card_types.subtypes = vec!["Ferengi".to_string(), "Rogue".to_string()];
+            obj.base_card_types = obj.card_types.clone();
+            obj.power = Some(1);
+            obj.toughness = Some(2);
+            obj.base_power = Some(1);
+            obj.base_toughness = Some(2);
+            obj.mana_cost = crate::types::mana::parse_mtgjson_mana_cost("{2}{R}");
+            obj.base_mana_cost = obj.mana_cost.clone();
             obj.static_definitions
                 .push(StaticDefinition::new(StaticMode::CantSacrifice {
                     who: ProhibitionScope::Controller,
@@ -3235,6 +3274,31 @@ mod tests {
             obj.is_token = true;
             obj.card_types.subtypes.push("Treasure".to_string());
         }
+        id
+    }
+
+    /// Sol Ring — printed Artifact, {1}, Oracle text "{T}: Add {C}{C}."
+    /// (integration fixture card data). The mana ability is registered so the
+    /// name carries the printed card, though these sacrifice tests never
+    /// activate it.
+    fn printed_sol_ring(state: &mut GameState, card: u64) -> ObjectId {
+        let id = artifact_permanent(state, card, "Sol Ring", false);
+        let parsed = crate::parser::parse_oracle_text(
+            "{T}: Add {C}{C}.",
+            "Sol Ring",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        assert!(
+            !parsed.abilities.is_empty(),
+            "Sol Ring's printed mana ability must parse"
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.mana_cost = crate::types::mana::parse_mtgjson_mana_cost("{1}");
+        obj.base_mana_cost = obj.mana_cost.clone();
+        obj.abilities = std::sync::Arc::new(parsed.abilities);
+        obj.base_abilities = std::sync::Arc::clone(&obj.abilities);
         id
     }
 
@@ -3295,7 +3359,7 @@ mod tests {
     fn optional_sacrifice_rider_fires_when_named_referent_is_not_barred() {
         let mut state = GameState::new_two_player(42);
         quark_cant_sacrifice_treasure(&mut state);
-        let sol_ring = artifact_permanent(&mut state, 1, "Sol Ring", false);
+        let sol_ring = printed_sol_ring(&mut state, 1);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_rider_chain(sol_ring);
         let mut events = Vec::new();
@@ -3379,7 +3443,7 @@ mod tests {
     fn optional_sacrifice_when_you_do_fires_when_named_referent_is_not_barred() {
         let mut state = GameState::new_two_player(42);
         quark_cant_sacrifice_treasure(&mut state);
-        let sol_ring = artifact_permanent(&mut state, 1, "Sol Ring", false);
+        let sol_ring = printed_sol_ring(&mut state, 1);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_when_you_do_chain(sol_ring);
         let mut events = Vec::new();
@@ -3550,7 +3614,7 @@ mod tests {
     fn targeted_sacrifice_unbarred_referent_is_sacrificed() {
         let mut state = GameState::new_two_player(42);
         quark_cant_sacrifice_treasure(&mut state);
-        let sol_ring = artifact_permanent(&mut state, 1, "Sol Ring", false);
+        let sol_ring = printed_sol_ring(&mut state, 1);
         let treasure = artifact_permanent(&mut state, 2, "Treasure Token", true);
         let ability = make_sacrifice_ability(sol_ring);
         let mut events = Vec::new();

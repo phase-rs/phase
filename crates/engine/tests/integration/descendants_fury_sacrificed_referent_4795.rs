@@ -61,8 +61,11 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::parse_mtgjson_mana_cost;
 use engine::types::zones::Zone;
 
+/// Descendants' Fury — printed Enchantment, {3}{R} (integration fixture
+/// `descendants' fury`), with its full printed Oracle text.
 const DESCENDANTS_FURY: &str = "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.";
 
 /// Push both `card_types` and `base_card_types` so the subtype survives a layer
@@ -122,7 +125,9 @@ fn resolve_trigger(
 fn descendants_fury_reveals_and_battlefields_shared_type_creature() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Descendants' Fury", 0, 3, DESCENDANTS_FURY);
+    scenario
+        .add_enchantment_from_oracle(P0, "Descendants' Fury", DESCENDANTS_FURY)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"));
     let attacker = scenario.add_creature(P0, "Goblin Attacker", 2, 2).id();
 
     // Library cards (order fixed below): miss (non-creature), goblin_match
@@ -205,7 +210,9 @@ fn descendants_fury_reveals_and_battlefields_shared_type_creature() {
 fn descendants_fury_no_shared_type_reveals_whole_library_nothing_enters() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Descendants' Fury", 0, 3, DESCENDANTS_FURY);
+    scenario
+        .add_enchantment_from_oracle(P0, "Descendants' Fury", DESCENDANTS_FURY)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"));
     let attacker = scenario.add_creature(P0, "Goblin Attacker", 2, 2).id();
 
     // Library: a Bear creature (different type) and a non-creature — no shared
@@ -266,7 +273,9 @@ fn descendants_fury_no_shared_type_reveals_whole_library_nothing_enters() {
 fn descendants_fury_multi_attacker_chosen_type_drives_reveal() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Descendants' Fury", 0, 3, DESCENDANTS_FURY);
+    scenario
+        .add_enchantment_from_oracle(P0, "Descendants' Fury", DESCENDANTS_FURY)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"));
     let goblin_attacker = scenario.add_creature(P0, "Goblin Attacker", 2, 2).id();
     let elf_attacker = scenario.add_creature(P0, "Elf Attacker", 2, 2).id();
 
@@ -523,11 +532,15 @@ fn descendants_fury_quark_barred_treasure_with_legal_second_attacker_still_offer
     assert!(s.stack.is_empty());
 }
 
-/// Use the third printed ability of Foot Chopper (Scryfall TMC #17):
-/// "Whenever equipped creature deals combat damage to a player, you may
-/// sacrifice it. If you do, draw cards equal to its power."
-const FOOT_CHOPPER_TRIGGER: &str =
-    "Whenever equipped creature deals combat damage to a player, you may sacrifice it. If you do, draw cards equal to its power.";
+/// Foot Chopper — printed Artifact — Equipment, {1}{B}, full printed Oracle
+/// text (MTGJSON TMC #17; Scryfall):
+/// "When this Equipment enters, create a 1/1 black Ninja creature token, then
+/// attach this Equipment to it.
+/// Equipped creature has flying.
+/// Whenever equipped creature deals combat damage to a player, you may
+/// sacrifice it. If you do, draw cards equal to its power.
+/// Equip {2}"
+const FOOT_CHOPPER: &str = "When this Equipment enters, create a 1/1 black Ninja creature token, then attach this Equipment to it.\nEquipped creature has flying.\nWhenever equipped creature deals combat damage to a player, you may sacrifice it. If you do, draw cards equal to its power.\nEquip {2}";
 
 /// Reach guard shared by the Foot Chopper tests: the printed trigger must lower
 /// the bare "it" to the TRIGGERING SOURCE (the equipped creature that dealt the
@@ -541,8 +554,20 @@ fn assert_foot_chopper_binds_triggering_source(
     let object = &runner.state().objects[&chopper];
     let trigger = object
         .trigger_definitions
-        .first()
-        .expect("Foot Chopper must carry its combat-damage trigger");
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.definition.execute.as_deref().is_some_and(|execute| {
+                matches!(
+                    execute.effect.as_ref(),
+                    Effect::Sacrifice {
+                        target: TargetFilter::TriggeringSource,
+                        ..
+                    }
+                )
+            })
+        })
+        .expect("Foot Chopper must carry its combat-damage sacrifice trigger");
     let execute = trigger
         .definition
         .execute
@@ -580,8 +605,9 @@ fn foot_chopper_quark_barred_equipped_treasure_gets_no_sacrifice_offer() {
     scenario.with_library_top(P0, &["Island", "Island", "Island"]);
     scenario.add_real_card(P0, "Quark, Humble Proprietor", Zone::Battlefield, db);
     let chopper = scenario
-        .add_artifact_from_oracle(P0, "Foot Chopper", FOOT_CHOPPER_TRIGGER)
+        .add_artifact_from_oracle(P0, "Foot Chopper", FOOT_CHOPPER)
         .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id();
     let treasure = scenario
         .add_creature_from_oracle(
@@ -667,8 +693,9 @@ fn foot_chopper_unbarred_equipped_creature_still_offers_and_draws() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["Island", "Island", "Island"]);
     let chopper = scenario
-        .add_artifact_from_oracle(P0, "Foot Chopper", FOOT_CHOPPER_TRIGGER)
+        .add_artifact_from_oracle(P0, "Foot Chopper", FOOT_CHOPPER)
         .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id();
     let attacker = scenario.add_creature(P0, "Goblin Attacker", 2, 2).id();
 

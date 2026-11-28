@@ -1539,7 +1539,8 @@ fn clockspinning_parses_choose_counter_adjustment_with_zero_unimplemented() {
     );
 }
 
-/// CR 122.1 + CR 608.2d (Animation Module): sentence 1 ("Choose a counter on
+/// CR 122.1 + CR 608.2d. Animation Module — printed Artifact, {1} (MTGJSON
+/// KLD), full printed Oracle text: sentence 1 ("Choose a counter on
 /// target permanent or player.") reaches the same declared-target counter-kind
 /// chain Clockspinning uses, but sentence 2 ("Give that permanent or player
 /// another counter of that kind.") has no parser. The card must stay an honest

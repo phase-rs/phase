@@ -10424,10 +10424,12 @@ mod tests {
     /// certificate consults.
     #[test]
     fn sacrifice_prohibition_reads_the_history_in_its_permanent_filter() {
-        // Quark, Humble Proprietor (TRK).
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the upkeep trigger parses alongside the static.
         let mut quark = printed_creature(
             "Quark, Humble Proprietor",
-            "You can't sacrifice Treasure tokens.",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
         )
         .statics;
         assert_eq!(quark.len(), 1, "{quark:?}");

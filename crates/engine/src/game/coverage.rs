@@ -29018,9 +29018,13 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// Humble Proprietor: "You can't sacrifice Treasure tokens.").
     #[test]
     fn cant_sacrifice_static_has_no_coverage_gap() {
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the helper carries core types only, so the subtypes and
+        // P/T live in this comment.
         let face = counter_rider_face(
             "Quark, Humble Proprietor",
-            "You can't sacrifice Treasure tokens.",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
             &[],
             &["Creature"],
         );
@@ -29038,7 +29042,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         );
     }
 
-    /// CR 614.1a + CR 614.6: Dr. McCoy's "would be destroyed, instead remove all
+    /// CR 614.1a + CR 614.6. Dr. McCoy, Surly Surgeon — printed {2}{W}{W},
+    /// Legendary Creature — Human Doctor, 2/2 (MTGJSON TRK). Full printed
+    /// Oracle text. Dr. McCoy's "would be destroyed, instead remove all
     /// +1/+1 counters from it and all damage already dealt to it is healed" is a
     /// destroy-instead substitution. The staged Destroy batch exists, but this
     /// substitution's counter-removal and damage-healing riders are not

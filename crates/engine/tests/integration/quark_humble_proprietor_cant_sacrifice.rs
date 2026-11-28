@@ -1,7 +1,9 @@
-//! Quark, Humble Proprietor (TRK):
+//! Quark, Humble Proprietor (TRK) — {2}{R}, Legendary Creature — Ferengi
+//! Rogue, 1/2. Full printed Oracle text:
 //!
 //! "You can't sacrifice Treasure tokens.
-//!  At the beginning of each upkeep, create a Treasure token."
+//!  At the beginning of each upkeep, create a Treasure token. (It's an
+//!  artifact with "{T}, Sacrifice this token: Add one mana of any color.")"
 //!
 //! CR 701.21a + CR 101.2: a player-scoped "can't sacrifice <filter>" static
 //! stops the sacrifice whether it is a cost (CR 118.3) or an effect, and only
@@ -9,6 +11,7 @@
 
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions_full;
+use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
 use engine::game::mana_abilities::can_activate_mana_ability_now;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -945,4 +948,137 @@ fn cornered_crook_sacrifices_the_ordinary_artifact_never_the_barred_treasure() {
         "Cornered Crook's reflexive trigger deals 3 damage"
     );
     assert!(on_battlefield(&runner, treasure));
+}
+
+/// Star Athlete — "Whenever this creature attacks, choose up to one target
+/// nonland permanent. Its controller may sacrifice it. If they don't, this
+/// creature deals 5 damage to that player." With Quark on the battlefield the
+/// Treasure token Quark's own upkeep trigger creates is the attack trigger's
+/// chosen target; with `quark` false a printed Sol Ring stands in for it (the
+/// control needs a permanent no static bars).
+fn star_athlete_board(quark: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Untap);
+    if quark {
+        let quark_id =
+            scenario.add_real_card(P0, "Quark, Humble Proprietor", Zone::Battlefield, db);
+        let athlete = scenario.add_real_card(P0, "Star Athlete", Zone::Battlefield, db);
+        scenario.with_library_top(P0, &["Island", "Island"]);
+        let mut runner = scenario.build();
+        assert_quark_prohibition(&runner, quark_id);
+        runner.advance_to_upkeep();
+        runner.advance_until_stack_empty();
+        let treasure = treasure_token(&runner);
+        (runner, athlete, treasure)
+    } else {
+        let athlete = scenario.add_real_card(P0, "Star Athlete", Zone::Battlefield, db);
+        let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+        scenario.with_library_top(P0, &["Island", "Island"]);
+        (scenario.build(), athlete, ring)
+    }
+}
+
+/// Declares Star Athlete as the sole attacker, answers the attack trigger's
+/// "up to one target" prompt with `target`, and answers every optional-sacrifice
+/// prompt with `accept`. Returns the players the offer was addressed to.
+fn drive_star_athlete_trigger(
+    runner: &mut GameRunner,
+    athlete: ObjectId,
+    target: ObjectId,
+    accept: bool,
+) -> Vec<engine::types::player::PlayerId> {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(athlete, AttackTarget::Player(P1))])
+        .expect("P0 attacks with Star Athlete");
+    let mut offers = Vec::new();
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("Star Athlete's chosen nonland permanent");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                offers.push(player);
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept })
+                    .expect("answer the sacrifice offer");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while driving Star Athlete: {other:?}"),
+        }
+    }
+    offers
+}
+
+/// CR 608.2d + CR 701.21a: Star Athlete's "Its controller may sacrifice it"
+/// names a single bound object (the chosen permanent, `TargetFilter::
+/// ParentTarget`) under the prompting player's control. Quark bars that player
+/// from sacrificing the Treasure token, so the option is impossible: the "you
+/// may" prompt must not open. Declining is therefore the only outcome — the
+/// Treasure survives and Star Athlete deals its 5 damage to the target's
+/// controller, P0 itself ("that player").
+#[test]
+fn star_athlete_does_not_offer_a_quark_barred_chosen_treasure() {
+    let (mut runner, athlete, treasure) = star_athlete_board(true);
+    let offers = drive_star_athlete_trigger(&mut runner, athlete, treasure, true);
+
+    assert!(
+        offers.is_empty(),
+        "the chosen Treasure is barred by Quark, so no sacrifice offer may open; got {offers:?}"
+    );
+    assert!(
+        on_battlefield(&runner, treasure),
+        "the barred Treasure must survive"
+    );
+    assert_eq!(
+        runner.state().players[0].life,
+        15,
+        "'If they don't' deals 5 to the chosen permanent's controller (P0)"
+    );
+    assert_eq!(
+        runner.state().players[1].life,
+        20,
+        "the attack trigger does not damage P1"
+    );
+    assert!(runner.state().stack.is_empty());
+}
+
+/// Control for the test above: with no prohibition the same bound referent is
+/// sacrificeable, so the offer opens to P0, accepting sacrifices the chosen
+/// permanent, and the "If they don't" damage never happens.
+#[test]
+fn star_athlete_offers_and_sacrifices_an_unbarred_chosen_permanent() {
+    let (mut runner, athlete, ring) = star_athlete_board(false);
+    let offers = drive_star_athlete_trigger(&mut runner, athlete, ring, true);
+
+    assert_eq!(
+        offers,
+        vec![P0],
+        "an unbarred chosen permanent keeps the sacrifice offer performable"
+    );
+    assert_eq!(
+        runner.state().objects[&ring].zone,
+        Zone::Graveyard,
+        "accepting the offer sacrifices the chosen permanent"
+    );
+    assert_eq!(
+        runner.state().players[0].life,
+        20,
+        "a performed sacrifice means no 'If they don't' damage to P0"
+    );
+    assert_eq!(runner.state().players[1].life, 20);
+    assert!(runner.state().stack.is_empty());
 }

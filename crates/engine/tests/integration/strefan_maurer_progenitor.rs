@@ -25,11 +25,22 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::parse_mtgjson_mana_cost;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
 
+/// Strefan, Maurer Progenitor — printed {2}{B}{R}, Legendary Creature — Vampire
+/// Noble, 3/2. Full printed Oracle text (Scryfall; integration fixture
+/// `strefan, maurer progenitor`).
 const STREFAN: &str = "Flying\nAt the beginning of your end step, create a Blood token for each player who lost life this turn.\nWhenever Strefan attacks, you may sacrifice two Blood tokens. If you do, you may put a Vampire card from your hand onto the battlefield tapped and attacking. It gains indestructible until end of turn.";
+
+/// Vampire Lacerator — printed {B}, Creature — Vampire Warrior, 2/2
+/// (integration fixture `vampire lacerator`). Full printed Oracle text:
+/// "At the beginning of your upkeep, you lose 1 life unless an opponent has
+/// 10 or less life."
+const VAMPIRE_LACERATOR: &str =
+    "At the beginning of your upkeep, you lose 1 life unless an opponent has 10 or less life.";
 
 const P2: PlayerId = PlayerId(2);
 
@@ -47,7 +58,10 @@ fn blood_tokens_on_battlefield(state: &engine::types::game_state::GameState) -> 
 fn strefan_end_step_creates_a_blood_token_per_player_who_lost_life() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PostCombatMain);
-    scenario.add_creature_from_oracle(P0, "Strefan, Maurer Progenitor", 3, 2, STREFAN);
+    scenario
+        .add_creature_from_oracle(P0, "Strefan, Maurer Progenitor", 3, 2, STREFAN)
+        .with_subtypes(vec!["Vampire", "Noble"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{R}"));
     let mut runner = scenario.build();
 
     // CR 119.3: seed this-turn life-loss history. The controller and P1 lost
@@ -92,10 +106,13 @@ fn attack_board(blood_count: usize) -> (GameRunner, ObjectId, ObjectId, Vec<Obje
     scenario.at_phase(Phase::PreCombatMain);
     let strefan = scenario
         .add_creature_from_oracle(P0, "Strefan, Maurer Progenitor", 3, 2, STREFAN)
+        .with_subtypes(vec!["Vampire", "Noble"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{R}"))
         .id();
     let vampire = scenario
-        .add_creature_to_hand(P0, "Vampire Lacerator", 2, 2)
-        .with_subtypes(vec!["Vampire"])
+        .add_creature_to_hand_from_oracle(P0, "Vampire Lacerator", 2, 2, VAMPIRE_LACERATOR)
+        .with_subtypes(vec!["Vampire", "Warrior"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
         .id();
     let mut bloods = Vec::with_capacity(blood_count);
     for _ in 0..blood_count {
