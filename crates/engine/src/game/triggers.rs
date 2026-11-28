@@ -10683,24 +10683,28 @@ fn collect_dispatch_side_effects_into_deferred(state: &mut GameState, events: &[
 /// they reach the stack once the active `pending_trigger` is resolved by
 /// its dispatcher. Without this, every queued trigger after the first
 /// input-requiring one would be silently dropped (issue #416).
-fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTriggerContext>) {
-    let mut events_out = Vec::new();
-    let mut iter = pending.into_iter();
-    while let Some(trigger_context) = iter.next() {
-        let events_before = events_out.len();
-        if dispatch_pending_trigger_context_with_origin(state, trigger_context, &mut events_out)
-            .paused()
-        {
-            collect_target_lock_side_effects(state, &events_out, events_before);
-            // Active trigger paused on player input. Stash the remaining
-            // contexts to be drained by `drain_deferred_trigger_queue` after
-            // the active trigger is finalized.
-            state.deferred_triggers.extend(iter);
-            return;
+fn dispatch_collected_triggers(
+    state: &mut GameState,
+    pending: Vec<PendingTriggerContext>,
+    events: &mut Vec<GameEvent>,
+) {
+    drain_on_action_buffer(state, events, |state, events| {
+        let mut iter = pending.into_iter();
+        while let Some(trigger_context) = iter.next() {
+            let events_before = events.len();
+            if dispatch_pending_trigger_context_with_origin(state, trigger_context, events).paused()
+            {
+                collect_target_lock_side_effects(state, events, events_before);
+                // Active trigger paused on player input. Stash the remaining
+                // contexts to be drained by `drain_deferred_trigger_queue` after
+                // the active trigger is finalized.
+                state.deferred_triggers.extend(iter);
+                return;
+            }
+            collect_target_lock_side_effects(state, events, events_before);
         }
-        collect_target_lock_side_effects(state, &events_out, events_before);
-    }
-    let _ = drain_deferred_triggers_after_trigger_construction(state, &mut events_out);
+        let _ = drain_deferred_triggers_after_trigger_construction(state, events);
+    });
 }
 
 /// Clear the transient `mana_spent_to_cast` boolean on all objects after
@@ -11962,6 +11966,7 @@ pub(crate) fn is_valid_permutation(order: &[usize], len: usize) -> bool {
 pub(crate) fn handle_order_triggers(
     state: &mut GameState,
     order: Vec<usize>,
+    events: &mut Vec<GameEvent>,
 ) -> Result<crate::types::game_state::WaitingFor, super::engine::EngineError> {
     use crate::types::game_state::WaitingFor;
 
@@ -12053,7 +12058,7 @@ pub(crate) fn handle_order_triggers(
         .into_iter()
         .flat_map(|g| g.triggers)
         .collect();
-    dispatch_collected_triggers(state, pending);
+    dispatch_collected_triggers(state, pending, events);
 
     // After dispatch, `state.pending_trigger` and/or `state.waiting_for` may
     // have been set by `dispatch_pending_trigger_context` (target-selection,
@@ -34097,6 +34102,7 @@ pub mod tests {
                 PendingTriggerContext::single(desert_pending),
                 PendingTriggerContext::single(draw_pending),
             ],
+            &mut Vec::new(),
         );
 
         assert_eq!(

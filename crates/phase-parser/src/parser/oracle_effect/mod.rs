@@ -46949,10 +46949,10 @@ fn rewrite_player_scope_refs(def: &mut AbilityDefinition) {
             .is_some_and(AbilityCondition::is_not_optional_effect_performed)
     {
         rebind_decline_body_recipient(&mut def.effect);
-        // CR 109.5 + CR 608.2c: a decline body's continuation steps ("they lose
-        // 2 life and you draw a card" — Braids's Frightful Return chapter III) are part of the same
-        // gated instruction, so their "you" is the printed controller, not the
-        // per-opponent seat.
+        // CR 109.5 + CR 608.2c: a decline body's continuation steps ("that
+        // player loses 2 life and you draw a card" — Braids, Arisen Nightmare)
+        // are part of the same gated instruction, so their "you" is the printed
+        // controller, not the per-opponent seat.
         for_each_continuation_step_mut(def.sub_ability.as_deref_mut(), |node| {
             rebind_decline_body_recipient(&mut node.effect)
         });

@@ -14,10 +14,10 @@
 //! The ETB targets one opponent as it is put on the stack (CR 115.1d); only that
 //! opponent decides. The dilemma bounce is covered in `face_a_dilemma.rs`.
 //!
-//! Tell Me What You See is NOT claimed as supported: it carries a typed
-//! `condition_wrong` confirmed-misparse row (see `shakedown_heavy.rs` for the
-//! same wording), because its optional draw is offered even when the drawing
-//! player cannot draw (CR 121.3a). The Narset rows below witness that defect.
+//! The optional draw is gated by the drawing player's remaining draw
+//! allowance (CR 121.2b + CR 121.3a): an exhausted limit suppresses the choice
+//! and runs the decline branch, while an empty library leaves it available
+//! (CR 121.3). The Narset rows below pin both sides.
 //!
 //! Every named card below (Tell Me What You See, Leyline of Sanctity, Narset,
 //! Parter of Veils) is the
@@ -367,23 +367,13 @@ fn narset_scenario(narset: bool, drawn: u32, db: &CardDatabase) -> (GameRunner, 
     (runner, card)
 }
 
-/// Row W — witnessed misparse (the reason for the `condition_wrong`
-/// confirmed-misparse row). Narset: "Each opponent can't draw more than one
-/// card each turn." P0 has already drawn a card this turn, so P0 can't draw
-/// another. CR 121.3a + Narset's 2019-05-03 ruling ("if the draws are optional,
-/// the player can't choose to draw"): the choice "may have you draw a card"
-/// cannot be taken, so P1 is not asked; P1 "doesn't", and the "If they don't"
-/// rider runs (P1 loses 4 life, P0 surveils 1, P0's hand is unchanged). This
-/// derivation rests on CR 121.3a and the Narset ruling, not a Tell Me What You
-/// See ruling.
-///
-/// This row pins the OBSERVED (wrong) behavior; the measured values are
-/// asserted below. When `optional_instruction_is_infeasible` gains an
-/// `Effect::Draw` arm, assert optional_actors empty, P1 life - 4,
-/// surveil_actors [P0], P0 hand unchanged, and delete the confirmed-misparse
-/// row.
+/// Row W — CR 121.2b + CR 121.3a + CR 608.2d: Narset, Parter of Veils ("Each
+/// opponent can't draw more than one card each turn") has already given P0
+/// this turn's one draw, so the offer "may have you draw a card" cannot be
+/// chosen. P1 is not asked; P1 "doesn't", and the "If they don't" rider runs
+/// (P1 loses 4 life, P0 surveils 1, P0's hand is unchanged).
 #[test]
-fn narset_with_the_draw_spent_still_offers_the_draw_choice() {
+fn narset_with_the_draw_spent_does_not_offer_the_draw_choice() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -393,11 +383,14 @@ fn narset_with_the_draw_spent_still_offers_the_draw_choice() {
 
     let record = cast_and_resolve(&mut runner, card, P1, true);
 
-    assert_eq!(record.optional_actors, vec![P1], "OBSERVED: offer is made");
+    assert!(
+        record.optional_actors.is_empty(),
+        "CR 121.2b: the exhausted limit leaves the choice unavailable"
+    );
     assert_eq!(hand_len(&runner, P0), p0_hand_after_cast);
-    assert_eq!(runner.life(P1), p1_life);
-    assert!(record.surveil_actors.is_empty());
-    assert_eq!(surveil_ledger(&runner, P0), 0);
+    assert_eq!(runner.life(P1), p1_life - 4);
+    assert_eq!(record.surveil_actors, vec![P0]);
+    assert_eq!(surveil_ledger(&runner, P0), 1);
 }
 
 /// Guard (a) — no Narset, P0 has already drawn one card: the offer is made and
@@ -435,4 +428,27 @@ fn narset_with_the_draw_unspent_draws_on_accept() {
     assert_eq!(record.optional_actors, vec![P1]);
     assert_eq!(hand_len(&runner, P0), p0_hand_after_cast + 1);
     assert!(record.surveil_actors.is_empty());
+}
+
+/// Guard (c) — CR 121.3: an empty library does not make the choice
+/// impossible, so the offer stands and a decline still runs the rider.
+#[test]
+fn empty_library_still_offers_the_causative_draw() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (mut runner, card) = narset_scenario(false, 0, db);
+    runner.state_mut().players[P0.0 as usize].library.clear();
+    let p1_life = runner.life(P1);
+    let p0_hand_after_cast = hand_len(&runner, P0) - 1;
+
+    let record = cast_and_resolve(&mut runner, card, P1, false);
+
+    assert_eq!(
+        record.optional_actors,
+        vec![P1],
+        "CR 121.3: an empty library leaves the choice available"
+    );
+    assert_eq!(hand_len(&runner, P0), p0_hand_after_cast);
+    assert_eq!(runner.life(P1), p1_life - 4);
 }

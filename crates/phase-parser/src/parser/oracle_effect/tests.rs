@@ -42072,8 +42072,8 @@ fn braids_frightful_return_decline_draw_is_a_continuation_step_with_no_gate_copy
 
 /// P2 — CR 118.12 + CR 109.5: Braids's Frightful Return chapter III. "If they
 /// don't, they lose 2 life and you draw a card": the draw continuation's "you"
-/// is the printed controller. (The card stays unsupported through its
-/// unrelated `ChosenNumber` read-ahead gap.)
+/// is the printed controller. The face is a confirmed misparse witness: its
+/// `wrong_player` row records the chapter III fan-out, not an unsupported parse.
 #[test]
 fn braids_frightful_return_decline_draw_binds_printed_controller() {
     let parsed = parse_oracle_text(

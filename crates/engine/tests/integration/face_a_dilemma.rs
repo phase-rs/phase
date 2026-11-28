@@ -827,8 +827,8 @@ fn random_modes_face_a_dilemma() {
 
 /// R21 — Tell Me What You See: "Whenever you face a dilemma, you may return
 /// this enchantment to its owner's hand." Only the dilemma observer is
-/// witnessed here; the card itself is not claimed as supported (its enters
-/// trigger carries a `condition_wrong` confirmed-misparse row).
+/// witnessed here; the face is otherwise claimed, since its causative draw
+/// now checks the draw allowance and its `condition_wrong` row was deleted.
 #[test]
 fn tell_me_what_you_see_may_return_to_hand() {
     let Some(db) = shared_card_db() else { return };
@@ -1925,9 +1925,9 @@ fn a_random_modal_trigger_without_a_target_prompt_faces_one_dilemma() {
             entry.source_id == saga && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
         })
         .expect("REACH: the chapter is still on the stack at the first count");
-    // The "up to one target creature an opponent controls" fight mode has no legal
-    // target on this board and is not drawn; every remaining mode is a counter mode
-    // whose sole declared target is the Saga itself, preserved at placement.
+    // This row asserts the seeded counter-mode result. Fight remains eligible with
+    // zero targets; every remaining mode is a counter mode whose sole declared
+    // target is the Saga itself, preserved at placement.
     let StackEntryKind::TriggeredAbility { ability, .. } = &chapter.kind else {
         unreachable!("the chapter was found as a triggered ability above");
     };
@@ -2027,10 +2027,10 @@ fn a_dilemma_observer_sits_above_the_spell_and_the_activation_that_caused_it() {
 // is not narrated. Each row reads `ActionResult::log_entries` of every action
 // it submits through `GameRunner::act`. Reverting the placement-time event
 // (narrating the choice-time event instead) flips the cancel rows to 1 and the
-// recast to 2. Known limit: a modal trigger placed through the `OrderTriggers`
-// resume (`triggers::dispatch_collected_triggers`) is not narrated, because
-// that path drops its event buffer (it dropped the choice-time event the same
-// way before this change), and `drain_order_triggers_with_identity` bypasses it.
+// recast to 2. A modal trigger placed through the `OrderTriggers` resume is
+// narrated like any other placement; rows that drain through
+// `drain_order_triggers_with_identity` discard the `ActionResult` and so read
+// no log entries.
 // ---------------------------------------------------------------------------
 
 /// N1 — CR 601.2b + CR 700.2a: a completed modal cast narrates one line, for

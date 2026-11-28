@@ -15193,8 +15193,8 @@ fn detach_after_player_scope_local_chain(
         && is_player_scope_local_continuation(&node.effect, &next.effect, scope)
         && !next_is_scoped_search_shuffle_tail;
     // CR 608.2c + CR 118.12: a resolution step of a per-seat gated instruction
-    // ("If they don't, they lose 2 life and you draw a card" — Braids's
-    // Frightful Return chapter III; "If they do, untap this creature and
+    // ("For each opponent who doesn't, that player loses 2 life and you draw a
+    // card" — Braids, Arisen Nightmare; "If they do, untap this creature and
     // remove it from combat" — Shakedown Heavy) is part of that instruction: it
     // resolves inside the seat's template and is skipped with its gate when the
     // gate is false (`starts_independent_instruction`). The fan-out head is
@@ -21961,8 +21961,46 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             deal_damage::awaits_resolution_recipient_choice(ability)
                 && deal_damage::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
+        // draw N cards" cannot be chosen when N exceeds the drawing player's
+        // remaining allowance for the turn.
+        Effect::TargetOnly { .. } => causative_optional_draw_is_infeasible(state, ability),
         _ => false,
     }
+}
+
+/// CR 121.2b + CR 121.3 + CR 121.3a + CR 608.2d: the causative optional draw
+/// whose prompt only establishes the "target opponent" of a continuation
+/// `Draw` for the controller. The option is impossible only when the drawer's
+/// remaining allowance cannot cover the resolved count; a non-positive
+/// resolution, an empty library, and a replaced draw all keep it available.
+fn causative_optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    if ability.condition.is_some() || ability.player_scope.is_some() {
+        return false;
+    }
+    let Some(sub) = ability.sub_ability.as_deref() else {
+        return false;
+    };
+    if sub.sub_link != SubAbilityLink::ContinuationStep {
+        return false;
+    }
+    let Effect::Draw { count, target } = &sub.effect else {
+        return false;
+    };
+    if !matches!(
+        target,
+        TargetFilter::OriginalController | TargetFilter::Controller
+    ) {
+        return false;
+    }
+    // CR 121.2b: compare the resolved count, never an assumed one. A count the
+    // state cannot yet answer resolves non-positive, and an option that draws
+    // nothing stays choosable.
+    let requested = crate::game::quantity::resolve_quantity_with_targets(state, count, sub);
+    if requested <= 0 {
+        return false;
+    }
+    draw::draw_choice_is_infeasible(state, ability.controller, requested as u32)
 }
 
 /// CR 608.2c + CR 101.4: an any-player instruction's "their" is the seat that takes
@@ -29567,6 +29605,10 @@ fn resolve_chain_body(
             // option; accepting would leave its "when you do" reflexive to
             // read an action that never happened.
             | Effect::CollectEvidence { .. }
+            // CR 121.2b + CR 118.12: an unaffordable "may have you draw" is a
+            // declined option, so the printed "If they don't" branch runs and
+            // its payload is not suppressed by an impossible accept.
+            | Effect::TargetOnly { .. }
     );
     // CR 608.2d + CR 603.5: an optional instruction on a source's host with no
     // live host is likewise a declined option ("you may have that player gain
@@ -46808,6 +46850,70 @@ mod tests {
             crate::game::ability_utils::validate_targets_in_chain(&state, &ability);
         assert_eq!(stale_incarnation.targets, vec![TargetRef::Object(source)]);
         assert!(optional_effect_is_infeasible(&state, &stale_incarnation));
+    }
+
+    /// CR 121.2b + CR 121.3 + CR 121.3a + CR 608.2d: "target opponent may have
+    /// you draw N cards" is impossible only when N exceeds the drawing player's
+    /// allowance. An empty library keeps the prompt (CR 121.3).
+    #[test]
+    fn causative_draw_choice_is_infeasible_only_past_the_draw_allowance() {
+        fn narset_limit(state: &mut GameState, max: u32) {
+            let source = create_object(
+                state,
+                CardId(1),
+                PlayerId(1),
+                "Narset".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::PerTurnDrawLimit {
+                    who: crate::types::statics::ProhibitionScope::Opponents,
+                    max,
+                }));
+        }
+        fn causative_draw(count: i32) -> ResolvedAbility {
+            let mut root = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Any,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            );
+            root.optional = true;
+            root.sub_ability = Some(Box::new(ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: count },
+                    target: TargetFilter::OriginalController,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            )));
+            root
+        }
+
+        let mut state = GameState::new_two_player(42);
+        narset_limit(&mut state, 1);
+        state.players[0].cards_drawn_this_turn = 1;
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(1)));
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
+
+        state.players[0].cards_drawn_this_turn = 0;
+        assert!(!optional_effect_is_infeasible(&state, &causative_draw(1)));
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
+
+        let mut roomy = GameState::new_two_player(42);
+        narset_limit(&mut roomy, 3);
+        assert!(!optional_effect_is_infeasible(&roomy, &causative_draw(3)));
+
+        let empty = GameState::new_two_player(42);
+        assert!(!optional_effect_is_infeasible(&empty, &causative_draw(1)));
+        assert!(!optional_effect_is_infeasible(&empty, &causative_draw(3)));
     }
 
     /// CR 603.2 + CR 608.2d: feasibility must hydrate the same event-context
@@ -69587,7 +69693,9 @@ mod tests {
     /// continuation steps in the seat template. Braids's Frightful Return
     /// chapter III: "If they don't, they lose 2 life and you draw a card" — the
     /// draw stays with the gated life loss instead of detaching as the
-    /// once-after-all-seats tail.
+    /// once-after-all-seats tail. This covers the splitter rule on a misparsed
+    /// AST: chapter III's fan-out is the face's recorded `wrong_player` shape,
+    /// so the row pins splitter behavior, not the printed instruction.
     #[test]
     fn player_scope_gated_instruction_keeps_its_continuation_steps() {
         let resolved = braids_iii_resolved();

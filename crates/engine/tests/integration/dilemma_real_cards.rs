@@ -11,8 +11,10 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::log::LogSegment;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -106,7 +108,7 @@ fn random_modal_dilemma_observers_sit_above_the_whole_original_batch() {
         .collect();
     order.extend((0..triggers.len()).filter(|&i| triggers[i].source_id == adeline));
     assert_eq!(order.len(), 4);
-    runner
+    let ordered = runner
         .act(GameAction::OrderTriggers { order })
         .expect("ordering is accepted");
 
@@ -124,6 +126,24 @@ fn random_modal_dilemma_observers_sit_above_the_whole_original_batch() {
         dilemmas(&runner, P0),
         2,
         "each Cult trigger faced one dilemma"
+    );
+    let narrated = ordered
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.segments.as_slice(),
+                [
+                    LogSegment::PlayerName { player_id, .. },
+                    LogSegment::Text(space),
+                    LogSegment::Text(label),
+                ] if *player_id == P0 && space == " " && label == "faces a dilemma"
+            )
+        })
+        .count();
+    assert_eq!(
+        narrated, 2,
+        "each placed dilemma is narrated once through the action's event buffer"
     );
     let _ = isshin;
 
@@ -230,15 +250,17 @@ fn jett_reno_at_power_three_still_surveils() {
     assert_eq!(drawn, 0, "power 3: no draw");
 }
 
-/// The printed "face a dilemma" class: nine cards. Tell Me What You See is the
-/// only one reported unsupported, through its typed confirmed-misparse row
-/// (`condition_wrong`: its optional draw is offered to a drawer who cannot
-/// draw, CR 121.3a, which the engine does not yet check). The other eight
-/// printed cards have no coverage gap. Paired reach-guard: Palantir of
-/// Orthanc, a separate marked card in the same database, still reports its own
-/// `wrong_object` gap, so the gap query reaches marked faces.
+/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko is
+/// the only one reported unsupported, through its typed confirmed-misparse row
+/// (`other`: the activated ability's free-cast window never projects a
+/// prototype card's alternative mana value, CR 718.3a + CR 702.160a). The
+/// other eight printed cards have no coverage gap; Tell Me What You See's
+/// `condition_wrong` row was deleted with the draw-allowance fix. Paired
+/// reach-guard: Palantir of Orthanc, a separate marked card in the same
+/// database, still reports its own `wrong_object` gap, so the gap query
+/// reaches marked faces.
 #[test]
-fn only_tell_me_what_you_see_of_the_dilemma_class_reports_a_gap() {
+fn only_sisko_and_palantir_of_the_dilemma_class_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
     let gaps_of = |name: &str| {
         card_face_gaps(
@@ -253,12 +275,12 @@ fn only_tell_me_what_you_see_of_the_dilemma_class_reports_a_gap() {
         "reach-guard: a marked face reports its typed gap"
     );
     assert_eq!(
-        gaps_of("Tell Me What You See"),
-        vec!["Misparse:condition_wrong".to_string()],
-        "Tell Me What You See is unsupported through the typed gap"
+        gaps_of("Captain Benjamin Sisko"),
+        vec!["Misparse:other".to_string()],
+        "Sisko is unsupported through the prototype-admission gap"
     );
     for name in [
-        "Captain Benjamin Sisko",
+        "Tell Me What You See",
         "Elim Garak, Simple Tailor",
         "Gabriel Lorca, Mirror Menace",
         "Jett Reno, Problem Solver",
@@ -273,4 +295,93 @@ fn only_tell_me_what_you_see_of_the_dilemma_class_reports_a_gap() {
             gaps_of(name)
         );
     }
+}
+
+/// Open-defect witness for `captain benjamin sisko` (`Misparse:other`):
+/// CR 718.3a + CR 702.160a require a free-cast window to evaluate a prototype
+/// card with its alternative mana cost. P0 controls Sisko and two other
+/// Officers (three total), so the window admits spells with mana value 3 or
+/// less. The top five include Combat Thresher (normal mana value 7; prototype
+/// {2}{W} is mana value 3) and Grizzly Bears (mana value 2). The engine
+/// projects only the front face, so it offers Bears and not Thresher. This
+/// test asserts the CURRENT wrong absence and must be inverted when the
+/// prototype-admission follow-up lands.
+#[test]
+fn sisko_free_cast_does_not_offer_a_prototype_spell() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // The top five: both spell cards plus three lands.
+    scenario.add_real_card(P0, "Combat Thresher", Zone::Library, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Island", Zone::Library, db);
+    }
+    let sisko = scenario.add_real_card(P0, "Captain Benjamin Sisko", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario
+            .add_creature(P0, "Officer", 1, 1)
+            .with_subtypes(vec!["Officer"]);
+    }
+    // The activated cost {2}{W}{U}{B}{R}{G} is paid by seven colored lands.
+    for color in [
+        ManaColor::White,
+        ManaColor::Blue,
+        ManaColor::Black,
+        ManaColor::Red,
+        ManaColor::Green,
+        ManaColor::White,
+        ManaColor::Blue,
+    ] {
+        scenario.add_basic_land(P0, color);
+    }
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: sisko,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Sisko");
+    let mut offered: Vec<String> = Vec::new();
+    let mut saw_window = false;
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::FreeCastWindow { candidates, .. },
+                ..
+            } => {
+                saw_window = true;
+                offered.extend(
+                    candidates
+                        .iter()
+                        .map(|id| runner.state().objects[id].name.clone()),
+                );
+                runner
+                    .act(GameAction::FreeCastWindowChoice { selection: None })
+                    .expect("decline the free-cast window");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while the ability resolves");
+            }
+            other => panic!("unexpected prompt {other:?}; offered {offered:?}"),
+        }
+    }
+    assert!(saw_window, "REACH: the free-cast window opened");
+    assert!(runner.state().stack.is_empty(), "the stack settled");
+    assert!(
+        offered.iter().any(|name| name == "Grizzly Bears"),
+        "REACH: a legal non-prototype spell is offered: {offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|name| name == "Combat Thresher"),
+        "open defect: the prototype's {{2}}{{W}} form (mana value 3, CR 718.3a) is not projected; offered {offered:?}"
+    );
 }
