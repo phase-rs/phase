@@ -1054,7 +1054,10 @@ fn unsupported_card_entry_names_are_additive_on_the_wire() {
         "an empty entry_names list is omitted: {wire}"
     );
 
-    card.entry_names = vec!["Synthetic Card A".to_string(), "Synthetic Card A//B".to_string()];
+    card.entry_names = vec![
+        "Synthetic Card A".to_string(),
+        "Synthetic Card A//B".to_string(),
+    ];
     let wire = serde_json::to_value(&card).expect("UnsupportedCard serializes");
     assert_eq!(
         wire["entry_names"],
