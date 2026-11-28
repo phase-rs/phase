@@ -290,7 +290,7 @@ fn chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
 //     gated `Shuffle` on this very sentence:
 //     `oracle_effect::tests::hunger_tide_rises_chapter_iv_sacrifice_search_put_chain` and
 //     `oracle_effect::tests::claim_jumper_parses_repeat_once_while_opponent_lands` (the latter
-//     asserted no `Shuffle` before the guard was lowered).
+//     previously asserted the repeat, not the `Shuffle`, before the guard was lowered).
 //
 // The claim V1 was meant to carry — a non-candidate guard gaps at the seam with no body
 // emitted — is true of the EVENT reading, and V13 already carries exactly that claim at

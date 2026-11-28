@@ -6859,9 +6859,11 @@ impl ResolvedAbility {
     /// The result rides the context of every node because a suspended chain is parked in
     /// separate continuation frames and only each node's own `SpellContext` survives the
     /// suspension and a serialize/restore; this is the same carrier as
-    /// `set_guess_outcome_recursive` and `set_optional_effect_performed_recursive`. The list
-    /// holds only the `(player, action)` pairs of the one instruction that just resolved,
-    /// deduplicated, and is stamped only on chains that carry a `PerformedActionThisWay` gate
+    /// `set_guess_outcome_recursive` and `set_optional_effect_performed_recursive`. Each call
+    /// adds the `(player, action)` pairs of one instruction's event window, skipping pairs a
+    /// node already holds, so each node's list is the deduplicated union of every stamp its
+    /// chain received (a later search by another player is kept next to an earlier one). It is
+    /// stamped only on chains that carry a `PerformedActionThisWay` gate
     /// (`with_performed_actions_stamped` returns `None` otherwise).
     pub fn record_performed_actions_this_way_recursive(
         &mut self,
