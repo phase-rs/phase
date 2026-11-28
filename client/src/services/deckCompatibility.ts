@@ -36,9 +36,9 @@ export interface UnsupportedCard {
   /** Per-gap detail (handler + clause) from newer engines; older builds omit it. */
   gap_details?: GapDetail[];
   /** Every deck-request spelling that resolves to this card, in engine order
-   *  (sorted, byte-exact as requested). Newer engines send it; older builds
-   *  omit it, in which case `MoveList.unsupportedFor`'s composite fallback
-   *  still covers the canonical "A // B" spelling. */
+   *  (sorted, byte-exact as requested). Deck rows are matched only through the
+   *  engine-provided resolved name and these `entry_names`; older builds that
+   *  omit the field match only the resolved name. */
   entry_names?: string[];
 }
 

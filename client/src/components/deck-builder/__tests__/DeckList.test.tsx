@@ -357,11 +357,11 @@ describe("DeckList unsupported card reasons", () => {
   }
 
   it("keys reasons by every entry spelling the engine reports", () => {
-    // Glued "A//B", slash "A/B" and the accent-less alias fail without the
-    // engine's entry_names: the fallback splits only the spaced separator and
-    // knows only the resolved face name. The plain and spaced rows are the
-    // positive controls, and the Lightning Bolt row is the reach guard that
-    // the others are not rendering a reason by accident.
+    // Glued "A//B", slash "A/B" and the accent-less alias resolve only because
+    // the engine's entry_names keys them; the client does not derive names. The
+    // plain and spaced rows are the positive controls, and the Lightning Bolt
+    // row is the reach guard that the others are not rendering a reason by
+    // accident.
     const container = renderWithCompatibility(withEntryNames, [
       "Unholy Annex",
       "Unholy Annex // Ritual Chamber",
@@ -388,9 +388,11 @@ describe("DeckList unsupported card reasons", () => {
     ).toBeNull();
   });
 
-  it("still resolves the canonical spaced composite on an older engine", () => {
-    // Older engines omit entry_names; 393's fallback must keep the canonical
-    // "A // B" spelling working, and nothing else.
+  it("does not guess a composite entry's coverage on an engine without entry_names", () => {
+    // Older engines omit entry_names; the client does not derive names, so the
+    // engine's entry_names is the only association and only the exact resolved
+    // name ("Unholy Annex") carries the reason. Both composite spellings must
+    // stay uncovered.
     const olderEngine = compatibilityResult({
       total_unique: 2,
       supported_unique: 1,
@@ -408,14 +410,17 @@ describe("DeckList unsupported card reasons", () => {
       "Unholy Annex//Ritual Chamber",
     ]);
 
-    for (const spelling of ["Unholy Annex", "Unholy Annex // Ritual Chamber"]) {
-      expectReasons(container, spelling, /each opponent loses 2 life/i);
+    expectReasons(container, "Unholy Annex", /each opponent loses 2 life/i);
+    for (const spelling of [
+      "Unholy Annex // Ritual Chamber",
+      "Unholy Annex//Ritual Chamber",
+    ]) {
+      expect(
+        within(row(container, spelling)).queryByRole("button", {
+          name: /expand details/i,
+        }),
+      ).toBeNull();
     }
-    expect(
-      within(row(container, "Unholy Annex//Ritual Chamber")).queryByRole("button", {
-        name: /expand details/i,
-      }),
-    ).toBeNull();
   });
 
   it("shows the reason panel on an unsupported commander row", () => {

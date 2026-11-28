@@ -126,20 +126,21 @@ describe("MoveList unsupported coverage lookup", () => {
     "If you control a Demon, each opponent loses 2 life and you gain 2 life.";
 
   // The engine reports coverage per resolved CardFace, so a Room names only its
-  // front face ("Unholy Annex") while the deck entry keeps the composite
-  // spelling. The row must still surface the engine's explanation.
+  // front face ("Unholy Annex"), and lists the deck's spellings in entry_names.
+  // DeckList keys the map by both; the row must surface the engine's
+  // explanation through that map alone.
+  const annexCard: UnsupportedCard = {
+    name: "Unholy Annex",
+    gaps: ["Effect:Unimplemented"],
+    copies: 1,
+    oracle_text: "Enchantment — Room",
+    parse_details: [],
+    gap_details: [{ handler: "Effect:Unimplemented", source_text: CLAUSE }],
+    entry_names: ["Unholy Annex", "Unholy Annex // Ritual Chamber"],
+  };
   const unsupportedMap: Map<string, UnsupportedCard> = new Map([
-    [
-      "Unholy Annex",
-      {
-        name: "Unholy Annex",
-        gaps: ["Effect:Unimplemented"],
-        copies: 1,
-        oracle_text: "Enchantment — Room",
-        parse_details: [],
-        gap_details: [{ handler: "Effect:Unimplemented", source_text: CLAUSE }],
-      },
-    ],
+    ["Unholy Annex", annexCard],
+    ["Unholy Annex // Ritual Chamber", annexCard],
   ]);
 
   it("matches a composite entry to its front-face coverage entry", () => {
