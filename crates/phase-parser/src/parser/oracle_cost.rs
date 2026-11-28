@@ -1242,8 +1242,11 @@ fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
             };
         }
         // CR 107.3a + CR 118.8: "Exile X card(s) from your graveyard" — variable
-        // count announced during casting (Harvest Pyre). Ordered before the typed
-        // `parse_type_phrase_folding` arm, which cannot represent a bare zone with no filter.
+        // count announced during casting (Harvest Pyre). One "x " head feeds the
+        // bare-zone form and the typed form below: both are the same announced
+        // count, and the typed arm would otherwise fall to the numeric branch's
+        // X→0 sentinel and pay a free cost. The untyped arm stays first because
+        // a bare zone has no filter to carry.
         if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
@@ -1264,6 +1267,20 @@ fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
                     count: EXILE_COST_X,
                     zone: Some(Zone::Graveyard),
                     filter: None,
+                };
+            }
+            // CR 107.3a + CR 601.2b: "Exile X <type> cards from your graveyard"
+            // (Haunting Misery, Chill Haunting, Ludevic, Necrogenius) carries the
+            // same announced count with the printed type restriction. Gated on
+            // the filter's zone so a non-graveyard typed exile ("Exile X
+            // artifacts you control") keeps its existing parse.
+            let (filter, remainder) = parse_type_phrase_folding(rest_after_x);
+            if remainder.trim().is_empty() && extract_filter_zone(&filter) == Some(Zone::Graveyard)
+            {
+                return AbilityCost::Exile {
+                    count: EXILE_COST_X,
+                    zone: Some(Zone::Graveyard),
+                    filter: Some(filter),
                 };
             }
         }
@@ -4600,6 +4617,75 @@ mod tests {
                 filter: None,
             }
         );
+    }
+
+    #[test]
+    fn cost_exile_x_creature_cards_from_graveyard_keeps_x_and_the_type() {
+        match parse_oracle_cost("Exile X creature cards from your graveyard") {
+            AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            } => {
+                assert_eq!(count, EXILE_COST_X);
+                assert_eq!(zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the creature restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected typed Exile X cost, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cost_ludevic_necrogenius_keeps_the_typed_graveyard_exile_leg() {
+        match parse_oracle_cost("{X}{U}{U}{B}{B}, Exile X creature cards from your graveyard") {
+            AbilityCost::Composite { costs } => {
+                assert!(
+                    matches!(costs.first(), Some(AbilityCost::Mana { cost: _ })),
+                    "the mana leg must stay first: {costs:?}"
+                );
+                match costs.get(1) {
+                    Some(AbilityCost::Exile {
+                        count,
+                        zone,
+                        filter,
+                    }) => {
+                        assert_eq!(*count, EXILE_COST_X);
+                        assert_eq!(*zone, Some(Zone::Graveyard));
+                        let Some(TargetFilter::Typed(tf)) = filter else {
+                            panic!("the creature restriction must survive as a typed filter");
+                        };
+                        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                        assert!(tf.properties.contains(&FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        }));
+                    }
+                    other => panic!("Expected the typed graveyard exile leg, got {other:?}"),
+                }
+            }
+            other => panic!("Expected Composite cost for Ludevic, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cost_exile_x_typed_non_graveyard_keeps_its_existing_parse() {
+        match parse_oracle_cost("Exile X artifacts you control") {
+            AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            } => {
+                assert_ne!(count, EXILE_COST_X);
+                assert_ne!(zone, Some(Zone::Graveyard));
+                assert!(matches!(filter, Some(TargetFilter::Typed(_))));
+            }
+            other => panic!("Expected Exile cost, got {other:?}"),
+        }
     }
 
     #[test]

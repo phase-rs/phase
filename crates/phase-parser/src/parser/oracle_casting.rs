@@ -2114,6 +2114,32 @@ Trample";
     }
 
     #[test]
+    fn parse_additional_cost_exile_x_typed_creature_cards_from_graveyard() {
+        let lower =
+            "as an additional cost to cast this spell, exile x creature cards from your graveyard.";
+        let raw =
+            "As an additional cost to cast this spell, exile X creature cards from your graveyard.";
+        match parse_additional_cost_line(lower, raw) {
+            Some(AdditionalCost::Required(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            })) => {
+                assert_eq!(count, crate::types::ability::EXILE_COST_X);
+                assert_eq!(zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the creature restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected Required(Exile X creature cards), got {other:?}"),
+        }
+    }
+
+    #[test]
     fn parse_additional_cost_optional_sacrifice() {
         let lower = "as an additional cost to cast this spell, you may sacrifice an artifact.";
         let raw = "As an additional cost to cast this spell, you may sacrifice an artifact.";
