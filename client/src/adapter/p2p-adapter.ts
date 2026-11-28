@@ -4,6 +4,7 @@ import type {
   AiProposalSubmission,
   ContestClickInput,
   ContestDriveResult,
+  DecisionBinding,
   EngineAdapter,
   EngineSnapshot,
   FormatConfig,
@@ -30,7 +31,6 @@ import type {
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "./generated/interaction";
-import type { BracketDeckRequest, BracketEstimate } from "../types/bracketEstimate";
 
 import {
   AdapterError,
@@ -111,6 +111,8 @@ import {
   type P2PTerminalResult,
 } from "../services/p2pTerminalResult";
 import { NativeEngineSocket } from "../services/nativeEngineSocket";
+import { minimumDeckSizeOf } from "../services/draftFormatConfig";
+import { isArchenemyFamilyFormat } from "../data/formatRegistry";
 import i18n from "i18next";
 
 /**
@@ -1356,6 +1358,7 @@ function defaultSeatState(playerCount: number, formatConfig?: FormatConfig): Sea
       singleton: false,
       command_zone: false,
       commander_damage_threshold: null,
+      poison_counter_threshold: 10,
       range_of_influence: null,
       team_based: false,
       sideboard_policy: { type: "Limited", data: 15 },
@@ -1384,6 +1387,7 @@ export function aiActorFromWaitingFor(
   waitingFor: WaitingFor,
   seats: SeatState["seats"],
   authorizedSubmitter: PlayerId,
+  decisionBindings?: DecisionBinding[],
 ): PlayerId | null {
   if (
     waitingFor.type === "MulliganDecision" ||
@@ -1406,6 +1410,19 @@ export function aiActorFromWaitingFor(
   // multiplayer. This mirrors the `aiController.ts` fix for #2012. With no
   // turn-control effect, `priority_player === data.player` for every
   // single-acting state, so this is a no-op.
+  // CR 805.5a + CR 723.5: on a shared-team priority window the parked
+  // representative is not the only seat that may act. Drive the first AI
+  // AUTHORIZED ACTOR among the engine-authored pending decision bindings so
+  // an AI teammate stays eligible while the window sits on its
+  // representative, an AI controller of humans is scheduled, and a human
+  // controller of AI stays manual. Falls back to the authorized submitter
+  // when derived views are absent.
+  if (waitingFor.type === "Priority" && decisionBindings?.length) {
+    return (
+      decisionBindings.find((b) => seats[b.authorized_actor]?.type === "Ai")
+        ?.authorized_actor ?? null
+    );
+  }
   // CR 732.2a: LoopShortcut's data field is `proposer`, not `player`; route to
   // the engine-derived authorized submitter (priority_player) exactly like the
   // `player in` states so an AI-owned controller seat drives the declare.
@@ -1430,6 +1447,45 @@ export function playerSlotsFromSeatView(view: SeatView): PlayerSlot[] {
             ? ""
             : `Player ${playerId + 1}`,
   }));
+}
+
+/**
+ * Horde Magic: the lowest seat anchoring one contiguous run of AI seats
+ * covering the whole Horde roster (`rosterSize` = 1 + co-Horde decks), or
+ * -1 when the layout has no such run. The engine designates
+ * `archenemy..archenemy+N` as the Horde, and those seats must ALL be AI —
+ * the survivors are the humans — so the caller rejects a -1 layout rather
+ * than reassigning a human seat. Same rule as server-core's `horde_anchor`
+ * on the WS path.
+ */
+export function hordeAnchorSeat(seats: SeatKind[], rosterSize: number): number {
+  return seats.findIndex((_, s) =>
+    Array.from({ length: rosterSize }, (_, o) => seats[s + o]?.type === "Ai").every(Boolean),
+  );
+}
+
+/**
+ * Archenemy: remap the host-picked lobby archenemy seat onto the compacted
+ * engine seat order, or -1 when the picked seat has no player. A partial
+ * start (`startNow` with waiting seats) drops unfilled seats from the engine
+ * order, so lobby seat N is engine seat (N minus unfilled seats below N) —
+ * passing the lobby seat through would designate the wrong player. Seat 0
+ * (the host) always maps to engine seat 0. The filled-seat predicate here
+ * must stay identical to the opponent-collection loop in
+ * `startPregameGameInner` (JoinedHuman + Ai); anything else never reaches
+ * the engine. The caller rejects a -1 rather than designating a seat with
+ * no player.
+ */
+export function remapArchenemySeat(seats: SeatKind[], lobbySeat: number): number {
+  if (!Number.isInteger(lobbySeat) || lobbySeat < 0 || lobbySeat >= seats.length) return -1;
+  const kind = seats[lobbySeat]?.type;
+  if (kind === "WaitingHuman") return -1;
+  if (lobbySeat === 0) return 0;
+  let filledBelow = 0;
+  for (let s = 1; s < lobbySeat; s++) {
+    if (seats[s]?.type === "JoinedHuman" || seats[s]?.type === "Ai") filledBelow++;
+  }
+  return filledBelow + 1;
 }
 
 function traceAdapter(side: "Host" | "Guest", event: string, data?: Record<string, unknown>): void {
@@ -2451,6 +2507,7 @@ export class P2PHostAdapter implements EngineAdapter {
         waitingFor as WaitingFor,
         this.pregameSeatState.seats,
         state.priority_player,
+        state.derived?.priority_decision_bindings,
       );
       if (actor == null) {
         return;
@@ -2887,6 +2944,30 @@ export class P2PHostAdapter implements EngineAdapter {
         ? guestDeckRaw
         : { main_deck: [], sideboard: [], commander: [], planar_deck: [], scheme_deck: [] };
 
+      // Resource bounds on the guest's printings sidecar, decided by the engine (one
+      // authority with every server ingress). Fail-closed: a refusal or a failed check
+      // kicks before the deck is stored, persisted, forwarded to the native bridge or
+      // started, so a native-side refusal can never fall back to an unchecked admission.
+      let refusal: string | null = null;
+      try {
+        await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
+      } catch (err) {
+        refusal = err instanceof Error ? err.message : String(err);
+      }
+      // The await yields: a same-session resume may have claimed the host lease, or the
+      // guest may have disconnected. Re-check both before acting on the verdict or
+      // attaching natively, exactly as after the native attach below.
+      if (!this.ownsAuthority()) {
+        this.rejectSuperseded(session);
+        return;
+      }
+      if (this.closedPregameSessions.has(session)) return;
+      if (refusal !== null) {
+        void this.send(session, { type: "kick", reason: `Deck rejected: ${refusal}` });
+        session.close("Deck rejected");
+        return;
+      }
+
       if (this.nativeBridge) {
         try {
           await this.nativeBridge.attachGuest(pid, guestDeck, displayName ?? `Player ${pid + 1}`);
@@ -2982,6 +3063,10 @@ export class P2PHostAdapter implements EngineAdapter {
           // and `[]` identically, so this is a contract-vocabulary choice, not
           // a rules one.)
           draft_set_codes: (this.hostDeckData as DeckListPayload).draft_set_codes,
+          // CR 100.2b + CR 702.139b: the room's own minimum deck size (a draft
+          // match carries its Cube's), which a "minimum deck size" companion
+          // condition reads. Absent for a fixed-size rule.
+          min_deck_size: minimumDeckSizeOf(this.formatConfig),
           selected_format: this.formatConfig!.format,
         }) as { compatible: boolean; reasons: string[] };
 
@@ -3076,9 +3161,17 @@ export class P2PHostAdapter implements EngineAdapter {
           continue;
         }
         if (kind.type === "Ai") {
-          const deck = this.aiDecks.get(seat);
+          let deck = this.aiDecks.get(seat);
           if (!deck) {
-            throw new AdapterError("P2P_ERROR", `AI seat ${seat} is missing a resolved deck`, false);
+            // Horde: the AI seat is the self-piloting Horde, whose library is the
+            // engine-supplied challenge deck (injected — and any submitted deck
+            // cleared — at game load). It needs no user-provided deck, so use the
+            // host deck as a well-formed placeholder that the engine discards.
+            if (this.formatConfig?.format === "Horde") {
+              deck = hostDeck.player;
+            } else {
+              throw new AdapterError("P2P_ERROR", `AI seat ${seat} is missing a resolved deck`, false);
+            }
           }
           orderedOpponents.push(deck);
           orderedDifficulties.push(kind.data.difficulty);
@@ -3121,6 +3214,48 @@ export class P2PHostAdapter implements EngineAdapter {
       const playerCount = allowPartialStart
         ? orderedOpponents.length + 1
         : this.pregameSeatState.seats.length;
+      // Horde Magic: the Horde is the self-piloting deck, played by AI seats —
+      // not the host (seat 0), who is a survivor. Point `archenemy_player`
+      // (the Horde anchor) at the lowest seat starting one contiguous run of
+      // AI seats covering the whole Horde roster, so the engine designates
+      // those seats as the Horde: it loads the challenge-deck libraries
+      // there, seats the humans as the survivor team, and gives the
+      // survivors the first turn. Same rule as server-core's
+      // `horde_anchor`/`start_game` gate on the WS path: a layout with no
+      // such run (e.g. Two Towers at [human, AI, human]) is rejected here
+      // rather than reassigning a human seat.
+      let formatConfigForInit = this.formatConfig;
+      if (formatConfigForInit?.format === "Horde") {
+        const rosterSize = 1 + (formatConfigForInit.horde_ruleset?.co_horde_decks?.length ?? 0);
+        const hordeSeat = hordeAnchorSeat(this.pregameSeatState.seats, rosterSize);
+        if (hordeSeat <= 0) {
+          throw new AdapterError(
+            "P2P_ERROR",
+            `Cannot start Horde game: no run of ${rosterSize} contiguous AI seats for the Horde roster`,
+            false,
+          );
+        }
+        formatConfigForInit = { ...formatConfigForInit, archenemy_player: hordeSeat };
+      }
+      // Archenemy: the host picks the archenemy seat at setup. A partial
+      // start compacts unfilled seats out of the engine order, so remap the
+      // lobby seat onto the engine order (identity when the room is full);
+      // a picked seat with no player rejects here rather than designating
+      // the wrong player (or tripping the engine's past-the-edge gate with
+      // a seat number from the wrong numbering).
+      if (formatConfigForInit && isArchenemyFamilyFormat(formatConfigForInit.format)) {
+        const picked = formatConfigForInit.archenemy_player ?? 0;
+        const remapped = remapArchenemySeat(this.pregameSeatState.seats, picked);
+        if (remapped < 0) {
+          throw new AdapterError(
+            "P2P_ERROR",
+            `Cannot start Archenemy game: seat ${picked + 1} (the picked archenemy) has no player`,
+            false,
+          );
+        }
+        formatConfigForInit = { ...formatConfigForInit, archenemy_player: remapped };
+      }
+
       if (this.disposed) await this.bailDisposed(false, "start");
       // The occupancy test, the install, and the multiplayer claim are one
       // engine call. `initializeMultiplayerHostGame` refuses an engine that
@@ -3136,7 +3271,7 @@ export class P2PHostAdapter implements EngineAdapter {
       try {
         transition = await this.applyBrowserMutation(() => this.wasm.initializeMultiplayerHostGame(
           deckPayload,
-          this.formatConfig,
+          formatConfigForInit,
           playerCount,
           this.matchConfig,
           undefined,
@@ -4423,14 +4558,6 @@ export class P2PHostAdapter implements EngineAdapter {
 
   restoreState(_state: PersistedGameState): void {
     throw new AdapterError("P2P_ERROR", "Undo not supported in P2P games", false);
-  }
-
-  estimateBracket(_deck: BracketDeckRequest): Promise<BracketEstimate | null> {
-    throw new AdapterError(
-      AdapterErrorCode.BRACKET_ESTIMATION_UNSUPPORTED,
-      "Bracket estimation is a local feature; not available in P2P sessions.",
-      false,
-    );
   }
 
   async sendConcede(): Promise<void> {
@@ -6172,14 +6299,6 @@ export class P2PGuestAdapter implements EngineAdapter {
 
   restoreState(_state: PersistedGameState): void {
     throw new AdapterError("P2P_ERROR", "Undo not supported in P2P games", false);
-  }
-
-  estimateBracket(_deck: BracketDeckRequest): Promise<BracketEstimate | null> {
-    throw new AdapterError(
-      AdapterErrorCode.BRACKET_ESTIMATION_UNSUPPORTED,
-      "Bracket estimation is a local feature; not available in P2P sessions.",
-      false,
-    );
   }
 
   sendConcede(): void {
