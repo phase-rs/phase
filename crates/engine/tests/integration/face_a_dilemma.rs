@@ -3615,6 +3615,81 @@ fn a_completed_non_active_casters_cast_trigger_returns_priority_to_the_caster() 
     );
 }
 
+/// F5-L (no-prompt path) — CR 117.3c + CR 117.5 + CR 603.3: P0 is the active
+/// player and controls the printed Dragonlair Spider ("Reach. Whenever an
+/// opponent casts a spell, create a 1/1 green Insect creature token."). P1
+/// casts Opt on P0's turn with its one Island (fixture `d.jsonl`); the Spider's
+/// untargeted trigger is put on the stack above Opt and opens no prompt, so the
+/// pass takes the no-choice stack-growth exit with nothing persisted. Priority
+/// belongs to P1, the non-active caster, not to the active player P0.
+///
+/// At head that exit falls back to the active seat P0; this row discriminates
+/// that fallback.
+#[test]
+fn a_non_active_casters_untargeted_cast_trigger_returns_priority_to_the_caster() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 0x5A1A);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spider = scenario.add_real_card(P0, "Dragonlair Spider", Zone::Battlefield, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "REACH: P1 holds priority on P0's turn: {:?}",
+        runner.state().waiting_for
+    );
+
+    cast(&mut runner, opt);
+
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
+         cast earned, not the active player: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "CR 117.3c: a no-prompt placement installs no construction recipient"
+    );
+
+    let stack = &runner.state().stack;
+    assert_eq!(
+        stack.len(),
+        2,
+        "REACH: Opt plus the Spider trigger: {stack:?}"
+    );
+    let opt_index = stack
+        .iter()
+        .position(|entry| {
+            entry.source_id == opt && matches!(entry.kind, StackEntryKind::Spell { .. })
+        })
+        .expect("Opt is on the stack");
+    let spider_index = stack
+        .iter()
+        .position(|entry| {
+            entry.source_id == spider
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .expect("the Spider's cast trigger is on the stack");
+    assert!(
+        spider_index > opt_index,
+        "CR 603.3: the trigger becomes the topmost object, above the spell that \
+         caused it"
+    );
+}
+
 /// F5-A (active-caster regression) — the active caster supplies no recipient:
 /// P0 controls Bothersome Quasit and casts Opt, so the prompt carries nothing
 /// and P2's concession at the goad prompt settles at P0, the active-player
