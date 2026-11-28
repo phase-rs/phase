@@ -1983,6 +1983,8 @@ pub enum ResolvedTriggerCollection {
         object: ObjectIncarnationRef,
         lki: Box<LKISnapshot>,
         copiable: Option<Box<CopiableValues>>,
+        #[serde(default)]
+        scope: crate::game::zones::ExitLkiScope,
     },
     /// CR 607.2a + CR 400.7: one source's linked-exile last known information changes.
     LinkedExile {

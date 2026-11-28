@@ -1463,10 +1463,8 @@ pub fn apply_resolved_trigger_collection(
             object,
             lki,
             copiable,
+            scope,
         } => {
-            state
-                .lki_cache
-                .insert(object.object_id, lki.as_ref().clone());
             state
                 .lki_by_incarnation
                 .entry(object.object_id)
@@ -1478,9 +1476,19 @@ pub fn apply_resolved_trigger_collection(
                     .entry(object.object_id)
                     .or_default()
                     .insert(object.incarnation, values.as_ref().clone());
-                state
-                    .lki_copiable_values
-                    .insert(object.object_id, values.as_ref().clone());
+            }
+            match scope {
+                super::zones::ExitLkiScope::Latest => {
+                    state
+                        .lki_cache
+                        .insert(object.object_id, lki.as_ref().clone());
+                    if let Some(values) = copiable {
+                        state
+                            .lki_copiable_values
+                            .insert(object.object_id, values.as_ref().clone());
+                    }
+                }
+                super::zones::ExitLkiScope::IncarnationOnly => {}
             }
         }
         ResolvedTriggerCollection::LinkedExile {
@@ -67633,5 +67641,70 @@ mod resolved_trigger_collection_appliers {
         assert!(replayed.lki_by_incarnation[&bear].contains_key(&incarnation.incarnation));
         assert!(replayed.lki_copiable_values_by_incarnation[&bear]
             .contains_key(&incarnation.incarnation));
+    }
+
+    /// Unbury: "Return target creature card from your graveyard to your hand." The card leaving
+    /// the graveyard keeps its own record; the object-keyed record stays the creature's death.
+    #[test]
+    fn a_recorded_graveyard_capture_keeps_the_earlier_departure_as_latest() {
+        let mut state = GameState::new_two_player(42);
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters
+            .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
+        move_to_zone(&mut state, bear, Zone::Graveyard, &mut Vec::new());
+        let death = state.lki_cache[&bear].clone();
+        assert!(
+            !death.counters.is_empty(),
+            "reach: the death snapshot differs from the card's"
+        );
+        let before = state.clone();
+        let carded = ObjectIncarnationRef::from_object(&state.objects[&bear]);
+        move_to_zone(&mut state, bear, Zone::Hand, &mut Vec::new());
+        let capture = state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::TriggerCollection(command))
+                    if matches!(
+                        command.collection,
+                        ResolvedTriggerCollection::CaptureLki { .. }
+                    ) =>
+                {
+                    Some(command.clone())
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("the graveyard departure records its capture");
+        let ResolvedTriggerCollection::CaptureLki { object, scope, .. } = &capture.collection
+        else {
+            unreachable!("filtered to a capture");
+        };
+        assert_eq!(object.incarnation, carded.incarnation);
+        assert_eq!(*scope, crate::game::zones::ExitLkiScope::IncarnationOnly);
+        let mut replayed = before;
+        assert_eq!(
+            apply_resolved_trigger_collection(&mut replayed, &capture),
+            Ok(())
+        );
+        assert_eq!(replayed.lki_by_incarnation, state.lki_by_incarnation);
+        assert_eq!(
+            replayed.lki_copiable_values_by_incarnation,
+            state.lki_copiable_values_by_incarnation
+        );
+        assert!(replayed.lki_by_incarnation[&bear].contains_key(&carded.incarnation));
+        assert_eq!(replayed.lki_cache[&bear], death);
+        assert_eq!(state.lki_cache[&bear], death);
     }
 }

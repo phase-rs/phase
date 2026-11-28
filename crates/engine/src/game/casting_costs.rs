@@ -2991,39 +2991,40 @@ pub(crate) fn restore_conspire_payment_origin(state: &mut GameState) {
         WaitingFor::PayCost { resume: CostResume::SpellCost { cost, .. }, .. }
             if cost.as_ref() == tap_cost
     );
-    if let WaitingFor::OptionalCostChoice { origin, cost, .. } = &mut state.waiting_for {
-        if *origin == AdditionalCostOrigin::Other && *cost == conspire {
-            *origin = AdditionalCostOrigin::Conspire;
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::OptionalCostChoice { origin, cost, .. } = waiting_for {
+            if *origin == AdditionalCostOrigin::Other && *cost == conspire {
+                *origin = AdditionalCostOrigin::Conspire;
+            }
         }
-    }
+    });
     for owner in PendingCastOwner::ALL {
-        let Some(pending) = state.pending_cast_at_mut(owner) else {
-            continue;
-        };
-        for instance in &mut pending.additional_cost_queue {
-            if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
-                instance.origin = AdditionalCostOrigin::Conspire;
+        state.edit_pending_cast_at(owner, |pending| {
+            for instance in &mut pending.additional_cost_queue {
+                if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
+                    instance.origin = AdditionalCostOrigin::Conspire;
+                }
             }
-        }
-        let tap_is_declared = selecting
-            || pending
-                .deferred_tapped_permanents
-                .iter()
-                .any(|tap| &tap.cost == tap_cost);
-        let payments = &mut pending.ability.context.additional_cost_payments;
-        if tap_is_declared
-            && !payments
-                .iter()
-                .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
-        {
-            if let Some(payment) = payments.iter_mut().rev().find(|payment| {
-                payment.origin == AdditionalCostOrigin::Other
-                    && payment.origin_ordinal == 0
-                    && payment.count == 1
-            }) {
-                payment.origin = AdditionalCostOrigin::Conspire;
+            let tap_is_declared = selecting
+                || pending
+                    .deferred_tapped_permanents
+                    .iter()
+                    .any(|tap| &tap.cost == tap_cost);
+            let payments = &mut pending.ability.context.additional_cost_payments;
+            if tap_is_declared
+                && !payments
+                    .iter()
+                    .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
+            {
+                if let Some(payment) = payments.iter_mut().rev().find(|payment| {
+                    payment.origin == AdditionalCostOrigin::Other
+                        && payment.origin_ordinal == 0
+                        && payment.count == 1
+                }) {
+                    payment.origin = AdditionalCostOrigin::Conspire;
+                }
             }
-        }
+        });
     }
 }
 
@@ -14744,6 +14745,7 @@ pub(super) fn bounded_blight_cost_max(
         AbilityCost::Blight {
             count: crate::types::ability::BlightCount::AnnouncedX { maximum },
         } => Some(bounded_blight_x_max(state, player, source, maximum)),
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Composite { costs } => costs
             .iter()
             .filter_map(|cost| bounded_blight_cost_max(state, player, source, cost))

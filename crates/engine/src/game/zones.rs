@@ -228,10 +228,11 @@ fn retire_damage_history_on_zone_change(
 /// CR 608.2h: preserve the departing incarnation before its characteristics
 /// are reset. A caller outside zone cleanup supplies the pre-move attachments.
 /// Which last-known-information records an exit snapshot writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExitLkiScope {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ExitLkiScope {
     /// The object-keyed record that readers take as its most recent
     /// departure, plus the record for the departing incarnation.
+    #[default]
     Latest,
     /// Only the departing incarnation's record. The object-keyed record keeps
     /// an earlier departure's snapshot (a creature's death, read after the
@@ -282,33 +283,16 @@ pub(super) fn capture_exit_lki(
         attachments,
         produceable_mana_types: Vec::new(),
     };
-    match scope {
-        ExitLkiScope::Latest => {
-            crate::game::triggers::resolve_and_apply_trigger_collection(
-                state,
-                ResolvedTriggerCollection::CaptureLki {
-                    object: occurrence,
-                    lki: Box::new(lki),
-                    copiable: lki_copiable_values.map(Box::new),
-                },
-            )
-            .expect("a last-known-information capture has no replay precondition");
-        }
-        ExitLkiScope::IncarnationOnly => {
-            state
-                .lki_by_incarnation
-                .entry(object_id)
-                .or_default()
-                .insert(occurrence.incarnation, lki);
-            if let Some(values) = lki_copiable_values {
-                state
-                    .lki_copiable_values_by_incarnation
-                    .entry(object_id)
-                    .or_default()
-                    .insert(occurrence.incarnation, values);
-            }
-        }
-    }
+    crate::game::triggers::resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::CaptureLki {
+            object: occurrence,
+            lki: Box::new(lki),
+            copiable: lki_copiable_values.map(Box::new),
+            scope,
+        },
+    )
+    .expect("a last-known-information capture has no replay precondition");
 }
 
 /// CR 400.7: Snapshot LKI and apply all cleanup side effects when an object

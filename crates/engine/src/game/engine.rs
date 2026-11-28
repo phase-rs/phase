@@ -2215,7 +2215,7 @@ fn reconcile_parked_unless_payment_after_departure(
         } else {
             *creatures = eligible;
         }
-        state.waiting_for = result.waiting_for.clone();
+        state.set_waiting_for(result.waiting_for.clone());
         return Ok(true);
     }
     match parked_unless_payment_repair(state, &result.waiting_for) {

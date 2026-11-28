@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The resolved-rules journal's CaptureLki command gains its exit scope, so a graveyard departure's incarnation-only capture is journaled"
+}

@@ -286,6 +286,11 @@ pub const FOREIGN_POSITION_EQ: &[&str] = &[
     "NonZeroU32",
     "NonZeroU64",
     "NonZeroUsize",
+    "NonZeroI8",
+    "NonZeroI16",
+    "NonZeroI32",
+    "NonZeroI64",
+    "NonZeroIsize",
     "PhantomData",
     "Vector",
     "OrdMap",
@@ -1772,6 +1777,8 @@ pub(crate) enum Count {
     CrimesThisTurn(PlayerId),
     DrawsThisTurn(PlayerId),
     DrawsThisStep(PlayerId),
+    /// CR 508.3a: how many times this turn the object's incarnation was declared as an attacker.
+    AttackDeclarations(ObjectId, u64),
 }
 
 impl Count {
@@ -1828,6 +1835,10 @@ impl Count {
             }
             Self::DrawsThisTurn(id) => player(id).map(|p| i128::from(p.cards_drawn_this_turn)),
             Self::DrawsThisStep(id) => player(id).map(|p| i128::from(p.cards_drawn_this_step)),
+            Self::AttackDeclarations(id, incarnation) => Some(
+                crate::game::combat::attack_declarations_this_turn(state, *id, *incarnation)
+                    as i128,
+            ),
         }
     }
 }
@@ -3584,15 +3595,25 @@ impl AdvanceOperands for AttackDeclarationRecord {
         let Self {
             object_id,
             incarnation,
+            ordinal_this_turn,
             lki,
             is_token: _,
             is_commander: _,
         } = self;
+        let declarations =
+            incarnation.map(|incarnation| Count::AttackDeclarations(*object_id, incarnation));
         if let Some(incarnation) = incarnation {
             f(Operand::Incarnation(*object_id, incarnation));
         }
         object_id.operands(f);
         lki_operands(lki, *object_id, f);
+        if let (Some(declarations), Some(ordinal)) = (declarations, ordinal_this_turn) {
+            reading(
+                f,
+                ReadingSubject::Count(declarations),
+                ReadingRef::U32(ordinal),
+            );
+        }
     }
 }
 
@@ -4501,6 +4522,7 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
                 object,
                 lki,
                 copiable: _,
+                scope: _,
             } => {
                 let id = object.object_id;
                 object.operands(f);
@@ -4971,6 +4993,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::UnlessPaymentChooseCost { .. }
             | WaitingFor::WardDiscardChoice { .. }
             | WaitingFor::WardSacrificeChoice { .. }
+            | WaitingFor::UnlessBlightChoice { .. }
             | WaitingFor::UnlessBounceChoice { .. }
             | WaitingFor::ChooseRingBearer { .. }
             | WaitingFor::ChooseRoomDoor { .. }
@@ -5489,6 +5512,7 @@ impl AdvanceOperands for PendingCast {
             delved_cards,
             deferred_sacrificed_permanents: _,
             deferred_tapped_permanents: _,
+            unpaid_replicate_energy: _,
             pinned_pool_units,
             cancel_restore_prepared_source,
             payment_mode: _,
@@ -5496,6 +5520,7 @@ impl AdvanceOperands for PendingCast {
             activation_residual: _,
             activation_target_selection: _,
             activation_cost_committed: _,
+            blight_in_flight: _,
             alt_cost_grant_source,
             activation_trigger_collection,
             activation_phyrexian_intent: _,
@@ -9724,6 +9749,21 @@ fn subject_plan(
                             }
                         }
                         (ReadingSubject::Count(count), ReadingSubject::Count(live_count)) => {
+                            // CR 400.7: the live read names the live object's incarnation.
+                            let live_count = match (count, live_count) {
+                                (
+                                    Count::AttackDeclarations(a, held),
+                                    Count::AttackDeclarations(b, _),
+                                ) => {
+                                    let moved = i128::from(*held)
+                                        + differ(incarnation(from, *a), incarnation(to, *b))?;
+                                    Count::AttackDeclarations(
+                                        *b,
+                                        u64::try_from(moved).map_err(|_| REFUSED)?,
+                                    )
+                                }
+                                _ => live_count.clone(),
+                            };
                             differ(count.read(from), live_count.read(to))?
                         }
                         (ReadingSubject::Register(register), ReadingSubject::Register(_)) => {

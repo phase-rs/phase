@@ -7256,16 +7256,26 @@ fn validate_declaration_core(
 }
 
 pub(super) fn next_attack_declaration_ordinal(state: &GameState, attacker: &GameObject) -> u32 {
-    let previous_declarations = state
+    u32::try_from(attack_declarations_this_turn(
+        state,
+        attacker.id,
+        attacker.incarnation,
+    ))
+    .unwrap_or(u32::MAX)
+    .saturating_add(1)
+}
+
+/// CR 508.3a + CR 400.7: how many times this turn this incarnation was declared as an attacker.
+pub(crate) fn attack_declarations_this_turn(
+    state: &GameState,
+    object_id: ObjectId,
+    incarnation: u64,
+) -> usize {
+    state
         .attacker_declarations_this_turn
         .iter()
-        .filter(|record| {
-            record.object_id == attacker.id && record.incarnation == Some(attacker.incarnation)
-        })
-        .count();
-    u32::try_from(previous_declarations)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1)
+        .filter(|record| record.object_id == object_id && record.incarnation == Some(incarnation))
+        .count()
 }
 
 pub fn declare_attackers_with_bands(

@@ -1467,7 +1467,7 @@ pub(super) fn handle_unless_payment(
                     *poll = remaining.clone();
                     *affected = affected_object;
                 }
-                state.waiting_for = *prompt;
+                state.set_waiting_for(*prompt);
                 return Ok(action_result(events, state.waiting_for.clone()));
             }
             return finish_unless_payment(

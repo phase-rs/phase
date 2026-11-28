@@ -631,6 +631,7 @@ mod rankle_and_torbran;
 mod raubahn_bull_of_ala_mhigo;
 mod razorkin_needlehead_opponent_draw_damage_2869;
 mod reapers_scythe;
+mod rebased_attack_declaration_ordinal;
 mod recipient_scoped_discard_filter;
 mod recurring_insight_6856;
 mod recursive_recruitment;
