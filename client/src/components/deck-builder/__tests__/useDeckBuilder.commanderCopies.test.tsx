@@ -497,7 +497,7 @@ describe("useDeckBuilder — commander-only compatibility", () => {
     bo3_ready: false,
     unknown_cards: [],
     selected_format_reasons: [],
-    color_identity: ["W", "U"],
+    color_identity: ["W", "U", "B"],
     color_distribution: [],
     coverage: {
       total_unique: 1,

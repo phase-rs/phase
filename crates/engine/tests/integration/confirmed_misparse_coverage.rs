@@ -769,9 +769,10 @@ const ZUR_CENSUS_CLAUSE: &str = "Whenever Zur attacks, you may search your libra
 /// Zur the Enchanter is not in the committed fixture, so build its face through
 /// the production MTGJSON -> Oracle path. Every printed field is verbatim from
 /// the Dominaria Remastered printing: {1}{W}{U}{B}, 1/4, Legendary Creature —
-/// Human Wizard, Flying. Parsing through `build_oracle_face` keeps the trigger
-/// shaped exactly as card data ships it, so the coverage verdict is the shipping
-/// one.
+/// Human Wizard, Flying. Only the oracle id is verified against MTGJSON; the
+/// printing id is left `None` rather than asserted unverified. Parsing through
+/// `build_oracle_face` keeps the trigger shaped exactly as card data ships it,
+/// so the coverage verdict is the shipping one.
 fn zur_the_enchanter_face() -> CardFace {
     use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
     let card = AtomicCard {
@@ -800,7 +801,7 @@ fn zur_the_enchanter_face() -> CardFace {
         is_game_changer: false,
         identifiers: AtomicIdentifiers {
             scryfall_oracle_id: Some("d7950018-d744-48a8-81aa-0d8384703f48".to_string()),
-            scryfall_id: Some("561cfc04-65ea-49a4-8638-b4631a7cf828".to_string()),
+            scryfall_id: None,
         },
         foreign_data: Vec::new(),
         related_cards: SetRelatedCards::default(),
@@ -1265,6 +1266,8 @@ fn deck_compatibility_publishes_multi_clause_census_gaps_for_printed_cards() {
 /// clause assertions below.
 #[test]
 fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
+    // These are spellings a user may type into a deck request, resolved by the
+    // engine to the printed card; they are inputs to name resolution, not printed names.
     const PALADIN_CLAUSE: &str = "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.";
     const ANNEX_CLAUSES: [&str; 2] = [
         "If you control a Demon, each opponent loses 2 life and you gain 2 life.",
@@ -1357,6 +1360,8 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
 /// is a budget result and not an upstream short circuit.
 #[test]
 fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() {
+    // These are spellings a user may type into a deck request, resolved by the
+    // engine to the printed card; they are inputs to name resolution, not printed names.
     let db = printed_pool(&["unholy annex", "ritual chamber"]);
     let spellings = [
         "Unholy Annex",
@@ -1394,6 +1399,8 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
 /// resolve to one card, and the unsupported row lists both requested spellings.
 #[test]
 fn deck_compatibility_entry_names_cover_alias_spellings() {
+    // These are spellings a user may type into a deck request, resolved by the
+    // engine to the printed card; they are inputs to name resolution, not printed names.
     let db = printed_pool(&["lim-dûl's paladin"]);
     let spellings = ["Lim-Dul's Paladin", "Lim-Dûl's Paladin"];
     let coverage = verdict_coverage(&db, &spellings);

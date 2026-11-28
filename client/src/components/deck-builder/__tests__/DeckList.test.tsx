@@ -286,6 +286,8 @@ describe("DeckList unsupported card reasons", () => {
     };
   }
 
+  // These are spellings a user may type into a deck request, resolved by the
+  // engine to the printed card; they are inputs to name resolution, not printed names.
   const withEntryNames = compatibilityResult({
     total_unique: 6,
     supported_unique: 4,
@@ -378,6 +380,8 @@ describe("DeckList unsupported card reasons", () => {
   }
 
   it("keys reasons by every entry spelling the engine reports", () => {
+    // These are spellings a user may type into a deck request, resolved by the
+    // engine to the printed card; they are inputs to name resolution, not printed names.
     // Glued "A//B", slash "A/B" and the accent-less alias resolve only because
     // the engine's entry_names keys them; the client does not derive names. The
     // plain and spaced rows are the positive controls, and the Lightning Bolt
