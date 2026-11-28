@@ -332,9 +332,19 @@ describe("TriggerTagLayer", () => {
       const emptyStack = () =>
         buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] });
       commit(emptyStack(), [{ type: "StackResolved", data: { object_id: entry.id } }]);
+      act(() => {
+        useGameStore.setState({ pendingUndoId: 1 });
+      });
       commit(emptyStack(), []);
       land();
       expect(tags()).toHaveLength(0);
+    });
+
+    it("keeps waiting through a commit that reports nothing, such as a hand reorder", () => {
+      const { entry, land } = pendingTag();
+      commit(stateWith(entry), []);
+      land();
+      expect(tags()).toHaveLength(1);
     });
 
     it("tags a re-pushed entry once", () => {

@@ -130,6 +130,7 @@ export function TriggerTagLayer() {
   const events = useGameStore((s) => s.events);
   const stack = useGameStore((s) => s.gameState?.stack);
   const generation = useGameStore((s) => s.gameSessionGeneration);
+  const undoId = useGameStore((s) => s.pendingUndoId);
   const reducedMotion = useReducedMotion() === true;
   const [tags, setTags] = useState<TriggerTag[]>(EMPTY_TAG_LIST);
 
@@ -198,6 +199,17 @@ export function TriggerTagLayer() {
     }
   }, [stack]);
 
+  // An undo takes the plays back: whatever was still waiting to be announced
+  // belongs to the state being undone. (A commit with no events says nothing of
+  // the kind: reordering a hand reports none either.)
+  useLayoutEffect(() => {
+    if (undoId == null) return;
+    for (const cancel of waits.current) cancel();
+    waits.current.clear();
+    latestPush.current.clear();
+    resolvedIds.current.clear();
+  }, [undoId]);
+
   useLayoutEffect(() => {
     // A new session owns no tag and no timer from the previous one. Consuming the
     // events present at this boundary keeps a rejoin/resync commit from tagging.
@@ -210,15 +222,7 @@ export function TriggerTagLayer() {
     // Mount/StrictMode and re-renders replay the same committed array.
     if (events === lastEvents.current) return;
     lastEvents.current = events;
-    if (events.length === 0) {
-      // A commit that reports nothing is a restored state (an undo, a resync):
-      // whatever was still waiting to be announced belongs to the old one.
-      for (const cancel of waits.current) cancel();
-      waits.current.clear();
-      latestPush.current.clear();
-      resolvedIds.current.clear();
-      return;
-    }
+    if (events.length === 0) return;
     for (const event of events) {
       if (event.type === "StackResolved") resolvedIds.current.add(event.data.object_id);
     }
