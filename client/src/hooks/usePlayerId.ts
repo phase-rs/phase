@@ -96,6 +96,12 @@ export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   ) {
     return waitingFor.data.proposer;
   }
+  // Resolve All consent names its actor `representative` (no `player` field);
+  // mirror engine `WaitingFor::acting_authority()` (game_state.rs). Without
+  // this the consent modal's actor gate returns false and it never renders.
+  if (waitingFor.type === "ResolveAllConsent") {
+    return waitingFor.data.representative;
+  }
   return "player" in waitingFor.data ? waitingFor.data.player : null;
 }
 
