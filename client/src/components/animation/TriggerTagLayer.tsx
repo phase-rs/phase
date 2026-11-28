@@ -100,11 +100,16 @@ function placement(
 
 /** Outlines the source card in the tag's gold, outlasting the tag and then
  *  fading. An outline leaves the card's own glows and rings in place. */
-function outlineCard(element: HTMLElement, delayMs: number, tagMs: number, speedScale: number): void {
-  if (typeof element.animate !== "function") return;
+function outlineCard(
+  element: HTMLElement,
+  delayMs: number,
+  tagMs: number,
+  speedScale: number,
+): Animation | null {
+  if (typeof element.animate !== "function") return null;
   const durationMs = tagMs + BORDER_LINGER_MS * speedScale;
   const gold = { outline: `2px solid ${TAG_GOLD}`, outlineOffset: "0px" };
-  element.animate(
+  return element.animate(
     [
       { ...gold, offset: 0 },
       { ...gold, offset: 1 - (BORDER_FADE_MS * speedScale) / durationMs },
@@ -137,6 +142,19 @@ export function TriggerTagLayer() {
   const tagKeySeed = useRef(0);
   /** Cancels for tags still waiting on their card to land. */
   const waits = useRef<Set<() => void>>(new Set());
+  /** The latest push announced under each entry id; older waits are obsolete. */
+  const latestPush = useRef<Map<ObjectId, number>>(new Map());
+  const pushSeed = useRef(0);
+  /** Entries reported resolved: they left the stack by doing what the tag says. */
+  const resolvedIds = useRef<Set<ObjectId>>(new Set());
+  const outlines = useRef<Set<Animation>>(new Set());
+
+  const cancelPendingAndOutlines = useCallback(() => {
+    for (const cancel of waits.current) cancel();
+    waits.current.clear();
+    for (const outline of outlines.current) outline.cancel();
+    outlines.current.clear();
+  }, []);
 
   const publish = useCallback((next: TriggerTag[]) => {
     tagsRef.current = next.length === 0 ? EMPTY_TAG_LIST : next;
@@ -164,11 +182,12 @@ export function TriggerTagLayer() {
   const clearAll = useCallback(() => {
     for (const timer of timers.current) window.clearTimeout(timer);
     timers.current.clear();
-    for (const cancel of waits.current) cancel();
-    waits.current.clear();
+    cancelPendingAndOutlines();
+    latestPush.current.clear();
+    resolvedIds.current.clear();
     taggedEntryIds.current.clear();
     publish(EMPTY_TAG_LIST);
-  }, [publish]);
+  }, [publish, cancelPendingAndOutlines]);
 
   // An id is spent only while its entry stands: once it has left the stack, a
   // later push under that id (an undone action taken again) is a new entry. A
@@ -192,6 +211,9 @@ export function TriggerTagLayer() {
     if (events === lastEvents.current) return;
     lastEvents.current = events;
     if (events.length === 0) return;
+    for (const event of events) {
+      if (event.type === "StackResolved") resolvedIds.current.add(event.data.object_id);
+    }
     if (typeof document === "undefined" || document.visibilityState === "hidden") return;
 
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
@@ -231,9 +253,16 @@ export function TriggerTagLayer() {
     if (candidates.length === 0) return;
 
     // Every represented entry is spent now: a re-commit cannot tag it again.
-    for (const candidate of candidates) taggedEntryIds.current.add(candidate.entry.id);
+    const pushes = new Map<ObjectId, number>();
+    for (const candidate of candidates) {
+      const id = candidate.entry.id;
+      taggedEntryIds.current.add(id);
+      resolvedIds.current.delete(id);
+      pushes.set(id, ++pushSeed.current);
+      latestPush.current.set(id, pushSeed.current);
+    }
 
-    const show = (candidates: TagCandidate[]) => {
+    const show = (candidates: TagCandidate[], speed: number) => {
       const summaryText = (ids: ObjectId[]) => t("triggerTag.more", { n: ids.length });
       // Whatever still stands for an id being pushed again is replaced: its own
       // tag goes, and a summary stops counting it.
@@ -299,7 +328,8 @@ export function TriggerTagLayer() {
         tag.delayMs = created.length * TAG_STAGGER_MS;
         created.push(tag);
         scheduleRemoval(tag.key, tag.delayMs + lifetimeMs);
-        outlineCard(candidate.element, tag.delayMs, lifetimeMs, speedScale);
+        const outline = outlineCard(candidate.element, tag.delayMs, lifetimeMs, speedScale);
+        if (outline) outlines.current.add(outline);
       }
 
       const firstOmitted = candidates[shown.length];
@@ -318,12 +348,21 @@ export function TriggerTagLayer() {
     const find = () => candidates.map((candidate) => findSourceCard(candidate.entry.source_id));
     const cancel = whenCardsSettle(find, () => {
       waits.current.delete(cancel);
+      // The game may have moved on during the wait, so everything is asked again.
+      const speedNow = usePreferencesStore.getState().animationSpeedMultiplier;
+      const now = useGameStore.getState().gameState;
+      if (!now || !(speedNow > 0) || document.visibilityState === "hidden") return;
       const landed = find();
       const present = candidates.flatMap((candidate, index): TagCandidate[] => {
+        const { id, source_id } = candidate.entry;
         const element = landed[index];
-        return element ? [{ ...candidate, element }] : [];
+        const stands =
+          latestPush.current.get(id) === pushes.get(id)
+          && now.objects[String(source_id)]?.zone === "Battlefield"
+          && (now.stack.some((entry) => entry.id === id) || resolvedIds.current.has(id));
+        return element && stands ? [{ ...candidate, element }] : [];
       });
-      if (present.length > 0) show(present);
+      if (present.length > 0) show(present, speedNow);
     });
     waits.current.add(cancel);
   }, [events, generation, reducedMotion, t, publish, scheduleRemoval, clearAll]);
@@ -332,10 +371,9 @@ export function TriggerTagLayer() {
     () => () => {
       for (const timer of timers.current) window.clearTimeout(timer);
       timers.current.clear();
-      for (const cancel of waits.current) cancel();
-      waits.current.clear();
+      cancelPendingAndOutlines();
     },
-    [],
+    [cancelPendingAndOutlines],
   );
 
   return (

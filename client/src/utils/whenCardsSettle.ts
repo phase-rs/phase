@@ -5,17 +5,29 @@ const LONGEST_WAIT_MS = 1600;
 /** Movement below this between two frames counts as still. */
 const STILL_PX = 0.5;
 
-/** The card's box if it is fully shown, else `null`. */
-function shownBox(element: HTMLElement | null): DOMRect | null {
+/** A shown card's box and opacity. */
+interface Shown {
+  box: DOMRect;
+  opacity: number;
+}
+
+/** What shows of the card, or `null` while it is not on show at all. */
+function shownCard(element: HTMLElement | null): Shown | null {
   if (!element) return null;
   const style = window.getComputedStyle(element);
   if (style.visibility === "hidden") return null;
-  if (style.opacity !== "" && Number(style.opacity) < 0.99) return null;
-  return element.getBoundingClientRect();
+  // A resting card may be translucent (tapped, phased out); only a card that
+  // is invisible, or still fading, has not landed.
+  const opacity = style.opacity === "" ? 1 : Number(style.opacity);
+  if (!(opacity > 0.05)) return null;
+  return { box: element.getBoundingClientRect(), opacity };
 }
 
-function same(a: DOMRect, b: DOMRect): boolean {
+function same(first: Shown, second: Shown): boolean {
+  const a = first.box;
+  const b = second.box;
   return (
+    Math.abs(first.opacity - second.opacity) < 0.005 &&
     Math.abs(a.left - b.left) < STILL_PX &&
     Math.abs(a.top - b.top) < STILL_PX &&
     Math.abs(a.width - b.width) < STILL_PX &&
@@ -34,19 +46,19 @@ export function whenCardsSettle(
 ): () => void {
   const startedAt = performance.now();
   let stillSince: number | null = null;
-  let previous: (DOMRect | null)[] = [];
+  let previous: (Shown | null)[] = [];
   let frame = 0;
 
   const step = () => {
     const now = performance.now();
-    const boxes = find().map(shownBox);
+    const cards = find().map(shownCard);
     const still =
-      boxes.length === previous.length &&
-      boxes.every((box, index) => {
+      cards.length === previous.length &&
+      cards.every((card, index) => {
         const before = previous[index];
-        return box !== null && before !== null && before !== undefined && same(box, before);
+        return card !== null && before !== null && before !== undefined && same(card, before);
       });
-    previous = boxes;
+    previous = cards;
     stillSince = still ? (stillSince ?? now) : null;
     if (
       (stillSince !== null && now - stillSince >= STILL_MS) ||
