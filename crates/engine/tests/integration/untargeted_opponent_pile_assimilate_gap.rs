@@ -160,6 +160,8 @@ fn each_half_of_the_pair_is_load_bearing() {
 
     // (a) Without the assimilate reader trigger the label disappears.
     let mut without_reader = printed.clone();
+    // Intentionally altered synthetic control: abilities differ from the printed card.
+    without_reader.name = "Synthetic Assessor (reader removed)".into();
     without_reader.triggers.retain(|trigger| {
         !trigger
             .execute
@@ -175,6 +177,8 @@ fn each_half_of_the_pair_is_load_bearing() {
 
     // (b) Without the opponent-scoped mass move the label disappears.
     let mut retargeted = printed.clone();
+    // Intentionally altered synthetic control: abilities differ from the printed card.
+    retargeted.name = "Synthetic Assessor (retargeted)".into();
     set_mass_exile_target(&mut retargeted, TargetFilter::Player);
     assert!(
         has_assimilate_pile_read(&retargeted),

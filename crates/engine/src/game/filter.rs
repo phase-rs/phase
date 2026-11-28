@@ -21323,28 +21323,16 @@ mod tests {
     fn exiled_by_source_guard_reads_the_live_zone_not_the_detached_objects() {
         let filter = mirror_of_life_trapping_pile_filter();
         let mut state = GameState::new_two_player(42);
-        // Printed identity: Artifact, {4}, Oracle "Whenever a creature enters,
-        // if it was cast, exile it, then return all other permanent cards
-        // exiled with this artifact to the battlefield under their owners'
-        // control." This object is only the link source; the pile filter comes
-        // from the real fixture face above.
+        // Synthetic link source only: no printed abilities, and its name is
+        // deliberately fictional. The pile filter under test comes from the
+        // real fixture face above, not from this object.
         let source = create_object(
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Mirror of Life Trapping".into(),
+            "Synthetic Link Source".into(),
             Zone::Battlefield,
         );
-        {
-            let obj = state.objects.get_mut(&source).unwrap();
-            obj.card_types.core_types.push(CoreType::Artifact);
-            obj.base_card_types = obj.card_types.clone();
-            obj.mana_cost = crate::types::mana::ManaCost::Cost {
-                shards: vec![],
-                generic: 4,
-            };
-            obj.base_mana_cost = obj.mana_cost.clone();
-        }
         let card = create_object(
             &mut state,
             CardId(2),
@@ -21382,7 +21370,7 @@ mod tests {
         );
         assert!(
             matches_target_filter_on_event_snapshot(&state, &snapshot, &filter, &ctx),
-            "the live card is still exiled with the artifact"
+            "the live card is still exiled with the link source"
         );
 
         // Sibling: the live card left exile; the answer is `false` and the store is not read.
