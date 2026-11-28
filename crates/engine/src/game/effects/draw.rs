@@ -1849,6 +1849,8 @@ mod tests {
     /// CR 121.2b + CR 121.3a: the resolved count is what the allowance must
     /// cover, so a three-card choice is prohibited with one draw left while a
     /// one-card choice remains available.
+    /// Synthetic board: the fixture models no printed card — `Narset, Parter
+    /// of Veils` is a planeswalker, so the object name is only a source label.
     #[test]
     fn draw_choice_is_infeasible_compares_the_resolved_count_with_the_allowance() {
         let mut state = GameState::new_two_player(42);
@@ -1856,7 +1858,7 @@ mod tests {
             &mut state,
             CardId(2),
             PlayerId(1),
-            "Narset".to_string(),
+            "Synthetic draw-limit source (max 1, opponents)".to_string(),
             Zone::Battlefield,
         );
         state
@@ -1919,7 +1921,7 @@ mod tests {
             &mut state,
             CardId(2),
             PlayerId(1),
-            "Omen Machine".to_string(),
+            "Synthetic draw prohibition source".to_string(),
             Zone::Battlefield,
         );
         state
