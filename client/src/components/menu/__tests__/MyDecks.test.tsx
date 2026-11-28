@@ -462,7 +462,7 @@ describe("MyDecks", () => {
           copies: 2,
           gap_details: [{
             handler: "Replacement:as_enters_projection",
-            source_text: "As this permanent enters, the engine cannot yet apply all the changes its own static abilities make to its characteristics, so an entry consumer may see unprojected values (CR 614.12)",
+            source_text: "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
           }],
         }],
       },
@@ -493,7 +493,7 @@ describe("MyDecks", () => {
 
     const tooltip = (await screen.findByTitle(/Unsupported \(1 unique, 2 copies\)/)).getAttribute("title") ?? "";
     expect(tooltip).toContain(
-      "As this permanent enters, the engine cannot yet apply all the changes its own static abilities make to its characteristics, so an entry consumer may see unprojected values (CR 614.12)",
+      "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
     );
     expect(tooltip).toContain("[Replacement:as_enters_projection]");
     expect(tooltip).toContain("2x Arcane Adaptation");
