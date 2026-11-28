@@ -1,17 +1,21 @@
-//! Protection from a typed object quality: "protection from non-Spirit
-//! creatures", "from God creatures", "from legendary creatures", "from snow".
+//! Protection from a typed object quality: "protection from God creatures" and
+//! "protection from snow" lower; "protection from non-Spirit creatures" and
+//! "protection from legendary creatures" stay fenced (raw).
 //!
 //! CR 702.16a: protection from a quality is protection from every object with
 //! that quality. CR 702.16f: a creature with protection from a quality can't be
 //! blocked by creatures with it; CR 702.16b: it can't be the target of spells or
-//! abilities from sources with it. These printed cards' qualities used to stay
-//! the parser's raw `ProtectionTarget::CardType(<text>)` catch-all, which the
-//! matcher cannot read, so each card protected nothing. They now lower to a
-//! typed `ProtectionTarget::Filter` the matcher reads from the protection source.
-//! Spare from Evil's GRANTED "non-Human creatures" quality is deliberately
-//! excluded (fenced): an embedded grant whose source can sit in a hidden zone
-//! with no exit last-known information keeps the raw quality, so coverage
-//! flags it instead of claiming a protection the matcher cannot evaluate.
+//! abilities from sources with it. The two claimed qualities used to stay the
+//! parser's raw `ProtectionTarget::CardType(<text>)` catch-all, which the
+//! matcher cannot read, so each card protected nothing; they now lower to a
+//! typed `ProtectionTarget::Filter` the matcher reads from the protection
+//! source.
+//!
+//! The two fenced qualities are decided from the protection source's type line,
+//! which a source in a hidden zone with no exit last-known information does not
+//! have; they keep the raw quality, so coverage flags them instead of claiming a
+//! protection the matcher cannot evaluate. The same fence keeps Spare from
+//! Evil's GRANTED "non-Human creatures" quality raw.
 //!
 //! Every witness drives the public actions of printed cards from the committed
 //! card fixture (`add_real_card`): attackers are declared, blockers are offered
@@ -198,24 +202,6 @@ fn assert_protection_from_blockers(
 }
 
 #[test]
-fn harbinger_of_spring_refuses_non_spirit_blockers() {
-    // "Protection from non-Spirit creatures" (keyword line). Spectral Sailor is
-    // a Spirit Pirate; Mistwalker is a Changeling (every creature type, CR
-    // 702.73a) and so counts as a Spirit (CR 205.3m); Grizzly Bears is no Spirit.
-    assert_protection_from_blockers(
-        "Harbinger of Spring",
-        "Grizzly Bears",
-        &[
-            ("Grizzly Bears", false),
-            ("Spectral Sailor", true),
-            ("Mistwalker", true),
-        ],
-        &[],
-        |_, _| {},
-    );
-}
-
-#[test]
 fn sigrid_refuses_god_blockers() {
     // "First strike, protection from God creatures". Hazoret the Fervent is a
     // God creature that is always a creature (a devotion God could be built
@@ -283,19 +269,6 @@ fn sigrid_can_be_blocked_by_a_changeling_that_became_a_bear() {
 }
 
 #[test]
-fn tsabo_tavoc_refuses_legendary_blockers() {
-    // "First strike, protection from legendary creatures": the supertype
-    // (CR 205.4a) is read live from the blocker.
-    assert_protection_from_blockers(
-        "Tsabo Tavoc",
-        "Grizzly Bears",
-        &[("Hazoret the Fervent", false), ("Grizzly Bears", true)],
-        &[],
-        |_, _| {},
-    );
-}
-
-#[test]
 fn ronom_hulk_refuses_snow_blockers() {
     // "Protection from snow": a quality that is only a supertype (CR 205.4g).
     assert_protection_from_blockers(
@@ -343,135 +316,9 @@ fn ronom_hulk_takes_no_combat_damage_from_a_snow_creature() {
     );
 }
 
-#[test]
-fn harbinger_of_spring_cannot_be_targeted_by_a_non_spirit_creature() {
-    // CR 702.16b: "Protection from non-Spirit creatures" — a creature that is no
-    // Spirit may not target Harbinger of Spring. Prodigal Sorcerer ("{T}: This
-    // creature deals 1 damage to any target.") is a Wizard; the same activation
-    // may still target an unprotected creature and the player.
-    let Some(db) = shared_card_db() else {
-        panic!("the committed integration card fixture is required");
-    };
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let harbinger = scenario.add_real_card(P0, "Harbinger of Spring", Zone::Battlefield, db);
-    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-    let sorcerer = scenario.add_real_card(P1, "Prodigal Sorcerer", Zone::Battlefield, db);
-    let mut runner = scenario.build();
-    runner.auto_advance_to_main_phase();
-    runner
-        .act(GameAction::PassPriority)
-        .expect("P0 passes priority");
-    let WaitingFor::Priority { player } = runner.state().waiting_for else {
-        panic!(
-            "P1 must receive priority, got {}",
-            runner.waiting_for_kind()
-        );
-    };
-    assert_eq!(player, P1);
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: sorcerer,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the Sorcerer's ability may be activated");
-    let WaitingFor::TargetSelection {
-        player,
-        target_slots,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "activating a targeted ability must open target selection, got {}",
-            runner.waiting_for_kind()
-        );
-    };
-    assert_eq!(player, P1, "the activating player announces the target");
-    assert_eq!(
-        target_slots.len(),
-        1,
-        "Prodigal Sorcerer has one target slot"
-    );
-    let offered = &target_slots[0].legal_targets;
-    assert!(
-        !offered.contains(&TargetRef::Object(harbinger)),
-        "protection from non-Spirit creatures: the Sorcerer may not target Harbinger, offered {offered:?}"
-    );
-    assert!(
-        offered.contains(&TargetRef::Object(bear)),
-        "control: an unprotected creature is offered, {offered:?}"
-    );
-    assert!(
-        offered.contains(&TargetRef::Player(P0)),
-        "control: the player is offered, {offered:?}"
-    );
-}
-
-#[test]
-fn harbinger_of_spring_can_be_hit_by_a_sorcerer_that_died_as_a_spirit() {
-    let db = shared_card_db().expect("the committed integration card fixture is required");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let selection = scenario.add_real_card(P0, "Unnatural Selection", Zone::Battlefield, db);
-    let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
-    let harbinger = scenario.add_real_card(P1, "Harbinger of Spring", Zone::Battlefield, db);
-    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
-    scenario.with_mana_pool(
-        P1,
-        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
-    );
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
-    );
-    let mut runner = scenario.build();
-    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
-    runner
-        .activate(selection, 0)
-        .target_object(sorcerer)
-        .choose_option("Spirit")
-        .resolve();
-    assert_eq!(
-        runner.state().objects[&sorcerer].card_types.subtypes,
-        ["Spirit"]
-    );
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: sorcerer,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the Sorcerer can activate its ability");
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(harbinger)),
-        })
-        .expect("a Spirit can target Harbinger despite protection from non-Spirit creatures");
-    assert_eq!(runner.state().stack.len(), 1);
-
-    runner
-        .act(GameAction::PassPriority)
-        .expect("P0 passes to P1");
-    runner.cast(murder).target_object(sorcerer).commit();
-    assert_eq!(runner.state().stack.len(), 2);
-    runner.resolve_top();
-    assert_eq!(runner.state().objects[&sorcerer].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&harbinger].zone, Zone::Battlefield);
-    assert_eq!(runner.state().stack.len(), 1);
-
-    // CR 608.2b + CR 608.2h: Revalidation and damage use the departed
-    // Sorcerer's last-known types, not its printed graveyard types.
-    runner.resolve_top();
-    assert_settled(&runner);
-    assert_eq!(runner.state().objects[&harbinger].zone, Zone::Graveyard);
-}
-
+/// The exiled source is a live object and is blue in both zones (hand and
+/// exile), so this witness passes on a live read of it; it does not probe a
+/// snapshot of the source at resolution.
 #[test]
 fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
     let db = shared_card_db().expect("the committed integration card fixture is required");

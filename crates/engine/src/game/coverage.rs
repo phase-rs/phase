@@ -29760,9 +29760,10 @@ mod typed_protection_fence_tests {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
     }
 
-    /// The four printed cards whose quality is a typed object description are no
-    /// longer flagged. Spare from Evil's granted quality is FENCED (asserted
-    /// below), as is a card whose quality the matcher still cannot read.
+    /// The two printed cards whose quality is a typed object description the
+    /// matcher reads from the source are no longer flagged. Spare from Evil's
+    /// granted quality and the two hidden-zone-fragile printed qualities are
+    /// FENCED (asserted below).
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
         use crate::types::card_type::Supertype;
@@ -29776,22 +29777,7 @@ mod typed_protection_fence_tests {
             &'a [&'a str],
             TypedFilter,
         );
-        let non_type = |subtype: &str| TypedFilter {
-            type_filters: vec![
-                TypeFilter::Creature,
-                TypeFilter::Non(Box::new(TypeFilter::Subtype(subtype.to_string()))),
-            ],
-            ..Default::default()
-        };
-        let cases: [PrintedCard<'_>; 4] = [
-            (
-                "Harbinger of Spring",
-                "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
-                &["Protection", "Soulshift"],
-                &["Creature"],
-                &["Spirit"],
-                non_type("Spirit"),
-            ),
+        let cases: [PrintedCard<'_>; 2] = [
             (
                 "Sigrid, God-Favored",
                 "Flash\nFirst strike, protection from God creatures\nWhen Sigrid enters, exile up to one target attacking or blocking creature until Sigrid leaves the battlefield.",
@@ -29800,20 +29786,6 @@ mod typed_protection_fence_tests {
                 &["Human", "Warrior"],
                 TypedFilter {
                     type_filters: vec![TypeFilter::Creature, TypeFilter::Subtype("God".to_string())],
-                    ..Default::default()
-                },
-            ),
-            (
-                "Tsabo Tavoc",
-                "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
-                &["First strike", "Protection"],
-                &["Creature"],
-                &["Phyrexian", "Horror"],
-                TypedFilter {
-                    type_filters: vec![TypeFilter::Creature],
-                    properties: vec![FilterProp::HasSupertype {
-                        value: Supertype::Legendary,
-                    }],
                     ..Default::default()
                 },
             ),
@@ -29845,10 +29817,10 @@ mod typed_protection_fence_tests {
             );
         }
         // CR 702.16a + CR 400.7 + CR 608.2h: Spare from Evil's granted
-        // "non-Human creatures" quality is FENCED — the parser keeps it raw, so
-        // coverage keeps flagging it instead of claiming a protection the
-        // matcher cannot read from a hidden-zone source (the follow-up witness:
-        // a channeled hand-ability damage source through Pariah).
+        // "non-Human creatures" quality is FENCED — the parser's hidden-zone
+        // fence keeps it raw, so coverage keeps flagging it instead of claiming
+        // a protection the matcher cannot read from a source that never sat on
+        // the battlefield and left no exit last-known information.
         let spare = parsed_face(
             "Spare from Evil",
             "Creatures you control gain protection from non-Human creatures until end of turn.",
@@ -29911,6 +29883,47 @@ mod typed_protection_fence_tests {
             features.contains_key(TAG),
             "a spell-scoped quality is not read by the matcher and must stay flagged"
         );
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: the two printed qualities the parser
+    /// fences stay the raw `CardType` text, and coverage keeps flagging them
+    /// instead of claiming a protection the matcher cannot read from a source in
+    /// a hidden zone — an ability activated from hand and discarded as a cost can
+    /// still deal damage, but it leaves no characteristics to read (the
+    /// hand-source damage gap). The face names are neutral so no fixture entry is
+    /// needed; the Oracle texts are the printed ones.
+    #[test]
+    fn dropped_qualities_stay_flagged_inert() {
+        for (name, oracle, keywords, types, subtypes, quality) in [
+            (
+                "Non-Spirit-protection fence case",
+                "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+                &["Protection", "Soulshift"][..],
+                &["Creature"][..],
+                &["Spirit"][..],
+                "non-spirit creatures",
+            ),
+            (
+                "Legend-protection fence case",
+                "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
+                &["First strike", "Protection"][..],
+                &["Creature"][..],
+                &["Phyrexian", "Horror"][..],
+                "legendary creatures",
+            ),
+        ] {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let raw = Keyword::Protection(ProtectionTarget::CardType(quality.to_string()));
+            assert!(
+                face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: production parse must retain the raw {raw:?}, got {:?}",
+                face.keywords
+            );
+            assert!(
+                features_of(&face).contains_key(TAG),
+                "{name}: a fenced quality must stay flagged {TAG}"
+            );
+        }
     }
 
     #[test]

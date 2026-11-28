@@ -4879,29 +4879,18 @@ impl<'a> TargetingProtectionSource<'a> {
                     }
                 };
                 (characteristics, None, Some(controller))
-            } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
+            } else if let Some(incarnation) = context.ability.and_then(|ability| {
                 ability
                     .announced_source_incarnation
                     .or(ability.source_incarnation)
-                    .map(|incarnation| (ability, incarnation))
             }) {
+                // CR 400.7: a hidden-zone source has no exit LKI here; read the
+                // live object (or latest exit record), as on base. The pre-payment
+                // activation record is not present on a stacked ability and is not
+                // consulted.
                 let (characteristics, name) =
                     match protection_source(state, Some(id), Some(incarnation)) {
-                        ProtectionSourceRef::NameOnly => {
-                            // CR 602.2a + CR 608.2b: activating from hand reveals the
-                            // source. The pre-payment record preserves those facts
-                            // when the zone move did not record exit LKI.
-                            ability
-                                .activation_record
-                                .as_deref()
-                                .filter(|record| {
-                                    record.source == id
-                                        && ability.announced_source_incarnation == Some(incarnation)
-                                })
-                                .map_or_else(read_unpinned, |record| {
-                                    (ProtectionSourceRef::Lki(&record.source_lki), None)
-                                })
-                        }
+                        ProtectionSourceRef::NameOnly => read_unpinned(),
                         source => (source, None),
                     };
                 (characteristics, name, Some(controller))

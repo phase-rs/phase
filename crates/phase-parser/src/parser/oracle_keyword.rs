@@ -350,55 +350,6 @@ impl KeywordRemainderPolicy {
     }
 }
 
-/// CR 702.16a + CR 400.7 + CR 608.2h: whether a lowered protection quality is a
-/// negated SUBTYPE ("non-Human creatures" → `Non(Subtype("Human"))`).
-///
-/// The subtype leg is read from the protection SOURCE's creature types. A source
-/// in a hidden zone with no captured exit last-known information (an ability
-/// activated from its owner's hand, CR 400.7) reaches the matcher as
-/// `NameOnly`, where that leg fails closed. An EMBEDDED GRANT that lowered such
-/// a quality would therefore claim a protection the runtime cannot evaluate;
-/// it stays the raw `CardType` text, which coverage documents as
-/// `structural:inert_protection_quality_grant` instead of hiding the gap.
-/// Printed keyword lines are unaffected — the gate is scoped to
-/// [`KeywordRemainderPolicy::DiscardRemainder`] (grant fragments) and this
-/// exact shape.
-pub(crate) fn protection_quality_is_non_subtype(filter: &TargetFilter) -> bool {
-    crate::types::ability::filter_contains(filter, &|inner| {
-        matches!(
-            inner,
-            TargetFilter::Typed(typed)
-                if typed.type_filters.iter().any(type_filter_is_non_subtype)
-        )
-    })
-}
-
-/// Negation of a subtype, at any depth of a `Non`/`AnyOf` chain. Exhaustive on
-/// the enum: a future nesting variant must decide its side here.
-fn type_filter_is_non_subtype(filter: &TypeFilter) -> bool {
-    match filter {
-        TypeFilter::Non(inner) => match inner.as_ref() {
-            TypeFilter::Subtype(_) => true,
-            other => type_filter_is_non_subtype(other),
-        },
-        TypeFilter::AnyOf(filters) => filters.iter().any(type_filter_is_non_subtype),
-        TypeFilter::Creature
-        | TypeFilter::Land
-        | TypeFilter::Artifact
-        | TypeFilter::Enchantment
-        | TypeFilter::Instant
-        | TypeFilter::Sorcery
-        | TypeFilter::Planeswalker
-        | TypeFilter::Battle
-        | TypeFilter::Kindred
-        | TypeFilter::Scheme
-        | TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Any
-        | TypeFilter::Subtype(_) => false,
-    }
-}
-
 /// PERMISSIVE keyword-list extraction — see [`KeywordRemainderPolicy::DiscardRemainder`].
 ///
 /// Valid ONLY in embedded grant contexts (static/token/vote/class-level payloads).
@@ -1711,10 +1662,7 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
     Some((Keyword::Replicate(cost), remainder))
 }
 
-pub(crate) fn parse_keyword_line_core(
-    text: &str,
-    policy: KeywordRemainderPolicy,
-) -> Option<(Keyword, &str)> {
+pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     use crate::types::keywords::PartnerType;
 
     if matches_keyword_prefix_at_word_boundary(text, "replicate") {
@@ -2441,19 +2389,7 @@ pub(crate) fn parse_keyword_line_core(
     // fragment pass through.
     if let Keyword::Protection(ProtectionTarget::CardType(raw)) = &parsed {
         if let Some(lowered) = super::oracle_target::lower_protection_card_type(raw) {
-            // CR 400.7 + CR 608.2h: an embedded grant that lowered a negated
-            // SUBTYPE would claim a protection the matcher cannot read from a
-            // hidden-zone source with no exit LKI. Keep the raw quality (and
-            // the coverage fence) for that policy only; printed lines — the
-            // router and the trigger qualifier — lower as before.
-            let keep_raw = policy == KeywordRemainderPolicy::DiscardRemainder
-                && matches!(
-                    &lowered,
-                    ProtectionTarget::Filter(filter) if protection_quality_is_non_subtype(filter)
-                );
-            if !keep_raw {
-                return Some((Keyword::Protection(lowered), unconsumed));
-            }
+            return Some((Keyword::Protection(lowered), unconsumed));
         }
     }
     Some((parsed, unconsumed))
@@ -2496,8 +2432,7 @@ pub fn parse_granted_keyword_fragment(text: &str) -> Option<Keyword> {
     if matches_keyword_prefix_at_word_boundary(text, "replicate") {
         return parse_router_keyword_fragment(text);
     }
-    parse_keyword_line_core(text, KeywordRemainderPolicy::DiscardRemainder)
-        .map(|(keyword, _discarded_remainder)| keyword)
+    parse_keyword_line_core(text).map(|(keyword, _discarded_remainder)| keyword)
 }
 
 /// Whether an `AbilityCost` was fully typed, i.e. contains no `Unimplemented`
@@ -2747,8 +2682,7 @@ pub(crate) fn parse_router_keyword_line(line: &str) -> Option<RoutedKeywordLine>
     }
 
     // 3. Remainder-preserving core — it never erases a suffix.
-    let (keyword, unconsumed) =
-        parse_keyword_line_core(&lower, KeywordRemainderPolicy::RequireAllConsuming)?;
+    let (keyword, unconsumed) = parse_keyword_line_core(&lower)?;
 
     // 4. The unconsumed tail must be entirely `P`/`M`, or we decline.
     let (modifiers, had_terminal_punctuation) = parse_permitted_keyword_tail(unconsumed)?;
@@ -2778,8 +2712,7 @@ pub(crate) fn parse_router_keyword_line(line: &str) -> Option<RoutedKeywordLine>
 /// Takes ALREADY-LOWERCASED text, matching `parse_granted_keyword_fragment`'s
 /// contract, so it is a drop-in at every site that used the permissive surface.
 pub(crate) fn parse_router_keyword_fragment(lower: &str) -> Option<Keyword> {
-    let (keyword, unconsumed) =
-        parse_keyword_line_core(lower, KeywordRemainderPolicy::RequireAllConsuming)?;
+    let (keyword, unconsumed) = parse_keyword_line_core(lower)?;
     let (modifiers, _had_terminal_punctuation) = parse_permitted_keyword_tail(unconsumed)?;
     apply_keyword_line_modifiers(keyword, &modifiers)
 }
@@ -3555,11 +3488,8 @@ mod tests {
 
     #[test]
     fn parse_keyword_line_core_emerge_from_artifact_preserves_quality() {
-        let (keyword, remainder) = parse_keyword_line_core(
-            "emerge from artifact {5}{b}{b}",
-            KeywordRemainderPolicy::RequireAllConsuming,
-        )
-        .expect("artifact-qualified Emerge must parse");
+        let (keyword, remainder) = parse_keyword_line_core("emerge from artifact {5}{b}{b}")
+            .expect("artifact-qualified Emerge must parse");
         assert!(remainder.is_empty());
         match keyword {
             Keyword::Emerge(EmergeCost {
@@ -3581,11 +3511,8 @@ mod tests {
 
     #[test]
     fn parse_keyword_line_core_emerge_from_creature_preserves_quality() {
-        let (keyword, remainder) = parse_keyword_line_core(
-            "emerge from creature {3}{u}",
-            KeywordRemainderPolicy::RequireAllConsuming,
-        )
-        .expect("creature-qualified Emerge must parse");
+        let (keyword, remainder) = parse_keyword_line_core("emerge from creature {3}{u}")
+            .expect("creature-qualified Emerge must parse");
         assert!(remainder.is_empty());
         match keyword {
             Keyword::Emerge(EmergeCost {
@@ -3614,8 +3541,7 @@ mod tests {
             ("replicate—pay {e}{e}{e}.", "."),
             ("replicate—pay three {e}.", "."),
         ] {
-            let (keyword, tail) =
-                parse_keyword_line_core(text, KeywordRemainderPolicy::RequireAllConsuming).unwrap();
+            let (keyword, tail) = parse_keyword_line_core(text).unwrap();
             assert!(matches!(keyword, Keyword::Replicate(_)), "{text}");
             assert_eq!(tail, remainder, "{text}");
         }
@@ -3623,11 +3549,7 @@ mod tests {
 
     #[test]
     fn parse_keyword_line_core_emerge_from_quality_requires_mana_cost() {
-        assert!(parse_keyword_line_core(
-            "emerge from artifact",
-            KeywordRemainderPolicy::RequireAllConsuming
-        )
-        .is_none());
+        assert!(parse_keyword_line_core("emerge from artifact").is_none());
     }
 
     #[test]
@@ -5950,14 +5872,14 @@ mod tests {
         for (spelling, keyword) in partner_family_spellings() {
             // Positive guard: the bare declaration is claimed with nothing left over.
             assert_eq!(
-                parse_keyword_line_core(spelling, KeywordRemainderPolicy::RequireAllConsuming),
+                parse_keyword_line_core(spelling),
                 Some((keyword.clone(), "")),
                 "{spelling}"
             );
             for tail in [" xyzzy", "x", " (reminder.)"] {
                 let line = format!("{spelling}{tail}");
                 assert_eq!(
-                    parse_keyword_line_core(&line, KeywordRemainderPolicy::RequireAllConsuming),
+                    parse_keyword_line_core(&line),
                     Some((keyword.clone(), tail)),
                     "{line}"
                 );
@@ -5966,16 +5888,10 @@ mod tests {
 
         // CR 702.124j: "Partner with [name]" is typed from MTGJSON; the core declines.
         assert_eq!(
-            parse_keyword_line_core(
-                "partner with alphinaud leveilleur",
-                KeywordRemainderPolicy::RequireAllConsuming
-            ),
+            parse_keyword_line_core("partner with alphinaud leveilleur"),
             None
         );
-        assert_eq!(
-            parse_keyword_line_core("partner with ", KeywordRemainderPolicy::RequireAllConsuming),
-            None
-        );
+        assert_eq!(parse_keyword_line_core("partner with "), None);
     }
 
     #[test]
@@ -6736,30 +6652,15 @@ mod tests {
         // All four spellings the live corpus prints (0 x7, 1 x6, 2 x4, 3 x3 faces).
         for n in 0..=3u32 {
             assert_eq!(
-                parse_keyword_line_core(
-                    &format!("starting intensity {n}"),
-                    KeywordRemainderPolicy::RequireAllConsuming
-                ),
+                parse_keyword_line_core(&format!("starting intensity {n}")),
                 Some((Keyword::StartingIntensity(n), "")),
                 "the core must read N={n} and claim full consumption"
             );
         }
         // Hostile siblings. These are `None` pre-fix too: the obligation is that the
         // new arm does not start claiming a line that carries no count.
-        assert_eq!(
-            parse_keyword_line_core(
-                "starting intensity",
-                KeywordRemainderPolicy::RequireAllConsuming
-            ),
-            None
-        );
-        assert_eq!(
-            parse_keyword_line_core(
-                "starting intensity x",
-                KeywordRemainderPolicy::RequireAllConsuming
-            ),
-            None
-        );
+        assert_eq!(parse_keyword_line_core("starting intensity"), None);
+        assert_eq!(parse_keyword_line_core("starting intensity x"), None);
     }
 
     /// The whole-line router entry point (spell priority 9 / permanent priority 13),
@@ -6863,11 +6764,8 @@ mod tests {
         .into_iter()
         .map(|oracle| {
             let lower = oracle.to_lowercase();
-            let (kw, rest) = crate::parser::oracle_keyword::parse_keyword_line_core(
-                &lower,
-                KeywordRemainderPolicy::RequireAllConsuming,
-            )
-            .unwrap_or_else(|| panic!("{oracle} parses as a keyword line"));
+            let (kw, rest) = crate::parser::oracle_keyword::parse_keyword_line_core(&lower)
+                .unwrap_or_else(|| panic!("{oracle} parses as a keyword line"));
             assert!(rest.is_empty(), "{oracle} left {rest:?} unconsumed");
             assert!(
                 matches!(&kw, Keyword::Ward(WardCost::Compound(legs)) if legs.len() == 2),
@@ -6891,11 +6789,8 @@ mod tests {
         .into_iter()
         .map(|oracle| {
             let lower = oracle.to_lowercase();
-            let (kw, rest) = crate::parser::oracle_keyword::parse_keyword_line_core(
-                &lower,
-                KeywordRemainderPolicy::RequireAllConsuming,
-            )
-            .unwrap_or_else(|| panic!("{oracle} parses as a keyword line"));
+            let (kw, rest) = crate::parser::oracle_keyword::parse_keyword_line_core(&lower)
+                .unwrap_or_else(|| panic!("{oracle} parses as a keyword line"));
             assert!(rest.is_empty(), "{oracle} left {rest:?} unconsumed");
             assert!(
                 matches!(&kw, Keyword::Ward(WardCost::Discard { .. })),

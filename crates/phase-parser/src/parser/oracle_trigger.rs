@@ -24667,10 +24667,9 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
     ))
     .parse(modifier)
     {
-        if let Some((keyword, remainder)) = super::oracle_keyword::parse_keyword_line_core(
-            keyword_text.trim(),
-            super::oracle_keyword::KeywordRemainderPolicy::RequireAllConsuming,
-        ) {
+        if let Some((keyword, remainder)) =
+            super::oracle_keyword::parse_keyword_line_core(keyword_text.trim())
+        {
             if remainder.trim().is_empty() {
                 return Some(TargetFilter::Typed(
                     TypedFilter::default()
