@@ -9341,6 +9341,27 @@ pub(super) fn resume_pending_continuation_if_priority(
     }
 }
 
+/// CR 603.3c + CR 603.3d + CR 608.2c: close out a reducer action whose answer
+/// completed a triggered ability's construction — its mode choice, its last
+/// manual target, or its announced division — and hand a `Priority` result to
+/// the common priority boundary. A reflexive trigger built mid-resolution
+/// (CR 603.12, e.g. a modal "choose up to that many" after "pay {G} up to
+/// three times") is constructed while its parent is still resolving, so the
+/// parent resumes here; no player receives priority while it is resolving
+/// (CR 117.2e). Resuming also retires the completed repeated-payment frame
+/// whose payment count sized the mode cap (CR 603.12a). Intermediate
+/// construction prompts are returned unchanged: the boundary is inert unless
+/// the finished wait is `Priority`.
+pub(super) fn finish_trigger_construction_at_priority_boundary(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    produced: WaitingFor,
+) -> Result<WaitingFor, EngineError> {
+    state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
+    resume_pending_continuation_if_priority(state, events)?;
+    Ok(state.waiting_for.clone())
+}
+
 /// CR 117.2e + CR 608.2 + CR 614.6: whether the frame on top owes unfinished
 /// resolving work — a copy owner or a post-replacement drain (a substitute's
 /// drain retired, or an inner copy owner completed). The work that frame belongs
@@ -17869,8 +17890,14 @@ fn apply_non_priority_pass_action(
                         // wait — dangling recovery, deferred sibling, or success — goes
                         // through the construction finisher exactly once. The
                         // resolution-time and cast-time distribution arms below are not
-                        // trigger-owned and are deliberately untouched.
-                        triggers::finish_trigger_construction_action(state, &mut events, produced)
+                        // trigger-owned and are deliberately untouched. CR 117.2e +
+                        // CR 603.12: the division answer of a reflexive built
+                        // mid-resolution returns control to its still-resolving parent.
+                        finish_trigger_construction_at_priority_boundary(
+                            state,
+                            &mut events,
+                            produced,
+                        )?
                     } else {
                         // CR 601.2d: an announced division is always owned by a pending
                         // cast or a pending trigger; with neither there is nothing to

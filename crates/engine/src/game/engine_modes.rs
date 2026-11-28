@@ -10,7 +10,7 @@ use super::ability_utils::{
     record_modal_mode_choices, selected_mode_labels, target_constraints_from_modal,
     validate_modal_indices,
 };
-use super::engine::EngineError;
+use super::engine::{finish_trigger_construction_at_priority_boundary, EngineError};
 use super::engine_stack;
 use super::triggers;
 use super::{casting, casting_costs, priority};
@@ -57,7 +57,7 @@ pub(super) fn handle_ability_mode_choice(
     // is never finalized as a no-op entry, and no mode usage is recorded.
     if activated_ability_index.is_none() && indices.is_empty() {
         let produced = remove_modal_trigger_with_no_mode(state, player, events);
-        return settle_triggered_mode_choice(state, events, produced);
+        return finish_trigger_construction_at_priority_boundary(state, events, produced);
     }
 
     // CR 400.7 + CR 700.2: record against the same incarnation the prompt's
@@ -113,25 +113,10 @@ pub(super) fn handle_ability_mode_choice(
             },
             events,
         )?;
-        settle_triggered_mode_choice(state, events, produced)
+        finish_trigger_construction_at_priority_boundary(state, events, produced)
     }?;
 
     Ok(waiting_for)
-}
-
-/// CR 603.3c + CR 608.2c: a triggered ability's mode choice completes its
-/// construction. A reflexive trigger built mid-resolution (CR 603.12) then
-/// hands control back to the suspended parent resolution through the shared
-/// continuation boundary, which also retires the completed repeated-payment
-/// frame whose K sized the mode cap (CR 603.12a).
-fn settle_triggered_mode_choice(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    produced: WaitingFor,
-) -> Result<WaitingFor, EngineError> {
-    state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
-    super::engine::resume_pending_continuation_if_priority(state, events)?;
-    Ok(state.waiting_for.clone())
 }
 
 /// CR 400.7 + CR 603.10a: the modal history key of the trigger whose modes are

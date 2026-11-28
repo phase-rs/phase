@@ -301,6 +301,23 @@ fn tapped_lands(state: &GameState, player: PlayerId) -> usize {
         .count()
 }
 
+/// CR 117.2e + CR 603.12: the reflexive is on the stack and its parent has
+/// finished resolving — no resolving entry and no retained payment frame —
+/// before any player passes priority.
+fn assert_parent_settled_with_reflexive_on_stack(state: &GameState) {
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "priority after the reflexive's construction; got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.stack.len(), 1, "one reflexive trigger");
+    assert!(state.resolving_stack_entry.is_none(), "parent settled");
+    assert!(
+        state.resolution_stack.is_empty(),
+        "completed payment frame retired"
+    );
+}
+
 fn assert_settled(state: &GameState) {
     assert!(state.stack.is_empty(), "stack must be empty");
     assert!(state.deferred_triggers.is_empty(), "no parked reflexive");
@@ -442,7 +459,7 @@ fn spell_targeted_non_modal_reflexive_chooses_target_and_resolves() {
             target: Some(TargetRef::Player(P1)),
         })
         .expect("choose the reflexive's target");
-    assert_eq!(runner.state().stack.len(), 1, "one reflexive trigger");
+    assert_parent_settled_with_reflexive_on_stack(runner.state());
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().players[1].life, 23, "target gained 3 once");
     assert_eq!(runner.state().players[0].life, 20);
@@ -452,9 +469,17 @@ fn spell_targeted_non_modal_reflexive_chooses_target_and_resolves() {
 /// Tranquil Frillback ({2}{G}) cast from hand with six Forests: three pay the
 /// cast cost, three are available for the ETB's {G} payments.
 fn frillback_cast_runtime() -> crate::game::scenario::GameRunner {
+    frillback_cast_runtime_with(|_| {})
+}
+
+/// `frillback_cast_runtime` with extra board setup applied before the cast.
+fn frillback_cast_runtime_with(
+    setup: impl FnOnce(&mut GameScenario),
+) -> crate::game::scenario::GameRunner {
     let mut scenario = GameScenario::new();
     scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
     scenario.with_life(P0, 20);
+    setup(&mut scenario);
     let frillback = scenario
         .add_creature_to_hand_from_oracle(P0, "Tranquil Frillback", 3, 3, FRILLBACK_ORACLE)
         .with_mana_cost(crate::types::mana::ManaCost::Cost {
@@ -541,4 +566,81 @@ fn frillback_etb_zero_modes_retires_payment_frame_and_settles() {
     );
     assert_eq!(runner.state().players[0].life, 20, "no mode resolved");
     assert_settled(runner.state());
+}
+
+/// Frillback with two Forests in P1's graveyard, two payments made, and the
+/// "Exile target player's graveyard" mode chosen. Both players are legal, so
+/// the reflexive stops for a manual target while the ETB is still resolving.
+fn frillback_at_graveyard_mode_target_prompt() -> crate::game::scenario::GameRunner {
+    let mut runner = frillback_cast_runtime_with(|scenario| {
+        scenario.with_graveyard(P1, &["Forest", "Forest"]);
+    });
+    decide(&mut runner, true);
+    decide(&mut runner, true);
+    decide(&mut runner, false);
+    assert_eq!(modal_cap(runner.state()), Some((0, 2)));
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the graveyard-exile mode");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the graveyard mode asks for its target player; got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        payment_count(runner.state()),
+        2,
+        "the completed frame stays installed while construction is open"
+    );
+    assert!(
+        runner.state().resolving_stack_entry.is_some(),
+        "the ETB is still resolving behind the target prompt"
+    );
+    runner
+}
+
+fn assert_graveyard_mode_resolves(mut runner: crate::game::scenario::GameRunner) {
+    assert_eq!(
+        runner.state().players[1].graveyard.len(),
+        2,
+        "not yet resolved"
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().players[1].graveyard.is_empty(),
+        "the chosen player's graveyard was exiled"
+    );
+    assert_settled(runner.state());
+}
+
+/// CR 603.3d + CR 117.2e: answering the reflexive's last target through the
+/// step-by-step walk finishes its construction, and the still-resolving ETB
+/// then settles in the same action instead of exposing priority beneath it.
+#[test]
+fn frillback_etb_target_mode_choose_target_settles_parent_before_priority() {
+    let mut runner = frillback_at_graveyard_mode_target_prompt();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("choose P1 as the target player");
+    assert_parent_settled_with_reflexive_on_stack(runner.state());
+    assert_graveyard_mode_resolves(runner);
+}
+
+/// CR 603.3d + CR 117.2e: the same settlement holds when the target is
+/// submitted in one `SelectTargets` answer.
+#[test]
+fn frillback_etb_target_mode_select_targets_settles_parent_before_priority() {
+    let mut runner = frillback_at_graveyard_mode_target_prompt();
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("select P1 as the target player");
+    assert_parent_settled_with_reflexive_on_stack(runner.state());
+    assert_graveyard_mode_resolves(runner);
 }
