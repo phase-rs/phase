@@ -24243,7 +24243,7 @@ fn optional_target_detector_masks_quoted_granted_abilities() {
 
 #[test]
 fn optional_target_detector_declines_effects_without_a_declined_target_representation() {
-    // CR 115.1 + CR 115.6: these eight effects have no representation for a
+    // CR 115.1 + CR 115.6: these seven effects have no representation for a
     // declined optional target yet, so the detector keeps their base behavior.
     // Every row pairs the declining effect with the same text under
     // `destroy_stand_in`: the text evidence alone is sufficient, so only the
@@ -24329,30 +24329,6 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::Token` treats a declined `attach_to` host as named and creates
-    // no token (Cut In; Eriette's Whisper; Gadwick's First Duel; Living
-    // Lectern; Shatter the Oath; Twisted Fealty; Witch's Mark).
-    for text in [
-        "Create a Young Hero Role token attached to up to one target creature you control.",
-        "Create a Wicked Role token attached to up to one target creature you control.",
-        "Create a Wicked Role token attached to up to one target creature.",
-        "Create a Cursed Role token attached to up to one target creature.",
-        "Create a Sorcerer Role token attached to up to one other target creature you control.",
-    ] {
-        let token = parse_effect(text);
-        assert!(matches!(token, Effect::Token { .. }), "{text}: {token:?}");
-        assert_eq!(
-            extract_optional_target_multi_target(text, &token),
-            None,
-            "{text}"
-        );
-        assert_eq!(
-            extract_optional_target_multi_target(text, &destroy_stand_in()),
-            Some(MultiTargetSpec::fixed(0, 1)),
-            "{text}"
-        );
-    }
-
     // `Effect::DealDamage` is one segment of a damage compound; a declined
     // segment would inherit the PREVIOUS segment's player target through
     // `inherited_parent_occurrences` (which gates only object targets on an
@@ -24391,6 +24367,38 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
     assert_eq!(
         extract_optional_target_multi_target(transform_text, &destroy_stand_in()),
         Some(MultiTargetSpec::fixed(0, 1))
+    );
+}
+
+/// A Role token's `attach_to` host is a printed target the spell may decline,
+/// so the detector stamps the announced min-0 count instead of excluding
+/// `Effect::Token`. The host filter is typed, so the effect-capacity exclusion
+/// is the only thing that used to decline these rows.
+#[test]
+fn optional_target_detector_stamps_a_role_token_host() {
+    for text in [
+        "Create a Young Hero Role token attached to up to one target creature you control.",
+        "Create a Wicked Role token attached to up to one target creature you control.",
+        "Create a Wicked Role token attached to up to one target creature.",
+        "Create a Cursed Role token attached to up to one target creature.",
+        "Create a Sorcerer Role token attached to up to one other target creature you control.",
+    ] {
+        let token = parse_effect(text);
+        assert!(matches!(token, Effect::Token { .. }), "{text}: {token:?}");
+        assert_eq!(
+            extract_optional_target_multi_target(text, &token),
+            Some(MultiTargetSpec::fixed(0, 1)),
+            "{text}"
+        );
+    }
+    // Negative reach guard: a Token host with no printed quantifier keeps its
+    // mandatory target and carries no announced count.
+    let mandatory = "Create a Wicked Role token attached to target creature you control.";
+    let token = parse_effect(mandatory);
+    assert!(matches!(token, Effect::Token { .. }), "{token:?}");
+    assert_eq!(
+        extract_optional_target_multi_target(mandatory, &token),
+        None
     );
 }
 
@@ -24590,13 +24598,12 @@ fn gold_rush_second_sentence_pump_recovers_up_to_one() {
 }
 
 #[test]
-fn token_attach_to_keeps_base_behavior_while_the_effect_is_excluded() {
-    // Residual (labelled, not a spec claim): `Effect::Token` treats a declined
-    // `attach_to` host as named — the token is never created — so the detector
-    // excludes the effect and these clauses keep base behavior (no announced
-    // count). Follow-up: `token.rs`'s host-request derivation must treat a
-    // declined optional host as `NotRequested`, then lift the exclusion.
-    // Witnesses: the seven printed Role carriers.
+fn role_token_optional_host_is_stamped_as_up_to_one() {
+    // A Role token's printed "attached to up to one target creature" host is an
+    // announced, declinable target: the token seam already leaves the token
+    // uncreated when no host is bound, so the clause carries the min-0 count
+    // instead of keeping a mandatory host. Witnesses: the seven printed Role
+    // carriers.
     for (name, text) in [
         (
             "Cut In",
@@ -24640,13 +24647,104 @@ fn token_attach_to_keeps_base_behavior_while_the_effect_is_excluded() {
             clause.effect
         );
         assert_eq!(
-            clause.multi_target, None,
+            clause.multi_target,
+            Some(MultiTargetSpec::fixed(0, 1)),
             "{name}: {:?}",
             clause.multi_target
         );
-        // CR 115.6: the Attach-host flag is the only other optionality
-        // authority and belongs to Attach; a Token clause never carries it.
+        // The Attach-host flag stays Attach-only; a Token clause is optional
+        // through the min-0 count alone.
         assert!(!clause.optional_targeting, "{name}");
+    }
+}
+
+// Verbatim Oracle text (reminder text included) from
+// `crates/engine/tests/fixtures/integration_cards/`.
+const CUT_IN_ORACLE: &str = "Cut In deals 4 damage to target creature.\nCreate a Young Hero Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature has \"Whenever this creature attacks, if its toughness is 3 or less, put a +1/+1 counter on it.\")";
+const ERIETTES_WHISPER_ORACLE: &str = "Target opponent discards two cards. Create a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const LIVING_LECTERN_ORACLE: &str = "{1}, Sacrifice this creature: Draw a card. Create a Sorcerer Role token attached to up to one other target creature you control. Activate only as a sorcery. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1 and has \"Whenever this creature attacks, scry 1.\")";
+const SHATTER_THE_OATH_ORACLE: &str = "Destroy target creature or enchantment. Create a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const TWISTED_FEALTY_ORACLE: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.\nCreate a Wicked Role token attached to up to one target creature. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const WITCHS_MARK_ORACLE: &str = "You may discard a card. If you do, draw two cards.\nCreate a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const GADWICKS_FIRST_DUEL_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a Cursed Role token attached to up to one target creature. (If you control another Role on it, put that one into the graveyard. Enchanted creature is 1/1.)\nII — Scry 2.\nIII — When you next cast an instant or sorcery spell with mana value 3 or less this turn, copy that spell. You may choose new targets for the copy.";
+
+/// The six `target_wrong` Role carriers plus Gadwick's First Duel, parsed as
+/// whole cards: the printed Role-token clause lowers to an `Effect::Token`
+/// (however deep in the sub-ability chain, gated child, or Saga chapter) whose
+/// `attach_to` host carries the declinable min-0 count, and no clause falls back
+/// to the honest-refusal node.
+#[test]
+fn role_token_carriers_stamp_the_optional_host_on_the_full_card() {
+    for (name, text, types, subtypes) in [
+        ("Cut In", CUT_IN_ORACLE, &["Sorcery"][..], &[] as &[&str]),
+        (
+            "Eriette's Whisper",
+            ERIETTES_WHISPER_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Living Lectern",
+            LIVING_LECTERN_ORACLE,
+            &["Artifact", "Creature"][..],
+            &["Construct"][..],
+        ),
+        (
+            "Shatter the Oath",
+            SHATTER_THE_OATH_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Twisted Fealty",
+            TWISTED_FEALTY_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Witch's Mark",
+            WITCHS_MARK_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Gadwick's First Duel",
+            GADWICKS_FIRST_DUEL_ORACLE,
+            &["Enchantment"][..],
+            &["Saga"][..],
+        ),
+    ] {
+        let owned = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let parsed = parse_oracle_text(text, name, &[], &owned(types), &owned(subtypes));
+        let defs = all_ability_defs(&parsed);
+        assert!(
+            defs.iter().all(|def| unimplemented_name(def).is_none()),
+            "{name}: {defs:#?}"
+        );
+        let mut seen: Vec<*const AbilityDefinition> = Vec::new();
+        let tokens: Vec<_> = defs
+            .into_iter()
+            .filter(|def| matches!(def.effect.as_ref(), Effect::Token { .. }))
+            // `all_ability_defs` reaches a nested node once through its own root
+            // and once through its parent's chain walk; compare the printed
+            // clause, not the traversal count.
+            .filter(|def| {
+                let key = std::ptr::from_ref(*def);
+                let first_seen = !seen.iter().any(|prior| prior == &key);
+                if first_seen {
+                    seen.push(key);
+                }
+                first_seen
+            })
+            .collect();
+        assert_eq!(tokens.len(), 1, "{name}: one Role-token clause");
+        assert_eq!(
+            tokens[0].multi_target,
+            Some(MultiTargetSpec::fixed(0, 1)),
+            "{name}: {:?}",
+            tokens[0].multi_target
+        );
+        assert!(!tokens[0].optional_targeting, "{name}");
     }
 }
 

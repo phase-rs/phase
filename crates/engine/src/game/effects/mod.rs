@@ -10471,7 +10471,6 @@ fn instruction_outlives_declined_gate(
         distribution,
         target_chooser,
         target_constraints,
-        multi_target,
         force_block_attacker,
         // Reads the object an earlier instruction announced, so it can name a
         // gated result: only the default origin is unbound.
@@ -10487,11 +10486,13 @@ fn instruction_outlives_declined_gate(
         entry_onset: _,
         // Printed, and naming no object or player: "up to N targets" only lets
         // the target list be empty (the targets are the effect's filters, audited
-        // below); when the target is chosen; how the ability is labelled, which
-        // kind of ability it is, whether it can be copied, whether it still
-        // resolves with illegal targets (CR 608.2b, read only at the stack root),
-        // and X's minimum (every audited quantity is a fixed number).
+        // below) and its bounds are chosen as the ability is announced; when the
+        // target is chosen; how the ability is labelled, which kind of ability it
+        // is, whether it can be copied, whether it still resolves with illegal
+        // targets (CR 608.2b, read only at the stack root), and X's minimum
+        // (every audited quantity is a fixed number).
         optional_targeting: _,
+        multi_target: _, // announce-time target-count bounds
         target_choice_timing: _,
         description: _,
         kind: _,
@@ -10566,7 +10567,6 @@ fn instruction_outlives_declined_gate(
         && distribution.is_none()
         && target_chooser.is_none()
         && target_constraints.is_empty()
-        && multi_target.is_none()
         && force_block_attacker.is_none()
         && *target_reads == crate::types::ability::TargetReadOrigin::OwnAnnouncement;
     unbound
@@ -43158,8 +43158,21 @@ mod tests {
             r#"{"type":"DestroyAll","target":{"type":"LastCreated"}}"#
         ));
         // Token (Witch's Mark): a fixed, ability-free token on its own target.
+        // Its printed host is "up to one target creature you control", carried
+        // by the ability's `multi_target` (not by the effect) and announced as
+        // the spell is cast, so it must not read as governing the Role.
         let role = r#"{"type":"Token","name":"Wicked Role","power":{"type":"Fixed","value":0},"toughness":{"type":"Fixed","value":0},"types":["Enchantment","Aura","Role"],"colors":[],"keywords":[],"tapped":false,"count":{"type":"Fixed","value":1},"owner":{"type":"Controller"},"attach_to":{"type":"Typed","type_filters":["Creature"],"controller":"You","properties":[]},"enters_attacking":false,"supertypes":[],"static_abilities":[],"enter_with_counters":[]}"#;
         assert!(survives(DRAW, role));
+        let mut role_with_optional_host = sentence(role);
+        role_with_optional_host.multi_target = Some(
+            serde_json::from_str(r#"{"min":0,"max":{"type":"Fixed","value":1}}"#)
+                .expect("the printed up-to-one host must parse"),
+        );
+        assert!(
+            !declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_optional_host]))
+                .is_empty(),
+            "the printed \"up to one target creature you control\" host is announced, not gated"
+        );
         assert!(!survives(
             DRAW,
             &role.replace(r#""keywords":[]"#, r#""keywords":["Haste"]"#)

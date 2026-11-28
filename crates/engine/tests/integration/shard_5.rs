@@ -56,6 +56,7 @@ mod riptide_gearhulk_5994;
 mod rite_of_consumption_damage;
 mod rite_of_the_serpent;
 mod roiling_vortex_upkeep_damage_2891;
+mod role_token_optional_host;
 mod room_door_lock_unlock;
 mod room_unlock_pre_spend_choice;
 mod roots_of_wisdom_if_you_cant_draw;
