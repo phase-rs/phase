@@ -133,12 +133,18 @@ export const EVENT_DURATIONS: Record<string, number> = {
 export const DEFAULT_DURATION = 200;
 
 
-/** How long the card slam flight phase takes before impact (ms, before speed multiplier). */
+/** How long the card slam's flight phase takes before impact (ms, before the
+ *  speed multiplier). */
 export const CARD_SLAM_FLIGHT_MS = 200;
 
-/** How long the card slam's return to rest takes after its recoil (ms, before
- *  speed multiplier). The landing band's other values live in `combatStrike`. */
-export const CARD_SLAM_RETURN_MS = 220;
+/** How long a slam with no combat band lasts in total (ms, before the speed
+ *  multiplier): today's 200 ms flight, 80 ms recoil and 220 ms return become
+ *  one continuous 500 ms swing. */
+export const CARD_SLAM_TOTAL_MS = 500;
+
+/** How long a slam with no combat band takes to return: the rest of its total.
+ *  Combat bands live in `combatStrike`. */
+export const CARD_SLAM_RETURN_MS = CARD_SLAM_TOTAL_MS - CARD_SLAM_FLIGHT_MS;
 
 export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: number): boolean {
   if (event.type === "GroupedDamageFlurry") {

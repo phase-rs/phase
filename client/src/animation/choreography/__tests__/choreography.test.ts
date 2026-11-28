@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
+import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
@@ -428,7 +429,7 @@ function boardObjectElement(): HTMLElement {
 }
 
 describe("a combat pair's returning hit", () => {
-  const band = { flightMs: 320, returnMs: 380, hang: true };
+  const band = COMBAT_STRIKE_BANDS.heavy;
   const strike = (source: number, target: number): StepEffect => ({
     ...effectFor({
       type: "DamageDealt",
@@ -470,7 +471,8 @@ describe("a combat pair's returning hit", () => {
     const { scheduled, floats } = present(() => boardObjectElement());
 
     expect(floats()).toEqual([]);
-    expect(scheduled.map((timer) => timer.delay)).toEqual([160]);
+    // The heavy band flies 540 ms; at pace 0.5 the return lands at 270 ms.
+    expect(scheduled.map((timer) => timer.delay)).toEqual([270]);
     scheduled[0].callback();
     expect(floats()).toEqual(["float:-3:#ef4444"]);
   });
