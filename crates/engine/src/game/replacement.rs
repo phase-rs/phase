@@ -6028,7 +6028,6 @@ fn evaluate_event_replacement_quantity(
     event_count: u32,
     range: QuantityRange,
 ) -> Result<i64, EventQuantityError> {
-    use EventQuantityError::NotStatic;
     let eval =
         |inner: &QuantityExpr| evaluate_event_replacement_quantity(inner, event_count, range);
     match expr {
@@ -6043,7 +6042,9 @@ fn evaluate_event_replacement_quantity(
         } => {
             let value = eval(inner)?;
             // A divisor above i32::MAX is not an overflow of the quotient.
-            let divisor = i64::from(i32::try_from((*divisor).max(1)).map_err(|_| NotStatic)?);
+            let divisor = i64::from(
+                i32::try_from((*divisor).max(1)).map_err(|_| EventQuantityError::NotStatic)?,
+            );
             Ok(match rounding {
                 crate::types::ability::RoundingMode::Up => {
                     // divisor >= 1, so `divisor - 1` cannot overflow.
@@ -6096,7 +6097,7 @@ fn evaluate_event_replacement_quantity(
             let gap = eval(left)?.abs_diff(eval(right)?);
             range.fit(i64::try_from(gap).unwrap_or(i64::MAX))
         }
-        QuantityExpr::Ref { .. } => Err(NotStatic),
+        QuantityExpr::Ref { .. } => Err(EventQuantityError::NotStatic),
     }
 }
 
@@ -25091,7 +25092,6 @@ mod tests {
     /// `Overflow` on the same expression, so the two ranges differ only there.
     #[test]
     fn life_replacement_amount_saturates_per_arm() {
-        use crate::types::ability::RoundingMode;
         let fixed = |value: i32| QuantityExpr::Fixed { value };
         let event = || Box::new(event_amount_expr());
         let overflow = Err(EventQuantityError::Overflow);

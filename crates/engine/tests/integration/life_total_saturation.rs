@@ -1102,6 +1102,10 @@ fn doubling_a_life_total_at_i32_min_reports_the_clamped_loss() {
     assert!(is_priority(runner.state()));
 }
 
+/// A Two-Headed Giant cap row: team A's fields before, team A's fields after,
+/// and P0's `LifeChanged` new total.
+type TeamCapRow = ((i32, i32), (i32, i32), i32);
+
 /// CR 810.4 + CR 810.9: a Two-Headed Giant team's shared total caps as one
 /// total. P0 casts Revitalize ("You gain 3 life.\nDraw a card."); the team's
 /// total moves toward `i32::MAX` and stops there, stored on P0's field first
@@ -1115,7 +1119,7 @@ fn a_two_headed_giant_team_caps_as_one_total_when_a_member_gains() {
         return;
     };
     // (team A fields before, team A fields after, P0's LifeChanged new total)
-    let rows: [((i32, i32), (i32, i32), i32); 3] = [
+    let rows: [TeamCapRow; 3] = [
         ((i32::MAX - 16, 15), (i32::MAX - 15, 15), i32::MAX - 15),
         ((i32::MAX, -5), (i32::MAX, -2), i32::MAX),
         ((15, 15), (18, 15), 18),

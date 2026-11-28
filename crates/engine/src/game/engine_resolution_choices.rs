@@ -4417,7 +4417,9 @@ pub(super) fn handle_resolution_choice(
                                 // (`apply_life_gain` re-runs the replacement pipeline, so a
                                 // lump gain would fire an observer ONCE not N×).
                                 // A life total stops at the `i32` limit it moves toward, so
-                                // this gain never fails. Accepted trade: saturating additions
+                                // the gain itself never refuses; the error below is a
+                                // player-counter or energy failure the action's ingress
+                                // window already holds. Accepted trade: saturating additions
                                 // do not commute, so at a limit this batched gain and the same
                                 // cycles performed one at a time can land on different stored
                                 // totals; both are approximations of a total the engine

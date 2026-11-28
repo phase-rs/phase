@@ -769,8 +769,9 @@ fn settle_life_gain(
         return Ok(0);
     }
 
-    // CR 119.9: gaining 0 life is no life gain event — no state mutation and
-    // no journal command; the event below still fires as before.
+    // CR 119.9: gaining 0 life is no life-gain event, so nothing is mutated or
+    // journaled; the `LifeChanged` below still fires with amount 0, which no
+    // gain trigger reads as a gain.
     if gain_amount != 0 {
         apply_final_life_change(state, pid, i64::from(gain_amount));
     }

@@ -549,11 +549,7 @@ where
 /// team can overflow it. Outside a shared-life format it is the player's own
 /// life, and a player who has left the game reads 0, as `team_life_total` does.
 pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
-    super::topology::shared_life_members(state, player)
-        .into_iter()
-        .filter_map(|member| state.players.iter().find(|p| p.id == member))
-        .map(|p| i64::from(p.life))
-        .sum()
+    life_fields_total(state, &super::topology::shared_life_members(state, player))
 }
 
 /// CR 810.4 + CR 810.9a: A player's team's shared life total. In non-team
@@ -578,8 +574,12 @@ pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
 /// then the other living members of its shared life total in
 /// `topology::shared_life_members` order. Outside a shared-life format this is
 /// `player` alone; `player` is always included, so a player outside every
-/// living team adjusts its own total.
-fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+/// living team adjusts its own total. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this, once per life change.
+pub(crate) fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if !super::topology::has_shared_life(state, player) {
+        return vec![player];
+    }
     std::iter::once(player)
         .chain(
             super::topology::shared_life_members(state, player)
@@ -589,33 +589,27 @@ fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
         .collect()
 }
 
-/// CR 810.4 + CR 810.9: The exact total a life change to `player` adjusts:
-/// the sum of the fields `life_change_fields` names. Outside a shared-life
-/// format it is the player's own life; in a shared-life format it is the
-/// team's shared total ([`team_life_sum`] for a living player). Only the
-/// writer's life arm (`GameState::apply_resolved_player_edit`) calls this.
-pub(crate) fn life_change_total(state: &GameState, player: PlayerId) -> i64 {
-    life_change_fields(state, player)
-        .into_iter()
-        .filter_map(|member| state.players.iter().find(|p| p.id == member))
+/// CR 810.4 + CR 810.9: The exact sum of the life fields `fields` names, in
+/// `i64` so no team can overflow it. Over [`life_change_fields`] it is the
+/// total a life change adjusts; over `topology::shared_life_members` it is
+/// [`team_life_sum`].
+pub(crate) fn life_fields_total(state: &GameState, fields: &[PlayerId]) -> i64 {
+    fields
+        .iter()
+        .filter_map(|&member| state.players.iter().find(|p| p.id == member))
         .map(|p| i64::from(p.life))
         .sum()
 }
 
-/// CR 810.9: Stores a change of the total a life change to `player` adjusts
-/// ([`life_change_total`]). The change lands on `player`'s own field first,
-/// and only the part that field cannot hold within the `i32` limits moves on
-/// to its teammates, each field saturating at its own limits. Only the
-/// writer's life arm (`GameState::apply_resolved_player_edit`) calls this.
-///
-/// CR 810.9a has a cost or effect that needs a player's life total use the
-/// team's, but these callers compute their amount from a member's own stored
-/// field: `effects::double::resolve_double_life`, `effects::exchange_life`,
-/// `effects::exchange_life_totals` and
-/// `effects::life::apply_life_totals_assignment`.
-pub(crate) fn spread_life_change(state: &mut GameState, player: PlayerId, change: i64) {
+/// CR 810.9: Stores a change of the total a life change adjusts across the
+/// fields [`life_change_fields`] names. The change lands on the first (the
+/// acting player's own) field first, and only the part that field cannot hold
+/// within the `i32` limits moves on to its teammates, each field saturating at
+/// its own limits. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this.
+pub(crate) fn spread_life_change(state: &mut GameState, fields: &[PlayerId], change: i64) {
     let mut remaining = change;
-    for member in life_change_fields(state, player) {
+    for &member in fields {
         if remaining == 0 {
             break;
         }
@@ -792,6 +786,7 @@ mod tests {
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{CastingVariant, LinkedExileLki, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::ResolvedPlayerEdit;
 
     fn make_state(player_count: u8, config: FormatConfig) -> GameState {
         GameState::new(config, player_count, 0)
@@ -1404,6 +1399,24 @@ mod tests {
         commander.players[0].life = i32::MIN;
         assert_eq!(team_life_sum(&commander, PlayerId(0)), i64::from(i32::MIN));
         assert_eq!(team_life_total(&commander, PlayerId(0)), i32::MIN);
+    }
+
+    /// CR 810.4 + CR 810.9: an eliminated teammate is not part of the shared
+    /// total a life change adjusts. With P1 eliminated and P0 at `i32::MAX`, a
+    /// gain of 3 for P0 holds P0 at the cap and leaves P1's stored field alone.
+    #[test]
+    fn life_gain_at_the_cap_leaves_an_eliminated_teammates_field_alone() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        state.players[0].life = i32::MAX;
+        eliminate(&mut state, PlayerId(1));
+        let teammate_field = state.players[1].life;
+
+        state
+            .resolve_and_apply_player_edit(PlayerId(0), ResolvedPlayerEdit::Life { delta: 3 })
+            .unwrap();
+
+        assert_eq!(state.players[0].life, i32::MAX);
+        assert_eq!(state.players[1].life, teammate_field);
     }
 
     #[test]

@@ -962,7 +962,8 @@ fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_
 /// later cycle's gains are held there, yet each cycle comes round and every Accept is accepted: the
 /// total ends at `i32::MAX` and the gained counter moves by every recorded gain (CR 119.3). With the
 /// per-turn gain counter one cycle's gains short of `u32::MAX`, every cycle commits its gains and the
-/// counter saturates.
+/// counter saturates. The life seed is applied after the offer is built, so the offer's capacity was
+/// computed at ordinary life.
 #[test]
 fn public_recorded_period_replay_holds_life_at_the_cap() {
     const COUNT: u32 = 3;

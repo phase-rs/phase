@@ -41013,14 +41013,14 @@ impl GameState {
     /// evaluation, or an implicit player selection.
     ///
     /// The life arm adjusts the total the change applies to (the player's own
-    /// life, or in a shared-life format the team's exact shared total,
-    /// `players::life_change_total`) and stops it at the `i32` limit the change
-    /// moves toward (`arithmetic::saturating_life_total`). It stores the result
-    /// across the team's fields, the acting player's own field first
-    /// (`players::spread_life_change`), and adds the rules amount to the acting
-    /// player's per-turn gained or lost counter, saturating at `u32::MAX`, so a
-    /// life change never fails here. Energy and player counters keep the
-    /// checked edit.
+    /// life, or in a shared-life format the team's exact shared total, summed
+    /// over `players::life_change_fields` once per change) and stops it at the
+    /// `i32` limit the change moves toward (`arithmetic::saturating_life_total`).
+    /// It stores the result across the team's fields, the acting player's own
+    /// field first (`players::spread_life_change`), and adds the rules amount to
+    /// the acting player's per-turn gained or lost counter, saturating at
+    /// `u32::MAX`, so a life change never fails here. Energy and player counters
+    /// keep the checked edit.
     pub fn apply_resolved_player_edit(
         &mut self,
         command: &ResolvedPlayerEditCommand,
@@ -41040,10 +41040,11 @@ impl GameState {
                 // CR 119.3 + CR 810.9: the change adjusts the total it applies to, a shared team
                 // total in a shared-life format, and that total stops at the `i32` limit it moves
                 // toward.
-                let current = crate::game::players::life_change_total(self, command.player);
+                let fields = crate::game::players::life_change_fields(self, command.player);
+                let current = crate::game::players::life_fields_total(self, &fields);
                 let total =
                     crate::game::arithmetic::saturating_life_total(current, i64::from(*delta));
-                crate::game::players::spread_life_change(self, command.player, total - current);
+                crate::game::players::spread_life_change(self, &fields, total - current);
                 let player = &mut self.players[index];
                 if delta.is_positive() {
                     player.life_gained_this_turn =
