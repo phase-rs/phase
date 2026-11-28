@@ -959,7 +959,7 @@ struct PreparedSpellCast {
     cast_timing_permission: Option<CastTimingRoute>,
     /// CR 601.2a: Zone the card was in before announcement (hand / command /
     /// graveyard / exile). Threaded onto `PendingCast.origin_zone` so that
-    /// CancelCast (CR 601.2i) can return the object to its origin zone.
+    /// CancelCast (CR 601.2 + CR 733.1) can return the object to its origin zone.
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
     /// CR 601.2a + CR 601.2b: the graveyard permission this cast is announced
@@ -13579,6 +13579,47 @@ pub(super) fn recompute_pending_mana_total_with(
     )
 }
 
+/// CR 601.2b-f: Replicate is declared before targets. Price the best
+/// possible target-dependent discounts here; settlement prices chosen targets.
+pub(super) fn replicate_mana_total_with_unchosen_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    ctx: &CostFinalizeContext,
+) -> Option<ManaCost> {
+    if !target_dependent_cost_reduction_present(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+    ) {
+        return None;
+    }
+    let view = SpellCostView::for_variant(
+        state,
+        player,
+        pending.object_id,
+        Some(pending.casting_variant),
+    );
+    let modifiers =
+        CollectedCostModifiers::collect_on_view(&view, None, pending.casting_permission_index, ctx);
+    let discounts = collect_target_dependent_cost_modifiers(&view, SpellCostTargets::Any)
+        .into_iter()
+        .filter(|modifier| !modifier.is_raise)
+        .collect();
+    let collected = CollectedCastCosts::seeded(
+        modifiers.with_target_dependent(discounts),
+        CollectedCostFloors::collect_target_independent(&view),
+    );
+    Some(recompute_pending_mana_total_using(
+        &view,
+        pending,
+        pending.ability.chosen_x,
+        ctx,
+        &collected,
+    ))
+}
+
 /// CR 601.2f: as [`recompute_pending_mana_total_with`], reading its board inputs
 /// out of `collected` instead of re-deriving them.
 ///
@@ -21818,7 +21859,7 @@ fn ensure_graveyard_slot_announced(prepared: &PreparedSpellCast) -> Result<(), E
 /// CR-visible invariant — "the spell is on the stack" — is expressed by the
 /// presence of the StackEntry, not the object's zone field.
 ///
-/// If the cast is aborted at any step (CR 601.2i), `handle_cancel_cast` pops
+/// If the cast is aborted at any step (CR 601.2 + CR 733.1), `handle_cancel_cast` pops
 /// this entry; no zone reversion is needed because `obj.zone` never changed.
 fn announce_spell_on_stack(
     state: &mut GameState,
@@ -23702,7 +23743,7 @@ fn can_feasibly_pay_harmonize_mana_cost_with_probe(
 /// spell's total cost between its caster and one chosen other player. Candidate
 /// feasibility must therefore preserve a cast that neither player can pay alone
 /// when some concrete helper contribution leaves both shares payable.
-fn can_feasibly_pay_mana_cost_with_assist(
+pub(crate) fn can_feasibly_pay_mana_cost_with_assist(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -24372,11 +24413,25 @@ fn target_dependent_reduction_makes_payable(
     // With clean layers the live state is authoritative, so the common
     // no-reduction case is decided without the flush clone.
     let layers_dirty = state.layers_dirty.is_dirty();
-    if !layers_dirty && !target_dependent_cost_reduction_present(state, player, prepared) {
+    if !layers_dirty
+        && !target_dependent_cost_reduction_present(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+        )
+    {
         return false;
     }
     with_flushed_cast_state(state, player, probe, |flushed| {
-        if layers_dirty && !target_dependent_cost_reduction_present(flushed, player, prepared) {
+        if layers_dirty
+            && !target_dependent_cost_reduction_present(
+                flushed,
+                player,
+                prepared.object_id,
+                prepared.casting_variant,
+            )
+        {
             return false;
         }
         let resolved = build_resolved_from_def(ability_def, prepared.object_id, player);
@@ -24598,10 +24653,10 @@ fn target_pricing_chains(
 fn target_dependent_cost_reduction_present(
     state: &GameState,
     player: PlayerId,
-    prepared: &PreparedSpellCast,
+    spell_id: ObjectId,
+    variant: CastingVariant,
 ) -> bool {
-    let spell_id = prepared.object_id;
-    let view = SpellCostView::for_variant(state, player, spell_id, Some(prepared.casting_variant));
+    let view = SpellCostView::for_variant(state, player, spell_id, Some(variant));
 
     let Some(spell) = state.objects.get(&spell_id) else {
         return false;
@@ -26216,6 +26271,87 @@ fn has_exact_filter_land_payment_witness(
     }
 }
 
+/// CR 601.2g-h + CR 107.6: A creature held for a spell cost can produce mana
+/// by tapping and then paying its own untap cost before the spell is paid.
+/// Walk both real activations and leave all reservations published for the
+/// residual affordability check.
+fn has_held_tap_untap_payment_witness(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &ManaCost,
+) -> bool {
+    const HELD_TAP_UNTAP_PROBE_BUDGET: usize = 8;
+
+    use super::mana_abilities::ManaActivationPurpose;
+    use super::mana_sources::{has_tap_component, has_untap_component, mana_source_selections};
+
+    let Some(pending) = state.pending_cast.as_deref() else {
+        return false;
+    };
+    let held: std::collections::BTreeSet<_> = pending
+        .deferred_tap_ids()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object.abilities.iter().any(|ability| {
+                    super::mana_abilities::is_mana_ability(ability)
+                        && has_untap_component(&ability.cost)
+                })
+            })
+        })
+        .collect();
+    if held.is_empty() {
+        return false;
+    }
+
+    let mut scratch = state.clone();
+    scratch.waiting_for = WaitingFor::Priority { player };
+    let selection_has_cost =
+        |probe: &GameState,
+         selection: &ManaSourceSelection,
+         has_component: fn(&Option<AbilityCost>) -> bool| {
+            selection
+                .ability_index
+                .and_then(|index| {
+                    probe.objects[&selection.source.object_id]
+                        .abilities
+                        .get(index)
+                })
+                .is_some_and(|ability| has_component(&ability.cost))
+        };
+    mana_source_selections(&scratch, player, ManaActivationPurpose::Explicit)
+        .into_iter()
+        .filter(|selection| {
+            held.contains(&selection.source.object_id)
+                && selection_has_cost(&scratch, selection, has_tap_component)
+        })
+        .take(HELD_TAP_UNTAP_PROBE_BUDGET)
+        .any(|tap| {
+            exact_mana_ability_successors(scratch.clone(), player, &tap)
+                .into_iter()
+                .any(|tapped| {
+                    mana_source_selections(&tapped, player, ManaActivationPurpose::Explicit)
+                        .into_iter()
+                        .filter(|selection| {
+                            selection.source == tap.source
+                                && selection_has_cost(&tapped, selection, has_untap_component)
+                        })
+                        .take(HELD_TAP_UNTAP_PROBE_BUDGET)
+                        .any(|untap| {
+                            exact_mana_ability_successors(tapped.clone(), player, &untap)
+                                .into_iter()
+                                .any(|untapped| {
+                                    untapped.objects.get(&untap.source.object_id).is_some_and(
+                                        |object| !object.tapped && object.zone == Zone::Battlefield,
+                                    ) && can_pay_cost_after_auto_tap_with_probe(
+                                        &untapped, player, source_id, cost, None,
+                                    )
+                                })
+                        })
+                })
+        })
+}
+
 fn can_feasibly_pay_mana_cost_without_x_with_probe(
     state: &GameState,
     player: PlayerId,
@@ -26350,7 +26486,9 @@ fn manual_mana_payment_route(
     // the narrow producer -> filter-land route by executing both abilities on
     // a clone through their normal reducer actions and exact choice prompts.
     if let Some(sid) = source_id {
-        if has_exact_filter_land_payment_witness(state, player, sid, cost, probe) {
+        if has_held_tap_untap_payment_witness(state, player, sid, cost)
+            || has_exact_filter_land_payment_witness(state, player, sid, cost, probe)
+        {
             return ManualPaymentRoute::Feasible;
         }
     }
@@ -30030,6 +30168,20 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
     cost: &AbilityCost,
     filter: &TargetFilter,
 ) -> Vec<ObjectId> {
+    tap_creature_cost_candidates(state, player, source, granting_object, cost, filter)
+        .into_iter()
+        .filter(|id| !state.objects[id].tapped)
+        .collect()
+}
+
+pub(super) fn tap_creature_cost_candidates(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    cost: &AbilityCost,
+    filter: &TargetFilter,
+) -> Vec<ObjectId> {
     // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
     // activated ability).
     let ctx = super::filter::FilterContext::from_source_with_controller(source, player)
@@ -30045,7 +30197,6 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
             }
             state.objects.get(&id).is_some_and(|obj| {
                 obj.controller == player
-                    && !obj.tapped
                     && super::filter::matches_target_filter(state, id, filter, &ctx)
             })
         })
@@ -35031,7 +35182,7 @@ pub fn stamp_announced_activation_record(
     pending.ability.activation_record = Some(Box::new(record));
 }
 
-/// CR 601.2i: If the player is unable or unwilling to complete a cast, the
+/// CR 601.2 + CR 733.1: If the player is unable or unwilling to complete a cast, the
 /// process is reversed: the spell is removed from the stack and any costs
 /// paid/choices made are rewound. The engine exposes this as
 /// `GameAction::CancelCast` at each interactive WaitingFor step before mana is
@@ -35160,7 +35311,7 @@ pub fn handle_cancel_cast(
         }
         // CR 733.1 + CR 400.7: the undone cast's cost links end with its announcement.
         super::exile_links::end_cast_cost_links(state, pending.object_id);
-        // CR 601.2i: Remove the placeholder stack entry pushed at announcement.
+        // CR 601.2 + CR 733.1: Remove the placeholder stack entry pushed at announcement.
         // No other player can interject between announce and cancel, so the
         // entry is still the topmost object for this cast.
         if let Some(pos) = state
@@ -35185,7 +35336,7 @@ pub fn handle_cancel_cast(
             .get(&pending.object_id)
             .is_some_and(|obj| obj.modal_back_face);
     if restore_swapped_cast_face {
-        // CR 601.2i + CR 712.11a / CR 709.3: backing out of a cast with an
+        // CR 601.2 + CR 733.1 + CR 712.11a / CR 709.3: backing out of a cast with an
         // alternative spell face before it completes restores the card's normal
         // front face in its origin zone.
         super::stack::restore_alternative_spell_normal_face(
@@ -35205,7 +35356,7 @@ pub fn handle_cancel_cast(
     }
 
     if pending.casting_variant == CastingVariant::Prototype {
-        // CR 601.2i + CR 702.160a: backing out of a prototyped cast before
+        // CR 601.2 + CR 733.1 + CR 702.160a: backing out of a prototyped cast before
         // costs are committed restores the printed characteristics in hand.
         if let Some(obj) = state.objects.get_mut(&pending.object_id) {
             clear_prototype_form(obj);
@@ -35213,7 +35364,7 @@ pub fn handle_cancel_cast(
     }
 
     if pending.casting_variant == CastingVariant::FaceDown {
-        // CR 601.2i + CR 708.4 + CR 702.37c / CR 702.168b: backing out of a
+        // CR 601.2 + CR 733.1 + CR 708.4 + CR 702.37c / CR 702.168b: backing out of a
         // face-down cast before it completes reveals the stashed real card and
         // clears the face-down blank, so the object rolls back to its real face in
         // its origin zone instead of stranding blanked / nameless / no-cost.
@@ -35230,7 +35381,7 @@ pub fn handle_cancel_cast(
     }
 
     if let Some(source_id) = pending.cancel_restore_prepared_source {
-        // CR 601.2i + CR 722.3c: Prepare-copy cast cancellation must restore
+        // CR 601.2 + CR 733.1 + CR 722.3c: Prepare-copy cast cancellation must restore
         // the source's prepared marker and leave its linked copy in exile.
         // Announcement never committed the Exile -> Stack zone change, so the
         // same copy remains the CR 722.3c object authorized for a later cast.
