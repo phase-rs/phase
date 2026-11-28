@@ -6526,6 +6526,8 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::PhysicalContest { .. }
             | WaitingFor::TopOrBottomChoice { .. }
             | WaitingFor::ProliferateChoice { .. }
+            // CR 701.54a + CR 608.2c: later instructions read the settled bearer.
+            | WaitingFor::ChooseRingBearer { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
             | WaitingFor::ExploreChoice { .. }
@@ -12172,7 +12174,7 @@ fn effect_fields_read_filter_population(
         Effect::PutSticker { target, .. } => has_filter(target),
         Effect::ApplySticker { target, .. } => has_filter(target),
         Effect::ChooseFromZone { filter, .. } => filter.as_ref().is_some_and(has_filter),
-        Effect::RememberCard { target } => has_filter(target),
+        Effect::RememberCard { target, .. } => has_filter(target),
         Effect::ChooseObjectsIntoTrackedSet {
             chooser, filter, ..
         } => has_filter(chooser) || has_filter(filter),
@@ -12660,6 +12662,7 @@ fn ward_cost_reads_filter_population(
         | WardCost::PayLife(_)
         | WardCost::PayLifeEqualToPower
         | WardCost::Waterbend(_)
+        | WardCost::Blight(_)
         | WardCost::GetPlayerCounters { .. } => false,
     }
 }
@@ -12707,6 +12710,7 @@ fn trigger_matchers_read_filter_population(
         die_sides: _,
         expend_threshold: _,
         attack_target_filter: _,
+        attack_declaration_ordinal: _,
         // CR 509.3e: the blocker-count filter is a matcher like `valid_target`.
         blocker_count,
         player_actions: _,
@@ -12985,6 +12989,7 @@ fn trigger_condition_reads_filter_population(
     match condition {
         TriggerCondition::ControlsType { filter } => has_filter(filter),
         TriggerCondition::DuringPlayersTurn { player } => has_player(player),
+        TriggerCondition::SourceIsAttacking { player } => player.as_deref().is_some_and(has_player),
         TriggerCondition::MinCoAttackers { filter, .. } => filter.as_ref().is_some_and(has_filter),
         TriggerCondition::DealtDamageThisTurnBySource { source } => has_filter(source),
         TriggerCondition::ControlCount { filter, .. } => has_filter(filter),
@@ -13030,7 +13035,6 @@ fn trigger_condition_reads_filter_population(
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
         | TriggerCondition::AdditionalCostPaid { .. }
-        | TriggerCondition::SourceIsAttacking
         | TriggerCondition::CastVariantPaid { .. }
         | TriggerCondition::CastVariantPaidPersistent { .. }
         | TriggerCondition::ActivatedAbilityIsNonMana
@@ -15682,8 +15686,8 @@ fn detach_after_multi_target_player_local_chain(
 
 /// CR 608.2h + CR 608.2e: Collect the quantity references whose answer is
 /// determined only once, when the clause is applied (608.2h), across an APNAP
-/// fan-out that is one action processed simultaneously (608.2e). Three classes
-/// are admitted: `ControlledByEachPlayer` (battlefield extremum),
+/// fan-out that is one action processed simultaneously (608.2e). These classes
+/// are admitted: controller-relative Ring-bearer power, `ControlledByEachPlayer` (battlefield extremum),
 /// `HandSize { AllPlayers }` (hand extremum), and `PreviousEffectAmount`
 /// (a look-back at a COMPLETED instruction's result — see the arm below). The
 /// per-player `left` operand of a `Difference` is intentionally NOT collected:
@@ -15693,7 +15697,8 @@ fn collect_clause_minimum_refs<'a>(expr: &'a QuantityExpr, out: &mut Vec<&'a Qua
         QuantityExpr::Ref { qty } => {
             if matches!(
                 qty,
-                QuantityRef::ControlledByEachPlayer { .. }
+                QuantityRef::Power { scope: ObjectScope::RingBearer }
+                    | QuantityRef::ControlledByEachPlayer { .. }
                     | QuantityRef::HandSize {
                         player: PlayerScope::AllPlayers { .. }
                     }
@@ -15831,6 +15836,10 @@ fn capture_clause_minimum_snapshot(state: &mut GameState, scoped_template: &Reso
     if refs.is_empty() {
         return;
     }
+    // CR 611.3a + CR 613.1: a choice just made in this resolution (a new
+    // Ring-bearer is legendary) can change characteristics; settle the layers
+    // before the values are locked.
+    crate::game::layers::flush_layers(state);
     let mut snapshot = ClauseMinimumSnapshot::default();
     for qty in refs {
         let value = crate::game::quantity::resolve_quantity_with_targets(
@@ -15950,27 +15959,44 @@ fn collect_effect_quantity_exprs<'a>(effect: &'a Effect, out: &mut Vec<&'a Quant
 
 /// CR 601.2c: Extract SharesQuality filter properties from an effect's target filter.
 /// Returns the typed qualities that require group validation.
-fn extract_shares_quality_props(
+pub(crate) fn extract_shares_quality_props(
     filter: &TargetFilter,
 ) -> Vec<(&SharedQuality, SharedQualityRelation)> {
     match filter {
         TargetFilter::Typed(typed) => typed
             .properties
             .iter()
-            .filter_map(|p| match p {
-                FilterProp::SharesQuality {
-                    quality,
-                    reference: None,
-                    relation,
-                } => Some((quality, *relation)),
-                _ => None,
-            })
+            .filter_map(declared_shared_quality)
             .collect(),
         TargetFilter::And { filters } => filters
             .iter()
             .flat_map(extract_shares_quality_props)
             .collect(),
         _ => vec![],
+    }
+}
+
+fn declared_shared_quality(prop: &FilterProp) -> Option<(&SharedQuality, SharedQualityRelation)> {
+    match prop {
+        FilterProp::SharesQuality {
+            quality,
+            reference: None,
+            relation,
+        } => Some((quality, *relation)),
+        _ => None,
+    }
+}
+
+/// Remove only the property positions read by the declaration's group validator.
+pub(super) fn strip_declared_shared_qualities(filter: &mut TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => typed
+            .properties
+            .retain(|prop| declared_shared_quality(prop).is_none()),
+        TargetFilter::And { filters } => {
+            filters.iter_mut().for_each(strip_declared_shared_qualities);
+        }
+        _ => {}
     }
 }
 
@@ -18854,44 +18880,54 @@ fn when_you_do_mandatory_parent_did_nothing(
         && !mandatory_parent_effect_performed(&parent.effect, parent_events)
 }
 
-/// CR 608.2c: Whether this node only grants a play or cast permission over cards
-/// an earlier instruction moved ("You may play that card this turn") and is
-/// directly followed by a "… this way" head that reads the earlier mover's
-/// zone-change ledger (Cait Sith, Fortune Teller; Hidetsugu, Devouring Chaos).
-/// Such a permission node moves nothing, so it leaves that ledger in place for
-/// the head. Scoped to the direct reader: other consumers after a permission
-/// node keep the established cleared ledger, because "cards exiled with this
-/// enchantment" readers (Court of Locthwain) would otherwise narrow to the
-/// current resolution's exile. Deliberately excludes `CastFromZone`, which can
-/// also cast during resolution.
-fn permission_node_keeps_ledger_for_this_way_head(ability: &ResolvedAbility) -> bool {
-    matches!(ability.effect, Effect::GrantCastingPermission { .. })
-        && ability
-            .sub_ability
-            .as_ref()
-            .and_then(|sub| sub.condition.as_ref())
-            .is_some_and(|condition| condition.zone_changed_this_way_head().is_some())
-}
-
-/// CR 608.2c: Whether this node is one of several consecutive effects gated by
-/// the same "if [noun] was [verb]ed this way" clause and is directly followed by
-/// another such gated effect ("If a creature card is discarded this way, untap
-/// this creature, then transform it" — Civilized Scholar). The gate names the
-/// earlier instruction that moved the cards, not the gated effects between, so a
-/// gated node that itself moved nothing (the untap) must leave that instruction's
-/// ledger in place for the next gated node (the transform). The caller applies
-/// this only when the node moved no objects.
-fn gated_run_keeps_ledger_for_this_way_head(ability: &ResolvedAbility) -> bool {
-    let gated_by_this_way_head = |condition: Option<&AbilityCondition>| {
+/// CR 608.2c: Whether this node must leave the "… this way" zone-change ledger
+/// in place for the "… this way" head directly after it. Such a head names the
+/// earlier instruction that performed its verb, so a node that is not that
+/// instruction must not replace the ledger the head reads:
+///
+/// - A play or cast permission over cards an earlier instruction moved ("You
+///   may play that card this turn") moves nothing (Cait Sith, Fortune Teller;
+///   Hidetsugu, Devouring Chaos). Scoped to the direct reader: other consumers
+///   after a permission node keep the established cleared ledger, because
+///   "cards exiled with this enchantment" readers (Court of Locthwain) would
+///   otherwise narrow to the current resolution's exile. Deliberately excludes
+///   `CastFromZone`, which can also cast during resolution.
+/// - CR 121.1: a draw (putting the top card of a library into a hand) is not
+///   the instruction a ledger head names. The printed draw-reading heads ("If
+///   you draw one or more cards this way" — Transcendent Archaic; Sarek,
+///   Federation Ambassador) read the draw's count (`PreviousEffectAmount`),
+///   not this ledger, and no printed card places a hand-arrival ledger head
+///   ("If you put a card into your hand this way" — Sidequest: Catch a Fish)
+///   directly after a draw. Lord Windgrace's "Discard a card, then draw a
+///   card. If a land card is discarded this way, draw an additional card."
+///   The draw's frame also holds the ledger in force when it began and
+///   restores it on completion (`DrawSequenceFrame::this_way_antecedent_ledger`),
+///   because an action replacing one of its draws (CR 614.6: Dredge, Notion
+///   Thief) runs as its own chain and publishes its own ledger.
+/// - The heads of one gated run all name the run's shared antecedent, so a
+///   gated node — even one that moved an object or created a token (CR 111.1)
+///   — is not the antecedent. Old Rutstein's "mill a card. If a land card is
+///   milled this way, create a Treasure token. If a creature card is milled
+///   this way, …": the creature gate reads the milled card, not the Treasure.
+///   "If a creature card is discarded this way, untap this creature, then
+///   transform it" (Civilized Scholar): the gate names the earlier instruction
+///   that moved the cards, not the gated effects between, so the untap must
+///   leave that instruction's ledger in place for the transform.
+fn keeps_this_way_ledger_for_following_head(ability: &ResolvedAbility) -> bool {
+    let is_this_way_head = |condition: Option<&AbilityCondition>| {
         condition.is_some_and(|condition| condition.zone_changed_this_way_head().is_some())
     };
-    gated_by_this_way_head(ability.condition.as_ref())
-        && gated_by_this_way_head(
-            ability
-                .sub_ability
-                .as_ref()
-                .and_then(|sub| sub.condition.as_ref()),
-        )
+    let next_head = is_this_way_head(
+        ability
+            .sub_ability
+            .as_ref()
+            .and_then(|sub| sub.condition.as_ref()),
+    );
+    next_head
+        && (matches!(
+            ability.effect,
+            Effect::GrantCastingPermission { .. } | Effect::Draw { .. }
+        ) || is_this_way_head(ability.condition.as_ref()))
 }
 
 /// CR 603.12 + CR 701.9a: Effect kinds whose reflexive "when you do" needs an
@@ -28025,6 +28061,122 @@ fn try_resolve_simultaneous_token_fan_out(
     SimultaneousTokenOutcome::Done
 }
 
+fn plain_search_delivery_node(node: &ResolvedAbility) -> bool {
+    !node.optional
+        && !node.optional_targeting
+        && !node.forward_result
+        && node.optional_for.is_none()
+        && node.optional_player.is_none()
+        && node.condition.is_none()
+        && node.else_ability.is_none()
+        && node.duration.is_none()
+        && node.repeat_for.is_none()
+        && node.player_scope.is_none()
+        && node.multi_target.is_none()
+        && node.target_constraints.is_empty()
+        && node.unless_pay.is_none()
+}
+
+// The binder reads only the delivery's explicit player actor and the sequential
+// shuffle of that player's library; how the card enters (tapped, counters) is
+// the delivery's own resolution and does not bear on who performs it.
+fn has_inherited_search_delivery(delivery: &ResolvedAbility) -> bool {
+    use crate::types::ability::LibraryInstructionActor;
+
+    plain_search_delivery_node(delivery)
+        && matches!(
+            &delivery.effect,
+            Effect::ChangeZone {
+                actor: LibraryInstructionActor::Player { player: TargetFilter::ParentTarget },
+                origin: Some(Zone::Library),
+                destination: Zone::Battlefield,
+                target: TargetFilter::Any,
+                owner_library: false,
+                library_shuffle: LibraryShuffleMode::PerObject,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: _,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: _,
+                conditional_enter_with_counters,
+                face_down_profile: None,
+                enters_modified_if: None,
+            } if conditional_enter_with_counters.is_empty()
+        )
+        && delivery.sub_ability.as_deref().is_some_and(|shuffle| {
+            plain_search_delivery_node(shuffle)
+                && shuffle.sub_link == SubAbilityLink::SequentialSibling
+                && matches!(
+                    shuffle.effect,
+                    Effect::Shuffle {
+                        target: TargetFilter::ParentTargetController
+                    }
+                )
+        })
+}
+
+// CR 701.23a + CR 110.2a + CR 701.24a: the found cards belong to the
+// delivery. The named player performs both the delivery and the shuffle.
+pub(crate) fn bind_inherited_search_delivery(
+    delivery: &mut ResolvedAbility,
+    searcher: PlayerId,
+    chosen: &[ObjectId],
+) -> bool {
+    if !has_inherited_search_delivery(delivery) {
+        return false;
+    }
+    let player = TargetRef::Player(searcher);
+    delivery.set_unpinned_targets(
+        chosen
+            .iter()
+            .copied()
+            .map(TargetRef::Object)
+            .chain(std::iter::once(player.clone()))
+            .collect(),
+    );
+    delivery
+        .sub_ability
+        .as_deref_mut()
+        .expect("validated shuffle")
+        .set_unpinned_targets(vec![player]);
+    true
+}
+
+fn synchronous_search_delivery_player(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<PlayerId> {
+    use crate::types::ability::SearchSelectionConstraint;
+
+    if !plain_search_delivery_node(ability)
+        || ability.has_authoritative_empty_binding()
+        || !matches!(
+            &ability.effect,
+            Effect::SearchLibrary {
+                source_zones,
+                filter: TargetFilter::Typed(_),
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: Some(TargetFilter::ParentTargetController),
+                selection_constraint: SearchSelectionConstraint::None,
+                split: None,
+            } if source_zones.as_slice() == [Zone::Library]
+        )
+        || !ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(has_inherited_search_delivery)
+    {
+        return None;
+    }
+    Some(search_library::resolve_library_owner(
+        state,
+        ability,
+        &TargetFilter::ParentTargetController,
+    ))
+}
+
 /// One full pass of an ability's resolution chain — the parent effect (with its
 /// `repeat_for` count loop) and the entire `sub_ability` chain. This is one
 /// "process" for the purposes of "repeat this process" (CR 608.2c). Extracted
@@ -30172,6 +30324,7 @@ fn resolve_chain_body(
         begin_seat_created_tokens(created, seat);
     }
     let mut immediate_effect_result = None;
+    let mut synchronous_searcher = None;
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
@@ -30642,6 +30795,12 @@ fn resolve_chain_body(
                         &mut state.current_step_targets_hydrated_from_event_context,
                         hydrated_only_for_step,
                     );
+                    // CR 101.2 + CR 608.2c: capture the actor before dispatch.
+                    // A prohibited search completes without a search action.
+                    let searcher = (iterations == 1 && !head_was_swapped)
+                        .then(|| synchronous_search_delivery_player(state, iter_effective))
+                        .flatten();
+                    let dispatch_start = events.len();
                     let mut resolve_step = |state: &mut GameState| {
                         if ability.repeat_for.is_some() {
                             with_iteration_return_result_occurrence(
@@ -30681,6 +30840,17 @@ fn resolve_chain_body(
                             tail_ownership = step.tail;
                             if iterations == 1 {
                                 immediate_effect_result = step.result;
+                            }
+                            if !progress.is_pending()
+                                && matches!(tail_ownership, TailOwnership::Caller)
+                            {
+                                synchronous_searcher = searcher.filter(|_| {
+                                    events[dispatch_start..].iter().any(|event| {
+                                        matches!(event, GameEvent::EffectResolved {
+                                            kind: EffectKind::SearchLibrary, source_id, ..
+                                        } if *source_id == iter_effective.source_id)
+                                    })
+                                });
                             }
                         }
                         Err(error)
@@ -30917,12 +31087,11 @@ fn resolve_chain_body(
         })
         .collect();
     // CR 608.2c: "… this way" names the earlier instruction that moved the
-    // cards. A play permission over those cards ("You may play that card this
-    // turn") directly followed by a "this way" head is not that instruction,
-    // so it leaves the moving instruction's ledger in place for the head.
-    if !permission_node_keeps_ledger_for_this_way_head(ability)
-        && !(zone_changed_ids.is_empty() && gated_run_keeps_ledger_for_this_way_head(ability))
-    {
+    // cards. A node that is not that instruction (a play permission, a draw, a
+    // member of the head's gated run) directly followed by a "this way" head
+    // leaves the moving instruction's ledger in place for the head. A draw's
+    // frame holds and restores that ledger across any replacement of its draws.
+    if !keeps_this_way_ledger_for_following_head(ability) {
         state.last_zone_changed_ids = zone_changed_ids;
     }
     let linked_batch =
@@ -31645,6 +31814,11 @@ fn resolve_chain_body(
             }
             None => sub,
         };
+        let rebound_search_delivery = synchronous_searcher.and_then(|searcher| {
+            let mut delivery = sub.clone();
+            bind_inherited_search_delivery(&mut delivery, searcher, &[]).then_some(delivery)
+        });
+        let sub = rebound_search_delivery.as_ref().unwrap_or(sub);
         // CR 603.10 + CR 608.2c: the parent instruction completed; its entries are observed
         // before the next instruction can change the entrant (S-a). The boundary is the next
         // WRITTEN instruction, judged after the metadata splice: a consumed rider modifies only
@@ -33992,10 +34166,33 @@ pub(crate) fn unless_payment_prompt(
     // CR 118.12a + CR 608.2c: surface the object the gated effect acts on. A
     // member-driven loop rebinds each iteration's member into the first object
     // slot, so every per-card prompt names its own card.
-    let affected_object = ability.targets.iter().find_map(|target| match target {
-        TargetRef::Object(id) => Some(*id),
-        _ => None,
-    });
+    let affected_object = ability
+        .targets
+        .iter()
+        .find_map(|target| match target {
+            TargetRef::Object(id) => Some(*id),
+            _ => None,
+        })
+        .or_else(|| {
+            // CR 702.21a: Ward's counter refers to the targeting spell or
+            // ability through the trigger event.
+            if matches!(
+                ability.effect,
+                Effect::Counter {
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            ) {
+                counter::countered_targets(state, ability)
+                    .into_iter()
+                    .find_map(|target| match target {
+                        TargetRef::Object(id) => Some(id),
+                        _ => None,
+                    })
+            } else {
+                None
+            }
+        });
     // CR 118.12a: A disjunctive unless-cost (`OneOf`) surfaces a
     // sub-cost choice first; the chosen single cost re-enters
     // `WaitingFor::UnlessPayment` via
@@ -35003,6 +35200,7 @@ fn resolve_condition_referent(
         | ObjectScope::OtherRevealedCard
         | ObjectScope::OwnedLinkedExileCard
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         | ObjectScope::ChainRootTarget
         | ObjectScope::GrantingObject
         | ObjectScope::SpecificObject { .. } => None,
@@ -35247,7 +35445,8 @@ pub(crate) fn evaluate_condition(
             | crate::types::ability::ObjectScope::ChainRootTarget
             | crate::types::ability::ObjectScope::GrantingObject
             | crate::types::ability::ObjectScope::SpecificObject { .. }
-            | crate::types::ability::ObjectScope::BatchSource => false,
+            | crate::types::ability::ObjectScope::BatchSource
+            | crate::types::ability::ObjectScope::RingBearer => false,
         },
         AbilityCondition::AlternativeManaCostPaid => ability.context.alternative_mana_cost_paid,
         AbilityCondition::EffectOutcome {
@@ -35540,7 +35739,8 @@ pub(crate) fn evaluate_condition(
                 | crate::types::ability::ObjectScope::ChainRootTarget
                 | crate::types::ability::ObjectScope::GrantingObject
                 | crate::types::ability::ObjectScope::SpecificObject { .. }
-                | crate::types::ability::ObjectScope::BatchSource => None,
+                | crate::types::ability::ObjectScope::BatchSource
+                | crate::types::ability::ObjectScope::RingBearer => None,
             };
             object_id
                 .and_then(|id| state.objects.get(&id))
@@ -35729,12 +35929,16 @@ pub(crate) fn evaluate_condition(
                     &crate::game::filter::FilterContext::from_ability(ability),
                 )
             }),
-        // CR 701.54a: Ring-bearer designation on the ability source.
-        AbilityCondition::IsRingBearer => crate::game::effects::ring::is_current_ring_bearer(
-            state,
-            ability.controller,
-            ability.source_id,
-        ),
+        // CR 201.5 + CR 400.7 + CR 701.54e: A self-name checks the
+        // ability source. Blinking it in response cannot rebind the source.
+        AbilityCondition::IsRingBearer => {
+            ability.source_is_current(state)
+                && ring::is_current_ring_bearer(
+                    state,
+                    ability.original_controller.unwrap_or(ability.controller),
+                    ability.source_id,
+                )
+        }
         // "Instead" override conditions — return pure boolean value.
         // Terminal control flow (early return from resolve_ability_chain) is the caller's
         // responsibility in the sub-ability context.
@@ -36155,6 +36359,7 @@ pub(crate) fn evaluate_condition(
             let ctx = crate::game::quantity::QuantityContext {
                 entering: None,
                 source: ability.source_id,
+                controller: Some(controller),
                 trigger_source: ability.trigger_source.clone(),
                 stack_trigger_context: None,
                 recipient: None,
