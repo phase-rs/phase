@@ -314,6 +314,7 @@ enum IterationPath {
     EarlierExile,
     LegacyRestore,
     LegacyDigRestore,
+    LegacyStackRestore,
 }
 
 fn iteration(library_count: usize, path: IterationPath) {
@@ -381,6 +382,9 @@ fn iteration(library_count: usize, path: IterationPath) {
         })
     });
     runner.cast(iteration).commit();
+    if matches!(path, IterationPath::LegacyStackRestore) {
+        runner = restore_legacy_stack_spell(runner);
+    }
     pass_until_prompt(&mut runner);
     // A mandatory singleton may resolve without a prompt.
     if library_count > 1 || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
@@ -516,59 +520,80 @@ fn restore_legacy_iteration(mut runner: GameRunner, hand: ObjectId) -> GameRunne
     GameRunner::from_state(restored.into_game_state().expect("restore legacy chain"))
 }
 
-/// A save written before the remainder choice existed, paused at the
-/// `DigChoice`: the chain still holds the bottom step followed by the old
+/// Rewrites the current remainder choice back to the shape a save written
+/// before it existed carries: the bottom step followed by the old
 /// `ParentTarget` exile and a bare tracked-set grant.
-fn restore_legacy_dig_choice(mut runner: GameRunner) -> GameRunner {
-    fn revert_to_legacy_exile(node: &mut ResolvedAbility) -> bool {
-        let Some(sub) = node.sub_ability.as_deref() else {
-            return false;
-        };
-        if !matches!(
-            sub.effect,
-            Effect::ChooseFromZone {
-                candidate_source: ZoneChoiceCandidateSource::Tracked,
-                ..
-            }
-        ) {
-            return revert_to_legacy_exile(node.sub_ability.as_deref_mut().unwrap());
+fn revert_to_legacy_exile(node: &mut ResolvedAbility) -> bool {
+    let Some(sub) = node.sub_ability.as_deref() else {
+        return false;
+    };
+    if !matches!(
+        sub.effect,
+        Effect::ChooseFromZone {
+            candidate_source: ZoneChoiceCandidateSource::Tracked,
+            ..
         }
-        let mut exile = node
-            .sub_ability
-            .take()
-            .unwrap()
-            .sub_ability
-            .expect("exile follows choice");
-        let Effect::ChangeZone { origin, .. } = &mut exile.effect else {
-            panic!("expected the selected card's exile step");
-        };
-        *origin = None;
-        let Effect::GrantCastingPermission { target, .. } = &mut exile
-            .sub_ability
-            .as_mut()
-            .expect("grant follows exile")
-            .effect
-        else {
-            panic!("expected play permission");
-        };
-        *target = TargetFilter::TrackedSet {
-            id: TrackedSetId(0),
-        };
-        node.sub_ability = Some(exile);
-        true
+    ) {
+        return revert_to_legacy_exile(node.sub_ability.as_deref_mut().unwrap());
     }
+    let mut exile = node
+        .sub_ability
+        .take()
+        .unwrap()
+        .sub_ability
+        .expect("exile follows choice");
+    let Effect::ChangeZone { origin, .. } = &mut exile.effect else {
+        panic!("expected the selected card's exile step");
+    };
+    *origin = None;
+    let Effect::GrantCastingPermission { target, .. } = &mut exile
+        .sub_ability
+        .as_mut()
+        .expect("grant follows exile")
+        .effect
+    else {
+        panic!("expected play permission");
+    };
+    *target = TargetFilter::TrackedSet {
+        id: TrackedSetId(0),
+    };
+    node.sub_ability = Some(exile);
+    true
+}
+
+fn save_and_restore(runner: &GameRunner) -> GameRunner {
+    let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored: PersistedGameState = serde_json::from_slice(&saved).unwrap();
+    GameRunner::from_state(restored.into_game_state().expect("restore legacy chain"))
+}
+
+/// A legacy save paused at the `DigChoice`, with the old chain parked in the
+/// active continuation.
+fn restore_legacy_dig_choice(mut runner: GameRunner) -> GameRunner {
     let frame = runner
         .state_mut()
         .active_ability_continuation_frame_mut()
         .expect("the dig choice carries a continuation");
-    let chain = &mut frame.pending.chain;
     assert!(
-        revert_to_legacy_exile(chain),
+        revert_to_legacy_exile(&mut frame.pending.chain),
         "the continuation holds the current remainder choice"
     );
-    let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
-    let restored: PersistedGameState = serde_json::from_slice(&saved).unwrap();
-    GameRunner::from_state(restored.into_game_state().expect("restore legacy chain"))
+    save_and_restore(&runner)
+}
+
+/// A legacy save taken with the spell still on the stack, before resolution.
+fn restore_legacy_stack_spell(mut runner: GameRunner) -> GameRunner {
+    let ability = runner
+        .state_mut()
+        .stack
+        .back_mut()
+        .and_then(|entry| entry.ability_mut())
+        .expect("the cast spell is on the stack");
+    assert!(
+        revert_to_legacy_exile(ability),
+        "the stack entry holds the current remainder choice"
+    );
+    save_and_restore(&runner)
 }
 
 #[test]
@@ -607,6 +632,13 @@ fn expressive_iteration_resumes_a_legacy_bottom_choice() {
 #[test]
 fn expressive_iteration_resumes_a_legacy_two_card_dig_choice() {
     iteration(2, IterationPath::LegacyDigRestore);
+}
+
+/// CR 608.2c + CR 609.3: the same two-card save taken while the spell is
+/// still on the stack resolves to hand and bottom with nothing exiled.
+#[test]
+fn expressive_iteration_resolves_a_legacy_two_card_spell_on_the_stack() {
+    iteration(2, IterationPath::LegacyStackRestore);
 }
 
 /// CR 608.2c: "Exile the top three cards of target opponent's library. Choose one of them."
