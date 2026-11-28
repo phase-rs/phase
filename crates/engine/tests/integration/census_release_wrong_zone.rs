@@ -632,4 +632,3 @@ fn wan_shi_tong_real_card_bottom_branch_is_the_last_card() {
     );
     assert_spirit_trigger(&mut choice);
 }
-
