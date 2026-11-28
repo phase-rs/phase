@@ -2209,10 +2209,14 @@ fn unmask_card_name_keyword_action(text: String, originals: &[String]) -> String
 enum NamedLiteralKind {
     CardFilter,
     Token,
-    /// CR 111.3 + CR 111.4: the head of a token-creating instruction, between
-    /// the create verb and the noun `token`. It holds only the token's own name
-    /// and characteristics, so it is never a self-reference (CR 201.5 /
-    /// CR 201.5c). Its span ends at that noun.
+    /// CR 111.3 + CR 111.4: the head of a `create` / `creates` clause, between
+    /// the verb and the noun `token`. In a token-creating instruction it holds
+    /// the token's count, its status and the characteristics the effect sets,
+    /// its name included, so a card name there is the token's name, not a
+    /// self-reference (CR 201.5 / CR 201.5c). The same span also opens on
+    /// trigger and replacement conditions ("Whenever you create one or more
+    /// tokens", "it creates twice that many of those tokens"), whose heads
+    /// hold no self-reference either. Its span ends at that noun.
     CreatedTokenHead,
 }
 
@@ -2251,10 +2255,10 @@ fn created_token_noun_word(input: &str) -> OracleResult<'_, ()> {
 /// Parse the `create ` / `creates ` verb that opens a token-creating
 /// instruction's head, on the lowercase shadow.
 ///
-/// CR 111.4 + CR 201.5c: everything the instruction prints between the verb
-/// and the noun `token` is the token's own name and characteristics, so a
-/// shortened or full card name there is the token's name, not a reference to
-/// the creating card: Stangg's "create Stangg Twin, a legendary 3/4 …
+/// CR 111.4 + CR 201.5c: what a token-creating instruction prints between the
+/// verb and the noun `token` is the token's count, its status and the
+/// characteristics the effect sets, its name included, so a shortened or full
+/// card name there is the token's name, not a reference to the creating card: Stangg's "create Stangg Twin, a legendary 3/4 …
 /// token", Li'l Giri Saves the Day's "create Li'l Giri, a legendary 1/1 …
 /// token" and Black Lotus Lounge's "create a Black Lotus artifact token".
 ///
