@@ -10474,6 +10474,11 @@ fn instruction_outlives_declined_gate(
         target_chooser,
         target_constraints,
         force_block_attacker,
+        // CR 601.2c: "up to N targets" only chooses how many of the effect's
+        // targets are announced (the targets themselves are the effect's
+        // filters, audited below). Its bounds are inert only when both are
+        // printed constants, checked in the conjunction below.
+        multi_target,
         // Reads the object an earlier instruction announced, so it can name a
         // gated result: only the default origin is unbound.
         target_reads,
@@ -10486,15 +10491,13 @@ fn instruction_outlives_declined_gate(
         // CR 611.2e: when the instruction's continuous effect starts, not what
         // it names.
         entry_onset: _,
-        // Printed, and naming no object or player: "up to N targets" only lets
-        // the target list be empty (the targets are the effect's filters, audited
-        // below) and its bounds are chosen as the ability is announced; when the
-        // target is chosen; how the ability is labelled, which kind of ability it
-        // is, whether it can be copied, whether it still resolves with illegal
-        // targets (CR 608.2b, read only at the stack root), and X's minimum
-        // (every audited quantity is a fixed number).
+        // Printed, and naming no object or player: whether the target list may
+        // be empty; when the target is chosen; how the ability is labelled,
+        // which kind of ability it is, whether it can be copied, whether it
+        // still resolves with illegal targets (CR 608.2b, read only at the
+        // stack root), and X's minimum (every audited quantity is a fixed
+        // number).
         optional_targeting: _,
-        multi_target: _, // announce-time target-count bounds
         target_choice_timing: _,
         description: _,
         kind: _,
@@ -10570,6 +10573,10 @@ fn instruction_outlives_declined_gate(
         && target_chooser.is_none()
         && target_constraints.is_empty()
         && force_block_attacker.is_none()
+        // CR 601.2c: a target-count bound that is not a printed constant (X, or
+        // a count read from the game state at resolution) is part of what the
+        // instruction reads, so it cannot be inert.
+        && multi_target.as_ref().is_none_or(|spec| spec.has_fixed_bounds())
         && *target_reads == crate::types::ability::TargetReadOrigin::OwnAnnouncement;
     unbound
         && duration
@@ -43187,6 +43194,21 @@ mod tests {
             !declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_optional_host]))
                 .is_empty(),
             "the printed \"up to one target creature you control\" host is announced, not gated"
+        );
+        // A dynamic bound ("up to X targets") is chosen while the instruction
+        // resolves, so it must not survive the declined gate even though the
+        // same Token otherwise does.
+        let mut role_with_dynamic_host = sentence(role);
+        role_with_dynamic_host.multi_target = Some(
+            serde_json::from_str(
+                r#"{"min":0,"max":{"type":"Ref","qty":{"type":"Variable","name":"X"}}}"#,
+            )
+            .expect("the dynamic up-to-X host must parse"),
+        );
+        assert!(
+            declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_dynamic_host]))
+                .is_empty(),
+            "a dynamic target-count bound is read at resolution, not printed"
         );
         assert!(!survives(
             DRAW,
