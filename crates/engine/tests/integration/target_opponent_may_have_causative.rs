@@ -898,12 +898,27 @@ fn risk_factor_without_legal_target_cannot_be_cast() {
         targets: vec![],
         payment_mode: CastPaymentMode::Auto,
     });
-    let still_in_hand = runner.state().objects[&risk].zone == Zone::Hand;
     assert!(
-        cast.is_err() || still_in_hand,
-        "CR 601.2c: no legal target, no cast ({cast:?})"
+        cast.is_err(),
+        "CR 601.2c: no legal target, so the announcement is rejected ({cast:?})"
     );
-    assert!(still_in_hand);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "a rejected announcement leaves P0 holding priority: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().pending_cast.is_none(),
+        "a rejected announcement leaves no pending cast behind"
+    );
+    assert_eq!(
+        runner.state().objects[&risk].zone,
+        Zone::Hand,
+        "Risk Factor stays in hand"
+    );
     assert!(runner.state().stack.is_empty());
     assert_eq!(lives(&runner), before);
 

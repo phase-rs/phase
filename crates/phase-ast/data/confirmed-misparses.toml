@@ -1166,6 +1166,7 @@ face = [
   { key = "jeskai infiltrator", class = "dropped_qualifier", clauses = ["When this creature deals combat damage to a player, exile it and the top card of your library in a face-down pile, shuffle that pile, then manifest those cards."] },
   { key = "jester's mask", class = "wrong_object", clauses = ["Target opponent puts the cards from their hand on top of their library.", "That player puts those cards into their hand, then shuffles."] },
   { key = "jetsam", class = "missing_effect", clauses = ["then you may cast a spell from each opponent's graveyard without paying its mana cost.", "If a spell cast this way would be put into a graveyard, exile it instead."] },
+  { key = "jett reno, problem solver", class = "other", clauses = ["If her power is 4 or greater, instead draw a card."] },
   { key = "jeweled torque", class = "dropped_qualifier", clauses = ["Whenever a player casts a spell of the chosen color, you may pay {2}."] },
   { key = "jhoira of the ghitu avatar", class = "wrong_count", clauses = ["{3}, Discard a card: Copy three instant cards chosen at random.", "{3}, Discard a card: Copy three sorcery cards chosen at random."] },
   { key = "jiang yanggu, alone", class = "dropped_qualifier", clauses = ["Whenever a creature you control attacks a player alone, discard a card, then draw a card."] },

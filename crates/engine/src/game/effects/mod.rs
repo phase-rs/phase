@@ -8622,6 +8622,31 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 121.3a + CR 608.2d: feasibility is an ANSWER-time fact. The player
+    // announces the choice while applying the effect, and "if an effect says
+    // that [the drawer] can’t draw a card, the choice can’t be taken." The
+    // per-turn allowance the offer was judged against (CR 121.2b) is read from
+    // the live battlefield, so it can be gone by the time the offered seat
+    // answers. The `TargetOnly` discriminant keeps this to the causative-draw
+    // class `optional_instruction_is_infeasible` probes at offer time: the gate
+    // only establishes the "target opponent" of the controller's continuation
+    // draw, so the draw IS the option. An accepted causative draw the drawer can
+    // no longer complete is therefore answered as a decline: CR 118.12 reads
+    // "if they don’t" as the player not choosing the optional action, so the
+    // rider runs.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::TargetOnly { .. })
+        && causative_optional_draw_is_infeasible(state, &ability)
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
     ability.optional = false;
     // CR 608.2c: the enclosing repeat driver owns progression. This answer

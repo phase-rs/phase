@@ -8,6 +8,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
@@ -250,17 +251,161 @@ fn jett_reno_at_power_three_still_surveils() {
     assert_eq!(drawn, 0, "power 3: no draw");
 }
 
-/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko and
-/// The Caretaker are reported unsupported, each through its typed
-/// confirmed-misparse row (`other`: Sisko's activated ability and The
-/// Caretaker's resolution-cast never offer a prototype card's alternative mana
-/// value, CR 718.3a + CR 702.160a). The other seven printed cards have no
-/// coverage gap; Tell Me What You See's `condition_wrong` row was deleted with
-/// the draw-allowance fix. Paired reach-guard: Palantir of Orthanc, a separate
-/// marked card in the same database, still reports its own `wrong_object` gap,
-/// so the gap query reaches marked faces.
+/// Cast `spell` (already in hand, mana sources untapped) at `target`, resolving
+/// only that spell: stop once the stack falls back to `stack_floor` so the
+/// trigger underneath survives for the next step. `CastPaymentMode::Auto`
+/// auto-taps the sources for the printed cost (CR 601.2g).
+fn cast_targeting_leaving_the_stack_below(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    target: ObjectId,
+    stack_floor: usize,
+) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the response spell");
+    let mut pending_target = Some(TargetRef::Object(target));
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: pending_target.take(),
+                    })
+                    .expect("answer the response spell's target");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("finalize the response spell's mana payment");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.len() == stack_floor {
+                    return;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while the response spell resolves");
+            }
+            other => panic!("unexpected prompt while casting the response: {other:?}"),
+        }
+    }
+    panic!("the response spell did not resolve within the window budget");
+}
+
+/// Open-defect witness for `jett reno, problem solver` (`Misparse:other`):
+/// CR 608.2h and the card's 2026-10-07 ruling ("If she's not on the battlefield
+/// at that time, use her power as she last existed on the battlefield") require
+/// the power check to read last-known information after she leaves. P0 attacks
+/// with the printed 1/2 Jett so her tap trigger is on the stack, casts Giant
+/// Growth on her (+3/+3, now power 4) and resolves it, then returns her to hand
+/// with Unsummon and resolves it, and finally lets the trigger resolve. She
+/// should draw: her last battlefield power was 4. The engine instead reads the
+/// trigger-time power (1), so it offers a surveil and draws nothing. This test
+/// asserts the CURRENT wrong outcome and must be inverted when the
+/// last-known-information follow-up lands.
 #[test]
-fn only_sisko_the_caretaker_and_palantir_of_the_dilemma_class_report_a_gap() {
+fn jett_reno_leaving_after_a_pump_surveils_instead_of_drawing() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    let jett = scenario.add_real_card(P0, "Jett Reno, Problem Solver", Zone::Battlefield, db);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    // CR 500.4: mana in a pool empties as a step or phase ends, so mana seeded
+    // during this precombat main would be gone by the combat step that casts the
+    // responses. Untapped basics let the Auto payment route tap a source for
+    // each printed cost: Forest for Giant Growth's {G}, Island for Unsummon's {U}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(jett, AttackTarget::Player(P1))])
+        .expect("Jett Reno attacks");
+    assert_eq!(
+        stack_sources(&runner),
+        vec![jett],
+        "REACH: Jett's tap trigger is on the stack"
+    );
+    let trigger_floor = runner.state().stack.len();
+    cast_targeting_leaving_the_stack_below(&mut runner, growth, jett, trigger_floor);
+    assert_eq!(
+        runner.state().objects[&jett].power,
+        Some(4),
+        "REACH: Giant Growth resolved on her (power 4)"
+    );
+    cast_targeting_leaving_the_stack_below(&mut runner, unsummon, jett, trigger_floor);
+    assert_eq!(
+        runner.state().objects[&jett].zone,
+        Zone::Hand,
+        "REACH: Unsummon resolved"
+    );
+    let hand_before = hand_len(&runner, P0);
+    let mut surveils = Vec::new();
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::SurveilChoice { player, cards } => {
+                surveils.push((player, cards.len()));
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("keep the surveilled card on top");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Jett's trigger resolves");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert!(runner.state().stack.is_empty(), "the stack settled");
+    assert_eq!(
+        surveils,
+        vec![(P0, 1)],
+        "open defect: the trigger reads trigger-time power (1) and surveils \
+         instead of drawing from last-known power 4 (CR 608.2h)"
+    );
+    assert_eq!(
+        hand_len(&runner, P0),
+        hand_before,
+        "open defect: the trigger draws nothing; it surveilled instead"
+    );
+}
+
+/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko, The
+/// Caretaker and Jett Reno, Problem Solver are reported unsupported, each
+/// through its typed confirmed-misparse row (`other`): Sisko's activated
+/// ability and The Caretaker's resolution-cast never offer a prototype card's
+/// alternative mana value (CR 718.3a + CR 702.160a). Jett's condition itself
+/// parses correctly, but the quantity reads trigger-time power instead of her
+/// last-known power after she leaves the battlefield (CR 608.2h). The other six
+/// printed cards have no coverage gap; Tell Me What You See's `condition_wrong`
+/// row was deleted with the draw-allowance fix. Paired reach-guard: Palantir of
+/// Orthanc, a separate marked card in the same database, still reports its own
+/// `wrong_object` gap, so the gap query reaches marked faces.
+#[test]
+fn only_sisko_the_caretaker_jett_reno_and_palantir_of_the_dilemma_class_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
     let gaps_of = |name: &str| {
         card_face_gaps(
@@ -285,11 +430,17 @@ fn only_sisko_the_caretaker_and_palantir_of_the_dilemma_class_report_a_gap() {
         "The Caretaker is unsupported through the prototype free-cast election gap \
          (CR 702.160a, CR 718.3a)"
     );
+    assert_eq!(
+        gaps_of("Jett Reno, Problem Solver"),
+        vec!["Misparse:other".to_string()],
+        "Jett Reno is unsupported: the power condition parses, but the quantity \
+         reads trigger-time power instead of last-known power after she leaves \
+         the battlefield (CR 608.2h)"
+    );
     for name in [
         "Tell Me What You See",
         "Elim Garak, Simple Tailor",
         "Gabriel Lorca, Mirror Menace",
-        "Jett Reno, Problem Solver",
         "Melkotian Adjudicator",
         "Obsidian Order Operative",
         "Seven of Nine",

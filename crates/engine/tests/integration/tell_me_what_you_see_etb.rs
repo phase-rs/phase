@@ -452,3 +452,136 @@ fn empty_library_still_offers_the_causative_draw() {
     assert_eq!(hand_len(&runner, P0), p0_hand_after_cast);
     assert_eq!(runner.life(P1), p1_life - 4);
 }
+
+/// Row C — CR 121.3a + CR 608.2d + CR 118.12: the offer is legal when it
+/// opens (Narset's limit still holds its one draw), but the drawer's allowance
+/// is gone by the time the offered opponent answers Accept. The choice is
+/// applied when it is answered (CR 608.2d) and an effect that leaves the
+/// drawer unable to draw forbids it (CR 121.3a), so the answer resolves as
+/// "doesn't": P0 draws nothing and the "If they don't" rider runs — P1 loses
+/// 4 life and P0 surveils 1.
+///
+/// The exhausted allowance is injected at the open prompt because no printed
+/// card can add a draw restriction mid-offer: `Concede` is the only game action
+/// that bypasses a pending prompt (CR 104.3a), and a concession only removes
+/// objects (CR 800.4a). Nothing can enter the battlefield while the offer is
+/// open, so a restriction that was absent when the offer opened cannot appear.
+#[test]
+fn draw_allowance_lost_while_the_offer_is_open_resolves_as_declined() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    // Narset restricts P0 to one draw this turn; P0 has drawn none, so
+    // `narset_with_the_draw_unspent_draws_on_accept` proves the offer opens.
+    let (mut runner, card) = narset_scenario(true, 0, db);
+    let p0_life = runner.life(P0);
+    let p1_life = runner.life(P1);
+    let p0_hand_after_cast = hand_len(&runner, P0) - 1;
+
+    runner.cast(card).commit();
+    let mut offered = Vec::new();
+    let mut surveil_actors = Vec::new();
+    let mut resolved = false;
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("choose the only opponent");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                offered.push(player);
+                // CR 121.2b: the cap is exhausted while the offer is open.
+                runner.state_mut().players[P0.0 as usize].cards_drawn_this_turn = 1;
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the now-impossible draw");
+            }
+            WaitingFor::SurveilChoice { player, cards } => {
+                surveil_actors.push(player);
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("keep the surveilled card on top");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    resolved = true;
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Tell Me What You See resolves");
+            }
+            other => panic!("unexpected Tell Me What You See prompt: {other:?}"),
+        }
+    }
+
+    assert!(resolved, "Tell Me What You See did not resolve");
+    assert_eq!(
+        offered,
+        vec![P1],
+        "CR 118.12: the offer opened before the allowance was spent"
+    );
+    // CR 121.3a + CR 608.2d: the accept is answered as a decline.
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand_after_cast,
+        "no card is drawn"
+    );
+    assert_eq!(
+        runner.life(P1),
+        p1_life - 4,
+        "CR 118.12: the \"If they don't\" rider ran"
+    );
+    assert_eq!(runner.life(P0), p0_life);
+    assert_eq!(surveil_actors, vec![P0]);
+    assert_eq!(surveil_ledger(&runner, P0), 1);
+    assert!(runner.state().stack.is_empty());
+}
+
+/// Row P — CR 121.3a + CR 614.10 + CR 118.12: Possessed Portal replaces a
+/// draw with a skip. A skip is not a prohibition, so the offer stays open
+/// (CR 121.3a keys on the drawer being unable to draw) and the accepted draw
+/// is skipped: nothing is drawn and the "If they don't" rider does not run,
+/// because the opponent did choose to have P0 draw.
+#[test]
+fn possessed_portal_skips_the_accepted_draw_and_runs_no_rider() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (mut runner, card) = scenario_with_battlefield(2, &[], &[(P1, "Possessed Portal")], db);
+    let lives = [runner.life(P0), runner.life(P1)];
+    let p0_hand_after_cast = hand_len(&runner, P0) - 1;
+    let p0_library = runner.state().players[P0.0 as usize].library.len();
+
+    let record = cast_and_resolve(&mut runner, card, P1, true);
+
+    assert_eq!(
+        record.optional_actors,
+        vec![P1],
+        "CR 121.3a: a replaced draw is not a prohibition, so the offer stands"
+    );
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand_after_cast,
+        "CR 614.10: the accepted draw is skipped, not delivered"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].library.len(),
+        p0_library,
+        "the top card stays in the library"
+    );
+    assert_eq!(
+        [runner.life(P0), runner.life(P1)],
+        lives,
+        "CR 118.12: the opponent accepted, so the rider does not run"
+    );
+    assert!(record.surveil_actors.is_empty(), "no surveil for P0");
+    assert_eq!(surveil_ledger(&runner, P0), 0);
+    assert!(runner.state().stack.is_empty());
+}

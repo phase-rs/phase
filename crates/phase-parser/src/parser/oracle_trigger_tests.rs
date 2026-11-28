@@ -18792,12 +18792,40 @@ fn councils_dilemma_is_not_a_faced_dilemma() {
         &["Creature".to_string()],
         &[],
     );
-    assert!(!parsed.triggers.is_empty(), "REACH: Tivit's triggers parse");
-    assert!(parsed
-        .triggers
-        .iter()
-        .all(|trigger| trigger.mode != TriggerMode::PlayerPerformedAction
-            && trigger.player_actions.is_none()));
+    assert_eq!(
+        parsed.triggers.len(),
+        2,
+        "REACH: \"enters or deals combat damage\" splits into one trigger per event: {:?}",
+        parsed
+            .triggers
+            .iter()
+            .map(|trigger| format!("{:?}", trigger.mode))
+            .collect::<Vec<_>>()
+    );
+    // The compound splitter keeps printed order: enters (ChangesZone) first,
+    // then combat damage (DamageDone), as in the Aerial Extortionist row.
+    assert_eq!(parsed.triggers[0].mode, TriggerMode::ChangesZone);
+    assert_eq!(parsed.triggers[1].mode, TriggerMode::DamageDone);
+    for trigger in &parsed.triggers {
+        let body = trigger
+            .execute
+            .as_deref()
+            .expect("REACH: Tivit's vote body parses");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Vote { .. }),
+            "CR 701.38a: each trigger's body is the Council's-dilemma vote: {:?}",
+            body.effect
+        );
+        assert_ne!(trigger.mode, TriggerMode::PlayerPerformedAction);
+        assert!(trigger.player_actions.is_none());
+        // "face a dilemma" is a player-action trigger; the vote is not one and
+        // must not be gated or retriggered by the dilemma history.
+        let condition = format!("{:?}", trigger.condition);
+        assert!(
+            !condition.contains("PlayerPerformedAction") && !condition.contains("FaceDilemma"),
+            "the dilemma history never gates Tivit's vote: {condition}"
+        );
+    }
 }
 
 #[test]
