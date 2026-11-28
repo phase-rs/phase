@@ -4,6 +4,69 @@
     "version": "5.3.0+20261103"
   },
   "data": {
+    "Lapis Orb of Dragonkind": [
+      {
+        "colorIdentity": [
+          "U"
+        ],
+        "colors": [
+          "U"
+        ],
+        "convertedManaCost": 3.0,
+        "identifiers": {
+          "scryfallOracleId": "c61ab8e1-ef23-465d-bcd3-f771434988b2"
+        },
+        "keywords": [
+          "Scry"
+        ],
+        "layout": "normal",
+        "manaCost": "{2}{U}",
+        "manaValue": 3.0,
+        "name": "Lapis Orb of Dragonkind",
+        "producedMana": [
+          "U"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "text": "{T}: Add {U}. When you spend this mana to cast a Dragon creature spell, scry 2. (Look at the top two cards of your library, then put any number of them on the bottom and the rest on top in any order.)",
+        "type": "Artifact",
+        "types": [
+          "Artifact"
+        ]
+      }
+    ],
+    "Shivan Dragon": [
+      {
+        "colorIdentity": [
+          "R"
+        ],
+        "colors": [
+          "R"
+        ],
+        "convertedManaCost": 6.0,
+        "identifiers": {
+          "scryfallOracleId": "711eea87-0fa3-46e0-a42b-fa5a86455f04"
+        },
+        "keywords": [
+          "Flying"
+        ],
+        "layout": "normal",
+        "manaCost": "{4}{R}{R}",
+        "manaValue": 6.0,
+        "name": "Shivan Dragon",
+        "power": "5",
+        "subtypes": [
+          "Dragon"
+        ],
+        "supertypes": [],
+        "text": "Flying\n{R}: This creature gets +1/+0 until end of turn.",
+        "toughness": "5",
+        "type": "Creature — Dragon",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
     "Wear // Tear": [
       {
         "colorIdentity": [

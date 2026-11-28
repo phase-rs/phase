@@ -7,7 +7,7 @@ use crate::game::devotion::count_devotion;
 use crate::game::functioning_abilities::game_active_statics;
 use crate::game::mana_abilities;
 use crate::game::mana_sources::display_land_mana_pips;
-use crate::game::static_abilities::{check_static_ability, StaticCheckContext};
+use crate::game::static_abilities::top_of_library_look_owners;
 use crate::types::ability::{
     AbilityBlockEntry, AbilityKind, ContinuousModification, StaticCondition, TargetFilter,
 };
@@ -84,7 +84,11 @@ pub fn derive_display_state(state: &mut GameState) {
         // the per-source readiness checks. Without this, each of the (up to N)
         // mana sources re-scans the whole battlefield for City-of-Solitude-class
         // statics, making this sweep O(N^2) on go-wide mana boards.
-        let activation_gates = mana_abilities::ManaActivationGates::compute(state);
+        // CR 605.3a: the display shows what the player may activate.
+        let activation_gates = mana_abilities::ManaActivationGates::compute_for(
+            state,
+            mana_abilities::ManaActivationPurpose::Explicit,
+        );
         let mana_availability: Vec<(crate::types::identifiers::ObjectId, Option<usize>, _)> =
             battlefield_ids
                 .into_iter()
@@ -257,13 +261,7 @@ pub fn derive_display_state(state: &mut GameState) {
         let peek_flags: Vec<bool> = state
             .players
             .iter()
-            .map(|p| {
-                let ctx = StaticCheckContext {
-                    player_id: Some(p.id),
-                    ..Default::default()
-                };
-                check_static_ability(state, StaticMode::MayLookAtTopOfLibrary, &ctx)
-            })
+            .map(|p| top_of_library_look_owners(state, p.id).any(|owner| owner == p.id))
             .collect();
         for (i, flag) in peek_flags.into_iter().enumerate() {
             state.players[i].can_look_at_top_of_library = flag;
@@ -271,11 +269,7 @@ pub fn derive_display_state(state: &mut GameState) {
     } else {
         let dirty_players: Vec<_> = dirty.dirty_players.iter().copied().collect();
         for player_id in dirty_players {
-            let ctx = StaticCheckContext {
-                player_id: Some(player_id),
-                ..Default::default()
-            };
-            let flag = check_static_ability(state, StaticMode::MayLookAtTopOfLibrary, &ctx);
+            let flag = top_of_library_look_owners(state, player_id).any(|owner| owner == player_id);
             if let Some(player) = state
                 .players
                 .iter_mut()
@@ -319,22 +313,34 @@ pub fn derive_display_state(state: &mut GameState) {
 
 /// CR 400.2 / CR 701.20a: Repopulate `revealed_cards` for every active
 /// continuous reveal static after action-boundary clears (`apply_action` wipes
-/// momentary reveals at the start of each action). One pass over
-/// `game_active_statics` dispatches BOTH the `RevealTopOfLibrary` ("play with
-/// the top card of your library revealed" — Future Sight, Magus of the Future)
-/// and `RevealHand` ("play with hands revealed") statics, so callers get the
-/// authoritative reveal set without scanning the statics twice.
+/// momentary reveals at the start of each action). The reveal set itself is
+/// [`continuously_revealed_cards`], the rules authority; this is the display
+/// carrier's refresh from it.
 ///
 /// Public because the AI determinizer (`phase-ai/determinize.rs`) calls it on
 /// its simulation clone to pin statically-revealed cards before resampling —
 /// the reveal rule is an engine visibility concern (CR 400.2) and stays owned
 /// here rather than being recomputed AI-side.
 pub fn sync_continuous_reveals(state: &mut GameState) {
+    let revealed = continuously_revealed_cards(state);
+    state.revealed_cards.extend(revealed);
+}
+
+/// CR 400.2 + CR 401.5: the cards active "play with … revealed" statics keep
+/// revealed right now — the top card of each covered library and each covered
+/// hand. One pass over `game_active_statics` dispatches BOTH the
+/// `RevealTopOfLibrary` ("play with the top card of your library revealed" —
+/// Future Sight, Magus of the Future, Courser of Kruphix) and `RevealHand`
+/// ("play with hands revealed") statics, so callers get the authoritative
+/// reveal set without scanning the statics twice.
+///
+/// Pure, unlike its display refresh [`sync_continuous_reveals`]: a reader at a
+/// seam where `revealed_cards` has just been cleared (the CR 106.7 walker's
+/// publicity gate) asks this instead of the carrier.
+pub fn continuously_revealed_cards(state: &GameState) -> HashSet<ObjectId> {
     let mut reveal_top_all = false;
     let mut reveal_top_controllers = HashSet::<PlayerId>::new();
-    let mut reveal_hand_all = false;
-    let mut reveal_hand_controllers = HashSet::<PlayerId>::new();
-    let mut reveal_hand_opponents_of = HashSet::<PlayerId>::new();
+    let mut hand_reveals = HandReveals::default();
 
     for (source, def) in game_active_statics(state) {
         match &def.mode {
@@ -345,16 +351,7 @@ pub fn sync_continuous_reveals(state: &mut GameState) {
                     reveal_top_controllers.insert(source.controller);
                 }
             }
-            StaticMode::RevealHand { who } => match who {
-                ProhibitionScope::AllPlayers => reveal_hand_all = true,
-                ProhibitionScope::Controller => {
-                    reveal_hand_controllers.insert(source.controller);
-                }
-                ProhibitionScope::Opponents => {
-                    reveal_hand_opponents_of.insert(source.controller);
-                }
-                ProhibitionScope::EnchantedCreatureController => {}
-            },
+            StaticMode::RevealHand { who } => hand_reveals.record(who, source.controller),
             _ => {}
         }
     }
@@ -396,63 +393,80 @@ pub fn sync_continuous_reveals(state: &mut GameState) {
             else {
                 continue;
             };
-            match who {
-                ProhibitionScope::AllPlayers => reveal_hand_all = true,
-                ProhibitionScope::Controller => {
-                    reveal_hand_controllers.insert(bound);
-                }
-                ProhibitionScope::Opponents => {
-                    reveal_hand_opponents_of.insert(bound);
-                }
-                ProhibitionScope::EnchantedCreatureController => {}
-            }
+            hand_reveals.record(who, bound);
         }
     }
 
-    // Library-top reveals (collect owned Vec first so the immutable player read
-    // completes before the mutable `revealed_cards` write).
-    if reveal_top_all || !reveal_top_controllers.is_empty() {
-        let tops: Vec<ObjectId> = if reveal_top_all {
+    let mut revealed = HashSet::new();
+
+    // Library-top reveals.
+    if reveal_top_all {
+        revealed.extend(
             state
                 .players
                 .iter()
-                .filter_map(|player| player.library.front().copied())
-                .collect()
-        } else {
-            reveal_top_controllers
-                .into_iter()
-                .filter_map(|controller| {
-                    state
-                        .players
-                        .iter()
-                        .find(|player| player.id == controller)
-                        .and_then(|player| state.library_of(player.id).front().copied())
-                })
-                .collect()
-        };
-        for top in tops {
-            state.revealed_cards.insert(top);
-        }
+                .filter_map(|player| player.library.front().copied()),
+        );
+    } else {
+        revealed.extend(reveal_top_controllers.into_iter().filter_map(|controller| {
+            state
+                .players
+                .iter()
+                .find(|player| player.id == controller)
+                .and_then(|player| state.library_of(player.id).front().copied())
+        }));
     }
 
     // Hand reveals.
-    if reveal_hand_all
-        || !reveal_hand_controllers.is_empty()
-        || !reveal_hand_opponents_of.is_empty()
-    {
-        let hand_cards: Vec<ObjectId> = state
-            .players
-            .iter()
-            .filter(|player| {
-                reveal_hand_all
-                    || reveal_hand_controllers.contains(&player.id)
-                    || reveal_hand_opponents_of
-                        .iter()
-                        .any(|controller| player.id != *controller)
-            })
-            .flat_map(|player| player.hand.iter().copied())
-            .collect();
-        state.revealed_cards.extend(hand_cards);
+    if !hand_reveals.is_empty() {
+        revealed.extend(
+            state
+                .players
+                .iter()
+                .filter(|player| hand_reveals.covers(player.id))
+                .flat_map(|player| player.hand.iter().copied()),
+        );
+    }
+    revealed
+}
+
+/// CR 400.2: the hands a set of "play with … hand revealed" effects keeps
+/// public, accumulated from printed statics and player-bound transient effects
+/// alike. `record` is the one place a `RevealHand` scope is read, so a new
+/// `ProhibitionScope` variant is handled once for both sources.
+#[derive(Default)]
+struct HandReveals {
+    all: bool,
+    /// Players whose own hand is revealed ("you play with your hand revealed").
+    owners: HashSet<PlayerId>,
+    /// Players each of whose opponents' hands are revealed.
+    opponents_of: HashSet<PlayerId>,
+}
+
+impl HandReveals {
+    /// Record a `RevealHand { who }` read from `player`'s perspective — the
+    /// static's controller, or the player a transient effect was bound to.
+    fn record(&mut self, who: &ProhibitionScope, player: PlayerId) {
+        match who {
+            ProhibitionScope::AllPlayers => self.all = true,
+            ProhibitionScope::Controller => {
+                self.owners.insert(player);
+            }
+            ProhibitionScope::Opponents => {
+                self.opponents_of.insert(player);
+            }
+            ProhibitionScope::EnchantedCreatureController => {}
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.all && self.owners.is_empty() && self.opponents_of.is_empty()
+    }
+
+    fn covers(&self, player: PlayerId) -> bool {
+        self.all
+            || self.owners.contains(&player)
+            || self.opponents_of.iter().any(|viewer| *viewer != player)
     }
 }
 
