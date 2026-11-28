@@ -6855,6 +6855,14 @@ impl ResolvedAbility {
     /// CR 608.2c: Stamp the player actions an instruction just performed across the local
     /// ability chain, so a later "this way" gate of the chain reads them from its own context
     /// (the per-resolution ledger is cleared by every nested top-level chain).
+    ///
+    /// The result rides the context of every node because a suspended chain is parked in
+    /// separate continuation frames and only each node's own `SpellContext` survives the
+    /// suspension and a serialize/restore; this is the same carrier as
+    /// `set_guess_outcome_recursive` and `set_optional_effect_performed_recursive`. The list
+    /// holds only the `(player, action)` pairs of the one instruction that just resolved,
+    /// deduplicated, and is stamped only on chains that carry a `PerformedActionThisWay` gate
+    /// (`with_performed_actions_stamped` returns `None` otherwise).
     pub fn record_performed_actions_this_way_recursive(
         &mut self,
         actions: &[(PlayerId, crate::types::events::PlayerActionKind)],
