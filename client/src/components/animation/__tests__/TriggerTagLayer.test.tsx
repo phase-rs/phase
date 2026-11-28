@@ -106,13 +106,22 @@ function measure(id: ObjectId, left = 400, top = 100) {
   element.getBoundingClientRect = () => rect(left, top);
 }
 
+/** Long enough for a card that is already still to count as landed. */
+const LANDING_MS = 200;
+
 function commit(state: GameState, events: GameEvent[]) {
   act(() => {
     useGameStore.setState({ gameState: state, events });
   });
+  act(() => {
+    vi.advanceTimersByTime(LANDING_MS);
+  });
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+  });
   useGameStore.getState().reset();
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
 });
@@ -121,6 +130,7 @@ afterEach(() => {
   cleanup();
   useGameStore.getState().reset();
   Reflect.deleteProperty(document, "visibilityState");
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -254,6 +264,23 @@ describe("TriggerTagLayer", () => {
     expect(document.querySelector("[data-trigger-tag]")).toBeNull();
   });
 
+  it("waits for the card to be shown before tagging it", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    const card = document.querySelector<HTMLElement>('[data-object-id="7"]')!;
+    card.style.visibility = "hidden";
+
+    commit(stateWith(entry), [push(entry.id)]);
+    expect(document.querySelector("[data-trigger-tag]")).toBeNull();
+
+    card.style.visibility = "visible";
+    act(() => {
+      vi.advanceTimersByTime(LANDING_MS);
+    });
+    expect(document.querySelector('[data-trigger-tag="80"]')?.textContent).toBe(TEXT);
+  });
+
   it("tags an entry once across re-commits", () => {
     const entry = triggerEntry();
     const state = stateWith(entry);
@@ -309,7 +336,7 @@ describe("TriggerTagLayer", () => {
 
     // Past the first tag's lifetime, short of the second's.
     act(() => {
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(1500);
     });
     expect(document.querySelectorAll('[data-trigger-tag="80"]')).toHaveLength(1);
     vi.useRealTimers();

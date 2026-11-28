@@ -7,19 +7,30 @@ import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
+import { whenCardsSettle } from "../../utils/whenCardsSettle.ts";
 import { RichLabel } from "../mana/RichLabel.tsx";
 
 /** Ability tags shown for one commit before the rest collapse into a counter. */
 const MAX_TAGS = 3;
-const TAG_WIDTH_PX = 220;
+const TAG_WIDTH_PX = 160;
 const TAG_HEIGHT_PX = 40;
 const TAG_GAP_PX = 6;
 /** Appearance spacing between tags created by one commit. */
-const TAG_STAGGER_MS = 150;
+const TAG_STAGGER_MS = 420;
 /** Full lifetime at the reference multiplier; the multiplier shortens, never lengthens. */
-const TAG_LIFE_MS = 1600;
-/** The card's own hop. */
-const HOP_MS = 260;
+const TAG_LIFE_MS = 2400;
+/** The card's border stays this long after its tag, fading over the last part. */
+const BORDER_LINGER_MS = 200;
+const BORDER_FADE_MS = 250;
+/** Fractions of the lifetime: the tag has risen (270 ms), and starts to leave
+ *  (330 ms before the end). */
+const TAG_ARRIVED = 270 / TAG_LIFE_MS;
+const TAG_LEAVING = 1 - 330 / TAG_LIFE_MS;
+/** How far the tag travels out of its card, and drifts as it leaves. */
+const TAG_RISE_PX = 26;
+const TAG_DRIFT_PX = 8;
+/** The gold shared by the tag's edge and its card's outline. */
+const TAG_GOLD = "#f2c14e";
 
 interface TriggerTag {
   key: string;
@@ -33,6 +44,9 @@ interface TriggerTag {
   top: number;
   width: number;
   delayMs: number;
+  lifetimeMs: number;
+  /** Which way is out of the card: 1 for a tag above it, -1 for one below. */
+  rise: 1 | -1;
   /** Entries a "+N more" summary stands for; empty on an ability's own tag. */
   summarized: ObjectId[];
 }
@@ -64,7 +78,7 @@ function placement(
   rect: DOMRect,
   stackIndex: number,
   frame: Frame,
-): { left: number; top: number; width: number } {
+): { left: number; top: number; width: number; rise: 1 | -1 } {
   const width = Math.min(TAG_WIDTH_PX, Math.max(40, frame.width - 8));
   const maxLeft = Math.max(4, frame.width - width - 4);
   // Card coordinates are viewport-relative; the layer is fixed to its own
@@ -81,19 +95,22 @@ function placement(
     ? cardTop + rect.height + TAG_GAP_PX + stackIndex * step
     : cardTop - TAG_GAP_PX - TAG_HEIGHT_PX - stackIndex * step;
   const top = Math.min(Math.max(rawTop, 4), Math.max(4, frame.height - TAG_HEIGHT_PX - 4));
-  return { left, top, width };
+  return { left, top, width, rise: below ? -1 : 1 };
 }
 
-/** A short hop of the source card, added to (never replacing) its own transform. */
-function hopCard(element: HTMLElement, speedScale: number): void {
+/** Outlines the source card in the tag's gold, outlasting the tag and then
+ *  fading. An outline leaves the card's own glows and rings in place. */
+function outlineCard(element: HTMLElement, delayMs: number, tagMs: number, speedScale: number): void {
   if (typeof element.animate !== "function") return;
+  const durationMs = tagMs + BORDER_LINGER_MS * speedScale;
+  const gold = { outline: `2px solid ${TAG_GOLD}`, outlineOffset: "0px" };
   element.animate(
     [
-      { transform: "translateY(0px)" },
-      { transform: "translateY(-4px)" },
-      { transform: "translateY(0px)" },
+      { ...gold, offset: 0 },
+      { ...gold, offset: 1 - (BORDER_FADE_MS * speedScale) / durationMs },
+      { ...gold, outlineColor: "transparent", offset: 1 },
     ],
-    { duration: HOP_MS * speedScale, easing: "ease-out", composite: "add" },
+    { delay: delayMs, duration: durationMs },
   );
 }
 
@@ -118,6 +135,8 @@ export function TriggerTagLayer() {
   const lastGeneration = useRef(generation);
   const timers = useRef<Set<number>>(new Set());
   const tagKeySeed = useRef(0);
+  /** Cancels for tags still waiting on their card to land. */
+  const waits = useRef<Set<() => void>>(new Set());
 
   const publish = useCallback((next: TriggerTag[]) => {
     tagsRef.current = next.length === 0 ? EMPTY_TAG_LIST : next;
@@ -145,6 +164,8 @@ export function TriggerTagLayer() {
   const clearAll = useCallback(() => {
     for (const timer of timers.current) window.clearTimeout(timer);
     timers.current.clear();
+    for (const cancel of waits.current) cancel();
+    waits.current.clear();
     taggedEntryIds.current.clear();
     publish(EMPTY_TAG_LIST);
   }, [publish]);
@@ -209,99 +230,110 @@ export function TriggerTagLayer() {
 
     if (candidates.length === 0) return;
 
-    const summaryText = (ids: ObjectId[]) => t("triggerTag.more", { n: ids.length });
-    // Whatever still stands for an id being pushed again is replaced: its own
-    // tag goes, and a summary stops counting it.
-    const pushedAgain = new Set(candidates.map((candidate) => candidate.entry.id));
-    let existing = tagsRef.current.flatMap((tag): TriggerTag[] => {
-      if (tag.summarized.length === 0) return pushedAgain.has(tag.entryId) ? [] : [tag];
-      const kept = tag.summarized.filter((id) => !pushedAgain.has(id));
-      if (kept.length === tag.summarized.length) return [tag];
-      return kept.length === 0 ? [] : [{ ...tag, summarized: kept, text: summaryText(kept) }];
-    });
-    // The cap counts ability tags; one "+N more" summary reports the rest.
-    const activeAbilityTags = existing.filter((tag) => tag.summarized.length === 0).length;
-    const room = Math.max(0, MAX_TAGS - activeAbilityTags);
-    const shown = candidates.slice(0, room);
-    const omitted = candidates.slice(shown.length).map((candidate) => candidate.entry.id);
-    // A standing summary is folded into the new one, never shown beside it.
-    let carried: ObjectId[] = [];
-    if (omitted.length > 0) {
-      carried = existing.flatMap((tag) => tag.summarized);
-      existing = existing.filter((tag) => tag.summarized.length === 0);
-    }
-    const speedScale = Math.min(speed, 1);
-    const lifetimeMs = TAG_LIFE_MS * speedScale;
-
-    const created: TriggerTag[] = [];
-
-    // Positions are relative to the layer's own fixed box. In the game that box
-    // is the paint-contained board column; in the gallery it is the window.
-    const rootRect = rootRef.current?.getBoundingClientRect();
-    const frame: Frame =
-      rootRect && rootRect.width > 0 && rootRect.height > 0
-        ? { left: rootRect.left, top: rootRect.top, width: rootRect.width, height: rootRect.height }
-        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-
-    const place = (candidate: TagCandidate, text: string, summarized: ObjectId[]): TriggerTag => {
-      const taken = new Set(
-        [...existing, ...created]
-          .filter((tag) => tag.anchor === candidate.element)
-          .map((tag) => tag.depth),
-      );
-      let depth = 0;
-      while (taken.has(depth)) depth += 1;
-      const rect = candidate.element.getBoundingClientRect();
-      const { left, top, width } = placement(rect, depth, frame);
-      return {
-        key: `tag-${generation}-${++tagKeySeed.current}`,
-        entryId: candidate.entry.id,
-        anchor: candidate.element,
-        depth,
-        text,
-        left,
-        top,
-        width,
-        delayMs: 0,
-        summarized,
-      };
-    };
-
-    for (const candidate of shown) {
-      const tag = place(candidate, candidate.text, []);
-      tag.delayMs = created.length * TAG_STAGGER_MS;
-      created.push(tag);
-      scheduleRemoval(tag.key, tag.delayMs + lifetimeMs);
-    }
-
-    const firstOmitted = candidates[shown.length];
-    if (firstOmitted) {
-      const total = [...carried, ...omitted];
-      const summary = place(firstOmitted, summaryText(total), total);
-      summary.delayMs = created.length * TAG_STAGGER_MS;
-      created.push(summary);
-      scheduleRemoval(summary.key, summary.delayMs + lifetimeMs);
-    }
-
-    // Every represented entry is spent: a re-commit cannot tag it again.
+    // Every represented entry is spent now: a re-commit cannot tag it again.
     for (const candidate of candidates) taggedEntryIds.current.add(candidate.entry.id);
 
-    if (!reducedMotion) {
-      const hopped = new Set<HTMLElement>();
-      for (const candidate of [...shown, ...(firstOmitted ? [firstOmitted] : [])]) {
-        if (hopped.has(candidate.element)) continue;
-        hopped.add(candidate.element);
-        hopCard(candidate.element, speedScale);
+    const show = (candidates: TagCandidate[]) => {
+      const summaryText = (ids: ObjectId[]) => t("triggerTag.more", { n: ids.length });
+      // Whatever still stands for an id being pushed again is replaced: its own
+      // tag goes, and a summary stops counting it.
+      const pushedAgain = new Set(candidates.map((candidate) => candidate.entry.id));
+      let existing = tagsRef.current.flatMap((tag): TriggerTag[] => {
+        if (tag.summarized.length === 0) return pushedAgain.has(tag.entryId) ? [] : [tag];
+        const kept = tag.summarized.filter((id) => !pushedAgain.has(id));
+        if (kept.length === tag.summarized.length) return [tag];
+        return kept.length === 0 ? [] : [{ ...tag, summarized: kept, text: summaryText(kept) }];
+      });
+      // The cap counts ability tags; one "+N more" summary reports the rest.
+      const activeAbilityTags = existing.filter((tag) => tag.summarized.length === 0).length;
+      const room = Math.max(0, MAX_TAGS - activeAbilityTags);
+      const shown = candidates.slice(0, room);
+      const omitted = candidates.slice(shown.length).map((candidate) => candidate.entry.id);
+      // A standing summary is folded into the new one, never shown beside it.
+      let carried: ObjectId[] = [];
+      if (omitted.length > 0) {
+        carried = existing.flatMap((tag) => tag.summarized);
+        existing = existing.filter((tag) => tag.summarized.length === 0);
       }
-    }
+      const speedScale = Math.min(speed, 1);
+      const lifetimeMs = TAG_LIFE_MS * speedScale;
 
-    publish([...existing, ...created]);
+      const created: TriggerTag[] = [];
+
+      // Positions are relative to the layer's own fixed box. In the game that box
+      // is the paint-contained board column; in the gallery it is the window.
+      const rootRect = rootRef.current?.getBoundingClientRect();
+      const frame: Frame =
+        rootRect && rootRect.width > 0 && rootRect.height > 0
+          ? { left: rootRect.left, top: rootRect.top, width: rootRect.width, height: rootRect.height }
+          : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+
+      const place = (candidate: TagCandidate, text: string, summarized: ObjectId[]): TriggerTag => {
+        const taken = new Set(
+          [...existing, ...created]
+            .filter((tag) => tag.anchor === candidate.element)
+            .map((tag) => tag.depth),
+        );
+        let depth = 0;
+        while (taken.has(depth)) depth += 1;
+        const rect = candidate.element.getBoundingClientRect();
+        const { left, top, width, rise } = placement(rect, depth, frame);
+        return {
+          key: `tag-${generation}-${++tagKeySeed.current}`,
+          entryId: candidate.entry.id,
+          anchor: candidate.element,
+          depth,
+          text,
+          left,
+          top,
+          width,
+          delayMs: 0,
+          lifetimeMs,
+          rise,
+          summarized,
+        };
+      };
+
+      for (const candidate of shown) {
+        const tag = place(candidate, candidate.text, []);
+        tag.delayMs = created.length * TAG_STAGGER_MS;
+        created.push(tag);
+        scheduleRemoval(tag.key, tag.delayMs + lifetimeMs);
+        outlineCard(candidate.element, tag.delayMs, lifetimeMs, speedScale);
+      }
+
+      const firstOmitted = candidates[shown.length];
+      if (firstOmitted) {
+        const total = [...carried, ...omitted];
+        const summary = place(firstOmitted, summaryText(total), total);
+        summary.delayMs = created.length * TAG_STAGGER_MS;
+        created.push(summary);
+        scheduleRemoval(summary.key, summary.delayMs + lifetimeMs);
+      }
+
+      publish([...existing, ...created]);
+    };
+
+    // A tag speaks for a card on the table, so it waits for the card to land.
+    const find = () => candidates.map((candidate) => findSourceCard(candidate.entry.source_id));
+    const cancel = whenCardsSettle(find, () => {
+      waits.current.delete(cancel);
+      const landed = find();
+      const present = candidates.flatMap((candidate, index): TagCandidate[] => {
+        const element = landed[index];
+        return element ? [{ ...candidate, element }] : [];
+      });
+      if (present.length > 0) show(present);
+    });
+    waits.current.add(cancel);
   }, [events, generation, reducedMotion, t, publish, scheduleRemoval, clearAll]);
 
   useEffect(
     () => () => {
       for (const timer of timers.current) window.clearTimeout(timer);
       timers.current.clear();
+      for (const cancel of waits.current) cancel();
+      waits.current.clear();
     },
     [],
   );
@@ -318,7 +350,7 @@ export function TriggerTagLayer() {
           key={tag.key}
           data-trigger-tag={tag.summarized.length > 0 ? undefined : String(tag.entryId)}
           data-trigger-tag-more={tag.summarized.length > 0 ? "" : undefined}
-          className="pointer-events-none absolute line-clamp-2 rounded-md border border-white/20 bg-gray-950/90 px-1.5 py-1 text-center text-[11px] font-medium leading-[14px] text-gray-100 shadow-lg"
+          className="pointer-events-none absolute line-clamp-2 rounded-[7px] border border-[#f2c14e] bg-[#2a2210] px-1.5 py-[5px] text-center text-xs font-semibold leading-[15px] text-[#ffe9b0] shadow-lg"
           style={{
             left: tag.left,
             top: tag.top,
@@ -326,9 +358,23 @@ export function TriggerTagLayer() {
             maxHeight: TAG_HEIGHT_PX,
             overflow: "hidden",
           }}
-          initial={{ opacity: 0, y: reducedMotion ? 0 : 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: reducedMotion ? 0.2 : 0.16, delay: tag.delayMs / 1000 }}
+          // Rises out of its card, holds, then drifts on and fades.
+          initial={{ opacity: 0 }}
+          animate={
+            reducedMotion
+              ? { opacity: [0, 1, 1, 0] }
+              : {
+                  opacity: [0, 1, 1, 0],
+                  y: [TAG_RISE_PX * tag.rise, 0, 0, -TAG_DRIFT_PX * tag.rise],
+                  scale: [0.7, 1, 1, 1],
+                }
+          }
+          transition={{
+            duration: tag.lifetimeMs / 1000,
+            times: [0, TAG_ARRIVED, TAG_LEAVING, 1],
+            ease: "linear",
+            delay: tag.delayMs / 1000,
+          }}
         >
           <RichLabel text={tag.text} size="xs" />
 

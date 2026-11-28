@@ -21,6 +21,10 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
+
+/** The tag waits for its card to land (about a third of a second), then leads. */
+const TRIGGER_ARRIVAL_DELAY_S = 0.5;
+const TRIGGER_ARRIVAL_S = 0.26;
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
@@ -244,8 +248,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={{ opacity: 0, x: 30, scale: 0.9 }}
       transition={{
-        delay: index * 0.03 * pacingMultiplier,
-        duration: pacingMultiplier === 0 ? 0 : undefined,
+        // A triggered ability arrives a beat after the tag on its card.
+        delay: (index * 0.03 + (isTriggered ? TRIGGER_ARRIVAL_DELAY_S : 0)) * pacingMultiplier,
+        duration: pacingMultiplier === 0 ? 0 : isTriggered ? TRIGGER_ARRIVAL_S : undefined,
+        ...(isTriggered && pacingMultiplier !== 0 ? { ease: "easeOut" as const } : {}),
       }}
       style={flightHidden ? { ...style, visibility: "hidden" } : style}
       data-stack-entry={entry.id}
