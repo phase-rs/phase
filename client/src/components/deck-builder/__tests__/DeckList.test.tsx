@@ -263,6 +263,13 @@ describe("DeckList unsupported card reasons", () => {
     source_text:
       "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.",
   };
+  // Zur the Enchanter can legally be a commander, so it can pin a commander row;
+  // the gap is only the engine's coverage for its printed attack trigger.
+  const zurGap = {
+    handler: "Misparse:wrong_object",
+    source_text:
+      "Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.",
+  };
 
   function compatibilityResult(
     coverage: DeckCompatibilityResult["coverage"],
@@ -299,6 +306,19 @@ describe("DeckList unsupported card reasons", () => {
         gaps: [paladinGap.handler],
         gap_details: [paladinGap],
         entry_names: ["Lim-Dul's Paladin", "Lim-Dûl's Paladin"],
+      },
+    ],
+  });
+
+  const withZurCommander = compatibilityResult({
+    total_unique: 1,
+    supported_unique: 0,
+    unsupported_cards: [
+      {
+        name: "Zur the Enchanter",
+        gaps: [zurGap.handler],
+        gap_details: [zurGap],
+        entry_names: ["Zur the Enchanter"],
       },
     ],
   });
@@ -425,27 +445,23 @@ describe("DeckList unsupported card reasons", () => {
   });
 
   it("shows the reason panel on an unsupported commander row", () => {
-    // The pinned commander section renders outside the main list, so it needs
-    // its own lookup: without it an unsupported commander (a Room commander
-    // listed by its glued spelling, or a plain-name one) shows no reason.
-    const container = renderWithCommanders(withEntryNames, [
-      "Unholy Annex//Ritual Chamber",
-      "Lim-Dûl's Paladin",
-    ]);
+    // The pinned commander section renders outside the main list, but commander
+    // rows get the reason through the same unsupported map: without that lookup
+    // an unsupported commander shows no reason.
+    const container = renderWithCommanders(withZurCommander, ["Zur the Enchanter"]);
 
-    expectReasons(container, "Unholy Annex//Ritual Chamber", /each opponent loses 2 life/i);
-    expectReasons(container, "Lim-Dûl's Paladin", /assigns no combat damage/i);
+    expectReasons(container, "Zur the Enchanter", /search your library for an enchantment card/i);
   });
 
   it("leaves a supported commander row without an expand button", () => {
     // Reach guard: the unsupported commander in the same render must still
     // expand, so the absent button below is the supported card's own state.
-    const container = renderWithCommanders(withEntryNames, [
-      "Unholy Annex//Ritual Chamber",
+    const container = renderWithCommanders(withZurCommander, [
+      "Zur the Enchanter",
       "Krenko, Mob Boss",
     ]);
 
-    expectReasons(container, "Unholy Annex//Ritual Chamber", /each opponent loses 2 life/i);
+    expectReasons(container, "Zur the Enchanter", /search your library for an enchantment card/i);
     expect(
       within(row(container, "Krenko, Mob Boss")).queryByRole("button", {
         name: /expand details/i,
