@@ -4,7 +4,7 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while};
 use nom::character::complete::{char, multispace0, satisfy};
-use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, value, verify};
+use nom::combinator::{all_consuming, eof, map, map_res, opt, peek, recognize, value, verify};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -1815,11 +1815,9 @@ pub(super) fn parse_compound_anaphoric_entry_counter_body(
                     QuantityExpr::Fixed { value: 1 },
                     tag::<_, _, OracleError<'_>>("an additional "),
                 ),
-                map(
+                map_res(
                     terminated(nom_primitives::parse_number, tag(" additional ")),
-                    |value| QuantityExpr::Fixed {
-                        value: value as i32,
-                    },
+                    |count| i32::try_from(count).map(|value| QuantityExpr::Fixed { value }),
                 ),
             ))
             .parse(input)?;
@@ -1841,11 +1839,9 @@ pub(super) fn parse_compound_anaphoric_entry_counter_body(
                     QuantityExpr::Fixed { value: 1 },
                     tag::<_, _, OracleError<'_>>("an additional "),
                 ),
-                map(
+                map_res(
                     terminated(nom_primitives::parse_number, tag(" additional ")),
-                    |value| QuantityExpr::Fixed {
-                        value: value as i32,
-                    },
+                    |count| i32::try_from(count).map(|value| QuantityExpr::Fixed { value }),
                 ),
             ))
             .parse(input)?;

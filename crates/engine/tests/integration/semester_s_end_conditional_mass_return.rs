@@ -58,6 +58,7 @@ fn semester_end_returns_each_type_with_its_counter_and_owner_control() {
     let creature = scenario.add_creature(P0, "Returned Creature", 2, 2).id();
     let walker = scenario
         .add_planeswalker_from_oracle(P0, "Returned Walker", "Test", 3, "")
+        .as_planeswalker_with_loyalty("Test", 3)
         .id();
     let unrelated = scenario
         .add_artifact_from_oracle(P0, "Unrelated Artifact", "")
@@ -80,7 +81,7 @@ fn semester_end_returns_each_type_with_its_counter_and_owner_control() {
     assert_eq!(runner.state().objects[&walker].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&unrelated].zone, Zone::Battlefield);
     assert_eq!(counter_count(&runner, creature, CounterType::Plus1Plus1), 1);
-    assert_eq!(counter_count(&runner, walker, CounterType::Loyalty), 1);
+    assert_eq!(counter_count(&runner, walker, CounterType::Loyalty), 4);
     assert_eq!(
         counter_count(&runner, unrelated, CounterType::Plus1Plus1),
         0
@@ -134,6 +135,7 @@ fn semester_end_preserves_remaining_member_counters_across_entry_pause() {
         .id();
     let second = scenario
         .add_planeswalker_from_oracle(P0, "Second Returned Walker", "Test", 3, "")
+        .as_planeswalker_with_loyalty("Test", 3)
         .id();
     let mut runner = scenario.build();
     assert!(
@@ -215,5 +217,5 @@ fn semester_end_preserves_remaining_member_counters_across_entry_pause() {
     assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
     assert!(counter_count(&runner, first, CounterType::Plus1Plus1) >= 3);
-    assert_eq!(counter_count(&runner, second, CounterType::Loyalty), 1);
+    assert_eq!(counter_count(&runner, second, CounterType::Loyalty), 4);
 }

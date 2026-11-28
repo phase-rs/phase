@@ -5769,7 +5769,8 @@ fn rw_effect(
             for (_ct, q) in enter_with_counters {
                 p.merge(rw_quantity_expr(q));
             }
-            for (_f, _ct, q) in conditional_enter_with_counters {
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_library_instruction_actor(actor));
@@ -5794,7 +5795,8 @@ fn rw_effect(
             for (_ct, q) in enter_with_counters {
                 p.merge(rw_quantity_expr(q));
             }
-            for (_filter, _ct, q) in conditional_enter_with_counters {
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_library_instruction_actor(actor));

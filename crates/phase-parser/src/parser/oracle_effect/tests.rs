@@ -28610,6 +28610,34 @@ fn semesters_end_delayed_mass_return_has_two_conditional_entry_gates() {
 }
 
 #[test]
+fn compound_entry_counter_count_rejects_i32_overflow() {
+    let parsed = parse_oracle_text(
+        "Return target creature card from your graveyard to the battlefield. Each of them enters with 2147483648 additional +1/+1 counters on it if it's a creature and an additional loyalty counter on it if it's a planeswalker.",
+        "Overflowing entry counters",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let defs = chain_definitions_through_delayed(&parsed.abilities);
+    let movers: Vec<_> = defs
+        .iter()
+        .filter_map(|def| battlefield_mover_entry_counters(def))
+        .collect();
+    assert!(
+        !movers.is_empty(),
+        "the battlefield mover must remain represented: {parsed:#?}"
+    );
+    assert!(
+        movers.iter().all(|counters| counters.is_empty()),
+        "an overflowing count must not become a wrapped entry counter: {parsed:#?}"
+    );
+    assert!(
+        has_unimplemented_rider(&defs),
+        "the overflowing rider must remain an explicit gap: {parsed:#?}"
+    );
+}
+
+#[test]
 fn trystans_command_return_mode_parses_with_multi_target() {
     let parsed = parse_oracle_text(
         "Choose two —\n\
