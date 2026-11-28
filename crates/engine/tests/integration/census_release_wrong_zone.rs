@@ -1,17 +1,18 @@
 //! Printed-card runtime witnesses for the `wrong_zone` census rows released with this change:
-//! Gifts Given, Trickster's Stratagem, Wan Shi Tong, All-Knowing. Every card is the exported
+//! Trickster's Stratagem and Wan Shi Tong, All-Knowing only. Every card is the exported
 //! `CardDatabase` face loaded through `add_real_card` and then driven through public `GameRunner`
 //! actions; the only synthetic setup is a mana pool, named textless filler cards, and re-seating
 //! the active player between sorcery-speed casts.
 //!
-//! - Gifts Given: the search reveals four different-named cards (CR 701.20a), the announced
-//!   opponent chooses two, and each card ends in a zone belonging to its OWNER (CR 400.3), not the
-//!   caster; the library named by the instruction is shuffled (CR 701.24a).
 //! - Trickster's Stratagem: the OWNER of the opposing creature chooses (CR 608.2d), the printed
 //!   "second from the top" branch is the slot under the former top card, and the connive half
 //!   draws, discards, and grows the caster's own creature (CR 701.50a).
 //! - Wan Shi Tong, All-Knowing: the same owner choice, and the library-arrival trigger creates two
 //!   1/1 colorless Spirit tokens for the controller (CR 111.2 + CR 111.3).
+//! - Gifts Given is NOT released: the reviewers disagree whether "the rest into your hand"
+//!   resolves to the caster's hand or the owner's hand. CR 400.3 sends a card to its OWNER's hand,
+//!   and the engine routes to the owner, which an existing test
+//!   (`gifts_given_opponent_partition.rs`) asserts; its census row stays pending an owner decision.
 //! - Gifts Ungiven is NOT released: "Target opponent chooses" parses as an untargeted Opponent
 //!   chooser, so the target is not announced at cast time (CR 115.1a, CR 601.2c). Its census row
 //!   stays.
@@ -19,14 +20,13 @@
 //!   does not offer an order choice for the rest pile, so "in any order" is ignored. Its census
 //!   row stays.
 
-use engine::game::engine::{apply, EngineError};
+use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{LibraryPosition, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -35,9 +35,6 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
-
-// "Card A" appears twice so a selection can violate the printed "different names" clause.
-const LIBRARY: [&str; 5] = ["Card A", "Card A", "Card B", "Card C", "Card D"];
 
 fn card(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     scenario.add_real_card(
@@ -60,79 +57,6 @@ fn fund(scenario: &mut GameScenario, player: PlayerId, mana: &[ManaType]) {
 
 fn library(runner: &GameRunner, seat: PlayerId) -> Vec<ObjectId> {
     runner.state().library_of(seat).iter().copied().collect()
-}
-
-fn assert_in_hand(runner: &GameRunner, ids: &[ObjectId], owner: PlayerId) {
-    let hand = &runner.state().players[owner.0 as usize].hand;
-    for id in ids {
-        assert_eq!(runner.state().objects[id].zone, Zone::Hand, "{id:?}");
-        assert!(hand.contains(id), "{id:?} not in {owner:?}'s hand");
-    }
-}
-
-fn assert_in_graveyard(runner: &GameRunner, ids: &[ObjectId], owner: PlayerId) {
-    let graveyard = &runner.state().players[owner.0 as usize].graveyard;
-    for id in ids {
-        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard, "{id:?}");
-        assert!(
-            graveyard.contains(id),
-            "{id:?} not in {owner:?}'s graveyard"
-        );
-    }
-}
-
-fn assert_not_in_hand(runner: &GameRunner, ids: &[ObjectId], owner: PlayerId) {
-    let hand = &runner.state().players[owner.0 as usize].hand;
-    for id in ids {
-        assert!(!hand.contains(id), "{id:?} must not be in {owner:?}'s hand");
-    }
-}
-
-fn assert_not_in_graveyard(runner: &GameRunner, ids: &[ObjectId], owner: PlayerId) {
-    let graveyard = &runner.state().players[owner.0 as usize].graveyard;
-    for id in ids {
-        assert!(
-            !graveyard.contains(id),
-            "{id:?} must not be in {owner:?}'s graveyard"
-        );
-    }
-}
-
-fn zone_changes_of<'a>(
-    events: &'a [GameEvent],
-    ids: &'a [ObjectId],
-) -> impl Iterator<Item = (Option<Zone>, Zone)> + 'a {
-    events.iter().filter_map(move |event| {
-        if let GameEvent::ZoneChanged {
-            object_id,
-            from,
-            to,
-            ..
-        } = event
-        {
-            ids.contains(object_id).then_some((*from, *to))
-        } else {
-            None
-        }
-    })
-}
-
-fn shuffled_players(events: &[GameEvent]) -> Vec<PlayerId> {
-    events
-        .iter()
-        .filter_map(|event| {
-            if let GameEvent::PlayerPerformedAction {
-                player_id,
-                action: PlayerActionKind::ShuffledLibrary,
-                ..
-            } = event
-            {
-                Some(*player_id)
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 // CR 117.4: pass priority until the owned trigger asks its target. CR 603.3d: a triggered ability
@@ -211,207 +135,6 @@ fn give_turn(runner: &mut GameRunner, seat: PlayerId) {
     state.active_player = seat;
     state.priority_player = seat;
     state.waiting_for = WaitingFor::Priority { player: seat };
-}
-
-struct GiftsOutcome {
-    runner: GameRunner,
-    found: Vec<ObjectId>,
-    chosen: Vec<ObjectId>,
-    rest: Vec<ObjectId>,
-    shuffled: Vec<PlayerId>,
-}
-
-/// CR 701.20a: "reveal them" publishes the found cards. CR 608.2d: the announced opponent picks
-/// two of them. Gifts Given's search is over P1's library while P0 casts the spell.
-fn cast_gifts_given(library_top: &[&str], pick: (usize, usize)) -> GiftsOutcome {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_library_top(P1, library_top);
-    fund(
-        &mut scenario,
-        P0,
-        &[
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Blue,
-        ],
-    );
-    let spell = card(&mut scenario, P0, "Gifts Given", Zone::Hand);
-    let mut runner = scenario.build();
-    runner.cast(spell).target_player(P1).resolve();
-
-    let WaitingFor::SearchChoice {
-        player,
-        library_owner: searched,
-        cards,
-        count,
-        reveal,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "expected SearchChoice, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(player, P0);
-    assert_eq!(searched, Some(P1));
-    assert_eq!(count, 4);
-    assert!(reveal, "the printed card reveals the cards it finds");
-
-    let names: Vec<String> = cards
-        .iter()
-        .map(|&id| runner.state().objects[&id].name.clone())
-        .collect();
-    // CR 201.2b: cards have different names only if no two share one. The library's
-    // duplicate pair makes a four-card selection that takes both illegal at the printed
-    // count, which is the clause a reveal-less or constraint-less parse would accept.
-    let (first, second) = (0..cards.len())
-        .find_map(|i| {
-            (i + 1..cards.len())
-                .find(|&j| names[i] == names[j])
-                .map(|j| (i, j))
-        })
-        .expect("the library holds two cards with the same name");
-    let mut rejected = vec![cards[first], cards[second]];
-    let mut rejected_names = vec![names[first].clone()];
-    for (index, &id) in cards.iter().enumerate() {
-        if rejected.contains(&id) || rejected_names.contains(&names[index]) {
-            continue;
-        }
-        rejected_names.push(names[index].clone());
-        rejected.push(id);
-        if rejected.len() == 4 {
-            break;
-        }
-    }
-    assert_eq!(rejected.len(), 4, "the rejected pick has the printed count");
-    let error = runner
-        .act(GameAction::SelectCards {
-            cards: rejected.clone(),
-        })
-        .expect_err("two same-named cards must not satisfy \"different names\"");
-    assert!(matches!(error, EngineError::InvalidAction(_)));
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::SearchChoice { .. }
-    ));
-    for id in &rejected {
-        assert_eq!(
-            runner.state().objects[id].zone,
-            Zone::Library,
-            "a rejected selection moves nothing"
-        );
-    }
-
-    let mut found = Vec::new();
-    let mut found_names: Vec<String> = Vec::new();
-    for (index, &id) in cards.iter().enumerate() {
-        if found_names.contains(&names[index]) {
-            continue;
-        }
-        found_names.push(names[index].clone());
-        found.push(id);
-        if found.len() == 4 {
-            break;
-        }
-    }
-    assert_eq!(found.len(), 4, "four different-named cards were found");
-    let mut events = runner
-        .act(GameAction::SelectCards {
-            cards: found.clone(),
-        })
-        .expect("the search selection resumes the spell")
-        .events;
-
-    // CR 701.20a: the reveal is public and precedes the opponent's partition choice, so
-    // dropping "reveal them" leaves no CardsRevealed event naming these cards.
-    let mut found_sorted = found.clone();
-    found_sorted.sort();
-    let revealed = events.iter().any(|event| {
-        if let GameEvent::CardsRevealed { card_ids, .. } = event {
-            let mut sorted = card_ids.clone();
-            sorted.sort();
-            sorted == found_sorted
-        } else {
-            false
-        }
-    });
-    assert!(revealed, "the found cards are publicly revealed");
-
-    let WaitingFor::ChooseFromZoneChoice {
-        player,
-        cards: offered,
-        count,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "expected ChooseFromZoneChoice, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(player, P1, "the targeted opponent is the chooser");
-    assert_eq!(count, 2);
-    let mut offered_sorted = offered;
-    offered_sorted.sort();
-    assert_eq!(offered_sorted, found_sorted);
-
-    let chosen = vec![found[pick.0], found[pick.1]];
-    let rest: Vec<ObjectId> = found
-        .iter()
-        .copied()
-        .filter(|id| !chosen.contains(id))
-        .collect();
-    let choice_events = runner
-        .act(GameAction::SelectCards {
-            cards: chosen.clone(),
-        })
-        .expect("the choice resumes the spell")
-        .events;
-    let moves: Vec<_> = zone_changes_of(&choice_events, &found).collect();
-    assert_eq!(moves.len(), found.len(), "every found card moved once");
-    assert!(
-        moves.iter().all(|(from, _)| *from == Some(Zone::Library)),
-        "the found cards all left the library: {moves:?}"
-    );
-    events.extend(choice_events);
-
-    assert!(runner.state().stack.is_empty());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
-    let shuffled = shuffled_players(&events);
-    GiftsOutcome {
-        runner,
-        found,
-        chosen,
-        rest,
-        shuffled,
-    }
-}
-
-#[test]
-fn gifts_given_real_card_routes_chosen_to_owners_graveyard_and_rest_to_owners_hand() {
-    // CR 400.3: the searched cards belong to P1, so both the "player's graveyard" and the
-    // caster's "your hand" destination send each card to its owner's corresponding zone.
-    // CR 201.2b: the same library supplied the rejected same-named pick inside the helper.
-    let outcome = cast_gifts_given(&LIBRARY, (3, 1));
-    assert_in_graveyard(&outcome.runner, &outcome.chosen, P1);
-    assert_in_hand(&outcome.runner, &outcome.rest, P1);
-    assert_not_in_hand(&outcome.runner, &outcome.chosen, P1);
-    assert_not_in_graveyard(&outcome.runner, &outcome.rest, P1);
-    // CR 400.3: none of P1's cards crosses to the caster.
-    assert_not_in_hand(&outcome.runner, &outcome.found, P0);
-    assert_not_in_graveyard(&outcome.runner, &outcome.found, P0);
-    // CR 701.24a: the instruction shuffles P1's library, not the caster's.
-    assert_eq!(outcome.shuffled, vec![P1]);
-    assert_eq!(
-        outcome.runner.state().players[P1.0 as usize].library.len(),
-        1
-    );
 }
 
 struct TricksterChoice {
