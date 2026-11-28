@@ -131,10 +131,10 @@ describe("MoveList unsupported coverage lookup", () => {
   // explanation through that map alone.
   const annexCard: UnsupportedCard = {
     name: "Unholy Annex",
-    gaps: ["Effect:Unimplemented"],
+    gaps: ["Misparse:wrong_player"],
     copies: 1,
     parse_details: [],
-    gap_details: [{ handler: "Effect:Unimplemented", source_text: CLAUSE }],
+    gap_details: [{ handler: "Misparse:wrong_player", source_text: CLAUSE }],
     entry_names: ["Unholy Annex", "Unholy Annex // Ritual Chamber"],
   };
   const unsupportedMap: Map<string, UnsupportedCard> = new Map([
@@ -163,7 +163,7 @@ describe("MoveList unsupported coverage lookup", () => {
     const row = compositeRow as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: /1 unsupported mechanic/i }));
     expect(within(row).getByText(CLAUSE)).toBeInTheDocument();
-    expect(within(row).getByText("Effect:Unimplemented")).toBeInTheDocument();
+    expect(within(row).getByText("Misparse:wrong_player")).toBeInTheDocument();
 
     const plainsRow = container.querySelector('[data-card-name="plains"]');
     expect(plainsRow).not.toBeNull();

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { describeUnsupportedGaps, type UnsupportedCard } from "../deckCompatibility";
 
 const card = (overrides: Partial<UnsupportedCard>): UnsupportedCard => ({
-  name: "Lightning Bolt",
+  name: "Synthetic Test Card",
   gaps: [],
   ...overrides,
 });
@@ -41,14 +41,14 @@ describe("describeUnsupportedGaps", () => {
         card({
           gaps: ["Effect:Unimplemented", "Trigger:ChangesZone", "SilentDrop"],
           gap_details: [
-            { handler: "Effect:Unimplemented", source_text: "Lightning Bolt deals 3 damage to any target." },
+            { handler: "Effect:Unimplemented", source_text: "synthetic clause" },
             { handler: "Trigger:ChangesZone" },
             { handler: "SilentDrop" },
           ],
         }),
       ),
     ).toBe(
-      "Lightning Bolt deals 3 damage to any target. [Effect:Unimplemented]; [Trigger:ChangesZone]; [SilentDrop]",
+      "synthetic clause [Effect:Unimplemented]; [Trigger:ChangesZone]; [SilentDrop]",
     );
   });
 

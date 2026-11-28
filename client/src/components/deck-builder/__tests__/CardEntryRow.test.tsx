@@ -9,6 +9,9 @@ const ZUR_CLAUSE =
   "Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.";
 const ZUR_ORACLE = `Flying\n${ZUR_CLAUSE}`;
 const BOLT_TEXT = "Lightning Bolt deals 3 damage to any target.";
+// synthetic card: multi-gap mock, not a printed card
+const SYNTHETIC_NAME = "Synthetic Test Card";
+const SYNTHETIC_TEXT = "synthetic clause";
 
 const entry = { count: 3, name: "Lightning Bolt" };
 
@@ -198,18 +201,18 @@ describe("CardEntryRow", () => {
   it("renders one list item per gap kind when several gaps are reported", () => {
     render(
       <CardEntryRow
-        entry={{ count: 1, name: "Zur the Enchanter" }}
+        entry={{ count: 1, name: SYNTHETIC_NAME }}
         section="main"
         onMove={vi.fn()}
         onRemove={vi.fn()}
         unsupported={{
-          name: "Zur the Enchanter",
+          name: SYNTHETIC_NAME,
           gaps: ["Effect:Unimplemented", "Trigger:ChangesZone", "SilentDrop"],
           copies: 1,
-          oracle_text: ZUR_ORACLE,
+          oracle_text: SYNTHETIC_TEXT,
           parse_details: [],
           gap_details: [
-            { handler: "Effect:Unimplemented", source_text: ZUR_CLAUSE },
+            { handler: "Effect:Unimplemented", source_text: SYNTHETIC_TEXT },
             { handler: "Trigger:ChangesZone" },
             { handler: "SilentDrop" },
           ],
@@ -227,15 +230,15 @@ describe("CardEntryRow", () => {
     const handlers = ["Effect:Unimplemented", "Trigger:ChangesZone", "SilentDrop", "Misparse:wrong_object", "Cost:Unpaid", "Static:ChangesLayer"];
     render(
       <CardEntryRow
-        entry={{ count: 2, name: "Lightning Bolt" }}
+        entry={{ count: 2, name: SYNTHETIC_NAME }}
         section="main"
         onMove={vi.fn()}
         onRemove={vi.fn()}
         unsupported={{
-          name: "Lightning Bolt",
+          name: SYNTHETIC_NAME,
           gaps: handlers,
           copies: 2,
-          oracle_text: BOLT_TEXT,
+          oracle_text: SYNTHETIC_TEXT,
           parse_details: [],
           gap_details: handlers.map((handler) => ({ handler })),
         }}
@@ -248,15 +251,15 @@ describe("CardEntryRow", () => {
   it("falls back to the plain gaps strings when gap_details is absent", () => {
     render(
       <CardEntryRow
-        entry={entry}
+        entry={{ count: 3, name: SYNTHETIC_NAME }}
         section="main"
         onMove={vi.fn()}
         onRemove={vi.fn()}
         unsupported={{
-          name: "Lightning Bolt",
+          name: SYNTHETIC_NAME,
           gaps: ["DealDamage.PlayerOnly", "Effect:Unimplemented"],
           copies: 3,
-          oracle_text: BOLT_TEXT,
+          oracle_text: SYNTHETIC_TEXT,
           parse_details: [],
         }}
       />,
@@ -327,15 +330,15 @@ describe("CardEntryRow", () => {
   it("keeps the badge title and aria-label counting gaps", () => {
     render(
       <CardEntryRow
-        entry={entry}
+        entry={{ count: 3, name: SYNTHETIC_NAME }}
         section="main"
         onMove={vi.fn()}
         onRemove={vi.fn()}
         unsupported={{
-          name: "Lightning Bolt",
+          name: SYNTHETIC_NAME,
           gaps: ["DealDamage.PlayerOnly", "Effect:Unimplemented", "Trigger:ChangesZone"],
           copies: 3,
-          oracle_text: BOLT_TEXT,
+          oracle_text: SYNTHETIC_TEXT,
           parse_details: [],
         }}
       />,
