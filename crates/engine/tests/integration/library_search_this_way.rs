@@ -1,23 +1,26 @@
 //! CR 701.23a + CR 701.24a + CR 608.2c: "If you search your library this way, shuffle."
 //!
-//! The 41 cards of the class (plus three supported peers with the identical chain, Chandra's Firemaw,
-//! Elspeth's Devotee and Chandra's Outburst, whose shuffle the guard must keep) search a zone set that includes the library ("your library and/or
+//! The 41 cards of the class search a zone set that includes the library ("your library and/or
 //! graveyard", "your graveyard, hand, and/or library", ...) and then shuffle only if the library
-//! was searched. A `CantSearchLibrary` effect (printed Mindlock Orb) leaves a graveyard find without
-//! a library search, so no shuffle. Every ability-bearing card is built from its verbatim MTGJSON
-//! Oracle text and driven through the production cast / activate / trigger path; the found card is a
-//! textless filler, or the printed Rune of Sustenance / Arachnus Web where the found card's own text
-//! matters. Not asserted: a shuffle after a graveyard or hand find with the library searchable. The
-//! engine pools the zones into one search and has no action for the printed zone election
-//! (CR 608.2d: the player announces the choice while applying the effect), so the 41 cards keep their
-//! `confirmed-misparses.toml` rows and stay unsupported; this file proves the guard, not the election.
+//! was searched. Three cards outside that class (Chandra's Firemaw, Elspeth's Devotee and
+//! Chandra's Outburst) share the identical chain and keep their shuffle when the library is
+//! searched. A `CantSearchLibrary` effect (printed Mindlock Orb) leaves a graveyard find without a
+//! library search, so no shuffle. Every ability-bearing card is built from its verbatim MTGJSON
+//! Oracle text and driven through the production cast / activate / trigger path; the found card is
+//! a textless filler, or the printed Rune of Sustenance / Arachnus Web where the found card's own
+//! text matters. Not asserted: a shuffle after a graveyard or hand find with the library
+//! searchable. The engine pools the zones into one search and has no action for the printed zone
+//! election (CR 608.2d: the player announces the choice while applying the effect), so the 41
+//! cards keep their `confirmed-misparses.toml` rows and stay unsupported; this file proves the
+//! guard, not the election. For the three peers, as for the 41 cards, a graveyard-only election is
+//! not proven here; they are not claimed beyond their existing coverage status.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -832,11 +835,19 @@ struct Obs {
     moves: Vec<String>,
     /// Some(accept) once the engine ACCEPTED the decision action; a rejected decline would pass the negatives vacuously.
     decision: Option<bool>,
-    /// Set only when `drive` exits at priority with an empty stack: the resolution completed, not the iteration cap.
+    /// Set only when `drive` exits at priority with an empty game stack AND an empty resolution
+    /// stack: the resolution completed, not the iteration cap.
     completed: bool,
+    /// Resolution frames still pending when `drive` exited with an empty game stack but a non-empty
+    /// resolution stack: the continuation never drained. Zero whenever `completed` is set.
+    leftover_resolution_frames: usize,
     /// Shuffle count when the first entry-choice prompt (CopyTargetChoice or NamedChoice) was reached;
     /// None if none.
     shuffles_before_choice: Option<usize>,
+    /// Resolution stack depth when the state was saved and restored at the copy choice.
+    frames_at_choice: Option<usize>,
+    /// Whether `drive` serialized and restored the state at the copy choice.
+    restored: bool,
 }
 
 fn variant_name(w: &WaitingFor) -> String {
@@ -873,9 +884,30 @@ fn count_events(obs: &mut Obs, events: &[GameEvent], found: ObjectId) {
     }
 }
 
+/// The engine's own save/restore pipeline (`PersistedGameState`), not a bare
+/// `serde_json::from_str::<GameState>`.
+fn round_trip(runner: &GameRunner) -> GameRunner {
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("state serializes");
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("persisted state decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("persisted state is admissible")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restored state is publishable");
+    GameRunner::from_state(state)
+}
+
 /// Answer every prompt the way a player who wants the found card would (or declines the optional search when
-/// `accept` is false); there is no zone question to answer.
-fn drive(runner: &mut GameRunner, found: ObjectId, obs: &mut Obs, accept: bool) {
+/// `accept` is false); there is no zone question to answer. When `restore_at_choice` is true the state is
+/// serialized and restored at the copy choice, before the choice is answered.
+fn drive(
+    runner: &mut GameRunner,
+    found: ObjectId,
+    obs: &mut Obs,
+    accept: bool,
+    restore_at_choice: bool,
+) {
     for _ in 0..60 {
         let w = runner.state().waiting_for.clone();
         let name = variant_name(&w);
@@ -883,7 +915,11 @@ fn drive(runner: &mut GameRunner, found: ObjectId, obs: &mut Obs, accept: bool) 
         let deciding = matches!(w, WaitingFor::OptionalEffectChoice { player: P0, .. });
         let res = match w {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
-                obs.completed = true;
+                if runner.state().resolution_stack.is_empty() {
+                    obs.completed = true;
+                } else {
+                    obs.leftover_resolution_frames = runner.state().resolution_stack.len();
+                }
                 break;
             }
             WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
@@ -909,6 +945,11 @@ fn drive(runner: &mut GameRunner, found: ObjectId, obs: &mut Obs, accept: bool) 
             WaitingFor::CopyTargetChoice { valid_targets, .. } => {
                 obs.prompts.push(name);
                 obs.shuffles_before_choice.get_or_insert(obs.shuffles);
+                if restore_at_choice {
+                    obs.frames_at_choice = Some(runner.state().resolution_stack.len());
+                    *runner = round_trip(runner);
+                    obs.restored = true;
+                }
                 runner.act(GameAction::ChooseTarget {
                     target: valid_targets
                         .first()
@@ -944,12 +985,17 @@ fn drive(runner: &mut GameRunner, found: ObjectId, obs: &mut Obs, accept: bool) 
 }
 
 fn run_case(spec: &Spec, variant: &str) -> Obs {
-    run_case_deciding(spec, variant, true)
+    run_case_deciding(spec, variant, true, false)
+}
+
+/// The `run_case` route with a save/restore at the copy choice.
+fn run_case_restoring(spec: &Spec, variant: &str) -> Obs {
+    run_case_deciding(spec, variant, true, true)
 }
 
 /// `variant`: first letter G(raveyard) / H(and) / L(ibrary) / X (exile: no zone the search can see) holds
 /// the found card; a trailing M puts a printed Mindlock Orb on the battlefield.
-fn run_case_deciding(spec: &Spec, variant: &str, accept: bool) -> Obs {
+fn run_case_deciding(spec: &Spec, variant: &str, accept: bool, restore_at_choice: bool) -> Obs {
     let mut scn = GameScenario::new();
     // The Sanctum flow's witness is a beginning-of-upkeep trigger (CR 503.1a + CR 500.6): it starts
     // one step earlier so the engine's own turn structure puts the trigger on the stack; every other
@@ -1216,7 +1262,7 @@ fn run_case_deciding(spec: &Spec, variant: &str, accept: bool) -> Obs {
             count_events(&mut obs, &r.events, found);
         }
     }
-    drive(&mut runner, found, &mut obs, accept);
+    drive(&mut runner, found, &mut obs, accept, restore_at_choice);
     obs
 }
 
@@ -1285,7 +1331,7 @@ fn library_search_that_finds_nothing_still_shuffles() {
 /// CR 608.2c: a declined "you may search" performs no search, so the gated shuffle does not happen.
 #[test]
 fn declined_optional_search_does_not_shuffle() {
-    let o = run_case_deciding(spec_named("Ashiok's Forerunner"), "L", false);
+    let o = run_case_deciding(spec_named("Ashiok's Forerunner"), "L", false, false);
     // Reach guard: the optional prompt was shown and declined, so the negatives below are not vacuous.
     assert!(
         o.prompts.iter().any(|p| p == "OptionalEffectChoice"),
@@ -1314,19 +1360,25 @@ fn last_light_finding(found: Found) -> Spec {
     spec
 }
 
-/// CR 614.1c + CR 707.9a + CR 608.2c: the found permanent enters through a copy choice (Deceptive Frostkite
-/// enters as a copy of a power-4 creature), whose completion runs a nested top-level chain between the search
-/// and the printed shuffle. That chain clears the per-resolution action ledger; the shuffle must still happen.
-#[test]
-fn copy_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
-    let spec = last_light_finding(Found::Oracle {
+/// Last Light of Durin's Day finding Deceptive Frostkite: the found permanent enters through a copy
+/// choice of a power-4 creature.
+fn frostkite_spec() -> Spec {
+    last_light_finding(Found::Oracle {
         name: "Deceptive Frostkite",
         oracle: FROSTKITE,
         printed: PrintedFind::Creature(1, 1),
         generic: 0,
         shards: &[ManaCostShard::Blue, ManaCostShard::Blue],
         subtypes: &["Dragon"],
-    });
+    })
+}
+
+/// CR 614.1c + CR 707.9a + CR 608.2c: the found permanent enters through a copy choice (Deceptive Frostkite
+/// enters as a copy of a power-4 creature), whose completion runs a nested top-level chain between the search
+/// and the printed shuffle. That chain clears the per-resolution action ledger; the shuffle must still happen.
+#[test]
+fn copy_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
+    let spec = frostkite_spec();
     let o = run_case(&spec, "L");
     assert!(
         o.prompts.iter().any(|p| p == "CopyTargetChoice"),
@@ -1347,14 +1399,7 @@ fn copy_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
 /// shuffle must not happen even though a nested chain ran.
 #[test]
 fn copy_choice_entry_with_muzzled_library_does_not_shuffle() {
-    let spec = last_light_finding(Found::Oracle {
-        name: "Deceptive Frostkite",
-        oracle: FROSTKITE,
-        printed: PrintedFind::Creature(1, 1),
-        generic: 0,
-        shards: &[ManaCostShard::Blue, ManaCostShard::Blue],
-        subtypes: &["Dragon"],
-    });
+    let spec = frostkite_spec();
     let o = run_case(&spec, "HM");
     assert!(
         o.prompts.iter().any(|p| p == "CopyTargetChoice"),
@@ -1366,6 +1411,57 @@ fn copy_choice_entry_with_muzzled_library_does_not_shuffle() {
         o.shuffles_before_choice,
         Some(0),
         "no shuffle ran before the copy choice: {o:?}"
+    );
+    assert_eq!(o.shuffles, 0, "{o:?}");
+}
+
+/// The same copy-choice route saved and restored at the choice: the pending shuffle continuation
+/// must survive serialization (the continuation was parked in the resolution stack when saved), and
+/// the shuffle must still happen exactly once after the restored choice.
+#[test]
+fn restored_copy_choice_entry_keeps_the_pending_shuffle() {
+    let spec = frostkite_spec();
+    let o = run_case_restoring(&spec, "L");
+    assert!(
+        o.restored,
+        "the state was restored at the copy choice: {o:?}"
+    );
+    assert!(
+        matches!(o.frames_at_choice, Some(n) if n > 0),
+        "the continuation was parked in the resolution stack when saved: {o:?}"
+    );
+    assert!(o.completed, "the resolution completed: {o:?}");
+    assert_eq!(o.leftover_resolution_frames, 0, "{o:?}");
+    assert_eq!(o.found_zone, Some(Zone::Battlefield), "{o:?}");
+    assert_eq!(o.searched, 1, "{o:?}");
+    assert_eq!(
+        o.shuffles_before_choice,
+        Some(0),
+        "the shuffle runs after the restored copy choice: {o:?}"
+    );
+    assert_eq!(o.shuffles, 1, "{o:?}");
+}
+
+/// The same save/restore with the library muzzled: the restored choice must not resurrect a
+/// shuffle.
+#[test]
+fn restored_copy_choice_entry_with_muzzled_library_does_not_shuffle() {
+    let spec = frostkite_spec();
+    let o = run_case_restoring(&spec, "HM");
+    assert!(
+        o.restored,
+        "the state was restored at the copy choice: {o:?}"
+    );
+    assert!(
+        matches!(o.frames_at_choice, Some(n) if n > 0),
+        "the continuation was parked in the resolution stack when saved: {o:?}"
+    );
+    assert!(o.completed, "the resolution completed: {o:?}");
+    assert_eq!(o.found_zone, Some(Zone::Battlefield), "{o:?}");
+    assert_eq!(
+        o.shuffles_before_choice,
+        Some(0),
+        "no shuffle ran before the restored copy choice: {o:?}"
     );
     assert_eq!(o.shuffles, 0, "{o:?}");
 }
