@@ -8058,13 +8058,7 @@ fn parse_card_left_your_graveyard_this_turn(input: &str) -> OracleResult<'_, Sta
         value(1u32, tag("a ")),
     ))
     .parse(input)?;
-    // Type axis: the bare noun ("a card") or a type-qualified noun ("a creature
-    // card", Syrix, Carrier of the Flame), folded by the shared type-phrase parser.
-    let (rest, type_filter) = alt((
-        value(TargetFilter::Any, alt((tag("cards"), tag("card")))),
-        parse_graveyard_departure_type_noun,
-    ))
-    .parse(rest)?;
+    let (rest, _) = alt((tag("cards"), tag("card"))).parse(rest)?;
     let (rest, _) = tag(" left your graveyard this turn").parse(rest)?;
     Ok((
         rest,
@@ -8073,7 +8067,7 @@ fn parse_card_left_your_graveyard_this_turn(input: &str) -> OracleResult<'_, Sta
                 from: Some(Zone::Graveyard),
                 to: None,
                 filter: add_owned_with_props(
-                    type_filter,
+                    TargetFilter::Any,
                     ControllerRef::You,
                     &[FilterProp::NonToken],
                 ),
@@ -8081,24 +8075,6 @@ fn parse_card_left_your_graveyard_this_turn(input: &str) -> OracleResult<'_, Sta
             n,
         ),
     ))
-}
-
-/// CR 404.1 + CR 205.2: "<type phrase> card(s)" ahead of " left your graveyard".
-/// The type words are folded by `parse_type_phrase_folding`; an unfolded remainder
-/// or an untyped fold declines, so an unrecognized noun stays a gap.
-fn parse_graveyard_departure_type_noun(input: &str) -> OracleResult<'_, TargetFilter> {
-    let (rest, type_text) = take_until(" card").parse(input)?;
-    let (rest, _) = alt((tag(" cards"), tag(" card"))).parse(rest)?;
-    let (filter, leftover) = parse_type_phrase_folding(type_text);
-    // `add_owned_with_props` drops the owner and non-token axes on a non-`Typed`
-    // fold (an `Or`), so only a single typed noun is accepted here.
-    if !leftover.trim().is_empty() || !matches!(filter, TargetFilter::Typed(_)) {
-        return Err(oracle_err(input));
-    }
-    if !crate::parser::oracle_target::target_filter_has_meaningful_content(&filter) {
-        return Err(oracle_err(input));
-    }
-    Ok((rest, filter))
 }
 
 /// CR 205.3i + CR 404.1 + CR 602.5: "the number of A plus the number of B is N
@@ -29372,15 +29348,14 @@ mod counters_among_condition_tests {
 #[cfg(test)]
 mod intervening_if_state_condition_tests {
     use super::{
-        add_owned_with_props, make_quantity_ge, parse_inner_condition,
-        parse_target_controller_count_condition, referent_noun_matches_slot, ObjectReferentNoun,
+        parse_inner_condition, parse_target_controller_count_condition, referent_noun_matches_slot,
+        ObjectReferentNoun,
     };
     use crate::types::ability::{
-        AggregateFunction, Comparator, ControllerRef, FilterProp, PlayerScope, QuantityExpr,
-        QuantityRef, StaticCondition, TargetFilter, TypeFilter, TypedFilter,
+        AggregateFunction, Comparator, FilterProp, PlayerScope, QuantityExpr, QuantityRef,
+        StaticCondition, TargetFilter, TypeFilter, TypedFilter,
     };
     use crate::types::mana::ManaColor;
-    use crate::types::zones::Zone;
 
     fn life_threshold(text: &str) -> (PlayerScope, Comparator, i32) {
         let (rest, condition) = parse_inner_condition(text).expect("condition must parse");
@@ -29598,51 +29573,6 @@ mod intervening_if_state_condition_tests {
             parse_inner_condition("this creature is enchanted by exactly two auras"),
             Ok(("", StaticCondition::QuantityComparison { .. }))
         ));
-    }
-
-    /// CR 404.1 + CR 205.2: "a creature card left your graveyard this turn" keeps the
-    /// owner and non-token axes of the bare "a card left your graveyard" arm and adds
-    /// the folded type; an unrecognized noun declines.
-    #[test]
-    fn typed_card_left_your_graveyard_adds_the_type_axis() {
-        let (rest, c) =
-            parse_inner_condition("a creature card left your graveyard this turn").unwrap();
-        assert_eq!(rest, "");
-        assert_eq!(
-            c,
-            make_quantity_ge(
-                QuantityRef::ZoneChangeCountThisTurn {
-                    from: Some(Zone::Graveyard),
-                    to: None,
-                    filter: add_owned_with_props(
-                        TargetFilter::Typed(TypedFilter::creature()),
-                        ControllerRef::You,
-                        &[FilterProp::NonToken],
-                    ),
-                },
-                1,
-            )
-        );
-        let (_, bare) = parse_inner_condition("a card left your graveyard this turn").unwrap();
-        assert!(matches!(
-            bare,
-            StaticCondition::QuantityComparison {
-                lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::ZoneChangeCountThisTurn {
-                        filter: TargetFilter::Typed(_),
-                        ..
-                    },
-                },
-                ..
-            }
-        ));
-        assert!(
-            parse_inner_condition("a flibbertigibbet card left your graveyard this turn").is_err()
-        );
-        // An `Or` fold would lose the owner and non-token axes, so it declines.
-        assert!(
-            parse_inner_condition("a creature or land card left your graveyard this turn").is_err()
-        );
     }
 
     /// Sandstalker Moloch ("a blue and/or black spell") and Sarevok, Deathbringer

@@ -297,11 +297,8 @@ fn compare_population(raw: &Map<String, Value>, populations: &[(&ConfirmedMispar
     }
 }
 
-/// Syrix, Carrier of the Flame parses its intervening-if gate but is not claimed
-/// (its graveyard-cast trigger keeps `trigger_zones` at the battlefield, so it cannot
-/// fire from the graveyard): the committed row makes it report an honest `Misparse:`
-/// gap with its parse untouched. Krond the Dawn-Clad is fenced the same way: its
-/// `exile target permanent` uses the shared `TypeFilter::Permanent` matcher, which
+/// Krond the Dawn-Clad is fenced by its committed row: its `exile target permanent`
+/// uses the shared `TypeFilter::Permanent` matcher, which
 /// rejects a battlefield permanent that lost all types; the shared-predicate fix is
 /// a follow-up. Warchanter Skald's compound "if it's enchanted or equipped" gate
 /// is deliberately not parsed: the trigger collector would read attachment state
@@ -320,16 +317,12 @@ fn intervening_if_unclaimed_cards_stay_unsupported_and_claimed_cards_stay_suppor
     let committed = ConfirmedMisparses::committed();
     for (key, class) in [
         ("sarevok, deathbringer", MisparseClass::ConditionWrong),
-        ("syrix, carrier of the flame", MisparseClass::WrongZone),
         ("krond the dawn-clad", MisparseClass::TargetWrong),
     ] {
         assert_eq!(committed.class_of(key), Some(class), "committed row: {key}");
     }
     let claimed = ["novice knight"];
-    let fenced = [
-        ("syrix, carrier of the flame", MisparseClass::WrongZone),
-        ("krond the dawn-clad", MisparseClass::TargetWrong),
-    ];
+    let fenced = [("krond the dawn-clad", MisparseClass::TargetWrong)];
     for (key, class) in fenced {
         assert_eq!(
             fixture()[key]["metadata"]["confirmed_misparse"].clone(),
