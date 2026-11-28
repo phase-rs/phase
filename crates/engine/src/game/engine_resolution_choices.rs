@@ -6787,7 +6787,14 @@ pub(super) fn handle_resolution_choice(
                 // rest". A sticker-recipient answer selects only that
                 // recipient, so it forwards nothing either. Gate the forward
                 // on the continuation's own effect.
+                // CR 608.2c: a head that forwards its result
+                // (`forward_result`) hands its sub the objects IT moved — the
+                // sub is a further step of that instruction acting on the pick
+                // (assimilate's "It's a Borg artifact creature" after the move,
+                // Gift of Perfection), not the other half of a partition, so
+                // the unchosen complement must not be forced onto it.
                 let is_partition = continuation_forwards_unchosen_complement(&cont.chain)
+                    && !cont.chain.forward_result
                     && sticker_recipient.is_none();
                 if is_partition {
                     if let Some(ref mut next_sub) = cont.chain.sub_ability {
@@ -9709,18 +9716,8 @@ pub(super) fn handle_resolution_choice(
                     "Invalid ring-bearer choice".to_string(),
                 ));
             }
-            state.ring_bearer.insert(player, Some(target));
-            crate::game::layers::mark_layers_full(state);
-            // CR 701.54a + CR 701.54d: the temptation's actions are complete
-            // only now — emit the trigger-visible event carrying the completed
-            // choice, so a bearer-dependent intervening-if (CR 603.4) reads
-            // this immutable record at collection AND at resolution, never the
-            // mutable `state.ring_bearer` designation.
             let event_start = events.len();
-            events.push(GameEvent::RingTemptsYou {
-                player_id: player,
-                chosen_bearer: Some(target),
-            });
+            super::effects::ring::complete_temptation(state, player, Some(target), events);
             let waiting_for = finish_with_continuation(state, player, events);
             // CR 603.2 + CR 701.54: RingTemptsYou observer triggers are batched
             // while ChooseRingBearer pauses spell resolution (issue #1017).
