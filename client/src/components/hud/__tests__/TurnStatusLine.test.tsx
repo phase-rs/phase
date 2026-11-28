@@ -61,20 +61,29 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
-  // CR 723.5: seat 1 controls seat 0's turn, so seat 0 is named by the consent
-  // prompt but the engine issues it no answer.
+  // CR 723.5: the representative need not be the seat that answers the consent
+  // prompt; the engine-issued answers say whether this client is.
   const consent: WaitingFor = { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } };
 
-  it("shows a controlled representative no status line naming its own seat", () => {
-    setup({ seat: 0, waitingFor: consent });
+  it.each([
+    ["the representative", { seat: 0 }],
+    ["another seat", { seat: 1 }],
+    ["a spectator", { seat: 0, spectate: true }],
+  ])("names no consent responder to %s when it cannot answer", (_who, viewer) => {
+    setup({ ...viewer, waitingFor: consent });
     render(<TurnStatusLine />);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("still shows a spectator who the consent prompt is waiting for", () => {
-    setup({ seat: 0, waitingFor: consent, spectate: true });
+  it("tells the client holding the consent answers that the decision is theirs", () => {
+    setup({ seat: 1, waitingFor: consent });
+    useGameStore.setState({
+      legalActions: [
+        { type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } },
+      ],
+    });
     render(<TurnStatusLine />);
-    expect(screen.getByRole("status")).toHaveTextContent("Waiting for");
+    expect(screen.getByRole("status")).toHaveTextContent("Your priority");
   });
 
   it("announces the local player's own priority with the phase reason", () => {

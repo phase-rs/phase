@@ -124,12 +124,11 @@ describe("useTurnStatus", () => {
     expect(result.current.reason).toBeNull();
   });
 
-  it("does not tell a controlled representative it is waiting on its own seat", () => {
-    // CR 723.5: seat 1 controls the turn, so the engine issues seat 0 no answer.
+  it.each([0, 1])("names no consent responder to seat %i when it cannot answer", (seat) => {
+    // CR 723.5: the representative (seat 0) need not be the seat that answers.
     setup({
-      seat: 0,
+      seat,
       waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
-      state: { active_player: 0, turn_decision_controller: 1 },
     });
     const { result } = renderHook(() => useTurnStatus());
     expect(result.current.waitingSeatId).toBeNull();
