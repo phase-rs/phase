@@ -204,3 +204,128 @@ fn jasmine_does_not_protect_an_attacker_with_abilities() {
         .declare_blockers(&[(blocker, attacker)])
         .expect("the restriction does not cover an attacker that has abilities");
 }
+
+/// CR 509.1b: the restriction asks whether the blocker HAS an ability.
+/// CR 701.19a: a resolving Regenerate creates a one-shot shield — an effect on
+/// the permanent (CR 611.2c), not an ability it has — so the shield must not
+/// turn a vanilla creature into an "ability-bearing" blocker for Jasmine.
+///
+/// Verbatim printed Oracle text (MTGJSON AtomicCards): Regenerate — {1}{G}
+/// Instant — "Regenerate target creature. (The next time that creature would
+/// be destroyed this turn, instead tap it, remove it from combat, and heal all
+/// damage on it.)"
+#[test]
+fn regenerate_shield_does_not_make_blocker_have_abilities() {
+    let db = db();
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Jasmine Boreal of the Seven", Zone::Battlefield, db);
+    let attacker = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let shielded = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let unshielded = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let elves = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let regenerate = scenario.add_real_card(P1, "Regenerate", Zone::Hand, db);
+    // Production-like funding: P1 taps two real Forests for {1}{G}.
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+
+    let mut runner = scenario.build();
+    advance_to_declare_attackers(&mut runner);
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("P0 attacks with Grizzly Bears");
+
+    // CR 117.1c: after declaring attackers the active player (P0) receives
+    // priority; exactly one pass hands it to P1, who may cast the instant in
+    // this step.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes after declaring attackers");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "the declare-attackers announcement is over"
+    );
+
+    let _ = runner.cast(regenerate).target_object(shielded).resolve();
+
+    // Reach guards: the spell resolved, and its shield sits on P1's Bears as a
+    // resolution-origin rule effect (CR 611.2c), leaving its other ability
+    // kinds empty.
+    assert_eq!(
+        runner.state().objects[&regenerate].zone,
+        Zone::Graveyard,
+        "reach guard: Regenerate resolved"
+    );
+    {
+        let bears = &runner.state().objects[&shielded];
+        assert_eq!(bears.zone, Zone::Battlefield, "the target stayed");
+        assert_eq!(
+            bears.replacement_definitions.len(),
+            1,
+            "reach guard: the resolved Regenerate installed its shield"
+        );
+        assert!(
+            bears
+                .replacement_definitions
+                .iter_all()
+                .all(|def| def.is_resolution_installed()),
+            "reach guard: the shield is resolution-installed, not a printed replacement"
+        );
+        assert!(bears.abilities.is_empty(), "Grizzly Bears has no abilities");
+        assert!(bears.trigger_definitions.is_empty());
+        assert!(bears.keywords.is_empty());
+    }
+    assert!(
+        runner.state().objects[&unshielded]
+            .replacement_definitions
+            .is_empty(),
+        "control: the unshielded Bears carries no replacement"
+    );
+
+    advance_to_declare_blockers(&mut runner);
+    let valid_blocker_ids = match runner.state().waiting_for.clone() {
+        WaitingFor::DeclareBlockers {
+            valid_blocker_ids, ..
+        } => valid_blocker_ids,
+        other => panic!("expected the DeclareBlockers prompt, got {other:?}"),
+    };
+    assert!(
+        valid_blocker_ids.contains(&shielded),
+        "the shielded no-abilities Bears must be offered as a blocker, got {valid_blocker_ids:?}"
+    );
+    assert!(
+        valid_blocker_ids.contains(&unshielded),
+        "the unshielded Bears must be offered as a blocker, got {valid_blocker_ids:?}"
+    );
+    assert!(
+        !valid_blocker_ids.contains(&elves),
+        "the ability-bearing Elves must not be offered, got {valid_blocker_ids:?}"
+    );
+
+    let error = runner
+        .declare_blockers(&[(elves, attacker)])
+        .expect_err("the shield does not lift Jasmine's restriction on the Elves");
+    assert!(
+        error
+            .to_string()
+            .contains("can't be blocked by this creature"),
+        "expected the blocking-restriction rejection, got: {error}"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ),
+        "the rejected declaration must leave the prompt pending, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .declare_blockers(&[(shielded, attacker)])
+        .expect("a regeneration shield grants no ability, so the Bears may block (CR 509.1b)");
+}
