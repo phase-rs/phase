@@ -29835,7 +29835,7 @@ mod typed_protection_fence_tests {
             let face = parsed_face(name, oracle, keywords, types, subtypes);
             let protection = filter_keyword(expected);
             assert!(
-                face.keywords.contains(&protection),
+                face.keywords.contains(&protection), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
                 "{name}: production parse must retain {protection:?}"
             );
             let features = features_of(&face);
