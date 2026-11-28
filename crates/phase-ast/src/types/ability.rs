@@ -4467,10 +4467,8 @@ pub enum ManaSpendRestriction {
     /// "Spend this mana only to cast a creature spell of the chosen type."
     /// Resolved at runtime from the source's `chosen_creature_type()`.
     ChosenCreatureType,
-    /// CR 106.6: "Spend this mana only to cast creature spells or activate abilities of creatures."
-    /// Combined restriction with OR semantics: allowed for spells of `spell_type` OR ability
-    /// activations described by `ability` — `OfSpellType` restricts to abilities of permanents
-    /// of `spell_type`, `Any` permits any ability ("… or to activate an ability").
+    /// CR 106.6: Allows spells of `spell_type` and non-spell payments described
+    /// by `ability`. `AnyNonSpellPayment` represents a prohibition affecting casts only.
     SpellTypeOrAbilityActivation {
         spell_type: String,
         ability: AbilityActivationScope,
@@ -20282,6 +20280,103 @@ pub enum CostRecipientSelection {
     Each,
 }
 
+/// CR 107.3a and CR 701.68a: the number of counters for a Blight cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BlightCountWire", into = "BlightCountWire")]
+pub enum BlightCount {
+    Fixed(u32),
+    AnnouncedX { maximum: Box<QuantityExpr> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum BlightCountWire {
+    Fixed(u32),
+    AnnouncedX {
+        #[serde(rename = "type")]
+        kind: BlightCountTag,
+        maximum: Box<QuantityExpr>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum BlightCountTag {
+    AnnouncedX,
+}
+
+impl From<BlightCountWire> for BlightCount {
+    fn from(wire: BlightCountWire) -> Self {
+        match wire {
+            BlightCountWire::Fixed(count) => Self::Fixed(count),
+            BlightCountWire::AnnouncedX { maximum, .. } => Self::AnnouncedX { maximum },
+        }
+    }
+}
+
+impl From<BlightCount> for BlightCountWire {
+    fn from(count: BlightCount) -> Self {
+        match count {
+            BlightCount::Fixed(count) => Self::Fixed(count),
+            BlightCount::AnnouncedX { maximum } => Self::AnnouncedX {
+                kind: BlightCountTag::AnnouncedX,
+                maximum,
+            },
+        }
+    }
+}
+
+impl BlightCount {
+    pub fn with_announced_x(&self, x: u32) -> u32 {
+        match self {
+            Self::Fixed(count) => *count,
+            Self::AnnouncedX { .. } => x,
+        }
+    }
+}
+
+/// Localizable description of a fixed cost to tap one untapped creature.
+#[derive(Serialize)]
+#[serde(tag = "type")]
+pub(super) enum TapOneDisplay<'a> {
+    ControlledSubtype { subtype: &'a str },
+    Creature,
+}
+
+impl<'a> TapOneDisplay<'a> {
+    pub(super) fn from_filter(filter: &'a TargetFilter) -> Self {
+        match filter {
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => typed
+                .get_subtype()
+                .map_or(Self::Creature, |subtype| Self::ControlledSubtype {
+                    subtype,
+                }),
+            _ => Self::Creature,
+        }
+    }
+}
+
+fn serialize_tap_creatures<S: serde::Serializer>(
+    requirement: &TapCreaturesRequirement,
+    filter: &TargetFilter,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Payload<'a> {
+        requirement: &'a TapCreaturesRequirement,
+        filter: &'a TargetFilter,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tap_display: Option<TapOneDisplay<'a>>,
+    }
+
+    Payload {
+        requirement,
+        filter,
+        tap_display: matches!(requirement, TapCreaturesRequirement::Count { count: 1 })
+            .then(|| TapOneDisplay::from_filter(filter)),
+    }
+    .serialize(serializer)
+}
+
 /// Cost to activate an ability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -20385,6 +20480,7 @@ pub enum AbilityCost {
     /// constraint (Crew CR 702.122a / Saddle CR 702.171a / Teamwork). Legacy JSON
     /// that carries a bare `count` field (no `requirement` discriminant)
     /// deserializes into `Count { count }` via `deserialize_tap_creatures_requirement`.
+    #[serde(serialize_with = "serialize_tap_creatures")]
     TapCreatures {
         #[serde(
             default,
@@ -20446,7 +20542,7 @@ pub enum AbilityCost {
     /// Blight N — put N -1/-1 counters on a creature you control.
     /// Used as both activated ability costs and optional additional casting costs.
     Blight {
-        count: u32,
+        count: BlightCount,
     },
     Reveal {
         /// CR 701.20a + CR 107.3a: how many cards are revealed. A `Variable("X")`
@@ -20794,6 +20890,9 @@ macro_rules! define_ability_cost_quantity_walk {
             | AbilityCost::PayEnergy { amount }
             | AbilityCost::PaySpeed { amount } => f(amount),
             AbilityCost::Discard { count, .. } | AbilityCost::Reveal { count, .. } => f(count),
+            AbilityCost::Blight {
+                count: BlightCount::AnnouncedX { maximum },
+            } => f(maximum),
             // --- Recursive forms: every nested cost's quantities are part of
             // --- paying THIS cost, so recurse.
             AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
@@ -20825,7 +20924,9 @@ macro_rules! define_ability_cost_quantity_walk {
             | AbilityCost::UnattachFrom { .. }
             | AbilityCost::Mill { .. }
             | AbilityCost::Exert
-            | AbilityCost::Blight { .. }
+            | AbilityCost::Blight {
+                count: BlightCount::Fixed(_),
+            }
             | AbilityCost::Behold { .. }
             | AbilityCost::Waterbend { .. }
             | AbilityCost::NinjutsuFamily { .. }
@@ -21729,6 +21830,7 @@ pub enum AdditionalCostOrigin {
     Offspring,
     Squad,
     Replicate,
+    Conspire,
     /// CR 702.166a: Bargain's optional sacrifice of an artifact, enchantment,
     /// or token. A dedicated origin prevents an unrelated additional cost from
     /// satisfying an "if it was bargained" rider.
@@ -23691,6 +23793,100 @@ where
     })
 }
 
+/// An additional token noun phrase in a single creation instruction (CR 701.7a).
+/// Its characteristics and quantity remain unresolved until the instruction runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenCreationMember {
+    #[serde(flatten)]
+    effect: Box<Effect>,
+    /// CR 115.10a + CR 608.2d: A described host is chosen during creation.
+    #[serde(skip_serializing_if = "TargetChoiceTiming::is_stack")]
+    host_choice_timing: TargetChoiceTiming,
+}
+
+impl TokenCreationMember {
+    pub fn new(effect: Effect) -> Option<Self> {
+        Self::with_host_choice_timing(effect, TargetChoiceTiming::Stack)
+    }
+
+    pub fn with_host_choice_timing(
+        effect: Effect,
+        host_choice_timing: TargetChoiceTiming,
+    ) -> Option<Self> {
+        match &effect {
+            Effect::Token {
+                additional_members, ..
+            } if additional_members.is_empty() => Some(Self {
+                effect: Box::new(effect),
+                host_choice_timing,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn effect(&self) -> &Effect {
+        &self.effect
+    }
+
+    pub fn resolution_host_filter(&self) -> Option<&TargetFilter> {
+        match self.effect() {
+            Effect::Token { attach_to, .. }
+                if self.host_choice_timing == TargetChoiceTiming::Resolution =>
+            {
+                attach_to.as_ref()
+            }
+            _ => None,
+        }
+    }
+    pub fn count_and_pt_mut(&mut self) -> (&mut QuantityExpr, &mut PtValue, &mut PtValue) {
+        let Effect::Token {
+            count,
+            power,
+            toughness,
+            ..
+        } = self.effect.as_mut()
+        else {
+            unreachable!("a token creation member carries a token effect");
+        };
+        (count, power, toughness)
+    }
+
+    pub(crate) fn static_abilities_mut(&mut self) -> &mut [StaticDefinition] {
+        let Effect::Token {
+            static_abilities, ..
+        } = self.effect.as_mut()
+        else {
+            unreachable!("a token creation member carries a token effect");
+        };
+        static_abilities
+    }
+
+    pub(crate) fn static_abilities(&self) -> &[StaticDefinition] {
+        let Effect::Token {
+            static_abilities, ..
+        } = self.effect()
+        else {
+            unreachable!("a token creation member carries a token effect");
+        };
+        static_abilities
+    }
+}
+
+impl<'de> Deserialize<'de> for TokenCreationMember {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Member {
+            #[serde(flatten)]
+            effect: Effect,
+            #[serde(default)]
+            host_choice_timing: TargetChoiceTiming,
+        }
+        let member = Member::deserialize(deserializer)?;
+        Self::with_host_choice_timing(member.effect, member.host_choice_timing)
+            .ok_or_else(|| de::Error::custom("expected a single token creation member"))
+    }
+}
+
 /// CR 701.21a + CR 608.2c: How a sacrifice instruction selects permanents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SacrificeSelection {
@@ -24003,6 +24199,9 @@ pub enum Effect {
         /// X +1/+1 counters on it" patterns.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// Further noun phrases governed by this instruction's creation verb and owner.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional_members: Vec<TokenCreationMember>,
     },
     GainLife {
         #[serde(default = "default_quantity_one")]
@@ -30870,7 +31069,86 @@ pub enum VoteVisibility {
     Secret,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChosenGroupMemberMatcher<'a> {
+    ParentTarget,
+    And(&'a [TargetFilter]),
+    Or(&'a [TargetFilter]),
+    Not(&'a TargetFilter),
+    Shared(&'a TargetFilter),
+}
+
 impl TargetFilter {
+    /// Classify the filter legs used by a chosen-group reader. The recursive
+    /// logical forms are evaluated against each bound occurrence; every other
+    /// filter delegates to the shared live target matcher.
+    pub fn chosen_group_member_matcher(&self) -> ChosenGroupMemberMatcher<'_> {
+        match self {
+            TargetFilter::ParentTarget => ChosenGroupMemberMatcher::ParentTarget,
+            TargetFilter::And { filters } => ChosenGroupMemberMatcher::And(filters),
+            TargetFilter::Or { filters } => ChosenGroupMemberMatcher::Or(filters),
+            TargetFilter::Not { filter } => ChosenGroupMemberMatcher::Not(filter),
+            TargetFilter::None
+            | TargetFilter::Any
+            | TargetFilter::Player
+            | TargetFilter::Controller
+            | TargetFilter::SourceController
+            | TargetFilter::ControllerAndControlledPermanents { .. }
+            | TargetFilter::Opponent
+            | TargetFilter::SelfRef
+            | TargetFilter::GrantingObject { .. }
+            | TargetFilter::SourceOrPaired
+            | TargetFilter::Typed(_)
+            | TargetFilter::StackAbility { .. }
+            | TargetFilter::StackSpell
+            | TargetFilter::CastingSpell
+            | TargetFilter::SpecificObject { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::PlayerWhoChoseLabel { .. }
+            | TargetFilter::PlayerMatching { .. }
+            | TargetFilter::Neighbor { .. }
+            | TargetFilter::ScopedPlayer
+            | TargetFilter::AttachedTo
+            | TargetFilter::LastCreated
+            | TargetFilter::LastRevealed
+            | TargetFilter::LastZoneChanged
+            | TargetFilter::CostPaidObject
+            | TargetFilter::AmassedArmy
+            | TargetFilter::ChosenCard
+            | TargetFilter::TrackedSet { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceAssignment { .. }
+            | TargetFilter::ExiledBySource
+            | TargetFilter::ExiledCardByIndex { .. }
+            | TargetFilter::TriggeringSpellController
+            | TargetFilter::TriggeringSpellOwner
+            | TargetFilter::TriggeringPlayer
+            | TargetFilter::TriggeringSource
+            | TargetFilter::AttackedPlayerOrPlaneswalker
+            | TargetFilter::EventTarget
+            | TargetFilter::TriggeringSourceController
+            | TargetFilter::EventTargetController
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::ParentTargetController
+            | TargetFilter::ParentTargetOwner
+            | TargetFilter::AffectedObjectOwner
+            | TargetFilter::SourceChosenPlayer
+            | TargetFilter::OriginalController
+            | TargetFilter::OriginalSource
+            | TargetFilter::PostReplacementSourceController
+            | TargetFilter::PostReplacementDamageSource
+            | TargetFilter::PostReplacementDamageTarget
+            | TargetFilter::PostReplacementDamageTargetOwner
+            | TargetFilter::DefendingPlayer
+            | TargetFilter::HasChosenName
+            | TargetFilter::ChosenDamageSource { .. }
+            | TargetFilter::Named { .. }
+            | TargetFilter::Owner
+            | TargetFilter::AllPlayers => ChosenGroupMemberMatcher::Shared(self),
+        }
+    }
+
     /// CR 702.6a: the target of ordinary equip is a creature you control.
     pub fn equip_target() -> Self {
         Self::Typed(TypedFilter::creature().controller(ControllerRef::You))
@@ -32145,6 +32423,21 @@ enum CreatedReferentPublisher {
 }
 
 impl Effect {
+    /// CR 608.2c: recognize random bottom placement independently of the
+    /// membership filter supplied by its producer.
+    pub fn is_random_bottom_from_exile(&self) -> bool {
+        matches!(
+            self,
+            Self::ChangeZoneAll {
+                origin: Some(Zone::Exile),
+                destination: Zone::Library,
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
+                ..
+            }
+        )
+    }
+
     /// CR 605.1a + CR 701.10f: whether resolving this effect adds mana to a mana
     /// pool — `Effect::Mana`, or doubling a pool's mana (CR 701.10f: "that player
     /// adds an amount of mana of that type equal to the amount they already have").
@@ -32185,6 +32478,22 @@ impl Effect {
             Effect::RuntimeHandled {
                 handler: RuntimeHandler::RepeatProcess
             }
+        )
+    }
+
+    /// The token batches governed by this creation instruction, in Oracle order.
+    pub fn token_creation_members(&self) -> impl Iterator<Item = &Effect> {
+        let members = match self {
+            Effect::Token {
+                additional_members, ..
+            } => Some(additional_members.as_slice()),
+            _ => None,
+        };
+        members.map(|_| self).into_iter().chain(
+            members
+                .into_iter()
+                .flatten()
+                .map(TokenCreationMember::effect),
         )
     }
 
@@ -35060,6 +35369,7 @@ macro_rules! define_effect_quantity_walk {
                 toughness,
                 count,
                 enter_with_counters,
+                additional_members,
                 ..
             } => {
                 visit_pt(power, f);
@@ -35067,6 +35377,9 @@ macro_rules! define_effect_quantity_walk {
                 f(count);
                 for (_, q) in enter_with_counters {
                     f(q);
+                }
+                for member in additional_members {
+                    member.effect.$name(f);
                 }
             }
             Effect::GainLife { amount, .. } => {
@@ -41267,9 +41580,13 @@ pub enum TriggerCondition {
         min_count: u32,
     },
 
-    /// "if it's attacking" — true when the trigger source object is currently an attacker.
-    /// CR 508.1: Used by ninjutsu ETB triggers (e.g., Thousand-Faced Shadow).
-    SourceIsAttacking,
+    /// CR 506.3 + CR 508.1k + CR 603.4: the source is attacking. If a
+    /// player predicate is supplied, its current destination must be a player
+    /// who satisfies that predicate.
+    SourceIsAttacking {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<Box<PlayerFilter>>,
+    },
 
     /// CR 702.49 + CR 702.190a + CR 603.4 + CR 702.138b: "if its sneak/ninjutsu
     /// cost was paid this turn". True when the source permanent entered via the
@@ -41802,7 +42119,7 @@ impl TriggerCondition {
             | TriggerCondition::WasCast { .. }
             | TriggerCondition::WasPlayed
             | TriggerCondition::AdditionalCostPaid { .. }
-            | TriggerCondition::SourceIsAttacking
+            | TriggerCondition::SourceIsAttacking { .. }
             | TriggerCondition::CastVariantPaid { .. }
             | TriggerCondition::CastVariantPaidPersistent { .. }
             | TriggerCondition::ActivatedAbilityIsNonMana
@@ -42658,6 +42975,9 @@ pub struct TriggerDefinition {
     /// CR 508.3a: Filter for attack target type ("attacks a planeswalker").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_target_filter: Option<crate::types::triggers::AttackTargetFilter>,
+    /// CR 508.3a: Required attack declaration ordinal for the attacking creature this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack_declaration_ordinal: Option<u32>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -43626,6 +43946,7 @@ impl TriggerDefinition {
             gotcha_condition: None,
             expend_threshold: None,
             attack_target_filter: None,
+            attack_declaration_ordinal: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -44671,6 +44992,26 @@ impl DefinitionOrigin {
     }
 }
 
+/// CR 614.1a + CR 616.1f: Token characteristics and quantity appended to
+/// the same creation event by a replacement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdditionalTokenSpec {
+    #[serde(flatten)]
+    pub spec: crate::types::token_spec::TokenSpec,
+    /// "That many" reads the count admitted when the replacement applies.
+    #[serde(default = "AdditionalTokenSpec::proportional_count")]
+    pub count: QuantityExpr,
+}
+
+impl AdditionalTokenSpec {
+    /// Legacy records appended proportionally to the admitted token count.
+    pub const fn proportional_count() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    }
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -44873,11 +45214,8 @@ pub struct ReplacementDefinition {
     /// pattern class (Chatterfang, Squirrel General; Donatello, Sol Invictus).
     /// The stored spec carries static characteristics only; `source_id` and
     /// `controller` are filled from the replacement source at apply time.
-    /// Count equals the primary event's `count` at apply time, so additional
-    /// replacements (e.g., Doubling Season) ordered before Chatterfang are
-    /// reflected in the Squirrel count per CR 616.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub additional_token_spec: Option<Box<crate::types::token_spec::TokenSpec>>,
+    pub additional_token_spec: Option<Box<AdditionalTokenSpec>>,
     /// CR 614.1a + CR 111.1: Ensure-all token-creation replacement. Used by
     /// Academy Manufactor ("If you would create a Clue, Food, or Treasure
     /// token, instead create one of each"). Each listed spec whose subtype
@@ -45413,8 +45751,12 @@ impl ReplacementDefinition {
     /// the primary `CreateToken` event (Chatterfang Squirrels, Donatello
     /// Mutagen). The stored spec's `source_id` / `controller` are placeholders
     /// overwritten with the replacement source at apply time.
-    pub fn additional_token_spec(mut self, spec: crate::types::token_spec::TokenSpec) -> Self {
-        self.additional_token_spec = Some(Box::new(spec));
+    pub fn additional_token_spec(
+        mut self,
+        spec: crate::types::token_spec::TokenSpec,
+        count: QuantityExpr,
+    ) -> Self {
+        self.additional_token_spec = Some(Box::new(AdditionalTokenSpec { spec, count }));
         self
     }
 
@@ -46363,6 +46705,7 @@ mod tests {
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         }
     }
 
@@ -49614,6 +49957,7 @@ mod tests {
             supertypes: Vec::new(),
             static_abilities: Vec::new(),
             enter_with_counters: Vec::new(),
+            additional_members: Vec::new(),
         };
         assert_eq!(token.count_expr(), Some(&fixed(4)));
 
@@ -50603,7 +50947,9 @@ mod tests {
 
     #[test]
     fn blight_cost_roundtrips() {
-        let cost = AbilityCost::Blight { count: 2 };
+        let cost = AbilityCost::Blight {
+            count: BlightCount::Fixed(2),
+        };
         let json = serde_json::to_value(&cost).unwrap();
         assert_eq!(json["type"], "Blight");
         assert_eq!(json["count"], 2);
@@ -50682,6 +51028,7 @@ mod tests {
             gotcha_condition: None,
             expend_threshold: None,
             attack_target_filter: None,
+            attack_declaration_ordinal: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -51722,6 +52069,7 @@ mod tests {
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         };
         let json = serde_json::to_string(&effect).unwrap();
         let deserialized: Effect = serde_json::from_str(&json).unwrap();
@@ -52707,7 +53055,9 @@ mod tests {
                 ("exert", AbilityCost::Exert, vec![CostCategory::Exerts]),
                 (
                     "blight_puts_counters",
-                    AbilityCost::Blight { count: 1 },
+                    AbilityCost::Blight {
+                        count: BlightCount::Fixed(1),
+                    },
                     vec![CostCategory::PutsCounters],
                 ),
                 (

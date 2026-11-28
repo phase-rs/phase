@@ -227,10 +227,23 @@ fn retire_damage_history_on_zone_change(
 
 /// CR 608.2h: preserve the departing incarnation before its characteristics
 /// are reset. A caller outside zone cleanup supplies the pre-move attachments.
+/// Which last-known-information records an exit snapshot writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExitLkiScope {
+    /// The object-keyed record that readers take as its most recent
+    /// departure, plus the record for the departing incarnation.
+    Latest,
+    /// Only the departing incarnation's record. The object-keyed record keeps
+    /// an earlier departure's snapshot (a creature's death, read after the
+    /// card later leaves the graveyard).
+    IncarnationOnly,
+}
+
 pub(super) fn capture_exit_lki(
     state: &mut GameState,
     object_id: ObjectId,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
+    scope: ExitLkiScope,
 ) {
     let Some(obj) = state.objects.get(&object_id) else {
         return;
@@ -269,15 +282,33 @@ pub(super) fn capture_exit_lki(
         attachments,
         produceable_mana_types: Vec::new(),
     };
-    crate::game::triggers::resolve_and_apply_trigger_collection(
-        state,
-        ResolvedTriggerCollection::CaptureLki {
-            object: occurrence,
-            lki: Box::new(lki),
-            copiable: lki_copiable_values.map(Box::new),
-        },
-    )
-    .expect("a last-known-information capture has no replay precondition");
+    match scope {
+        ExitLkiScope::Latest => {
+            crate::game::triggers::resolve_and_apply_trigger_collection(
+                state,
+                ResolvedTriggerCollection::CaptureLki {
+                    object: occurrence,
+                    lki: Box::new(lki),
+                    copiable: lki_copiable_values.map(Box::new),
+                },
+            )
+            .expect("a last-known-information capture has no replay precondition");
+        }
+        ExitLkiScope::IncarnationOnly => {
+            state
+                .lki_by_incarnation
+                .entry(object_id)
+                .or_default()
+                .insert(occurrence.incarnation, lki);
+            if let Some(values) = lki_copiable_values {
+                state
+                    .lki_copiable_values_by_incarnation
+                    .entry(object_id)
+                    .or_default()
+                    .insert(occurrence.incarnation, values);
+            }
+        }
+    }
 }
 
 /// CR 400.7: Snapshot LKI and apply all cleanup side effects when an object
@@ -345,7 +376,13 @@ pub(crate) fn apply_zone_exit_cleanup(
                 .get(&object_id)
                 .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
     {
-        capture_exit_lki(state, object_id, attachments);
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
+    } else if from == Zone::Graveyard {
+        // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
+        // graveyard, and a relational restriction is then compared against
+        // that card as it last existed there, so the departing incarnation
+        // keeps its own record.
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
     }
 
     // CR 722.3c: the prepare-face copy remains in exile only while its linked

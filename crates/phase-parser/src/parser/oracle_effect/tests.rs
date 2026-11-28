@@ -20134,8 +20134,9 @@ fn effect_chain_create_distinct_token_sequence_preserves_second_token() {
         other => panic!("expected first Token effect, got {other:?}"),
     }
 
-    let sub = def.sub_ability.as_ref().expect("second token sub-ability");
-    match &*sub.effect {
+    let members = token_sequence_members(&def);
+    assert_eq!(members.len(), 2);
+    match members[1] {
         Effect::Token { name, keywords, .. } => {
             assert_eq!(name, "Phyrexian Wurm");
             assert_eq!(keywords, &vec![Keyword::Lifelink]);
@@ -20156,8 +20157,9 @@ fn effect_chain_create_generic_token_sequence() {
         other => panic!("expected first Token effect, got {other:?}"),
     }
 
-    let sub = def.sub_ability.as_ref().expect("second token sub-ability");
-    match &*sub.effect {
+    let members = token_sequence_members(&def);
+    assert_eq!(members.len(), 2);
+    match members[1] {
         Effect::Token { name, .. } => assert_eq!(name, "Treasure"),
         other => panic!("expected second Token effect, got {other:?}"),
     }
@@ -20180,16 +20182,21 @@ fn effect_chain_create_single_token_with_keyword_conjunction_does_not_split() {
     }
 }
 
-/// Walk a `create A, B, and C` chain: head `def.effect` plus every `sub_ability`
-/// node, in written order.
-fn token_sequence_chain(def: &AbilityDefinition) -> Vec<&Effect> {
-    let mut out = vec![&*def.effect];
-    let mut cur = def.sub_ability.as_deref();
-    while let Some(node) = cur {
-        out.push(&*node.effect);
-        cur = node.sub_ability.as_deref();
-    }
-    out
+/// Inspect all members of one compound creation instruction in written order.
+fn token_sequence_members(def: &AbilityDefinition) -> Vec<&Effect> {
+    assert!(
+        def.sub_ability.is_none(),
+        "shared creation cannot be a chain"
+    );
+    let Effect::Token {
+        additional_members, ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected token creation, got {:?}", def.effect);
+    };
+    std::iter::once(def.effect.as_ref())
+        .chain(additional_members.iter().map(|member| member.effect()))
+        .collect()
 }
 
 // CR 608.2c: "create A, a B, and a C token" is a do-ALL list in written order;
@@ -20202,8 +20209,12 @@ fn effect_chain_bestial_menace_preserves_middle_token() {
         "Create a 1/1 green Snake creature token, a 2/2 green Wolf creature token, and a 3/3 green Elephant creature token.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
-    assert_eq!(nodes.len(), 3, "expected 3 chained tokens, got {nodes:?}");
+    let nodes = token_sequence_members(&def);
+    assert_eq!(
+        nodes.len(),
+        3,
+        "expected 3 members of the same creation, got {nodes:?}"
+    );
     // node[1] = the middle token the old binary split silently dropped.
     match nodes[1] {
         Effect::Token {
@@ -20226,8 +20237,12 @@ fn effect_chain_fae_offering_preserves_middle_token() {
         "Create a Clue token, a Food token, and a Treasure token.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
-    assert_eq!(nodes.len(), 3, "expected 3 chained tokens, got {nodes:?}");
+    let nodes = token_sequence_members(&def);
+    assert_eq!(
+        nodes.len(),
+        3,
+        "expected 3 members of the same creation, got {nodes:?}"
+    );
     match nodes[1] {
         Effect::Token { name, .. } => assert_eq!(name, "Food"),
         other => panic!("expected Food at node[1], got {other:?}"),
@@ -20243,7 +20258,7 @@ fn effect_chain_triplicate_titan_middle_keyword_no_oversplit() {
         "Create a 3/3 colorless Golem artifact creature token with flying, a 3/3 colorless Golem artifact creature token with vigilance, and a 3/3 colorless Golem artifact creature token with trample.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
+    let nodes = token_sequence_members(&def);
     assert_eq!(nodes.len(), 3, "expected exactly 3 tokens, got {nodes:?}");
     match nodes[1] {
         Effect::Token { keywords, .. } => {
@@ -20259,7 +20274,7 @@ fn effect_chain_trostanis_summoner_mixed_keywords() {
         "Create a 2/2 white Knight creature token with vigilance, a 3/3 green Centaur creature token, and a 4/4 green Rhino creature token with trample.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
+    let nodes = token_sequence_members(&def);
     assert_eq!(nodes.len(), 3, "expected 3 tokens, got {nodes:?}");
     match nodes[0] {
         Effect::Token { name, keywords, .. } => {
@@ -20303,7 +20318,7 @@ fn effect_chain_companion_of_the_wilds_cant_block_on_rat_not_food() {
         "Create a Food token, a 1/1 black Rat creature token with \"This creature can't block,\" and a Royal role token attached to a creature you control.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
+    let nodes = token_sequence_members(&def);
     assert_eq!(nodes.len(), 3, "expected 3 tokens, got {nodes:?}");
     // node[0] = Food, and it must NOT carry the can't-block static.
     match nodes[0] {
@@ -20347,6 +20362,53 @@ fn effect_chain_companion_of_the_wilds_cant_block_on_rat_not_food() {
     }
 }
 
+/// CR 608.2d + CR 115.10a: a later member's described host ("attached to a
+/// creature you control", The Companion of the Wilds) is chosen at resolution.
+/// A later member whose host uses the word "target", even quantified ("up to
+/// one target creature you control"), would need a stack target slot that only
+/// the instruction's own token has, so the list stays unparsed.
+#[test]
+fn token_list_member_host_timing_follows_the_word_target() {
+    let def = parse_effect_chain(
+        "Create a Food token, a 1/1 black Rat creature token with \"This creature can't block,\" and a Royal role token attached to a creature you control.",
+        AbilityKind::Spell,
+    );
+    let Effect::Token {
+        additional_members, ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected one token instruction, got {:?}", def.effect);
+    };
+    let role = additional_members.last().expect("the Royal Role member");
+    assert!(
+        role.resolution_host_filter().is_some(),
+        "the described host is chosen at resolution: {role:?}"
+    );
+    assert_eq!(
+        additional_members
+            .iter()
+            .filter(|member| member.resolution_host_filter().is_some())
+            .count(),
+        1
+    );
+
+    for host in [
+        "target creature you control",
+        "another target creature you control",
+        "up to one target creature you control",
+    ] {
+        let def = parse_effect_chain(
+            &format!("Create a Food token and a Royal role token attached to {host}."),
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{host}: a later member's announced target fails closed, got {:?}",
+            def.effect
+        );
+    }
+}
+
 /// [REVIEW A2] The only test that exercises the new step-2 `peek` guard. The
 /// gate-PASSING "…, and a 1/1 Bird…" coordinator lets the splitter run, but the
 /// intra-item "with menace, vigilance," keyword comma must NOT split off a bare
@@ -20359,7 +20421,7 @@ fn effect_chain_intra_item_keyword_comma_does_not_oversplit() {
         "Create a 2/2 black Zombie creature token with menace, vigilance, and a 1/1 white Bird creature token with flying.",
         AbilityKind::Spell,
     );
-    let nodes = token_sequence_chain(&def);
+    let nodes = token_sequence_members(&def);
     assert_eq!(nodes.len(), 2, "expected exactly 2 tokens, got {nodes:?}");
     match nodes[0] {
         Effect::Token { name, keywords, .. } => {
@@ -57024,9 +57086,164 @@ fn when_next_cast_pronoun_pin_keeps_other_bindings() {
         panic!("expected CreateDelayedTrigger, got {:?}", rider.effect);
     };
     assert!(
-        matches!(&*effect.effect, Effect::AddPendingETBCounters { .. }),
-        "the counter rider is unchanged, got {:?}",
+        matches!(
+            &*effect.effect,
+            Effect::AddTargetReplacement {
+                target: TargetFilter::None,
+                ..
+            }
+        ),
+        "the counter rider installs the pinned entry replacement, got {:?}",
         effect.effect
+    );
+}
+
+/// CR 400.7 + CR 614.1c + CR 603.7c: The one-shot next-cast counter riders
+/// (Kumano Faces Kakkazan II, Summon: Fenrir II, Yuna, Grand Summoner) install
+/// the same pinned entry replacement a printed "whenever you cast …" rider
+/// installs — not an `AddPendingETBCounters` row keyed by a raw object id. The
+/// placeholder selector plus `consume_on_apply` keep the rider bound to that
+/// one spell occurrence, so a recast cannot inherit it. The cast-this-way
+/// rider (Osteomancer Adept) keeps its pending row for the `CastFromZone`
+/// consumer.
+#[test]
+fn next_cast_counter_riders_install_the_pinned_entry_replacement() {
+    for (card, text, count) in [
+        (
+            "Kumano Faces Kakkazan",
+            "When you next cast a creature spell this turn, that creature enters with an additional +1/+1 counter on it.",
+            1,
+        ),
+        (
+            "Summon: Fenrir",
+            "When you next cast a creature spell this turn, that creature enters with an additional +1/+1 counter on it.",
+            1,
+        ),
+        (
+            "Yuna, Grand Summoner",
+            "When you next cast a creature spell this turn, that creature enters with two additional +1/+1 counters on it.",
+            2,
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let Effect::CreateDelayedTrigger {
+            condition, effect, ..
+        } = &*def.effect
+        else {
+            panic!("{card}: expected CreateDelayedTrigger, got {:?}", def.effect);
+        };
+        // CR 603.7: "When you next cast ..." creates a delayed SpellCast trigger;
+        // the printed "next" limits it to the next matching cast.
+        assert!(
+            matches!(
+                condition,
+                DelayedTriggerCondition::WhenNextEvent { trigger, .. }
+                    if trigger.mode == TriggerMode::SpellCast
+            ),
+            "{card}: expected a SpellCast WhenNextEvent, got {condition:?}"
+        );
+        let Effect::AddTargetReplacement { replacement, target } = &*effect.effect else {
+            panic!(
+                "{card}: expected the pinned entry install, got {:?}",
+                effect.effect
+            );
+        };
+        assert_eq!(
+            target,
+            &TargetFilter::None,
+            "{card}: the install must be floating"
+        );
+        assert_eq!(
+            replacement.event,
+            ReplacementEvent::ChangeZone,
+            "{card}: the rider replaces the spell's entry"
+        );
+        assert_eq!(
+            replacement.destination_zone,
+            Some(Zone::Battlefield),
+            "{card}"
+        );
+        assert_eq!(
+            replacement.valid_card.as_ref(),
+            Some(&TargetFilter::SpecificObject {
+                id: crate::types::identifiers::TRIGGERING_SPELL_PLACEHOLDER,
+            }),
+            "{card}: the rider must name the pinned cast occurrence"
+        );
+        assert!(
+            replacement.consume_on_apply,
+            "CR 614.1c: one qualifying entry consumes the rider ({card})"
+        );
+        let execute = replacement
+            .execute
+            .as_deref()
+            .expect("the install carries its entering counters");
+        let Effect::PutCounter {
+            counter_type,
+            count: counter_count,
+            target,
+        } = &*execute.effect
+        else {
+            panic!(
+                "{card}: expected PutCounter on the entering permanent, got {:?}",
+                execute.effect
+            );
+        };
+        assert_eq!(counter_type, &CounterType::Plus1Plus1, "{card}");
+        assert_eq!(
+            counter_count,
+            &QuantityExpr::Fixed { value: count },
+            "{card}"
+        );
+        assert_eq!(target, &TargetFilter::SelfRef, "{card}");
+        assert!(
+            !format!("{effect:?}").contains("AddPendingETBCounters"),
+            "{card}: the next-cast rider must not fall back to the raw-id row"
+        );
+    }
+
+    // The -1/-1 alternative shares the recognizer and the same install shape;
+    // no corpus card prints it in this delayed form, so pin it here.
+    let minus = try_parse_enters_with_additional_counters(
+        "that creature enters with two additional -1/-1 counters on it",
+    )
+    .expect("the -1/-1 alternative must keep parsing");
+    let Effect::AddTargetReplacement { replacement, .. } = &*minus.effect else {
+        panic!("expected the pinned entry install, got {:?}", minus.effect);
+    };
+    let execute = replacement
+        .execute
+        .as_deref()
+        .expect("the install carries its entering counters");
+    assert!(
+        matches!(
+            &*execute.effect,
+            Effect::PutCounter {
+                counter_type: CounterType::Minus1Minus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::SelfRef,
+            }
+        ),
+        "expected PutCounter(-1/-1, 2) on the entrant, got {:?}",
+        execute.effect
+    );
+
+    // Positive control: the cast-this-way rider still lowers to the pending row
+    // its `CastFromZone` consumer reads (Osteomancer Adept, verbatim rider).
+    let osteomancer = try_parse_cast_this_way_enters_rider(
+        "if you cast a spell this way, that creature enters with a finality counter on it",
+    )
+    .expect("Osteomancer Adept's cast-this-way rider must keep parsing");
+    assert!(
+        matches!(
+            &osteomancer.effect,
+            Effect::AddPendingETBCounters {
+                counter_type: CounterType::Finality,
+                ..
+            }
+        ),
+        "the cast-this-way rider stays an AddPendingETBCounters row, got {:?}",
+        osteomancer.effect
     );
 }
 
@@ -60158,24 +60375,80 @@ fn chaos_wand_lowers_to_targeted_exile_until_optional_cast_and_cleanup() {
     assert!(*without_paying_mana_cost);
     assert!(cast.optional);
 
-    for cleanup in [cast.sub_ability.as_deref(), cast.else_ability.as_deref()] {
-        let cleanup = cleanup.expect("cleanup should run after accept or decline");
-        let Effect::PutAtLibraryPosition {
-            target,
-            count,
-            position,
-            arranger: _,
-        } = &*cleanup.effect
-        else {
-            panic!(
-                "expected PutAtLibraryPosition cleanup, got {:?}",
-                cleanup.effect
-            );
-        };
-        assert_eq!(*target, TargetFilter::ExiledBySource);
-        assert_eq!(*count, QuantityExpr::Fixed { value: 0 });
-        assert_eq!(*position, LibraryPosition::Bottom);
-    }
+    let cleanup = cast.sub_ability.as_deref().expect("sequential cleanup");
+    assert!(
+        matches!(
+            &*cleanup.effect,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Exile),
+                destination: Zone::Library,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0)
+                },
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
+                ..
+            }
+        ),
+        "expected exact random-bottom cleanup, got {:?}",
+        cleanup.effect
+    );
+}
+
+#[test]
+fn grima_random_cleanup_carries_the_damaged_player_as_actor() {
+    let trigger = crate::parser::oracle_trigger::parse_trigger_line(
+        "Whenever Gríma deals combat damage to a player, that player exiles cards from the top of their library until they exile an instant or sorcery card. You may cast that card without paying its mana cost. Then that player puts the exiled cards that weren't cast this way on the bottom of their library in a random order.",
+        "Gríma, Saruman's Footman",
+    );
+    let cleanup = trigger
+        .execute
+        .as_deref()
+        .and_then(|loop_node| loop_node.sub_ability.as_deref())
+        .and_then(|cast| cast.sub_ability.as_deref())
+        .expect("random-bottom cleanup");
+    assert!(
+        matches!(
+            &*cleanup.effect,
+            Effect::ChangeZoneAll {
+                actor: crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::TriggeringPlayer,
+                },
+                ..
+            }
+        ),
+        "the damaged player performs the placement: {:?}",
+        cleanup.effect
+    );
+}
+
+#[test]
+fn tibalts_trickery_bare_cleanup_reads_the_exile_until_batch() {
+    let def = parse_effect_chain(
+        "Counter target spell. Choose 1, 2, or 3 at random. Its controller mills that many cards, then exiles cards from the top of their library until they exile a nonland card with a different name than that spell. They may cast that card without paying its mana cost. Then they put the exiled cards on the bottom of their library in a random order.",
+        AbilityKind::Spell,
+    );
+    let chain = std::iter::successors(Some(&def), |node| node.sub_ability.as_deref());
+    let effects: Vec<_> = chain.map(|node| &*node.effect).collect();
+    let loop_index = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::ExileFromTopUntil { .. }))
+        .expect("the exile loop lowered");
+    assert!(
+        effects[loop_index + 1..].iter().any(|effect| matches!(
+            effect,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Exile),
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0)
+                },
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
+                ..
+            }
+        )),
+        "the bare cleanup must read the loop's batch: {effects:?}"
+    );
 }
 
 /// CR 608.2c + CR 401.4: Sanwell, Avenger Ace exiles six, offers an optional
@@ -102684,7 +102957,8 @@ fn cast_permission_rider_requires_the_lingering_shape() {
             .any(|def| matches!(&*def.effect, Effect::AddPendingETBCounters { .. }))
     };
     // Reach guards: Osteomancer Adept (verbatim activated line) keeps its rider,
-    // and the separate when-next delayed rider is untouched.
+    // and the separate when-next delayed rider installs the pinned entry
+    // replacement rather than a pending-counter row.
     let osteomancer = parse_oracle_text(
         "{T}: Until end of turn, you may cast creature spells from your graveyard by foraging in addition to paying their other costs. If you cast a spell this way, that creature enters with a finality counter on it.",
         "Osteomancer Adept",
@@ -102727,9 +103001,14 @@ fn cast_permission_rider_requires_the_lingering_shape() {
     let when_next = spell_chain_definitions(
         "When you next cast a creature spell this turn, that creature enters with an additional +1/+1 counter on it.",
     );
+    let when_next_debug = format!("{when_next:?}");
     assert!(
-        format!("{when_next:?}").contains("AddPendingETBCounters"),
-        "reach guard: the when-next rider is untouched, got {when_next:?}"
+        when_next_debug.contains("AddTargetReplacement"),
+        "reach guard: the when-next rider installs the pinned entry replacement, got {when_next:?}"
+    );
+    assert!(
+        !when_next_debug.contains("AddPendingETBCounters"),
+        "reach guard: the when-next rider no longer takes the cast-this-way row path, got {when_next:?}"
     );
 
     let graveyard_cast = |effect: &Effect| {
@@ -110833,4 +111112,218 @@ fn delayed_player_damage_forth_head_accepts_an_independent_body() {
     ));
     assert!(monarch.sub_ability.is_none());
     assert!(face.abilities[0].sub_ability.is_none());
+}
+
+// SHAPE: a complete source-owner body declares no target and assigns both
+// instructions to the source's owner.
+fn assert_source_owner_shuffle_shape(trigger: &crate::types::ability::TriggerDefinition) {
+    let movement = trigger.execute.as_deref().expect("trigger body");
+    assert!(extract_target_filter_from_effect(movement.effect.as_ref()).is_none());
+    crate::parser::test_support::assert_no_unimplemented(movement);
+    assert!(
+        matches!(
+            movement.effect.as_ref(),
+            Effect::ChangeZone {
+                target: TargetFilter::SelfRef,
+                destination: Zone::Library,
+                actor: crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::Owner,
+                },
+                owner_library: true,
+                library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                ..
+            }
+        ),
+        "{:?}",
+        movement.effect
+    );
+    let shuffle = movement.sub_ability.as_deref().expect("terminal shuffle");
+    assert!(extract_target_filter_from_effect(shuffle.effect.as_ref()).is_none());
+    assert_eq!(
+        *shuffle.effect,
+        Effect::Shuffle {
+            target: TargetFilter::Owner
+        }
+    );
+    assert!(shuffle.sub_ability.is_none());
+}
+
+#[test]
+fn lembas_source_owner_shuffle_shape() {
+    let parsed = parse_oracle_text(
+        "When this artifact enters, scry 1, then draw a card.\n{2}, {T}, Sacrifice this artifact: You gain 3 life.\nWhen this artifact is put into a graveyard from the battlefield, its owner shuffles it into their library.",
+        "Lembas",
+        &[],
+        &["Artifact".into()],
+        &["Food".into()],
+    );
+    assert_eq!(parsed.triggers.len(), 2);
+    assert!(parsed.triggers.iter().any(|trigger| {
+        trigger.destination == Some(Zone::Battlefield)
+            && trigger
+                .execute
+                .as_ref()
+                .is_some_and(|ability| matches!(ability.effect.as_ref(), Effect::Scry { .. }))
+    }));
+    assert!(parsed
+        .abilities
+        .iter()
+        .any(|ability| { ability.kind == AbilityKind::Activated && ability.cost.is_some() }));
+    let departure = parsed
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger.origin == Some(Zone::Battlefield)
+                && trigger.destination == Some(Zone::Graveyard)
+        })
+        .expect("Lembas departure trigger");
+    assert_source_owner_shuffle_shape(departure);
+}
+
+#[test]
+fn inferno_hellion_source_owner_shuffle_shape() {
+    let parsed = parse_oracle_text(
+        "Trample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)\nAt the beginning of each end step, if this creature attacked or blocked this turn, its owner shuffles it into their library.",
+        "Inferno Hellion",
+        &[],
+        &["Creature".into()],
+        &["Hellion".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger: {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.phase, Some(crate::types::phase::Phase::End));
+    assert_source_owner_shuffle_shape(trigger);
+}
+
+// SHAPE: Blink's Saga chapter still reaches its follow-up instruction.
+#[test]
+fn source_owner_shuffle_preserves_blink_investigate() {
+    let parsed = parse_oracle_text(
+        "I, III — Choose target creature. Its owner shuffles it into their library, then investigates. (They create a Clue token.)",
+        "Blink",
+        &[],
+        &["Enchantment".into()],
+        &["Saga".into()],
+    );
+    assert_eq!(parsed.triggers.len(), 2);
+    for trigger in parsed.triggers {
+        let body = trigger.execute.as_deref().expect("chapter body");
+        assert!(matches!(body.effect.as_ref(), Effect::TargetOnly { .. }));
+        let mut nodes = Vec::new();
+        collect_test_tree(body, false, &mut nodes);
+        assert!(nodes
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::Shuffle { .. })));
+        assert!(nodes
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::Investigate)));
+    }
+}
+
+fn only_cast_from_zone(parsed: &crate::parser::oracle::ParsedAbilities) -> &Effect {
+    let mut casts = parsed
+        .abilities
+        .iter()
+        .chain(
+            parsed
+                .triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(collect_chain_effects)
+        .filter(|effect| matches!(effect, Effect::CastFromZone { .. }));
+    let cast = casts
+        .next()
+        .expect("expected a CastFromZone in the parsed card");
+    assert!(casts.next().is_none(), "expected just one CastFromZone");
+    cast
+}
+
+#[test]
+fn mill_cast_from_among_them_keeps_type_gate_and_cast_bounds() {
+    for (name, card_type, text, expected_constraint) in [
+        (
+            "Summons of Saruman",
+            "Sorcery",
+            "Amass Orcs X. Mill X cards. You may cast an instant or sorcery spell with mana value X or less from among them without paying its mana cost. (To amass Orcs X, put X +1/+1 counters on an Army you control. It's also an Orc. If you don't control an Army, create a 0/0 black Orc Army creature token first.)\nFlashback—{3}{U}{R}, Exile X cards from your graveyard.",
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::Variable { name: "X".to_owned() },
+                },
+            }),
+        ),
+        (
+            "Jace's Mindseeker",
+            "Creature",
+            "Flying\nWhen this creature enters, target opponent mills five cards. You may cast an instant or sorcery spell from among them without paying its mana cost.",
+            None,
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.to_owned()], &[]);
+        let cast = only_cast_from_zone(&parsed);
+        let Effect::CastFromZone {
+            target: TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: Some(ThisWayCause::Milled),
+            },
+            constraint,
+            driver: CastFromZoneDriver::ResolutionWindow { bounds },
+            mode: Cast,
+            without_paying_mana_cost: true,
+            ..
+        } = cast else {
+            panic!("{name}: unexpected cast effect {cast:?}");
+        };
+        assert_eq!(
+            **filter,
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                TypeFilter::Instant,
+                TypeFilter::Sorcery,
+            ]))),
+            "{name}",
+        );
+        assert_eq!(bounds.max_casts, Some(1), "{name}");
+        assert_eq!(bounds.pool, crate::types::ability::ResolutionCastPool::CurrentResolution, "{name}");
+        assert_eq!(*constraint, expected_constraint, "{name}");
+    }
+}
+
+#[test]
+fn mill_cast_from_among_them_preserves_explicit_graveyard_casts() {
+    for (name, card_type, text) in [
+        (
+            "Diviner of Mist",
+            "Creature",
+            "Flying\nWhenever this creature attacks, mill four cards. You may cast an instant or sorcery spell from your graveyard with mana value 4 or less without paying its mana cost. If that spell would be put into your graveyard, exile it instead.",
+        ),
+        (
+            "Sorcerous Squall",
+            "Sorcery",
+            "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nTarget opponent mills nine cards, then you may cast an instant or sorcery spell from that player's graveyard without paying its mana cost. If that spell would be put into a graveyard, exile it instead.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.to_owned()], &[]);
+        let Effect::CastFromZone { target, .. } = only_cast_from_zone(&parsed) else {
+            unreachable!()
+        };
+        assert_eq!(target.extract_in_zone(), Some(Zone::Graveyard), "{name}");
+    }
+}
+
+#[test]
+fn mill_cast_from_among_them_preserves_linked_hideaway_cast() {
+    let parsed = parse_oracle_text(
+        "Hideaway 5 (When this enchantment enters, look at the top five cards of your library, exile one face down, then put the rest on the bottom in a random order.)\nAt the beginning of your upkeep, you may mill three cards. Then if there are twenty or more cards in your graveyard, you may play the exiled card without paying its mana cost.",
+        "Cemetery Tampering",
+        &["Hideaway".to_owned()],
+        &["Enchantment".to_owned()],
+        &[],
+    );
+    let Effect::CastFromZone { target, .. } = only_cast_from_zone(&parsed) else {
+        unreachable!()
+    };
+    assert_eq!(*target, TargetFilter::ExiledBySource);
 }

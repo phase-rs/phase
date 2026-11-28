@@ -1423,6 +1423,7 @@ fn dragonstorm_globe_counters_created_dragon_token() {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             },
         ));
     }
@@ -9397,6 +9398,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
         deferred_tapped_permanents: Vec::new(),
+        unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
@@ -9404,6 +9406,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         activation_residual: crate::types::game_state::ActivationResidual::None,
         activation_target_selection: crate::types::game_state::ActivationTargetSelection::Pending,
         activation_cost_committed: false,
+        blight_in_flight: None,
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
@@ -9851,6 +9854,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
         deferred_tapped_permanents: Vec::new(),
+        unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
@@ -9858,6 +9862,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         activation_residual: crate::types::game_state::ActivationResidual::None,
         activation_target_selection: crate::types::game_state::ActivationTargetSelection::Pending,
         activation_cost_committed: false,
+        blight_in_flight: None,
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
@@ -11972,7 +11977,7 @@ fn non_morph_creature_in_graveyard_offers_no_face_down_cast() {
     );
 }
 
-/// CR 601.2i + CR 708.4: canceling a face-down cast during mana payment must roll
+/// CR 601.2 + CR 733.1 + CR 708.4: canceling a face-down cast during mana payment must roll
 /// the object back to its REAL face in its origin zone — not leave it blanked /
 /// nameless / no-cost. `continue_cast_face_down` blanks the object before payment,
 /// so a `CancelCast` from `WaitingFor::ManaPayment` has to reveal the stashed real
@@ -12025,13 +12030,13 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
         "precondition: the object must be blanked face down with the real card stashed"
     );
 
-    // Back out of the cast during mana payment (CR 601.2i).
+    // Back out of the cast during mana payment (CR 601.2 + CR 733.1).
     apply_as_current(&mut state, GameAction::CancelCast).expect("cancel must be accepted");
 
     let obj = &state.objects[&morph];
     assert!(
         !obj.face_down,
-        "CR 601.2i: canceling the face-down cast must clear the face-down blank"
+        "CR 601.2 + CR 733.1: canceling the face-down cast must clear the face-down blank"
     );
     assert_eq!(
         obj.name, "Secret Beast",
@@ -12054,7 +12059,7 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
     assert_eq!(
         obj.zone,
         Zone::Hand,
-        "CR 601.2i: the object returns to its origin zone (hand), not stranded on the stack"
+        "CR 601.2 + CR 733.1: the object returns to its origin zone (hand), not stranded on the stack"
     );
 }
 
