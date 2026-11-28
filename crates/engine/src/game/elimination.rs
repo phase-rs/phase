@@ -178,10 +178,9 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
 /// continuation resolves exactly as it does for a live decline and the parked
 /// optional-effect frame is consumed.
 ///
-/// CR 800.4a + CR 608.2m: when the instruction's own controller left, its
-/// resolution is abandoned instead; settling it here would resolve the
-/// instruction for a player no longer in the game. The paused-spell retirement
-/// owns that case.
+/// CR 800.4a: if the instruction's controller has left, this helper defers to
+/// departure handling; settling it here would resolve the instruction for a
+/// player no longer in the game. The paused-spell retirement owns that case.
 fn settle_departed_optional_effect_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1705,15 +1704,27 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
         super::ability_utils::record_face_dilemma_history(state, chooser);
     }
     super::engine::drop_mid_construction_pending_trigger(state);
+    // CR 117.3b + CR 117.5: the construction batch has ceased with the dropped
+    // entry, but the priority it interrupted is still owed to the player the
+    // batch was scheduled to return it to — not to the trigger's controller who
+    // was answering the target prompt. A recipient who has left is re-pointed by
+    // the same turn-order authority the live-recipient repair above uses.
+    let recipient = state.pending_trigger_construction_priority_recipient;
     // CR 117.3c: the batch this recipient was scheduled for has ceased with its
     // tracked entry; clear it with the cursors so no stale carrier survives the
     // departure (mirrors the dangling-cursor teardown in
     // `remove_stack_objects_controlled_by_leaving_players`).
     state.pending_trigger_construction_priority_recipient = None;
-    let next_player = if players::is_alive(state, player) {
-        player
-    } else {
-        players::next_player(state, player)
+    let next_player = match recipient {
+        Some(recipient) if players::is_alive(state, recipient) => recipient,
+        Some(recipient) => players::next_player_in_turn_order(state, recipient),
+        // CR 117.3b + CR 117.5: with no recipient scheduled (an ordinary
+        // construction seam), the active player would have received priority;
+        // the established chooser/next-alive path covers a departed active
+        // player.
+        None if players::is_alive(state, state.active_player) => state.active_player,
+        None if players::is_alive(state, player) => player,
+        None => players::next_player(state, player),
     };
     state.waiting_for = WaitingFor::Priority {
         player: next_player,

@@ -357,3 +357,128 @@ fn a_departure_that_empties_the_last_optional_slot_completes_the_announcement() 
     );
     assert!(runner.state().stack.is_empty());
 }
+
+/// CR 117.3b + CR 117.5: P0 is the active player, and P1 casts Kogla and
+/// Yidaro at flash speed on P0's turn through Leyline of Anticipation. Kogla's
+/// modal enters trigger chooses its fight mode, and P2 — the player controlling
+/// every legal target — concedes at the target prompt, so the half-built
+/// trigger is dropped. The priority the interrupted construction owed belongs
+/// to P0, the active player who would have received it, not to P1, the
+/// trigger's controller who was answering the prompt.
+#[test]
+fn a_dropped_non_active_casters_trigger_returns_priority_to_the_active_player() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Leyline of Anticipation", Zone::Battlefield, db);
+    let kogla = scenario.add_real_card(P1, "Kogla and Yidaro", Zone::Hand, db);
+    // {2}{R}{R}{G}{G}: four Mountains cover the red pips and the generic
+    // portion; two Forests cover the green pips.
+    for _ in 0..4 {
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::Green);
+    }
+    // P2 controls the only creatures P1 does not control; P0 controls none.
+    let foe_bear = scenario.add_creature(P2, "Foe Bear", 2, 2).id();
+    let foe_wolf = scenario.add_creature(P2, "Foe Wolf", 3, 1).id();
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "REACH: P1 holds priority on P0's turn with an empty stack: {:?}",
+        runner.state().waiting_for
+    );
+    cast(&mut runner, kogla);
+
+    let mut prompted = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority so Kogla resolves");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::AbilityModeChoice { player, .. }
+            | WaitingFor::ModeChoice { player, .. } => {
+                assert_eq!(player, P1, "the non-active caster chooses its own modes");
+                runner
+                    .act(GameAction::SelectModes { indices: vec![1] })
+                    .expect("choose the fight mode");
+            }
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                player,
+                ..
+            } => {
+                assert_eq!(player, P1, "the caster answers its own trigger");
+                let [slot] = target_slots.as_slice() else {
+                    panic!("REACH: the fight mode declares one slot, got {target_slots:?}");
+                };
+                assert!(
+                    slot.legal_targets.contains(&TargetRef::Object(foe_bear))
+                        && slot.legal_targets.contains(&TargetRef::Object(foe_wolf)),
+                    "REACH: P2's creatures are the legal fight targets: {slot:?}"
+                );
+                prompted = true;
+                break;
+            }
+            other => panic!("unexpected prompt before Kogla's target: {other:?}"),
+        }
+    }
+    assert!(
+        prompted,
+        "REACH: Kogla's fight mode asks its controller for a target"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes while the target prompt is open");
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    for foe in [foe_bear, foe_wolf] {
+        assert_ne!(
+            runner.state().objects[&foe].zone,
+            Zone::Battlefield,
+            "CR 800.4a: P2's creatures left the game with its owner"
+        );
+    }
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the unanswerable target prompt must not survive: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "the half-built trigger's construction cursor is released"
+    );
+    assert!(runner.state().pending_trigger_entry.is_none());
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == kogla
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3d: the half-built trigger was removed from the stack"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "CR 117.3b + CR 117.5: priority returns to the active player P0, not \
+         the trigger's controller P1: {:?}",
+        runner.state().waiting_for
+    );
+}
