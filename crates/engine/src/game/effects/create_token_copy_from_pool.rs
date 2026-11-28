@@ -22,7 +22,7 @@
 use crate::game::effects::token::{no_token, resolve_token_owner};
 use crate::game::effects::token_copy::drive_copy_token_batches;
 use crate::game::filter::matches_target_filter_against_face;
-use crate::game::game_object::DisplaySource;
+use crate::game::game_object::{DisplayIdentity, DisplaySource};
 use crate::game::printed_cards::{
     copiable_values_from_face, printed_prepare_face, printed_ref_from_face,
 };
@@ -35,7 +35,7 @@ use crate::types::game_state::GameState;
 use crate::types::game_state::PendingCopyTokenBatch;
 use crate::types::game_state::RandomDraw;
 use crate::types::mana::ManaCost;
-use crate::types::proposed_event::CopyTokenSpec;
+use crate::types::proposed_event::{CopyTokenSpec, TokenAttackRequest};
 use rand::Rng;
 use std::collections::VecDeque;
 
@@ -147,18 +147,27 @@ pub fn resolve(
         owner: token_owner,
         count,
         copy: Box::new(CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(values),
-            display_source: DisplaySource::Card,
-            printed_ref,
-            token_image_ref: None,
-            token_art: None,
+            display: DisplayIdentity {
+                display_source: DisplaySource::Card,
+                printed_ref,
+                token_image_ref: None,
+                token_art: None,
+            },
             extra_keywords: Vec::new(),
             additional_modifications: Vec::new(),
             tapped,
             enters_attacking,
+            attack_request: TokenAttackRequest::Unspecified,
             sacrifice_at: ability.duration.clone(),
             source_id: ability.source_id,
             controller: ability.controller,
+            // Pool-drawn values name no donor object; empty mods are stamp-proof.
+            donor: None,
+            // CR 707.8a: a format-pool copy is built from one card face, so it carries no
+            // other face; a double-faced pool card (Momir) is not modeled as double-faced.
+            double_faced: None,
         }),
     });
 

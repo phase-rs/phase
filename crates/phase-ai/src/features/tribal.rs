@@ -2,7 +2,7 @@
 //!
 //! Parser AST verification — VERIFIED:
 //! - `CardFace.card_type.subtypes: Vec<String>` at
-//!   `crates/engine/src/types/card_type.rs:109` (CR 205.3: subtypes).
+//!   `crates/phase-ast/src/types/card_type.rs` (CR 205.3: subtypes).
 //! - `CardFace.card_type.core_types: Vec<CoreType>`; `CoreType::Creature`,
 //!   `CoreType::Kindred`, `CoreType::Tribal` present at `card_type.rs:74-77`
 //!   (CR 308: Kindred cards share creature subtypes).
@@ -365,10 +365,9 @@ fn is_token_generator(face: &CardFace, tribe: &str) -> bool {
 }
 
 fn token_effect_has_tribe(e: &Effect, tribe: &str) -> bool {
-    if let Effect::Token { types, .. } = e {
-        return types.iter().any(|s| canonicalize_subtype_name(s) == tribe);
-    }
-    false
+    e.token_creation_members().any(|member| {
+        matches!(member, Effect::Token { types, .. } if types.iter().any(|s| canonicalize_subtype_name(s) == tribe))
+    })
 }
 
 /// True if `filter` references the given tribe with controller = You or unset (wildcard).
@@ -601,6 +600,7 @@ mod tests {
         token_gen.abilities.push(AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Token {
+                enters_blocking: None,
                 name: "Goblin".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -612,9 +612,12 @@ mod tests {
                 owner: TargetFilter::Controller,
                 attach_to: None,
                 enters_attacking: false,
+                attack_destination:
+                    engine::types::ability::TokenAttackDestination::ControllerChooses,
                 supertypes: Vec::new(),
                 static_abilities: Vec::new(),
                 enter_with_counters: Vec::new(),
+                additional_members: Vec::new(),
             },
         ));
 

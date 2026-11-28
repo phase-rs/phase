@@ -7,6 +7,8 @@ use std::io::Read;
 use engine::ai_support::legal_actions;
 use engine::game::effects::change_zone::resolve_all;
 use engine::game::engine::apply_as_current;
+use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
     ControllerRef, Effect, LibraryPosition, ResolvedAbility, TargetFilter, TypedFilter,
 };
@@ -24,7 +26,8 @@ fn gunzip(gz: &[u8]) -> String {
     flate2::read::GzDecoder::new(gz)
         .read_to_string(&mut json)
         .expect("fixture .json.gz must inflate to UTF-8 JSON");
-    json
+    // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+    engine::types::game_state::record_captured_onsets_json(&json)
 }
 
 fn legacy_turn15_persisted() -> PersistedGameState {
@@ -80,6 +83,7 @@ fn real_single_owner_mass_library_order_state(
     }
     let ability = ResolvedAbility::new(
         Effect::ChangeZoneAll {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
             origin: Some(origin),
             destination: Zone::Library,
             target,
@@ -127,6 +131,13 @@ fn real_single_owner_mass_library_order_state(
 /// A persisted legacy queue must retain its old tuple provenance on every save
 /// until it has promoted each owner batch. The public reducer can then advance
 /// both owners back to priority without relaxing ordinary library-zone choices.
+///
+/// CR 101.4 + CR 401.4: the first owner's order is collected, not delivered;
+/// it survives a save of the mid-arrangement state, and every owner's cards
+/// move together after the second owner chooses.
+///
+/// REVERT-FAILING: with per-owner delivery restored, 199 is already in its
+/// owner's library after the first submission.
 #[test]
 fn turn15_legacy_mass_order_survives_save_reload_and_both_owners_complete() {
     let persisted = legacy_turn15_persisted();
@@ -140,10 +151,13 @@ fn turn15_legacy_mass_order_survives_save_reload_and_both_owners_complete() {
         .into_game_state()
         .expect("saved legacy state restores through the production chokepoint");
 
-    let current_cards = match &state.waiting_for {
+    let (current_cards, current_bounds) = match &state.waiting_for {
         WaitingFor::EffectZoneChoice {
             player,
             cards,
+            count,
+            min_count,
+            up_to,
             mass_library_order,
             ..
         } => {
@@ -152,11 +166,40 @@ fn turn15_legacy_mass_order_survives_save_reload_and_both_owners_complete() {
                 mass_library_order.is_none(),
                 "the archive must exercise migration"
             );
-            cards.clone()
+            (cards.clone(), (*count, *min_count, *up_to))
         }
         other => panic!("turn-15 must restore its legacy ordering prompt, got {other:?}"),
     };
     assert_eq!(current_cards, vec![ObjectId(199)]);
+    // CR 401.4: the archived form carries no typed batch, so the Library
+    // branch must still project placeholders for non-arrangers while leaving
+    // the public ordering bounds intact.
+    let opponent = filter_state_for_viewer(&state, PlayerId(1));
+    let WaitingFor::EffectZoneChoice {
+        cards: opponent_cards,
+        count: opponent_count,
+        min_count: opponent_min_count,
+        up_to: opponent_up_to,
+        mass_library_order: opponent_batch,
+        ..
+    } = &opponent.waiting_for
+    else {
+        panic!("opponent must still see the archived ordering envelope");
+    };
+    assert_eq!(opponent_cards.len(), current_cards.len());
+    assert!(
+        opponent_cards.iter().all(|id| *id == ObjectId(0)),
+        "the archived ordering prompt must hide the member ids; got {opponent_cards:?}"
+    );
+    assert_eq!(
+        (*opponent_count, *opponent_min_count, *opponent_up_to),
+        current_bounds,
+        "the archived ordering prompt's public bounds must not be redacted"
+    );
+    assert!(
+        opponent_batch.is_none(),
+        "the archived prompt has no typed batch to project"
+    );
     assert_select_cards_is_publicly_legal(&state, &current_cards);
     apply_as_current(
         &mut state,
@@ -165,6 +208,18 @@ fn turn15_legacy_mass_order_survives_save_reload_and_both_owners_complete() {
         },
     )
     .expect("current owner can submit the archived ordering");
+    assert_eq!(
+        state.objects[&ObjectId(199)].zone,
+        Zone::Battlefield,
+        "CR 101.4: the first owner's card does not move before the last owner chooses"
+    );
+
+    let saved = serde_json::to_string(&PersistedGameState::capture(state))
+        .expect("mid-arrangement state saves");
+    let mut state = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("mid-arrangement state decodes")
+        .into_game_state()
+        .expect("mid-arrangement state restores through the production chokepoint");
 
     let successor_cards = match &state.waiting_for {
         WaitingFor::EffectZoneChoice {
@@ -194,6 +249,19 @@ fn turn15_legacy_mass_order_survives_save_reload_and_both_owners_complete() {
         },
     )
     .expect("successor owner can submit the promoted ordering");
+    for card in [ObjectId(199), ObjectId(161), ObjectId(189)] {
+        assert_eq!(
+            state.objects[&card].zone,
+            Zone::Library,
+            "every owner's cards move together after the last choice"
+        );
+    }
+    for token in [ObjectId(216), ObjectId(211)] {
+        assert!(
+            !state.objects.contains_key(&token),
+            "CR 111.7 + CR 704.5d: a token put into a library ceases to exist"
+        );
+    }
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "completing every legacy batch must finish the resolving spell"
@@ -214,10 +282,11 @@ fn mass_library_order_rejects_stale_typed_incarnation_and_legacy_origin() {
         .expect("fixture current member exists");
     let batch = MassLibraryOrderBatch {
         owner: PlayerId(0),
-        members: vec![MassLibraryOrderMember {
-            identity: ObjectIncarnationRef::from_object(object),
-            origin: Zone::Battlefield,
-        }],
+        members: vec![MassLibraryOrderMember::card(
+            ObjectIncarnationRef::from_object(object),
+            Zone::Battlefield,
+        )],
+        arranger: None,
     };
     let WaitingFor::EffectZoneChoice {
         mass_library_order, ..
@@ -399,4 +468,58 @@ fn ordinary_unmarked_battlefield_library_prompt_is_rejected() {
         .is_err(),
         "an unmarked battlefield prompt must not receive the mass-order exception"
     );
+}
+
+/// CR 401.4: the library arrangement order is not revealed to other players.
+/// This Library-scoped prompt over public battlefield permanents hides the
+/// member ids from non-choosers, matching the base projection; the arranger
+/// keeps the exact ids.
+#[test]
+fn mass_library_order_prompt_redacts_public_ids_from_opponent() {
+    let (state, cards) = real_single_owner_mass_library_order_state(
+        Zone::Battlefield,
+        TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+    );
+    let (count, min_count) = match &state.waiting_for {
+        WaitingFor::EffectZoneChoice {
+            count, min_count, ..
+        } => (*count, *min_count),
+        other => panic!("arranger must hold the ordering prompt, got {other:?}"),
+    };
+
+    let opponent = filter_state_for_viewer(&state, PlayerId(1));
+    let WaitingFor::EffectZoneChoice {
+        cards: opponent_cards,
+        count: opponent_count,
+        min_count: opponent_min_count,
+        mass_library_order: opponent_batch,
+        ..
+    } = &opponent.waiting_for
+    else {
+        panic!("opponent must still see the redacted ordering envelope");
+    };
+    assert_eq!(opponent_cards.len(), cards.len());
+    assert_eq!(
+        (*opponent_count, *opponent_min_count),
+        (count, min_count),
+        "public ordering bounds stay visible to non-arrangers"
+    );
+    assert!(
+        opponent_batch.is_none(),
+        "the typed batch must be cleared for non-arrangers"
+    );
+    assert!(
+        opponent_cards.iter().all(|id| *id == ObjectId(0)),
+        "opponent must receive placeholders, not battlefield ids; got {opponent_cards:?}"
+    );
+
+    let arranger = filter_state_for_viewer(&state, PlayerId(0));
+    let WaitingFor::EffectZoneChoice {
+        cards: arranger_cards,
+        ..
+    } = &arranger.waiting_for
+    else {
+        panic!("arranger must retain the ordering prompt");
+    };
+    assert_eq!(arranger_cards, &cards);
 }

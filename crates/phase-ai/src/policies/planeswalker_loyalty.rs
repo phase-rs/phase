@@ -83,6 +83,7 @@ impl TacticalPolicy for PlaneswalkerLoyaltyPolicy {
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
+                ..
             } => (*source_id, *ability_index),
             _ => return na(),
         };
@@ -192,6 +193,7 @@ mod tests {
     fn grant_effect(affected: Option<TargetFilter>, keyword: Keyword) -> Effect {
         Effect::GenericEffect {
             static_abilities: vec![StaticDefinition {
+                origin: Default::default(),
                 mode: StaticMode::Continuous,
                 affected,
                 modifications: vec![ContinuousModification::AddKeyword { keyword }],
@@ -209,6 +211,7 @@ mod tests {
                 protection_does_not_remove: None,
                 room_door: None,
                 granting_object: None,
+                bound_actor: None,
             }],
             target: None,
             duration: None,
@@ -245,6 +248,7 @@ mod tests {
             action: GameAction::ActivateAbility {
                 source_id,
                 ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
             metadata: ActionMetadata::for_actor(Some(AI), TacticalClass::Ability),
         };

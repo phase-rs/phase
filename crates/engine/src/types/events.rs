@@ -6,13 +6,19 @@ use super::counter::CounterType;
 use crate::types::ability::AttachmentReferent;
 
 use super::ability::{
-    AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter,
-    TargetRef, ThisWayCause, TypeFilter, TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind,
+    FilterProp, TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter,
+    TypedFilter,
 };
 use super::card::PrintedCardRef;
+use super::card_printing::SharedPrinting;
 use super::card_type::{CardType, CoreType, Supertype};
-use super::game_state::{LKISnapshot, TriggerSourceContext, ZoneChangeRecord};
-use super::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
+use super::display_only::DisplayOnly;
+pub use super::event_kinds::{ActivatedAbilityKind, BendingType, ClashResult, PlayerActionKind};
+use super::game_state::{InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord};
+use super::identifiers::{
+    CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TrackedSetId,
+};
 use super::keywords::Keyword;
 use super::mana::ManaCost;
 use super::mana::{ManaColor, ManaType};
@@ -73,6 +79,11 @@ pub struct LibrarySearchCardView {
     pub zone: Zone,
     pub identity: ObjectIncarnationRef,
     pub card_id: CardId,
+    /// The searched card's printing; card-level, so it covers every face. Display-only:
+    /// CR 203.1 + CR 206.1, a printing has no effect on game play, so no rules or AI path
+    /// reads it. Absent from the wire when empty.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub printing: DisplayOnly<Option<SharedPrinting>>,
     pub current_face: LibrarySearchCardFaceView,
     pub front_face: LibrarySearchCardFaceView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,8 +113,8 @@ pub enum ManaTapState {
     FromTapTriggersResolved,
 }
 
-/// CR 605.4a: Records whether the triggered mana abilities coupled to one
-/// aggregate mana-ability production event have already resolved inline.
+/// CR 605.4a + CR 608.2p: Controls how a mana production event is offered
+/// to triggered mana abilities. Ordinary triggers can observe every state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ManaAbilityTriggerState {
     /// Coupled triggered mana abilities have not yet resolved.
@@ -111,11 +122,32 @@ pub enum ManaAbilityTriggerState {
     Pending,
     /// Coupled triggered mana abilities resolved inline during a payment.
     InlineResolved,
+    /// With loop detection off, only ordinary triggers may observe a triggered
+    /// mana ability’s production. This prevents new mana-trigger chains.
+    ObserversOnly,
 }
 
 impl ManaAbilityTriggerState {
     pub fn is_pending(&self) -> bool {
         matches!(self, Self::Pending)
+    }
+}
+
+/// CR 603.2c + CR 608.2p: One recipient event represents the whole mana
+/// ability resolution, regardless of how many players received its mana.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ManaResolutionShare {
+    /// An additional recipient's event or a payload recorded before totals.
+    #[default]
+    RecipientOnly,
+    /// CR 614.1a: Total mana added across all recipients after replacement.
+    WholeResolution { total: u32 },
+}
+
+impl ManaResolutionShare {
+    pub fn is_recipient_only(&self) -> bool {
+        matches!(self, Self::RecipientOnly)
     }
 }
 
@@ -145,8 +177,8 @@ impl ActivationTriggerState {
 
 /// CR 603.2 + CR 603.5: What observing an activation at its boundary bound.
 /// `Bound` means at least one trigger was admitted for the event — whether its
-/// context was queued or then pruned (a remembered decline still spends a
-/// "triggers only once each turn" limit). A bound observation has consequences
+/// context was queued or then pruned (a remembered accept with no legal target
+/// still spends a "triggers only once each turn" limit). A bound observation has consequences
 /// a mana-tap undo cannot reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActivationObservers {
@@ -154,56 +186,47 @@ pub enum ActivationObservers {
     Bound,
 }
 
-/// CR 602.2 + CR 605.1a + CR 606.2: Discriminates which kind of activated
-/// ability was activated, so "Whenever you activate a loyalty ability"
-/// triggers (CR 606.2), "that isn't a mana ability" qualifiers (CR 605.1a), and
-/// ordinary activation triggers share the single `GameEvent::AbilityActivated`
-/// event family. The three kinds partition activated abilities: CR 605.1a
-/// excludes loyalty abilities from being mana abilities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum ActivatedAbilityKind {
-    /// CR 602.2: An ordinary (non-loyalty, non-mana) activated ability.
+/// CR 602.1a + CR 602.2b + CR 601.2h + CR 605.3: the activation cost (everything
+/// before the colon) of the definition an activation was bound to, captured
+/// before any of its cost was paid — for stack-using and mana-ability
+/// activations alike. Never re-read from the source afterwards: a cost may
+/// have moved it, resetting its abilities (CR 400.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BoundActivationCost {
+    /// No binding is known: an event or record decoded from a state that
+    /// predates this fact, or a mana activation resumed without its
+    /// pre-payment definition. Readers fail closed.
     #[default]
-    Normal,
-    /// CR 606.1 + CR 606.2: A loyalty ability of a planeswalker.
-    Loyalty,
-    /// CR 605.1a + CR 605.3: An activated mana ability. Activating it follows
-    /// CR 602.2 like any other activation, but it resolves immediately without
-    /// using the stack (CR 605.3b).
-    Mana,
+    Unknown,
+    /// The bound definition carries no cost (`AbilityDefinition::cost` is
+    /// `None`; engine-built definitions only — no printed activated ability
+    /// lacks one, CR 602.1). The activation paid nothing.
+    Costless,
+    /// CR 602.1a: the bound definition's activation cost. Boxed so the
+    /// payload does not grow every `GameEvent` (serde is transparent).
+    Cost(Box<AbilityCost>),
 }
 
-impl ActivatedAbilityKind {
-    /// CR 606.1 + CR 605.1a: The single classifier of an activated ability's
-    /// kind, from the ability definition bound when it was announced. Never
-    /// reads live game state, so an ability removed from its source (a granted
-    /// ability, a source that left) is still classified as it was activated.
-    pub fn of_definition(def: &super::ability::AbilityDefinition) -> Self {
-        if def
-            .cost
-            .as_ref()
-            .is_some_and(super::ability::is_loyalty_ability_cost)
-        {
-            Self::Loyalty
-        } else if crate::game::mana_abilities::is_mana_ability(def) {
-            Self::Mana
-        } else {
-            Self::Normal
+impl BoundActivationCost {
+    /// From the definition the activation is bound to (`None` = no binding).
+    pub fn of_definition(def: Option<&AbilityDefinition>) -> Self {
+        match def {
+            None => Self::Unknown,
+            Some(def) => def
+                .cost
+                .clone()
+                .map_or(Self::Costless, |cost| Self::Cost(Box::new(cost))),
         }
     }
 
-    /// CR 602.5 + CR 606.1: Whether an activation of this kind falls under a
-    /// `CantBeActivated` prohibition's ability-kind axis. That axis predates the
-    /// `Mana` kind and distinguishes loyalty from non-loyalty abilities, so a
-    /// `Normal` requirement means "non-loyalty" and keeps covering mana
-    /// abilities. Mana abilities are carved out on the separate
-    /// `ActivationExemption::ManaAbilities` axis (CR 605.1a).
-    pub fn satisfies_prohibition_kind(self, required: Self) -> bool {
-        match required {
-            Self::Normal => matches!(self, Self::Normal | Self::Mana),
-            Self::Loyalty => self == Self::Loyalty,
-            Self::Mana => self == Self::Mana,
-        }
+    /// CR 305.6: a basic land type's intrinsic "{T}: Add [mana symbol]", whose
+    /// activation cost is `{T}`.
+    pub fn basic_land_intrinsic() -> Self {
+        Self::Cost(Box::new(AbilityCost::Tap))
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
     }
 }
 
@@ -225,84 +248,8 @@ impl ManaTapState {
     }
 
     /// Serde `skip_serializing_if` predicate — omit the default from the wire.
-    fn is_not_from_tap(&self) -> bool {
+    pub(crate) fn is_not_from_tap(&self) -> bool {
         matches!(self, ManaTapState::NotFromTap)
-    }
-}
-
-/// Avatar crossover: The four elemental bending types, tracked per-turn on each player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum BendingType {
-    Fire,
-    Air,
-    Earth,
-    Water,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PlayerActionKind {
-    /// A player accepted a resolution-time optional effect.
-    AcceptedOptionalEffect,
-    SearchedLibrary,
-    Scry,
-    Surveil,
-    CollectEvidence,
-    /// CR 701.24a: A player shuffled their library.
-    ShuffledLibrary,
-    /// CR 701.34a: A player proliferated.
-    Proliferate,
-    /// CR 701.16a: A player investigated (created a Clue token).
-    Investigate,
-    /// CR 701.61a: A player foraged by exiling three cards from their graveyard
-    /// or sacrificing a Food.
-    Forage,
-    /// A player completed a draw instruction that delivered at least
-    /// one card. Emitted once per settled draw INSTRUCTION (at draw-sequence
-    /// completion), not once per card — so a multi-card draw records a single
-    /// event. Recorded so "for each opponent who drew a card this way" (Cut a
-    /// Deal) resolves via `PlayerFilter::PerformedActionThisWay` — a count over
-    /// players, not objects — and so `PlayerActionsThisTurn { Draw }` would count
-    /// draw events rather than cards. `player_actions_this_way` (a set) counts the
-    /// drawing player once; a draw that delivered no card (empty library, or every
-    /// unit replaced away) emits nothing because that player did not draw.
-    Draw,
-}
-
-/// CR 701.30d: Result of a clash — whether the controller won, lost, or tied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClashResult {
-    Won,
-    Lost,
-    Tied,
-}
-
-impl ClashResult {
-    /// CR 701.30d: A clash's `result` is stated from the clash controller's
-    /// perspective (the player who initiated the clash). Re-express it from
-    /// `player`'s perspective, returning `None` if `player` did not participate.
-    /// The controller sees `self`; the opponent sees the mirror (Won ⇄ Lost, Tied
-    /// unchanged).
-    ///
-    /// Single source of truth shared by resolution-time "if you won" gating
-    /// (`event_outcome_was_won_by_controller`) and trigger MATCHING
-    /// (`match_clash`'s `clash_result` gate) so both agree on who won.
-    pub fn for_player(
-        self,
-        clash_controller: PlayerId,
-        opponent: PlayerId,
-        player: PlayerId,
-    ) -> Option<ClashResult> {
-        if player == clash_controller {
-            Some(self)
-        } else if player == opponent {
-            Some(match self {
-                ClashResult::Won => ClashResult::Lost,
-                ClashResult::Lost => ClashResult::Won,
-                ClashResult::Tied => ClashResult::Tied,
-            })
-        } else {
-            None
-        }
     }
 }
 
@@ -465,6 +412,176 @@ pub struct EventObjectSnapshot {
     pub relations: EventObjectRelationSnapshot,
 }
 
+/// CR 603.10 + CR 603.10d: what a `ControllerChanged` event records about the
+/// moment immediately before its instruction.
+///
+/// Deliberately not an `Option`: the absent case is a named policy. A payload
+/// saved before this field existed, any event built without an instruction
+/// capture, or a change a full layer evaluation derived on a board with no
+/// look-back control-change trigger to read it
+/// (`triggers::look_back_control_change_listener_exists`), is `Unrecorded`,
+/// and `Unrecorded` never authorizes a look-back control-change trigger. It is
+/// never reconstructed from current state.
+///
+/// `Observed` holds only the key of its observation in
+/// `GameState::control_change_observations`. The observation itself (latched
+/// watcher contexts, an exact subject snapshot) can describe hidden cards (a
+/// face-down card exiled with Duplicity), and events are cloned into many
+/// carriers: prompts, pending triggers, logs, the live stream. Keeping it out of
+/// the event means no carrier can expose it; viewer projections drop the one
+/// table instead (CR 400.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlChangeEvidence {
+    #[default]
+    Unrecorded,
+    Observed(u64),
+}
+
+impl ControlChangeEvidence {
+    pub fn is_unrecorded(&self) -> bool {
+        matches!(self, Self::Unrecorded)
+    }
+}
+
+/// CR 603.10d: the immediately-before facts of one control change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlChangeObservation {
+    /// CR 400.7 + CR 110.1: the changing object's exact incarnation, zone and
+    /// characteristics immediately before its instruction.
+    pub subject: EventObjectSnapshot,
+    /// CR 603.10: every functioning look-back control-change watcher, with its
+    /// controller, immediately before the instruction. One list is shared by
+    /// every event the instruction publishes.
+    pub watchers: std::sync::Arc<Vec<TriggerSourceContext>>,
+    /// CR 603.2d + CR 603.10d: every functioning trigger-doubling static, with
+    /// its controller, immediately before the instruction. A look-back
+    /// watcher's trigger counts its additional triggers against these, not
+    /// against a doubler the instruction itself moved or removed.
+    #[serde(default, skip_serializing_if = "latched_doublers_are_empty")]
+    pub doublers: std::sync::Arc<Vec<LatchedTriggerDoubler>>,
+    /// CR 603.10 + CR 113.7a: for a change a full layer evaluation derived,
+    /// every functioning gain-side control-change watcher ("when you gain
+    /// control of ~"), with its controller, immediately AFTER the change. A
+    /// derived change is published at the next drain, after later instructions
+    /// of the same resolution may have moved its watcher (CR 608.2c), so its
+    /// gain-side triggers are collected from this latch and never from a later
+    /// board. `None` (an instruction-published change, or a payload saved
+    /// before this field): the gain side is an ordinary trigger, collected from
+    /// the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_watchers: Option<std::sync::Arc<Vec<TriggerSourceContext>>>,
+    /// CR 603.2d + CR 603.10: the functioning trigger-doubling statics, with
+    /// their controllers, on the same post-change board `gain_watchers` was
+    /// latched on. A latched gain-side trigger is counted against these, not
+    /// against the board at publication (where a doubler may have left).
+    #[serde(default, skip_serializing_if = "latched_doublers_are_empty")]
+    pub gain_doublers: std::sync::Arc<Vec<LatchedTriggerDoubler>>,
+}
+
+/// CR 603.2d: one functioning "triggers an additional time" static ability
+/// (`StaticMode::DoubleTriggers`) as it stood when latched: its source, as an
+/// observed source context (its controller is "you", and its chosen
+/// attributes answer source-relative scope such as "of the chosen type"), the
+/// spawning-event predicate and the trigger-source scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatchedTriggerDoubler {
+    pub source: TriggerSourceContext,
+    pub cause: super::statics::TriggerCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected: Option<super::ability::TargetFilter>,
+}
+
+impl LatchedTriggerDoubler {
+    pub fn source_id(&self) -> ObjectId {
+        self.source.identity.reference.object_id
+    }
+
+    pub fn controller(&self) -> PlayerId {
+        self.source.lki.controller
+    }
+}
+
+fn latched_doublers_are_empty(doublers: &std::sync::Arc<Vec<LatchedTriggerDoubler>>) -> bool {
+    doublers.is_empty()
+}
+
+/// CR 608.2e + CR 603.10d: one control-change instruction's immediately-before
+/// capture: the shared watcher latch plus every candidate subject's snapshot.
+///
+/// Built by `gain_control::capture_control_change_instruction` (the single
+/// writer) after the instruction's entrance settle and before its first
+/// mutation. A player-scope fan-out builds it once, before its first seat, and
+/// keeps it in `GameState::control_change_captures` under the id its template's
+/// head carries, so every seat (including one resumed from a parked
+/// continuation) publishes against the same pre-instruction board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlChangeInstructionCapture {
+    pub watchers: std::sync::Arc<Vec<TriggerSourceContext>>,
+    #[serde(default, skip_serializing_if = "latched_doublers_are_empty")]
+    pub doublers: std::sync::Arc<Vec<LatchedTriggerDoubler>>,
+    pub subjects: Vec<EventObjectSnapshot>,
+}
+
+impl ControlChangeInstructionCapture {
+    /// The observation for `object_id`, when it was in the captured population.
+    pub fn observation_for(&self, object_id: ObjectId) -> Option<ControlChangeObservation> {
+        self.subjects
+            .iter()
+            .find(|subject| subject.identity.object_id == object_id)
+            .map(|subject| ControlChangeObservation {
+                subject: subject.clone(),
+                watchers: self.watchers.clone(),
+                doublers: self.doublers.clone(),
+                gain_watchers: None,
+                gain_doublers: std::sync::Arc::default(),
+            })
+    }
+}
+
+/// CR 608.2e: what a fan-out driver hands its control-change node(s).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlChangeInstructionCarrier {
+    /// The template's single control-change action is its head, so the
+    /// driver's pre-seat capture is that action's immediately-before board.
+    /// The id keys `GameState::control_change_captures`; the capture itself
+    /// stays out of the ability, so no viewer copy carries it.
+    Captured(u64),
+    /// The template's control-change actions can't share one boundary (more
+    /// than one, or one behind a retained prefix). Their events publish
+    /// `Unrecorded` evidence: no observation is substituted. Coverage marks
+    /// every such producer unsupported (`PLAYER_SCOPE_CONTROL_BOUNDARY_GAP`).
+    Unobservable,
+}
+
+/// A player-scope link's pre-seat capture (`GameState::control_change_captures`)
+/// and the members it has already published.
+///
+/// The engine applies one simultaneous action seat by seat, so a later seat
+/// can find a member whose live controller already moved: a layer-dependent
+/// consequence of an earlier seat (an Aura's controller changing who controls
+/// the enchanted creature), or the same member moved by an earlier seat. The
+/// first is still the captured board's change (CR 608.2e: the action is
+/// processed once, simultaneously), so it publishes its captured observation.
+/// The second would be a second change of one member within one action, so it
+/// publishes `Unrecorded`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlChangeLink {
+    pub capture: std::sync::Arc<ControlChangeInstructionCapture>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub published: std::collections::BTreeSet<ObjectId>,
+}
+
+/// CR 613.1b + CR 603.2: a control change a full layer evaluation derived and no
+/// instruction announced, waiting to be published into an action's event buffer
+/// (`layers::publish_layer_control_changes`). `subject` is the exact incarnation
+/// whose controller the pass changed (CR 400.7); `event` is always the
+/// `GameEvent::ControllerChanged` it publishes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedControlChange {
+    pub subject: ObjectIncarnationRef,
+    pub event: GameEvent,
+}
+
 /// How an [`EventObjectSnapshot`] can answer a given [`TargetFilter`] shape.
 ///
 /// This is a *structural* classification, computed without a game state, so a parser gate
@@ -613,6 +730,9 @@ impl EventObjectSnapshot {
             | TargetFilter::EventTargetController
             | TargetFilter::ParentTargetController
             | TargetFilter::ParentTargetOwner
+            // CR 108.3 + CR 508.1d: per-member owner anchor — denotes players,
+            // never the conniving permanent itself.
+            | TargetFilter::AffectedObjectOwner
             | TargetFilter::PostReplacementSourceController
             | TargetFilter::PostReplacementDamageTargetOwner => PermanentDomainFalse,
 
@@ -630,9 +750,15 @@ impl EventObjectSnapshot {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledCardByIndex { .. }
             | TargetFilter::TriggeringSource
+            | TargetFilter::CastingSpell
             | TargetFilter::EventTarget
+            // CR 506.3: needs live combat state (the attacker's current attack target)
+            // and may be a planeswalker permanent; unlike `DefendingPlayer` it is not
+            // a player-axis selector the snapshot can answer `false` for.
+            | TargetFilter::AttackedPlayerOrPlaneswalker
             | TargetFilter::ParentTargetSlot { .. }
             | TargetFilter::DeclaredPlayer { .. }
             | TargetFilter::OriginalSource
@@ -676,6 +802,7 @@ impl EventObjectSnapshot {
             | TypeFilter::Kindred
             | TypeFilter::Permanent
             | TypeFilter::Card
+            | TypeFilter::Scheme
             | TypeFilter::Any
             | TypeFilter::Subtype(_) => Supported,
             TypeFilter::Non(inner) => Self::classify_type_filter(inner).negate(),
@@ -711,6 +838,7 @@ impl EventObjectSnapshot {
             | FilterProp::HasColor { .. }
             | FilterProp::NotColor { .. }
             | FilterProp::ColorCount { .. }
+            | FilterProp::CardTypeCount { .. }
             | FilterProp::HasSupertype { .. }
             | FilterProp::NotSupertype { .. }
             | FilterProp::Historic
@@ -757,6 +885,9 @@ impl EventObjectSnapshot {
             // CR 702.122c: the crew ledger is keyed by the subject's own
             // incarnation, which the snapshot carries (look-back arm in filter.rs).
             FilterProp::CrewedThisTurn { .. } => Supported,
+            // CR 701.14a: the fight ledger is keyed by the subject's own
+            // incarnation, which the snapshot carries (look-back arm in filter.rs).
+            FilterProp::FoughtThisTurn => Supported,
 
             // ---- embedded per-turn history ----
             FilterProp::WasDealtDamageThisTurn
@@ -809,7 +940,18 @@ impl EventObjectSnapshot {
             // LOUDLY rather than silently reading an ungoaded snapshot. Deferred follow-up
             // (option a): snapshot goaded onto EventObjectSnapshot + ZoneChangeRecord.
             FilterProp::Goaded
+            // CR 722.3a: prepared is a designation on the LIVE permanent
+            // (`GameObject::prepared`). The departure ledger carries it
+            // (`LKISnapshot` / `ZoneChangeRecord::was_prepared`, read by the
+            // runtime), but the event-subject projection (`EventObjectSnapshot`)
+            // this reach gate walks does not, so an event-subject prepared
+            // filter cannot be answered from a snapshot. Classify Unsupported so
+            // a future prepared event-subject filter fails the reach gate LOUDLY
+            // rather than silently reading an unprepared projection. Deferred
+            // follow-up (option a): snapshot prepared onto EventObjectSnapshot.
+            | FilterProp::Prepared
             | FilterProp::WasPlayed
+            | FilterProp::CastThisTurn { .. }
             // CR 108.2 + CR 108.2b: event snapshots retain token status but not whether
             // a nontoken object is a copy, so card representation cannot be reconstructed.
             | FilterProp::RepresentedByCard
@@ -830,6 +972,12 @@ impl EventObjectSnapshot {
             | FilterProp::AttachedTo { to: AttachmentReferent::Recipient }
             | FilterProp::AttachedTo { to: AttachmentReferent::Player { .. } }
             | FilterProp::AttachedTo { to: AttachmentReferent::DeclaredTarget { .. } }
+            // CR 701.3a: event snapshots carry no host relation, exactly as they
+            // carry none for the other four referents, so a `Host` filter must
+            // fail the reach gate LOUDLY rather than read an unhosted snapshot.
+            | FilterProp::AttachedTo {
+                to: AttachmentReferent::Host { .. },
+            }
             | FilterProp::Unpaired
             | FilterProp::OtherThanTriggerObject
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
@@ -881,6 +1029,48 @@ impl PartialEq for LifeTotalReading {
 
 impl Eq for LifeTotalReading {}
 
+/// CR 701.43: the way a permanent came to be exerted. CR 701.43d links an attack
+/// exert to its own "when you do" trigger (CR 607.2h), so that trigger must not
+/// see an exert paid as part of an activated ability's cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExertOrigin {
+    /// CR 701.43d: the optional cost of attacking ("exert this creature as it attacks").
+    #[default]
+    AttackCost,
+    /// CR 602.2b + CR 605.3b: an `{Exert}` cost of an activated ability.
+    AbilityCost,
+}
+
+/// CR 603.7: whether a triggered ability that triggered is an ability of its
+/// source or a delayed triggered ability an effect created. Public projection
+/// of the scheduler's private firing identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TriggeredAbilityOrigin {
+    /// A triggered ability its source has (CR 603.1).
+    SourceAbility,
+    /// CR 603.7: a delayed triggered ability.
+    Delayed,
+}
+
+/// CR 104.3: why a player lost the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LossReason {
+    /// CR 704.5a / CR 704.6a / CR 904.13b: their life total (where life is shared, their team's) is 0 or less.
+    LifeTotal,
+    /// CR 704.5b: they attempted to draw from an empty library.
+    DrewFromEmptyLibrary,
+    /// CR 704.5c / CR 704.6b: poison counters at the threshold `players::poison_loss_measure` applies.
+    Poison,
+    /// CR 704.6c: 21 or more combat damage from one commander.
+    CommanderDamage,
+    /// CR 104.3a / CR 810.8b / CR 904.13b: they (or, where life is shared, their teammate) conceded.
+    Conceded,
+    /// CR 104.3e: an effect stated that they lose.
+    EffectStatedLoss,
+    /// CR 104.2b: an effect stated that an opponent of theirs wins.
+    OpponentWon,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -907,6 +1097,13 @@ pub enum GameEvent {
     PhaseChanged {
         phase: Phase,
     },
+    /// CR 603.2b + CR 805.4d: the beginning of `phase` as one appropriate player's step — the
+    /// context of a phase trigger's firing for that player. Never emitted into the event stream.
+    PhaseChangedFor {
+        phase: Phase,
+        player: PlayerId,
+    },
+    /// `player_id` is the player who now receives priority, not the passer.
     PriorityPassed {
         player_id: PlayerId,
     },
@@ -919,6 +1116,12 @@ pub enum GameEvent {
         /// synthetic events that do not carry cast-time characteristics.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_mana_value: Option<u32>,
+        /// CR 601.2h: Total mana actually paid for this cast. Zero is a known payment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cast_mana_spent: Option<u32>,
+        /// CR 400.7: The incarnation that became cast.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cast_incarnation: Option<u64>,
     },
     /// CR 702.140c + CR 730.2: A mutating creature spell merged with a target
     /// creature, forming a mutated permanent. Emitted by
@@ -1020,6 +1223,18 @@ pub enum GameEvent {
         /// a state predating the field. Omitted on the wire when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stack_entry: Option<ObjectId>,
+        /// CR 602.1a + CR 603.2 + CR 603.10: the activation's own cost, bound before
+        /// payment (`BoundActivationCost`). A trigger reads it from the event it is
+        /// matching — never from the source, the stack, or `pending_activations`.
+        /// Public: it is the activated ability's text (CR 602.2a, CR 605.3).
+        /// `Unknown` for an event predating the field; omitted on the wire then.
+        #[serde(default, skip_serializing_if = "BoundActivationCost::is_unknown")]
+        activation_cost: BoundActivationCost,
+        /// CR 606.4 + CR 602.2b + CR 603.4: loyalty counters actually removed
+        /// to pay this activation, after replacement effects. `None` is unknown
+        /// or inapplicable; a tracked zero is `Some(0)`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loyalty_counters_removed: Option<u32>,
     },
     /// CR 603.6a: Enters-the-battlefield and zone-change triggers fire on this
     /// event. `from` is `None` when an object is created directly in a zone
@@ -1077,13 +1292,21 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "ManaTapState::is_not_from_tap")]
         tap_state: ManaTapState,
     },
-    /// CR 605.1b: An activated mana ability resolved and produced mana. Unlike
-    /// `ManaAdded`, this is one aggregate event per ability resolution; unlike
-    /// `TappedForMana`, it also covers mana abilities without a tap cost.
+    /// CR 605.1b + CR 608.2p: An activated mana ability reports one aggregate
+    /// event per recipient, including abilities without a tap cost. A completed
+    /// activation with no output reports one empty event for its activator.
+    /// A triggered mana ability reports an event per mana instruction that
+    /// deposits mana. With loop detection off, only ordinary triggers can
+    /// observe those triggered-mana production events.
     ManaAbilityProduced {
         player_id: PlayerId,
         source_id: ObjectId,
         produced: Vec<ManaType>,
+        #[serde(
+            default,
+            skip_serializing_if = "ManaResolutionShare::is_recipient_only"
+        )]
+        resolution: ManaResolutionShare,
         #[serde(default, skip_serializing_if = "ManaAbilityTriggerState::is_pending")]
         trigger_state: ManaAbilityTriggerState,
     },
@@ -1135,11 +1358,29 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         incarnation: Option<u64>,
     },
-    /// CR 701.43a + CR 701.43d: A creature was exerted as it attacked. Fires the
-    /// linked `TriggerMode::Exerted` "when you do" trigger (Combat Celebrant,
-    /// Glory-Bound Initiate, ...).
+    /// CR 701.43a: A permanent was exerted by `player`, either as an optional
+    /// attack cost (CR 701.43d) or as part of an activated ability's cost.
+    /// Fires the linked `TriggerMode::Exerted` "when you do" trigger (Combat
+    /// Celebrant, Glory-Bound Initiate, ...) and "whenever you exert a creature"
+    /// observers, which key on `player`.
     CreatureExerted {
         object_id: ObjectId,
+        /// The player who chose to exert it. `None` on a legacy event: the
+        /// historical shape (an attack exert) never recorded its actor, and no
+        /// actor is invented for it - an observer keyed on "you exert" does not
+        /// match an event whose actor was not saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<PlayerId>,
+        /// Which exert this was. A legacy event defaults to
+        /// [`ExertOrigin::AttackCost`]: attack exert was the only emitter before
+        /// activated-ability exert costs were recorded, so that is the saved
+        /// fact, not a guess.
+        #[serde(default)]
+        origin: ExertOrigin,
+        /// CR 607.2h: Exact optional attack permission whose cost was paid.
+        /// Historical completed events retain their original unbound meaning.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack_permission: Option<TriggerDefinitionRef>,
     },
     /// CR 702.154c: A creature enlisted another creature as it attacked. Fires
     /// the linked `TriggerMode::Enlisted` "when you do" trigger and carries the
@@ -1170,8 +1411,10 @@ pub enum GameEvent {
     BecameForetold {
         object_id: ObjectId,
     },
+    /// CR 104.3 + CR 704.3: a player left the game by losing, and every reason found for it; never empty.
     PlayerLost {
         player_id: PlayerId,
+        reasons: std::collections::BTreeSet<LossReason>,
     },
     MulliganStarted,
     CardsDrawn {
@@ -1231,6 +1474,20 @@ pub enum GameEvent {
     StackPushed {
         object_id: ObjectId,
     },
+    /// CR 603.2 + CR 603.3d: a triggered ability triggered and reached
+    /// placement. `stack_entry: None` = removed during placement (CR 603.3c,
+    /// CR 603.3d). `controller` is the ability's controller (CR 603.3a).
+    /// `causes` is engine bookkeeping for the observer matcher. The event
+    /// stream never carries it (`filter_events_for_viewer`); state carriers do,
+    /// redacted per viewer (CR 400.2 + CR 708.5). It is never empty: an
+    /// occurrence with no cause record is not emitted.
+    AbilityTriggered {
+        stack_entry: Option<ObjectId>,
+        source_id: ObjectId,
+        controller: PlayerId,
+        origin: TriggeredAbilityOrigin,
+        causes: Vec<GameEvent>,
+    },
     StackResolved {
         object_id: ObjectId,
     },
@@ -1276,6 +1533,11 @@ pub enum GameEvent {
     /// diagnostics only — never read by game logic.
     ResolutionHalted {
         involved: Vec<ObjectId>,
+    },
+    /// CR 732.1b + CR 732.2c: marks the start of one committed repetition of a taken shortcut.
+    ShortcutRepetition {
+        controller: PlayerId,
+        repetition: u32,
     },
     DamageDealt {
         source_id: ObjectId,
@@ -1373,10 +1635,48 @@ pub enum GameEvent {
     Evolved {
         object_id: ObjectId,
     },
+    /// Un-card gesture (no CR entry): `player` performed `tell` from the
+    /// Un-actions menu. Drives client animations and opens Gotcha windows.
+    UnTellPerformed {
+        player: PlayerId,
+        tell: super::un_actions::UnTell,
+    },
+    /// Un-card speech (no CR entry): `player` said `phrase` aloud to pay an
+    /// `AbilityCost::SayPhrase`. Drives client animations.
+    PhraseSaid {
+        player: PlayerId,
+        phrase: String,
+    },
+    /// Un-card Gotcha (no CR entry): `player` called "Gotcha!" for the Gotcha
+    /// ability on `source` (exact occurrence), naming `returns` (exact card
+    /// occurrence) as the card to return. Consumed by `TriggerMode::GotchaSaid` —
+    /// the "When you do" reflexive trigger.
+    GotchaSaid {
+        player: PlayerId,
+        source: ObjectIdentityBinding,
+        returns: ObjectIdentityBinding,
+    },
+    /// Un-card touch (no CR entry): `player` touched `object_id` (the client
+    /// reports the player's cursor entering the card). Consumed by
+    /// `TriggerMode::Touched` — "Whenever a player's skin or fingernail touches
+    /// this creature" (Vile Bile).
+    ObjectTouched {
+        player: PlayerId,
+        object_id: ObjectId,
+    },
     CounterRemoved {
         object_id: ObjectId,
         counter_type: CounterType,
         count: u32,
+        /// CR 608.2c + CR 603.2c: how many events of the instruction that
+        /// removed the counters precede this one, so two removals of one
+        /// resolution that came from different instructions are two events
+        /// ("Whenever one or more counters are removed" triggers once for each)
+        /// while removals of one instruction are one simultaneous event. `None`
+        /// when no watched instruction was open at the emit site; such removals
+        /// are indistinguishable and group together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_lead: Option<InstructionLead>,
     },
     TokenCreated {
         object_id: ObjectId,
@@ -1390,6 +1690,14 @@ pub enum GameEvent {
     },
     /// Digital-only: A card was conjured from outside the game into a zone.
     ObjectConjured {
+        object_id: ObjectId,
+        name: String,
+    },
+    /// CR 707.13: A copy of a card was created from its NAME rather than from an
+    /// object in a zone (Garth One-Eye). Separate from `ObjectConjured` because
+    /// the product is a copy, not a card: CR 704.5e sweeps it out of any zone but
+    /// the stack and the battlefield, and the log must not call it a conjure.
+    CardCopyCreated {
         object_id: ObjectId,
         name: String,
     },
@@ -1412,6 +1720,11 @@ pub enum GameEvent {
         object_id: ObjectId,
         old_controller: PlayerId,
         new_controller: PlayerId,
+        /// CR 603.10 + CR 603.10d: the immediately-before authority that
+        /// look-back control-change triggers read. Absent on a pre-change
+        /// payload, which decodes to `Unrecorded` and authorizes nothing.
+        #[serde(default, skip_serializing_if = "ControlChangeEvidence::is_unrecorded")]
+        evidence: ControlChangeEvidence,
     },
     EffectResolved {
         kind: EffectKind,
@@ -1428,6 +1741,12 @@ pub enum GameEvent {
         /// event's triggers are matched. Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<Box<EventObjectSnapshot>>,
+    },
+    /// CR 701.3a + CR 603.2e: An Aura, Equipment, or Fortification became attached
+    /// to an object or player.
+    Attached {
+        attachment_id: ObjectId,
+        target: TargetRef,
     },
     /// CR 701.3d: An Aura, Equipment, or Fortification became unattached from
     /// the object or player it was attached to.
@@ -1462,19 +1781,28 @@ pub enum GameEvent {
     BlockersDeclared {
         assignments: Vec<(ObjectId, ObjectId)>,
     },
-    /// CR 509.3c: An effect made an attacking creature become blocked, and it was
-    /// an unblocked creature at that time — the precondition for "becomes blocked"
-    /// triggers to fire from an effect-block.
-    /// CR 509.3d: A "becomes blocked BY A CREATURE" trigger, and any blocker-side
-    /// "whenever ~ blocks" trigger, must NOT fire from an effect-block — this event
-    /// is distinct from BlockersDeclared precisely so those matchers ignore it.
-    AttackerBecameBlockedByEffect {
+    /// CR 509.3c + CR 509.3e: An attacker-side becomes-blocked occurrence whose
+    /// referent is the ATTACKER. Raw form: an effect or an entering blocker
+    /// changed an unblocked attacker into a blocked attacker (the CR 509.3c
+    /// first transition; only the bare form consumes it). Narrowed form: a
+    /// `BecomesBlocked` trigger's CR 509.3e blocker-count crossing, emitted by
+    /// the matcher as the firing's context.
+    /// CR 509.3d + CR 509.4: It carries no blocker identity and never fires
+    /// qualified "becomes blocked by" or blocker-side "blocks" abilities; an
+    /// entering blocker supplies a separate per-creature event below.
+    #[serde(alias = "AttackerBecameBlockedByEffect")]
+    AttackerBecameBlocked {
         attacker: ObjectId,
+        /// CR 400.7 + CR 608.2k: the attacker's incarnation when it became
+        /// blocked, stamped by the emitter. `None` on legacy events, which
+        /// cannot discriminate a later object at the same id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attacker_incarnation: Option<u64>,
     },
-    /// CR 509.3d: A per-blocker `Blocks`/`BecomesBlocked`/`BlocksOrBecomesBlocked`
-    /// firing with an explicit blocker/attacker qualifier — carries both ids so
-    /// "that creature"/"the other creature" resolution never has to infer
-    /// orientation from event shape.
+    /// CR 509.3d: An attacker-side, qualified `BecomesBlocked` or
+    /// `BlocksOrBecomesBlocked` occurrence, from declaration or an entering
+    /// blocker. The explicit pair preserves "that creature" context orientation.
+    /// CR 509.4: This event never claims that the entering blocker itself blocked.
     AttackerBecameBlockedByFilteredBlocker {
         attacker: ObjectId,
         blocker: ObjectId,
@@ -1551,6 +1879,12 @@ pub enum GameEvent {
     },
     DayNightChanged {
         new_state: String,
+        /// CR 731.1a: the designation the game lost. `None` when the game gained
+        /// its first designation (CR 731.1 + CR 702.145d + CR 702.145g).
+        /// `day_night::set_designation` emits nothing for an unchanged designation,
+        /// so `Some(_)` always represents a change from one designation to the other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<crate::types::game_state::DayNight>,
     },
     TurnedFaceUp {
         object_id: ObjectId,
@@ -1568,6 +1902,17 @@ pub enum GameEvent {
         #[serde(default)]
         card_ids: Vec<ObjectId>,
         card_names: Vec<String>,
+        /// CR 400.7 + CR 701.20a/d: the exact occurrence of each card at the
+        /// instant it was disclosed ([`GameState::disclosed_occurrences`]). The
+        /// action-boundary knowledge finalizer binds viewer knowledge to these,
+        /// never to whatever later occurrence reuses the storage id, so a card
+        /// reordered after its reveal in the same action stays hidden. Engine
+        /// bookkeeping: `filter_events_for_viewer` strips it. Empty on legacy
+        /// events, which then disclose nothing durable.
+        ///
+        /// [`GameState::disclosed_occurrences`]: crate::types::game_state::GameState::disclosed_occurrences
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        occurrences: Vec<ObjectIncarnationRef>,
     },
     /// CR 101.4 + CR 608.2c: Secretly-chosen numbers were published by a reveal
     /// instruction ("then all players reveal those numbers simultaneously" —
@@ -1660,6 +2005,15 @@ pub enum GameEvent {
         source_id: Option<ObjectId>,
         choice: String,
     },
+    /// CR 608.2d: A player chose a card name as an instruction resolved
+    /// ("Choose a nonland card name" — Brain Pry). Chosen names are public, so
+    /// this carries the name for the game log and the frontend rather than
+    /// leaving it only on the source's `ChosenAttribute::CardName`.
+    CardNamed {
+        player_id: PlayerId,
+        source_id: Option<ObjectId>,
+        name: String,
+    },
     /// CR 701.19a: Regeneration shield — consumed on use, expires at cleanup.
     Regenerated {
         object_id: ObjectId,
@@ -1721,6 +2075,14 @@ pub enum GameEvent {
         player_id: PlayerId,
         sides: u8,
         result: Option<u8>,
+        /// CR 614.1c + CR 614.12 + CR 113.6 + CR 603.10: the entrant whose as-enters
+        /// replacement made this roll before its entry happened. Its abilities do not
+        /// function yet, so it alone is not an observer of this event. `None` for
+        /// every other roll. CR 603.2 + CR 603.10: the roll's observers are collected
+        /// when it is rolled, with the battlefield as it is then, and placed with its
+        /// entry; every other scan refuses a stamped roll.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_entry_source: Option<ObjectId>,
     },
     /// CR 706.6: A die roll ignored by a replacement (Barbarian Class, Pixie
     /// Guide, Wyll) — the NATURAL value, before any modifier (modifiers never
@@ -1736,9 +2098,11 @@ pub enum GameEvent {
     /// CR 103.1 / CR 706: The game-1 starting-player roll-off, emitted as one
     /// authoritative structured event so the contest can be rendered round by
     /// round (including tie rerolls) with no downstream re-derivation. `rounds`
-    /// preserves the round boundaries the engine computes; `winner` is the
-    /// engine's authoritative starting player (unique max of the final round, or
-    /// the lowest-seat fallback when tied at the reroll cap). Replaces the prior
+    /// preserves the round boundaries the engine computes; `winner` is the roll
+    /// winner (unique max of the final round, or the lowest-seat fallback when
+    /// tied at the reroll cap), who chooses who takes the first turn (CR 103.1);
+    /// under shared team turns the choice passes to that seat's side
+    /// representative (CR 103.1a). Replaces the prior
     /// flat per-roll `DieRolled` batch on the starting-player contest path; in-game
     /// die rolls still emit `DieRolled`.
     StartingPlayerContest {
@@ -2024,6 +2388,21 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// CR 601.2h + CR 601.2i: Capture the completed cast from its stack object.
+    pub(crate) fn spell_cast(
+        spell: &crate::game::game_object::GameObject,
+        controller: PlayerId,
+    ) -> Self {
+        Self::SpellCast {
+            card_id: spell.card_id,
+            controller,
+            object_id: spell.id,
+            cast_mana_value: Some(spell.spell_mana_value()),
+            cast_mana_spent: Some(spell.mana_spent_to_cast_amount),
+            cast_incarnation: Some(spell.incarnation),
+        }
+    }
+
     /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
@@ -2118,6 +2497,7 @@ mod tests {
                 departed_source_lki,
                 trigger_state,
                 stack_entry,
+                activation_cost,
                 ..
             } => {
                 assert_eq!(kind, ActivatedAbilityKind::Normal);
@@ -2134,9 +2514,45 @@ mod tests {
                     stack_entry, None,
                     "a legacy event predating the field names no stack entry"
                 );
+                assert_eq!(
+                    activation_cost,
+                    BoundActivationCost::Unknown,
+                    "CR 602.1a: a legacy event predating the field carries no bound cost"
+                );
             }
             other => panic!("expected AbilityActivated, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn spell_cast_facts_preserve_zero_and_accept_legacy_events() {
+        let event = GameEvent::SpellCast {
+            card_id: CardId(1),
+            controller: PlayerId(0),
+            object_id: ObjectId(2),
+            cast_mana_value: Some(4),
+            cast_mana_spent: Some(0),
+            cast_incarnation: Some(7),
+        };
+        let mut json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["data"]["cast_mana_spent"], 0);
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(json.clone()).unwrap(),
+            event
+        );
+        let data = json["data"].as_object_mut().unwrap();
+        data.remove("cast_mana_spent");
+        data.remove("cast_incarnation");
+        let legacy: GameEvent = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            legacy,
+            GameEvent::SpellCast {
+                cast_mana_spent: None,
+                cast_incarnation: None,
+                cast_mana_value: Some(4),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2154,6 +2570,8 @@ mod tests {
                 departed_source_lki: None,
                 trigger_state: crate::types::events::ActivationTriggerState::Pending,
                 stack_entry: None,
+                activation_cost: BoundActivationCost::Unknown,
+                loyalty_counters_removed: None,
             };
             let json = serde_json::to_value(&event).unwrap();
             let back: GameEvent = serde_json::from_value(json).unwrap();
@@ -2162,6 +2580,39 @@ mod tests {
                 other => panic!("expected AbilityActivated, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn ability_activated_loyalty_tally_preserves_zero_and_defaults_for_legacy_events() {
+        let event = |loyalty_counters_removed| GameEvent::AbilityActivated {
+            player_id: PlayerId(0),
+            source_id: ObjectId(9),
+            kind: ActivatedAbilityKind::Loyalty,
+            departed_source_lki: None,
+            trigger_state: ActivationTriggerState::Pending,
+            stack_entry: Some(ObjectId(42)),
+            activation_cost: BoundActivationCost::Unknown,
+            loyalty_counters_removed,
+        };
+        for count in [Some(0), Some(3)] {
+            let original = event(count);
+            let wire = serde_json::to_value(&original).unwrap();
+            assert_eq!(wire["data"]["loyalty_counters_removed"], count.unwrap());
+            assert_eq!(serde_json::from_value::<GameEvent>(wire).unwrap(), original);
+        }
+
+        let mut legacy = serde_json::to_value(event(Some(3))).unwrap();
+        legacy["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("loyalty_counters_removed");
+        assert!(matches!(
+            serde_json::from_value::<GameEvent>(legacy).unwrap(),
+            GameEvent::AbilityActivated {
+                loyalty_counters_removed: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2175,6 +2626,8 @@ mod tests {
             departed_source_lki: None,
             trigger_state: ActivationTriggerState::Pending,
             stack_entry,
+            activation_cost: BoundActivationCost::Unknown,
+            loyalty_counters_removed: None,
         };
         let named = event(Some(ObjectId(42)));
         let json = serde_json::to_value(&named).unwrap();
@@ -2186,6 +2639,84 @@ mod tests {
         assert!(
             json["data"].get("stack_entry").is_none(),
             "an activation that used no stack omits the key"
+        );
+    }
+
+    #[test]
+    fn ability_activated_activation_cost_round_trips_and_is_omitted_when_unknown() {
+        // CR 602.1a + CR 605.3: the activation's bound cost survives
+        // serialization for a mana ability's `{X}, {T}, Sacrifice` cost and for a
+        // cost-less definition; an event with no binding omits the key.
+        let event = |activation_cost| GameEvent::AbilityActivated {
+            player_id: PlayerId(1),
+            source_id: ObjectId(9),
+            kind: ActivatedAbilityKind::Mana,
+            departed_source_lki: None,
+            trigger_state: ActivationTriggerState::Pending,
+            stack_entry: None,
+            activation_cost,
+            loyalty_counters_removed: None,
+        };
+        let x_cost = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![super::super::mana::ManaCostShard::X],
+                        generic: 0,
+                    },
+                },
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(super::super::ability::SacrificeCost::count(
+                    TargetFilter::SelfRef,
+                    1,
+                )),
+            ],
+        };
+        for cost in [
+            BoundActivationCost::Cost(Box::new(x_cost)),
+            BoundActivationCost::Costless,
+        ] {
+            let original = event(cost);
+            let json = serde_json::to_value(&original).unwrap();
+            assert!(
+                json["data"].get("activation_cost").is_some(),
+                "a bound cost is always serialized"
+            );
+            let back: GameEvent = serde_json::from_value(json).unwrap();
+            assert_eq!(back, original);
+        }
+
+        let json = serde_json::to_value(event(BoundActivationCost::Unknown)).unwrap();
+        assert!(
+            json["data"].get("activation_cost").is_none(),
+            "an event with no bound cost omits the key"
+        );
+    }
+
+    #[test]
+    fn bound_activation_cost_of_definition_distinguishes_unknown_costless_and_cost() {
+        // CR 602.1a: no binding is `Unknown`; a bound definition without a cost
+        // is `Costless`, never confused with `Unknown`; otherwise its cost.
+        use super::super::ability::{AbilityKind, Effect, QuantityExpr};
+        assert_eq!(
+            BoundActivationCost::of_definition(None),
+            BoundActivationCost::Unknown
+        );
+        let costless = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+        assert_eq!(
+            BoundActivationCost::of_definition(Some(&costless)),
+            BoundActivationCost::Costless
+        );
+        let tapped = costless.clone().cost(AbilityCost::Tap);
+        assert_eq!(
+            BoundActivationCost::of_definition(Some(&tapped)),
+            BoundActivationCost::Cost(Box::new(AbilityCost::Tap))
         );
     }
 
@@ -2325,7 +2856,10 @@ mod tests {
             FilterProp::Token,
             FilterProp::Another,
             FilterProp::EnteredThisTurn,
-            FilterProp::Attacking { defender: None },
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
             FilterProp::SaddledSource,
             FilterProp::HasNoAbilities,
         ] {
@@ -2399,6 +2933,25 @@ mod tests {
             properties: vec![FilterProp::Goaded],
         });
         assert_eq!(classify(&goaded), Unsupported);
+    }
+
+    /// CR 722.3a: prepared is a designation on the LIVE permanent. The
+    /// departure ledger now carries it (`LKISnapshot` / `ZoneChangeRecord::
+    /// was_prepared`, read by the runtime), but the event-subject projection
+    /// (`EventObjectSnapshot`) still does not. The reach-gate classifier must
+    /// AGREE: a prepared event-subject filter is `Unsupported`, so a future
+    /// card that reaches it fails the gate loudly instead of silently
+    /// certifying unprepared.
+    /// Revert-probe: returning Prepared to the Supported group makes classify
+    /// yield Supported, flipping this assertion.
+    #[test]
+    fn prepared_subject_filter_is_unsupported() {
+        let prepared = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::Prepared],
+        });
+        assert_eq!(classify(&prepared), Unsupported);
     }
 
     /// `Unsupported` dominates a composite: if one branch cannot be answered, the whole
@@ -2488,5 +3041,24 @@ mod tests {
             ],
         };
         assert_eq!(classify(&nested), Unsupported);
+    }
+}
+
+#[cfg(test)]
+mod attacked_referent_snapshot_tests {
+    use super::*;
+
+    /// CR 506.3: needs live combat state and may be a planeswalker permanent, so the
+    /// Connive snapshot gate refuses it rather than answering false.
+    #[test]
+    fn attacked_referent_is_unsupported_for_a_snapshot_subject() {
+        assert!(matches!(
+            EventObjectSnapshot::classify_filter_shape(&TargetFilter::AttackedPlayerOrPlaneswalker),
+            EventObjectFilterSupport::Unsupported
+        ));
+        assert!(matches!(
+            EventObjectSnapshot::classify_filter_shape(&TargetFilter::DefendingPlayer),
+            EventObjectFilterSupport::PermanentDomainFalse
+        ));
     }
 }

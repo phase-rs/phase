@@ -189,6 +189,7 @@ fn aura_token_effect(attach_to: Option<TargetFilter>) -> Effect {
 
 fn token_effect(name: &str, types: Vec<String>, attach_to: Option<TargetFilter>) -> Effect {
     Effect::Token {
+        enters_blocking: None,
         name: name.to_string(),
         power: PtValue::Fixed(0),
         toughness: PtValue::Fixed(0),
@@ -200,9 +201,11 @@ fn token_effect(name: &str, types: Vec<String>, attach_to: Option<TargetFilter>)
         owner: TargetFilter::Controller,
         attach_to,
         enters_attacking: false,
+        attack_destination: engine::types::ability::TokenAttackDestination::ControllerChooses,
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     }
 }
 
@@ -370,6 +373,8 @@ fn an_ordinary_token_without_a_host_is_still_created() {
 fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
     let mut board = board();
     let spec = TokenSpec {
+        blocking_attacker: None,
+        blocking_attacker_incarnation: None,
         characteristics: TokenCharacteristics {
             display_name: "Spirit".to_string(),
             power: Some(1),
@@ -387,6 +392,7 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
         enter_with_counters: vec![],
         tapped: false,
         enters_attacking: false,
+        attack_request: engine::types::proposed_event::TokenAttackRequest::Unspecified,
         sacrifice_at: None,
         source_id: board.source,
         controller: P0,
@@ -399,11 +405,13 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
     engine::game::effects::token::apply_create_token_after_replacement(
         board.runner.state_mut(),
         ProposedEvent::CreateToken {
+            redirected_to: None,
             owner: P0,
             spec: Box::new(spec),
             copy: None,
             enter_tapped: EtbTapState::Unspecified,
             count: 1,
+            appended: Vec::new(),
             applied: HashSet::new(),
         },
         &mut events,

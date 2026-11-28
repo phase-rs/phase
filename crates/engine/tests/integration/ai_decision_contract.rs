@@ -434,6 +434,7 @@ fn decision_contract_keeps_reducer_completable_final_activation_targets() {
             GameAction::ActivateAbility {
                 source_id: source,
                 ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
             },
         )
         .expect("activation must reach its final target prompt");
@@ -559,7 +560,7 @@ fn decision_contract_filters_optional_cost_that_leaves_no_legal_targets() {
         matches!(
             apply_as_current(
                 &mut state.clone(),
-                GameAction::DecideOptionalCost { pay: false },
+                GameAction::DecideOptionalCost { index: 1 },
             ),
             Err(EngineError::ActionNotAllowed(message))
                 if message == "No legal targets available"
@@ -572,7 +573,7 @@ fn decision_contract_filters_optional_cost_that_leaves_no_legal_targets() {
         contract.candidates.iter().any(|candidate| {
             matches!(
                 candidate.action,
-                GameAction::DecideOptionalCost { pay: true }
+                GameAction::DecideOptionalCost { index: 0 }
             )
         }),
         "the target-enabling kicker payment must be issued"
@@ -581,7 +582,7 @@ fn decision_contract_filters_optional_cost_that_leaves_no_legal_targets() {
         !contract.candidates.iter().any(|candidate| {
             matches!(
                 candidate.action,
-                GameAction::DecideOptionalCost { pay: false }
+                GameAction::DecideOptionalCost { index: 1 }
             )
         }),
         "the targetless declining choice must not be issued"

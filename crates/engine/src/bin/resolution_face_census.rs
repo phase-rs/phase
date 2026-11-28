@@ -9,7 +9,8 @@ use engine::game::zones::{add_to_zone, remove_from_zone};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, ControllerRef,
     Effect, FilterProp, ManaSpendPermission, MultiTargetSpec, PlayerFilter, QuantityExpr,
-    QuantityRef, ResolutionCastWindow, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    QuantityRef, ResolutionCastPool, ResolutionCastWindow, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
 };
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::card::CardFace;
@@ -852,6 +853,7 @@ fn source_effect(profile: Profile) -> Effect {
             None,
             CastFromZoneDriver::ResolutionWindow {
                 bounds: ResolutionCastWindow {
+                    pool: ResolutionCastPool::CurrentResolution,
                     max_casts: Some(2),
                     max_total_mv: None,
                 },
@@ -2662,12 +2664,14 @@ mod tests {
             ),
             zones: vec![Zone::Hand],
             graveyard_replacement: None,
+            enters_with_modifications: Default::default(),
             member_pool: Vec::new(),
         };
         let paid_graveyard = |hit_card| CastOfferKind::GraveyardPaidCast {
             hit_card,
             mana_spend_permission: None,
             graveyard_replacement: None,
+            enters_with_modifications: Default::default(),
             cast_transformed: false,
             additional_cost: None,
             cleanup: ResolutionCastCleanup {
@@ -2683,6 +2687,7 @@ mod tests {
                 reject_action: engine::types::ability::ResolutionMvRejectAction::RemainExiled,
                 success_action: engine::types::ability::ResolutionCastSuccessAction::BottomMisses,
                 delayed_trigger_receipts: Vec::new(),
+                indicated_action: None,
             },
         };
         let positive = vec![

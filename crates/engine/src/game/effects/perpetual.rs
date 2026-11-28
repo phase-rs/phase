@@ -22,7 +22,7 @@ use crate::types::game_state::{GameState, StackEntryKind};
 
 /// CR 702.184a/702.122/702.171: object referent for Stationed/VehicleCrewed/Saddled
 /// trigger anaphora while a triggered ability is resolving.
-fn parent_object_from_trigger_event(
+pub(in crate::game) fn parent_object_from_trigger_event(
     event: Option<&GameEvent>,
 ) -> Option<crate::types::identifiers::ObjectId> {
     match event? {
@@ -41,15 +41,24 @@ fn parent_object_from_trigger_event(
     }
 }
 
+fn named_parent_object(
+    event: &GameEvent,
+) -> Option<(&GameEvent, crate::types::identifiers::ObjectId)> {
+    parent_object_from_trigger_event(Some(event)).map(|id| (event, id))
+}
+
 fn parent_object_from_resolution_trigger_context(
     state: &GameState,
-) -> Option<crate::types::identifiers::ObjectId> {
-    parent_object_from_trigger_event(state.current_trigger_event.as_ref())
+) -> Option<(&GameEvent, crate::types::identifiers::ObjectId)> {
+    state
+        .current_trigger_event
+        .as_ref()
+        .and_then(named_parent_object)
         .or_else(|| {
             state
                 .current_trigger_events
                 .iter()
-                .find_map(|event| parent_object_from_trigger_event(Some(event)))
+                .find_map(named_parent_object)
         })
         .or_else(|| {
             state
@@ -59,10 +68,31 @@ fn parent_object_from_resolution_trigger_context(
                     StackEntryKind::TriggeredAbility {
                         trigger_event: Some(te),
                         ..
-                    } => parent_object_from_trigger_event(Some(te)),
+                    } => named_parent_object(te),
                     _ => None,
                 })
         })
+}
+
+/// CR 400.7 + CR 608.2k: the perpetual-local event referent, bound only while
+/// the ability can still find the object the event named.
+fn bound_parent_object(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<crate::types::identifiers::ObjectId>> {
+    let (event, id) = parent_object_from_resolution_trigger_context(state)?;
+    Some(
+        crate::game::targeting::event_referent_is_findable(
+            state,
+            Some(ability),
+            &TargetFilter::ParentTarget,
+            event,
+            id,
+        )
+        .then_some(id)
+        .into_iter()
+        .collect(),
+    )
 }
 
 fn perpetual_target_object_ids(
@@ -74,8 +104,8 @@ fn perpetual_target_object_ids(
     // binds before propagated chain targets — a stale source-only fallback in
     // `ability.targets` must not beat the live trigger event.
     if matches!(target, TargetFilter::ParentTarget) {
-        if let Some(id) = parent_object_from_resolution_trigger_context(state) {
-            return vec![id];
+        if let Some(ids) = bound_parent_object(state, ability) {
+            return ids;
         }
     }
 
@@ -90,8 +120,22 @@ fn perpetual_target_object_ids(
         return state.last_created_token_ids.clone();
     }
 
+    // Digital-only Alchemy: a plural "those cards perpetually gain …" rider names
+    // every member of the set the preceding instruction published (Circadian
+    // Struggle's sought cards), not the first one the singular
+    // `resolved_targets` path would pick.
+    // CR 730.3c: "those cards perpetually ..." acts upon every object the set finds.
+    if let TargetFilter::TrackedSet { id } = target {
+        return crate::game::quantity::tracked_set_found_object_ids(state, *id, Some(ability));
+    }
+
     if !ability.targets.is_empty() {
-        let propagated = super::effect_object_targets(target, &ability.targets);
+        // CR 400.7 + CR 603.7c: a propagated event referent keeps its captured pin.
+        let propagated = if matches!(target, TargetFilter::ParentTarget) {
+            super::effect_object_targets(target, &ability.live_object_targets(state))
+        } else {
+            super::effect_object_targets(target, &ability.targets)
+        };
         if !propagated.is_empty()
             && !(matches!(target, TargetFilter::ParentTarget) && propagated == [ability.source_id])
         {
@@ -120,8 +164,8 @@ fn perpetual_target_object_ids(
     let mut ids = super::resolved_effect_object_ids(state, ability, target);
 
     if matches!(target, TargetFilter::ParentTarget) && ids == [ability.source_id] {
-        if let Some(id) = parent_object_from_resolution_trigger_context(state) {
-            return vec![id];
+        if let Some(ids) = bound_parent_object(state, ability) {
+            return ids;
         }
     }
 
@@ -958,7 +1002,7 @@ mod tests {
         // Worship's own quoted body), through the REAL parser -- this is what
         // exercises Blocker 2's fix (bare "it" binds to the chain's most
         // recently CREATED object) and `classify_quoted_inner`'s static-line
-        // classification of the cost body into `AddStaticMode`. The leading
+        // classification of the cost body and conversion to a perpetual mode. The leading
         // "Conjure ..." clause is included so the SAME parse call seeds
         // `ctx.token_created_in_chain`, matching how a real two-clause
         // Oracle-text ability is parsed as one chain.
@@ -1288,6 +1332,7 @@ mod tests {
                 chooser: Chooser::Controller.into(),
                 candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
                 reciprocal_role: None,
+                gather_role: None,
                 up_to: false,
                 selection: CardSelectionMode::Chosen,
                 constraint: None,
@@ -1578,6 +1623,25 @@ mod tests {
                     runner
                         .act(GameAction::OrderTriggers { order: vec![0] })
                         .ok();
+                }
+                // CR 608.2c + CR 608.2n: the spell is still resolving (and not
+                // yet in the graveyard) while any of its own instructions waits
+                // on an answer, even with the stack empty. Answer whatever it
+                // is asking with the first legal action, without pinning the
+                // prompt's shape: "put the rest on the bottom of your library
+                // in a random order" currently asks an `EffectZoneChoice`,
+                // which it should not: the card fixes a random order, so
+                // nobody arranges the cards (the CR 401.4 owner-arranges
+                // default does not apply) — a separate defect this test must
+                // not bake in.
+                _ if runner.state().resolving_stack_entry.is_some() => {
+                    let answer = crate::ai_support::legal_actions(runner.state())
+                        .into_iter()
+                        .next()
+                        .expect("a paused resolution offers a legal answer");
+                    runner
+                        .act(answer)
+                        .expect("answer the resolution's outstanding question");
                 }
                 _ if runner.state().stack.is_empty() => return,
                 _ => {

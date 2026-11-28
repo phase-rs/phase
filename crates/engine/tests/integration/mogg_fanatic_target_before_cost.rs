@@ -3,10 +3,10 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, BeholdCostAction, CounterCostSelection, Effect,
-    QuantityExpr, ReplacementDefinition, SacrificeCost, TapCreaturesRequirement,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, TypeFilter, TypedFilter,
-    REMOVE_COUNTER_COST_X,
+    AbilityCost, AbilityDefinition, AbilityKind, BeholdCostAction, BlightCount,
+    CounterCostSelection, Effect, QuantityExpr, ReplacementDefinition, SacrificeCost,
+    TapCreaturesRequirement, TapCreaturesSelectionMode, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter, REMOVE_COUNTER_COST_X,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -43,6 +43,7 @@ fn activate(runner: &mut GameRunner, bombardment: ObjectId) {
         .act(GameAction::ActivateAbility {
             source_id: bombardment,
             ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         })
         .expect("Goblin Bombardment activation must enter target selection");
 }
@@ -413,7 +414,7 @@ fn targeted_activation_surfaces_blight_cost_after_target_selection() {
     let source = scenario
         .add_creature(P0, "Targeted Blight Cost", 1, 1)
         .with_ability_definition(targeted_damage_cost_ability(AbilityCost::Blight {
-            count: 1,
+            count: BlightCount::Fixed(1),
         }))
         .id();
     // Keep the payment creature alive after the -1/-1 counter so this test
@@ -450,8 +451,9 @@ fn targeted_activation_surfaces_reveal_cost_after_target_selection() {
     let source = scenario
         .add_creature(P0, "Targeted Reveal Cost", 1, 1)
         .with_ability_definition(targeted_damage_cost_ability(AbilityCost::Reveal {
-            count: 1,
+            count: QuantityExpr::Fixed { value: 1 },
             filter: Some(TargetFilter::Typed(TypedFilter::creature())),
+            shared_quality: None,
         }))
         .id();
     let revealed = scenario
@@ -465,7 +467,12 @@ fn targeted_activation_surfaces_reveal_cost_after_target_selection() {
     let WaitingFor::PayCost { kind, choices, .. } = runner.state().waiting_for.clone() else {
         panic!("target declaration must surface the reveal cost");
     };
-    assert_eq!(kind, PayCostKind::Reveal);
+    assert_eq!(
+        kind,
+        PayCostKind::Reveal {
+            shared_quality: None
+        }
+    );
     assert!(choices.contains(&revealed));
 
     runner
@@ -520,6 +527,8 @@ fn graveyard_exile_replacement(label: &str) -> ReplacementDefinition {
         .execute(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::ChangeZone {
+                actor: engine::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 destination: Zone::Exile,
                 origin: None,
                 target: TargetFilter::SelfRef,

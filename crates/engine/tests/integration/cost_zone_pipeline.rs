@@ -14,8 +14,8 @@ use engine::types::ability::{
     IterationCategory, ManaContribution, ManaProduction, ManaSpendRestriction, ModalChoice,
     OpponentMayScope, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
     ResolvedAbility, SacrificeCost, SpellCastingOption, TargetFilter, TargetRef,
-    TargetSelectionMode, TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter,
-    UnlessPayModifier, WheneverEventExpiry,
+    TargetSelectionMode, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
+    TypedFilter, UnlessPayModifier, WheneverEventExpiry,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -24,9 +24,10 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
     BatchCompletion, CastPaymentMode, CollectEvidenceResume, ExileLinkKind, GameState,
-    ManaAbilityCostParentLifecycle, ManaAbilityCostResolutionMode, ManaAbilityResume, ManaChoice,
-    PayCostKind, PendingCast, PendingCostMoveCompletion, PendingCostMoveResume, PendingReplacement,
-    PersistedGameState, StackEntryKind, WaitingFor, ZoneDeliveryExileTracking,
+    LoopDetectionMode, ManaAbilityCostParentLifecycle, ManaAbilityCostResolutionMode,
+    ManaAbilityResume, ManaChoice, PayCostKind, PendingCast, PendingCostMoveCompletion,
+    PendingCostMoveResume, PendingReplacement, PersistedGameState, StackEntryKind, WaitingFor,
+    ZoneDeliveryExileTracking,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -40,12 +41,16 @@ use engine::types::zones::{EtbTapState, Zone};
 use serde_json::Value;
 use std::sync::Arc;
 
+const MODES: [LoopDetectionMode; 2] = [LoopDetectionMode::Off, LoopDetectionMode::Interactive];
+
 fn redirect_moved_to(destination: Zone, redirected_to: Zone) -> ReplacementDefinition {
     ReplacementDefinition::new(ReplacementEvent::Moved)
         .destination_zone(destination)
         .execute(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::ChangeZone {
+                actor: engine::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 destination: redirected_to,
                 origin: None,
                 target: TargetFilter::SelfRef,
@@ -61,6 +66,75 @@ fn redirect_moved_to(destination: Zone, redirected_to: Zone) -> ReplacementDefin
                 enters_modified_if: None,
             },
         ))
+}
+
+/// CR 101.4c + CR 616.1: a staged batch consults every member before any
+/// prompt, so `player` holds one decision per member of `held` and first
+/// chooses which to make. Pin that prompt (the announcement order is the
+/// batch's, so the set is pinned), make the first announced member's decision
+/// first, and check its choice is the one published. Returns the members in
+/// announcement order; every member after the first still holds its decision.
+fn make_first_held_decision(
+    runner: &mut GameRunner,
+    player: engine::types::player::PlayerId,
+    held: &[ObjectId],
+) -> Vec<ObjectId> {
+    let WaitingFor::ReplacementDecisionOrder {
+        player: chooser,
+        objects,
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the held decisions' order prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(chooser, player);
+    let mut offered = objects.clone();
+    offered.sort();
+    let mut expected = held.to_vec();
+    expected.sort();
+    assert_eq!(offered, expected, "one held decision per staged member");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![objects[0]],
+        })
+        .expect("make the first announced member's decision first");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert_eq!(
+        runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| pending.proposed.affected_object_id()),
+        Some(objects[0]),
+        "the selected member's choice is published"
+    );
+    let staged = runner
+        .state()
+        .resolution_stack
+        .iter()
+        .find_map(|frame| match frame {
+            engine::types::resolution::ResolutionFrame::BatchDelivery(batch) => {
+                batch.staged.as_ref()
+            }
+            _ => None,
+        })
+        .expect("the staged batch is parked");
+    for later in &objects[1..] {
+        assert!(
+            staged
+                .members
+                .iter()
+                .any(|member| member.identity.object_id == *later
+                    && member.held_decision.is_some()),
+            "every later member still holds its own decision"
+        );
+    }
+    objects
 }
 
 /// CR 616.1: source-linked exile tracking is part of the parked zone-move
@@ -110,9 +184,10 @@ fn exile_tracking_parked_resume_preserves_source_link() {
     }));
 }
 
-/// W-R1 (red first): a Dig rest pile sent to the library bottom is an
-/// effect-owned batch. Competing Library-destination `Moved` replacements must
-/// pause before the kept tracked set is published, then re-pause safely while
+/// W-R1 (red first): a Dig rest pile sent to a zone other than the library
+/// (a card already in the library reordered within it is not a zone change,
+/// CR 701.20b) is an effect-owned batch. Competing hand-destination `Moved`
+/// replacements must pause before the kept tracked set is published, then re-pause safely while
 /// the rest pile drains.
 #[test]
 fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
@@ -134,12 +209,12 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
         scenario
             .add_creature(P0, "Dig Library To Graveyard", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Graveyard))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Hand))
             .id(),
         scenario
             .add_creature(P0, "Dig Library To Exile", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Exile))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Exile))
             .id(),
     ];
 
@@ -154,7 +229,8 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
             keep_count_expr: None,
             up_to: false,
             filter: TargetFilter::Any,
-            rest_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -177,17 +253,16 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
     let paused = runner
         .act(GameAction::SelectCards { cards: vec![kept] })
         .expect("Dig submits the kept card and reaches the first bottom placement");
+    // CR 101.4c: the staged rest pile consulted both rest cards before any
+    // prompt; P0 orders its two held placements and makes the first announced
+    // one first. The second rest card is parked behind that choice as a held
+    // decision.
     assert!(matches!(
         paused.waiting_for,
-        WaitingFor::ReplacementChoice { .. }
+        WaitingFor::ReplacementDecisionOrder { player: P0, .. }
     ));
-    let parked_order = runner
-        .state()
-        .active_batch_delivery()
-        .expect("the second rest card is parked behind the first replacement choice")
-        .remaining
-        .clone();
-    assert_eq!(parked_order.len(), 1);
+    // The batch first parks at that order prompt, so the parked-state checks
+    // are made there, exactly where the first placement prompt used to be.
     assert!(
         runner.state().chain_tracked_set_id.is_none(),
         "the kept set cannot publish while a rest placement remains undecided"
@@ -196,6 +271,22 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
         assert!(
             runner.state().revealed_cards.contains(&card_id),
             "reveal bookkeeping must remain intact while the rest-pile batch is parked"
+        );
+    }
+    let announced = make_first_held_decision(&mut runner, P0, &[rest_a, rest_b]);
+    let parked_order = announced[1..].to_vec();
+    assert_eq!(parked_order.len(), 1);
+    assert!(
+        runner.state().chain_tracked_set_id.is_none(),
+        "the kept set cannot publish while a rest placement remains undecided"
+    );
+    // CR 701.20a: ordering the held decisions is part of the same instruction,
+    // so the first placement's choice is still asked with the cards revealed,
+    // as it was before the order prompt existed.
+    for card_id in [kept, rest_a, rest_b] {
+        assert!(
+            runner.state().revealed_cards.contains(&card_id),
+            "the reveal survives the decision-order answer"
         );
     }
 
@@ -238,8 +329,114 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
         .into_iter()
         .find(|id| !parked_order.contains(id))
         .expect("first attempted rest card is outside the parked suffix");
-    assert_ne!(runner.state().objects[&redirected_id].zone, Zone::Library);
-    assert_eq!(runner.state().objects[&parked_order[0]].zone, Zone::Library);
+    assert_ne!(runner.state().objects[&redirected_id].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&parked_order[0]].zone,
+        Zone::Graveyard
+    );
+}
+
+/// CR 616.1: a held decision is asked only if it still stands when it is about
+/// to be published. Here P0 holds one placement decision per rest card and is
+/// choosing which to make first when both competing redirects stop existing;
+/// the selected decision and the one behind it are consulted again instead of
+/// being asked, and the rest pile goes to the library bottom unredirected.
+///
+/// Synthetic: the redirect permanents carry hand-built `Moved` replacements
+/// and lose them by direct state edit while the order prompt is up (no game
+/// action is legal there except the selection and a concession). The printed
+/// shape this stands for is a held decision whose replacement source is gone
+/// by the time its turn comes.
+#[test]
+fn held_decisions_whose_replacements_are_gone_are_not_asked_when_selected() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_creature(P0, "Dig Source", 1, 1).id();
+    let kept = scenario
+        .add_spell_to_library_top(P0, "Dig Kept Card", true)
+        .id();
+    let rest_a = scenario
+        .add_spell_to_library_top(P0, "Dig Rest Card A", true)
+        .id();
+    let rest_b = scenario
+        .add_spell_to_library_top(P0, "Dig Rest Card B", true)
+        .id();
+    let redirect_sources = [
+        scenario
+            .add_creature(P0, "Dig Library To Graveyard", 0, 0)
+            .as_enchantment()
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Hand))
+            .id(),
+        scenario
+            .add_creature(P0, "Dig Library To Exile", 0, 0)
+            .as_enchantment()
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Exile))
+            .id(),
+    ];
+    let mut runner = scenario.build();
+    runner.state_mut().players[P0.0 as usize].library = im::vector![kept, rest_a, rest_b];
+    let ability = ResolvedAbility::new(
+        Effect::Dig {
+            player: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 3 },
+            destination: None,
+            keep_count: Some(1),
+            keep_count_expr: None,
+            up_to: false,
+            filter: TargetFilter::Any,
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: DigRestOrder::Preserve,
+            reveal: true,
+            enter_tapped: false,
+            enters_attacking: false,
+            source: DigSource::Library,
+        },
+        vec![],
+        source,
+        P0,
+    );
+    let mut events = Vec::new();
+    resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0)
+        .expect("Dig reaches its selection");
+    runner
+        .act(GameAction::SelectCards { cards: vec![kept] })
+        .expect("Dig submits the kept card");
+    let WaitingFor::ReplacementDecisionOrder {
+        player: P0,
+        objects,
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "P0 orders its two held placements, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(objects.len(), 2);
+    for redirect_source in redirect_sources {
+        let redirect_source = runner
+            .state_mut()
+            .objects
+            .get_mut(&redirect_source)
+            .expect("synthetic redirect source remains on the battlefield");
+        redirect_source.replacement_definitions.clear();
+        Arc::make_mut(&mut redirect_source.base_replacement_definitions).clear();
+    }
+    let selected = runner
+        .act(GameAction::SelectCards {
+            cards: vec![objects[0]],
+        })
+        .expect("the selection is accepted");
+    assert!(
+        matches!(selected.waiting_for, WaitingFor::Priority { .. }),
+        "neither stale decision is asked, got {:?}",
+        selected.waiting_for
+    );
+    for rest in [rest_a, rest_b] {
+        assert_eq!(runner.state().objects[&rest].zone, Zone::Graveyard);
+    }
+    assert!(runner.state().resolution_stack.is_empty());
 }
 
 /// CR 608.2c + CR 616.1: declining an up-to Dig selection publishes its empty
@@ -260,12 +457,12 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
         scenario
             .add_creature(P0, "Zero-Kept Library To Graveyard", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Graveyard))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Hand))
             .id(),
         scenario
             .add_creature(P0, "Zero-Kept Library To Exile", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Exile))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Exile))
             .id(),
     ];
 
@@ -280,7 +477,8 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
             keep_count_expr: None,
             up_to: true,
             filter: TargetFilter::Any,
-            rest_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -299,10 +497,13 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
     let paused = runner
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("an empty up-to selection reaches the rest-pile replacement choice");
+    // CR 101.4c: both rest cards were consulted before any prompt; P0 orders
+    // its two held placements and makes the first announced one first.
     assert!(matches!(
         paused.waiting_for,
-        WaitingFor::ReplacementChoice { .. }
+        WaitingFor::ReplacementDecisionOrder { player: P0, .. }
     ));
+    make_first_held_decision(&mut runner, P0, &[rest_a, rest_b]);
 
     let reparking = runner
         .act(GameAction::ChooseReplacement { index: 0 })
@@ -326,23 +527,18 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
     assert!(matches!(completed.waiting_for, WaitingFor::Priority { .. }));
     let redirected_rest = [rest_a, rest_b]
         .into_iter()
-        .find(|id| {
-            matches!(
-                runner.state().objects[id].zone,
-                Zone::Graveyard | Zone::Exile
-            )
-        })
+        .find(|id| matches!(runner.state().objects[id].zone, Zone::Hand | Zone::Exile))
         .expect("one rest-pile card must take the configured redirect");
     let returned_rest = [rest_a, rest_b]
         .into_iter()
-        .find(|id| runner.state().objects[id].zone == Zone::Library)
-        .expect("the other rest-pile card must complete its library placement");
+        .find(|id| runner.state().objects[id].zone == Zone::Graveyard)
+        .expect("the other rest-pile card must complete its graveyard placement");
     assert_ne!(redirected_rest, returned_rest);
     assert!(
         runner.state().players[P0.0 as usize]
-            .library
+            .graveyard
             .contains(&returned_rest),
-        "the unredirected rest-pile card must be present in P0's library"
+        "the unredirected rest-pile card must be present in P0's graveyard"
     );
 
     let tracked = runner
@@ -406,6 +602,7 @@ fn dig_mass_put_all_nonbattlefield_redirect_publishes_only_delivered_set() {
             up_to: false,
             filter: TargetFilter::Any,
             rest_destination: Some(Zone::Library),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -567,6 +764,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             up_to: false,
             filter: TargetFilter::Any,
             rest_destination: Some(Zone::Library),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: false,
@@ -626,6 +824,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             up_to: false,
             filter: TargetFilter::Any,
             rest_destination: Some(Zone::Library),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: false,
@@ -693,12 +892,12 @@ fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
         scenario
             .add_creature(P0, "Deferred Dig Library Redirect A", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Graveyard))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Hand))
             .id(),
         scenario
             .add_creature(P0, "Deferred Dig Library Redirect B", 0, 0)
             .as_enchantment()
-            .with_replacement_definition(redirect_moved_to(Zone::Library, Zone::Exile))
+            .with_replacement_definition(redirect_moved_to(Zone::Graveyard, Zone::Exile))
             .id(),
     ];
 
@@ -713,7 +912,8 @@ fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
             keep_count_expr: None,
             up_to: false,
             filter: TargetFilter::Any,
-            rest_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -753,15 +953,20 @@ fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
     let rest_pause = runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("kept-card resolution enters the deferred rest-pile route");
+    // CR 101.4c: the staged rest pile consulted both rest cards before any
+    // prompt; P0 orders its two held placements and makes the first announced
+    // one first. The second rest placement is parked behind that redirect as a
+    // held decision.
     assert!(matches!(
         rest_pause.waiting_for,
-        WaitingFor::ReplacementChoice { .. }
+        WaitingFor::ReplacementDecisionOrder { player: P0, .. }
     ));
+    let announced = make_first_held_decision(&mut runner, P0, &[rest_a, rest_b]);
+    assert_eq!(announced.len(), 2);
     let first_rest_park = runner
         .state()
         .active_batch_delivery()
         .expect("the second rest placement is parked behind the first redirect");
-    assert_eq!(first_rest_park.remaining.len(), 1);
     assert!(
         matches!(
             first_rest_park.completion.as_ref(),
@@ -900,6 +1105,7 @@ fn redirect_moved_to_with_post_effect(
         .sub_ability = Some(Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Choose {
+            chooser: engine::types::ability::ControllerRef::You,
             choice_type: ChoiceType::Labeled {
                 options: vec!["first".to_string(), "second".to_string()],
             },
@@ -969,27 +1175,32 @@ fn stage_prevented_cost_move(state: &mut GameState, source: engine::types::ident
         .description("Prevent the staged mana cost move".to_string())]
     .into();
     state.pending_replacement = Some(PendingReplacement {
+        damage_delivery_owner: None,
+        settled_damage_guards: Vec::new(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
             cant_regenerate: false,
             applied: Default::default(),
         },
+        token_substitute: None,
         sacrifice_provenance: None,
         candidates: vec![ReplacementId { source, index: 0 }],
         search_found_candidates: Vec::new(),
+        ordering_peers: Vec::new(),
         depth: 0,
         is_optional: false,
         choice_player: None,
-        library_placement: None,
         exile_controller: None,
         exile_duration: None,
         exile_tracking: engine::types::game_state::ZoneDeliveryExileTracking::None,
         excess_recipient: None,
         lifelink_bonus: 0,
+        source_incarnation: None,
         may_cost_paid: false,
         may_cost_remaining: None,
         delivery_boundary: None,
+        unrepresentable_life_change: Default::default(),
     });
     state.waiting_for = WaitingFor::ReplacementChoice {
         player: P0,
@@ -1408,6 +1619,7 @@ fn ward_multi_sacrifice_payment_reparks_each_replacement_before_effect_resolved(
         )),
         remaining: 1,
         min_total_power: Some(2),
+        trigger_event: None,
     };
 
     let initial = runner
@@ -1517,6 +1729,7 @@ fn ward_sequential_sacrifice_payment_reprompts_only_after_replacement_resolves()
         )),
         remaining: 2,
         min_total_power: None,
+        trigger_event: None,
     };
 
     let initial = runner
@@ -1628,6 +1841,7 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
         )),
         remaining: 1,
         min_total_power: Some(2),
+        trigger_event: None,
     };
     let aggregate = aggregate_runner
         .act(GameAction::SelectCards {
@@ -1673,6 +1887,7 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
         )),
         remaining: 2,
         min_total_power: None,
+        trigger_event: None,
     };
     let first = sequential_runner
         .act(GameAction::SelectCards {
@@ -1932,6 +2147,7 @@ fn count_two_sacrifice_cost_resumes_at_second_object_and_activates_once() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("begin the count-two sacrifice activation");
 
@@ -1991,6 +2207,7 @@ fn paused_sacrifice_cost_stamps_cross_action_departures_and_collects_dies_once()
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("begin the observed count-two sacrifice activation");
     let initial = runner
@@ -2093,6 +2310,7 @@ fn target_activation_replacement_paused_sacrifice_stages_cost_triggers_until_com
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("targeted activation starts with target selection");
     runner
@@ -2166,6 +2384,7 @@ fn self_sacrifice_mana_cost_waits_for_replacement_before_producing_mana() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the self-sacrifice mana ability reaches its replacement choice");
     assert!(matches!(
@@ -2241,12 +2460,14 @@ fn add_self_sacrifice_mana_source(
 /// P0's only mana source is the self-sacrificing creature; P1 has an untapped
 /// Archangel of Tithes-style {1} attack tax (verified Oracle text,
 /// client/public/card-data.json 2026-05-10).
-fn self_sacrifice_mana_vs_attack_tax(competing_redirects: bool) -> (GameState, ObjectId) {
+fn self_sacrifice_mana_vs_attack_tax(
+    competing_redirects: bool,
+) -> (GameRunner, ObjectId, ObjectId) {
     use engine::parser::oracle_static::parse_static_line;
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    add_self_sacrifice_mana_source(&mut scenario, P0, competing_redirects);
+    let source = add_self_sacrifice_mana_source(&mut scenario, P0, competing_redirects);
     let attacker = scenario.add_creature(P0, "Bear", 2, 2).id();
     let attack_tax = parse_static_line(
         "As long as this creature is untapped, creatures can't attack you or planeswalkers you \
@@ -2256,54 +2477,139 @@ fn self_sacrifice_mana_vs_attack_tax(competing_redirects: bool) -> (GameState, O
     scenario
         .add_creature(P1, "Tithe Collector", 3, 5)
         .with_static_definition(attack_tax);
-    let runner = scenario.build();
-    (runner.state().clone(), attacker)
+    (scenario.build(), attacker, source)
 }
 
-/// CR 508.1j + CR 605.3b + CR 616.1: a combat tax pays through a payment with no
-/// resumable root, so a mana source whose own cost would pause for a replacement
-/// choice cannot fund it. The AI's affordability probe must say so, or it
-/// completes a taxed attack whose accepted prompt the reducer then rejects.
+/// CR 508.1i-j + CR 605.3b + CR 616.1: a combat tax pays through the resumable
+/// declaration root, so a mana source whose own cost pauses for a replacement
+/// choice is payable. Accepting the tax surfaces that choice with the
+/// declaration still uncommitted; the answer completes the payment and commits
+/// the exact frozen proposal exactly once.
 #[test]
-fn paused_mana_source_cannot_fund_a_combat_tax() {
-    use engine::game::combat::{
-        attack_tax_is_affordable, complete_attacker_proposal, AttackTarget, CombatTaxPosture,
-    };
+fn paused_mana_source_funds_a_combat_tax_through_the_resumable_root() {
+    use engine::game::combat::{attack_tax_is_affordable, AttackTarget};
 
-    // Reach-guard: with no competing replacement the sacrifice never pauses,
-    // and auto-tap does fund the {1} tax from this very source.
-    let (unpaused, attacker) = self_sacrifice_mana_vs_attack_tax(false);
+    // Control: with no competing replacement the sacrifice never pauses, and
+    // auto-tap funds the {1} tax from this very source.
+    let (mut runner, attacker, _source) = self_sacrifice_mana_vs_attack_tax(false);
     let attacks = vec![(attacker, AttackTarget::Player(P1))];
     assert!(
-        attack_tax_is_affordable(&unpaused, &attacks),
+        attack_tax_is_affordable(runner.state(), &attacks),
         "premise: auto-tap reaches the self-sacrificing source when nothing pauses"
     );
-    let GameAction::DeclareAttackers {
-        attacks: funded, ..
-    } = complete_attacker_proposal(&unpaused, &attacks, &[], CombatTaxPosture::Accept)
-    else {
-        panic!("expected DeclareAttackers");
-    };
+    runner.pass_both_players();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: attacks.clone(),
+            bands: vec![],
+        })
+        .expect("the affordable taxed proposal opens the combat-tax prompt");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CombatTaxPayment { player: P0, .. }
+        ),
+        "the taxed declaration must lock its price, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::PayCombatTax { accept: true })
+        .expect("the unpaused source funds the accepted tax");
     assert_eq!(
-        funded, attacks,
-        "premise: the taxed proposal is legal and survives Accept when it can be funded"
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .map(|combat| combat.attackers.len()),
+        Some(1),
+        "premise: Accept commits the declaration when the source never pauses"
     );
 
-    let (paused, attacker) = self_sacrifice_mana_vs_attack_tax(true);
+    // Resumable contract: two competing redirects make the source's own
+    // sacrifice cost pause for a replacement choice.
+    let (mut runner, attacker, source) = self_sacrifice_mana_vs_attack_tax(true);
     let attacks = vec![(attacker, AttackTarget::Player(P1))];
     assert!(
-        !attack_tax_is_affordable(&paused, &attacks),
-        "a payment that would pause for a replacement choice cannot fund a combat tax"
+        attack_tax_is_affordable(runner.state(), &attacks),
+        "the resumable probe counts a source that will pause before producing mana"
     );
-    let GameAction::DeclareAttackers {
-        attacks: completed, ..
-    } = complete_attacker_proposal(&paused, &attacks, &[], CombatTaxPosture::Accept)
-    else {
-        panic!("expected DeclareAttackers");
-    };
+    runner.pass_both_players();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: attacks.clone(),
+            bands: vec![],
+        })
+        .expect("the resumable proposal opens the combat-tax prompt");
+
+    let accepted = runner
+        .act(GameAction::PayCombatTax { accept: true })
+        .expect("Accept starts the tax payment and reaches the source's replacement choice");
     assert!(
-        completed.is_empty(),
-        "Accept must fall back to the tax-free witness, got {completed:?}"
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "the paused source owns the prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .is_none_or(|combat| combat.attackers.is_empty()),
+        "the declaration stays uncommitted while the tax payment is paused"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(engine::types::mana::ManaType::Green),
+        0,
+        "no mana is produced before the replacement choice is answered"
+    );
+
+    let resumed = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("answering the replacement resumes the tax payment and declaration");
+
+    let state = runner.state();
+    let combat = state
+        .combat
+        .as_ref()
+        .expect("combat state exists once the tax is paid");
+    assert_eq!(combat.attackers.len(), 1, "the attack must commit");
+    assert_eq!(
+        combat.attackers[0].object_id, attacker,
+        "the frozen proposal is the one committed"
+    );
+    assert_ne!(
+        state.objects[&source].zone,
+        engine::types::zones::Zone::Battlefield,
+        "the source paid its own sacrifice cost"
+    );
+    assert_eq!(
+        state.players[P0.0 as usize]
+            .mana_pool
+            .count_color(engine::types::mana::ManaType::Green),
+        0,
+        "the produced {{G}} exactly pays the {{1}} tax"
+    );
+    assert!(
+        !state.withholds_priority(),
+        "no payment continuation survives the completed declaration"
+    );
+    assert_eq!(
+        accepted
+            .events
+            .iter()
+            .chain(resumed.events.iter())
+            .filter(|event| matches!(
+                event,
+                GameEvent::ManaAdded { source_id, .. } if *source_id == source
+            ))
+            .count(),
+        1,
+        "the resumed cost produces mana exactly once"
     );
 }
 
@@ -2410,6 +2716,7 @@ fn selected_sacrifice_mana_cost_resumes_without_repaying_its_prefix() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("begin the selected-sacrifice mana ability");
     let initial = runner
@@ -2493,6 +2800,7 @@ fn mandatory_single_sacrifice_redirect_completes_without_a_pause() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the unambiguous sacrifice redirect must resolve synchronously");
     assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
@@ -2866,7 +3174,7 @@ fn pitch_exile_cost_honors_moved_redirect_and_completes_cast() {
         })
         .expect("cast Nourishing Shoal");
     runner
-        .act(GameAction::DecideOptionalCost { pay: true })
+        .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("accept pitch cost");
 
     let result = runner
@@ -2952,7 +3260,7 @@ fn multi_card_exile_cost_resumes_after_each_replacement_choice() {
         })
         .expect("cast two-card pitch witness");
     runner
-        .act(GameAction::DecideOptionalCost { pay: true })
+        .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("accept two-card pitch cost");
     let result = runner
         .act(GameAction::SelectCards {
@@ -3025,7 +3333,7 @@ fn return_to_hand_cost_honors_moved_redirect_and_completes_cast() {
         })
         .expect("cast Daze cost witness");
     runner
-        .act(GameAction::DecideOptionalCost { pay: true })
+        .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("accept return-to-hand cost");
     assert!(matches!(
         runner.state().waiting_for,
@@ -3091,6 +3399,7 @@ fn self_exile_activation_cost_pauses_for_moved_redirect_without_pending_cast() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("announce self-exile activation");
 
@@ -3129,13 +3438,14 @@ fn self_exile_activation_cost_pauses_for_moved_redirect_without_pending_cast() {
     );
 }
 
-#[test]
-fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exiles_only() {
-    let mut scenario = GameScenario::new();
+fn mimeoplasm_forced_cost_board(
+    cost_owner: engine::types::player::PlayerId,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 0x326c);
     scenario.at_phase(Phase::PreCombatMain);
 
     let first = scenario
-        .add_creature_to_graveyard(P0, "First Mimeoplasm Witness", 2, 2)
+        .add_creature_to_graveyard(cost_owner, "First Mimeoplasm Witness", 2, 2)
         .id();
     let second = scenario
         .add_creature_to_graveyard(P0, "Second Mimeoplasm Witness", 3, 3)
@@ -3143,10 +3453,10 @@ fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exi
     let mimeoplasm = scenario
         .add_creature_to_hand_from_oracle(
             P0,
-            "Mimeoplasm Forced-Cost Witness",
+            "The Mimeoplasm",
             5,
             5,
-            "As ~ enters, you may exile two creature cards from graveyards. If you do, ~ enters as a copy of one of them, except it has +1/+1 counters equal to the other's power.",
+            "As The Mimeoplasm enters, you may exile two creature cards from graveyards. If you do, it enters as a copy of one of those cards with a number of additional +1/+1 counters on it equal to the power of the other card.",
         )
         .id();
     for name in ["First Mimeoplasm Redirect", "Second Mimeoplasm Redirect"] {
@@ -3162,7 +3472,7 @@ fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exi
     scenario.add_basic_land(P0, ManaColor::Black);
 
     let mut runner = scenario.build();
-    assert!(runner.state().players[P0.0 as usize]
+    assert!(runner.state().players[cost_owner.0 as usize]
         .graveyard
         .contains(&first));
     assert!(runner.state().players[P0.0 as usize]
@@ -3190,6 +3500,27 @@ fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exi
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("accept Mimeoplasm's replacement cost");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "accepting the cost must park a real inner move for cost owner {cost_owner:?}: {:?}",
+        runner.state().waiting_for,
+    );
+    assert!(
+        matches!(
+            runner.state().pending_cost_move_resume,
+            Some(PendingCostMoveResume::ReplacementMayCost { .. })
+        ),
+        "the real exile-cost pipeline must own the nested continuation",
+    );
+    (runner, first, second, mimeoplasm)
+}
+
+#[test]
+fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exiles_only() {
+    let (runner, first, second, mimeoplasm) = mimeoplasm_forced_cost_board(P0);
 
     let state = runner.state();
     let Some(PendingCostMoveResume::ReplacementMayCost { remaining, .. }) =
@@ -3283,6 +3614,265 @@ fn mimeoplasm_forced_exile_cost_resumes_after_redirects_and_tracks_delivered_exi
     );
 }
 
+/// Supplemental typed-cost infrastructure witness. As in the ordinary row
+/// above, Mimeoplasm's independent copy/counter branch is intentionally stripped;
+/// full-Oracle Mox rows establish the actual optional-entry card semantics.
+#[test]
+fn fu7_nested_may_cost_departure_preserves_outer_cursor_or_retires_departed_payer() {
+    for (leaver, cost_owner) in [(P1, P0), (P0, P0), (P1, P1)] {
+        let (mut runner, first, second, mimeoplasm) = mimeoplasm_forced_cost_board(cost_owner);
+        let root_before = runner
+            .state()
+            .pending_cost_move_resume
+            .clone()
+            .expect("the forced exile must park its MayCost root before any departure");
+        let inner_before = runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .expect("the forced exile must park a real replacement prompt")
+            .clone();
+        assert_eq!(inner_before.candidates.len(), 2);
+        let PendingCostMoveResume::ReplacementMayCost {
+            source_id,
+            current,
+            remaining,
+            outer_replacement: Some(outer),
+            ..
+        } = &root_before
+        else {
+            panic!("the inner move must retain its exact outer MayCost root");
+        };
+        assert_eq!(*source_id, mimeoplasm);
+        assert_eq!(inner_before.proposed.affected_object_id(), Some(*current));
+        assert!(matches!(
+            inner_before.proposed,
+            ProposedEvent::ZoneChange {
+                from: Zone::Graveyard,
+                to: Zone::Exile,
+                ..
+            }
+        ));
+        assert_eq!(outer.proposed.affected_object_id(), Some(mimeoplasm));
+        assert!(matches!(
+            outer.proposed,
+            ProposedEvent::ZoneChange {
+                from: Zone::Stack,
+                to: Zone::Battlefield,
+                ..
+            }
+        ));
+        assert_eq!(runner.state().objects[current].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&mimeoplasm].zone, Zone::Stack);
+        assert!(
+            runner
+                .state()
+                .active_spell_resolution()
+                .is_some_and(|ctx| ctx.object_id == mimeoplasm),
+            "the inner prompt must retain the actual outer permanent-spell resolution",
+        );
+        assert_eq!(*current, if cost_owner == P0 { first } else { second });
+        let expected_remaining = [if cost_owner == P0 { second } else { first }];
+        assert_eq!(remaining.as_slice(), expected_remaining);
+        assert_eq!(outer.choice_player, Some(P0));
+        assert!(outer.may_cost_paid);
+        runner
+            .act(GameAction::Concede { player_id: leaver })
+            .unwrap();
+        if leaver == P0 {
+            assert!(!runner.state().battlefield.contains(&mimeoplasm));
+            assert!(runner.state().pending_cost_move_resume.is_none());
+            assert!(runner.state().pending_replacement.is_none());
+        } else if cost_owner == leaver {
+            assert_eq!(runner.state().objects[&mimeoplasm].zone, Zone::Battlefield);
+            assert_eq!(runner.state().objects[&second].zone, Zone::Graveyard);
+            assert!(runner.state().pending_cost_move_resume.is_none());
+            assert!(runner.state().pending_replacement.is_none());
+        } else {
+            assert_eq!(
+                runner.state().pending_cost_move_resume.as_ref(),
+                Some(&root_before)
+            );
+            let inner_after = runner.state().pending_replacement.as_ref().unwrap();
+            assert_eq!(inner_after.proposed, inner_before.proposed);
+            assert_eq!(inner_after.depth, inner_before.depth);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P0, .. }
+            ));
+            for _ in 0..2 {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .unwrap();
+            }
+            assert_eq!(runner.state().objects[&first].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&second].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&mimeoplasm].zone, Zone::Battlefield);
+            assert!(runner.state().pending_cost_move_resume.is_none());
+            assert!(runner.state().pending_replacement.is_none());
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().resolution_stack.is_empty());
+        assert!(!runner.state().replacement_may_cost_paused);
+    }
+}
+
+/// CR 608.2c + CR 614.12a + CR 616.1: an effect puts the Mimeoplasm forced-cost witness onto the
+/// battlefield and then gains 3 life. Its accepted two-card exile cost pauses on a redirect choice for each
+/// card, and the effect's next instruction waits until both exiles and the entry have completed.
+///
+/// Revert probe: without the rider exclusion for the exile carrier, the life gain resolves after the first
+/// redirect answer — before the second cost exile is even paid — and precedes the entry.
+#[test]
+fn an_exile_may_cost_entry_finishes_before_the_effects_next_instruction() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = scenario
+        .add_creature_to_graveyard(P0, "First Mimeoplasm Witness", 2, 2)
+        .id();
+    let second = scenario
+        .add_creature_to_graveyard(P0, "Second Mimeoplasm Witness", 3, 3)
+        .id();
+    let mimeoplasm = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Mimeoplasm Forced-Cost Witness",
+            5,
+            5,
+            "As ~ enters, you may exile two creature cards from graveyards. If you do, ~ enters as a copy of one of them, except it has +1/+1 counters equal to the other's power.",
+        )
+        .id();
+    for name in ["First Mimeoplasm Redirect", "Second Mimeoplasm Redirect"] {
+        scenario
+            .add_creature(P0, name, 0, 0)
+            .as_enchantment()
+            .with_replacement_definition(redirect_moved_to(Zone::Exile, Zone::Hand));
+    }
+    let mut runner = scenario.build();
+    let mut forced_cost_only =
+        runner.state().objects[&mimeoplasm].replacement_definitions[0].clone();
+    // As in the test above: strip only the independent copy/counter branch.
+    forced_cost_only.execute = None;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&mimeoplasm)
+        .expect("Mimeoplasm witness exists")
+        .replacement_definitions = vec![forced_cost_only].into();
+
+    let entry_then_life = ResolvedAbility::new(
+        Effect::ChangeZone {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
+            origin: Some(Zone::Hand),
+            destination: Zone::Battlefield,
+            target: TargetFilter::SpecificObject { id: mimeoplasm },
+            owner_library: false,
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+            library_shuffle: Default::default(),
+        },
+        vec![],
+        ObjectId(9000),
+        P0,
+    )
+    .sub_ability(ResolvedAbility::new(
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 3 },
+            player: TargetFilter::Controller,
+        },
+        vec![],
+        ObjectId(9000),
+        P0,
+    ));
+    let mut events = Vec::new();
+    resolve_ability_chain(runner.state_mut(), &entry_then_life, &mut events, 0)
+        .expect("the effect pauses on the witness's entry replacement");
+
+    let entry_and_life_order = |events: &[GameEvent]| -> Vec<&'static str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                } if *object_id == mimeoplasm => Some("entry"),
+                GameEvent::LifeChanged { .. } => Some("life"),
+                _ => None,
+            })
+            .collect()
+    };
+    let frame_kinds = |state: &GameState| -> Vec<engine::types::resolution::FrameKind> {
+        state
+            .resolution_stack
+            .iter()
+            .map(|frame| frame.kind())
+            .collect()
+    };
+
+    // Accept the cost, then answer the first card's redirect.
+    for _ in 0..2 {
+        let result = runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("the replacement answer is legal");
+        events.extend(result.events);
+    }
+    let state = runner.state();
+    assert_eq!(state.objects[&first].zone, Zone::Hand);
+    assert_eq!(state.objects[&second].zone, Zone::Graveyard);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
+        "the second card's redirect prompt is open, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        state.objects[&mimeoplasm].zone,
+        Zone::Hand,
+        "no premature entry"
+    );
+    assert_eq!(
+        state.players[0].life, 20,
+        "the effect's next instruction waits"
+    );
+    assert_eq!(
+        frame_kinds(state),
+        vec![
+            engine::types::resolution::FrameKind::AbilityContinuation,
+            engine::types::resolution::FrameKind::ChangeZone,
+        ],
+        "the enclosing effect's frames are still live"
+    );
+
+    let result = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("the second redirect answer is legal");
+    events.extend(result.events);
+
+    let state = runner.state();
+    assert_eq!(entry_and_life_order(&events), vec!["entry", "life"]);
+    assert_eq!(state.players[0].life, 23);
+    assert_eq!(state.objects[&second].zone, Zone::Hand);
+    assert_eq!(state.objects[&mimeoplasm].zone, Zone::Battlefield);
+    assert!(state.pending_cost_move_resume.is_none());
+    assert!(state.pending_replacement.is_none());
+    assert!(
+        state.resolution_stack.is_empty(),
+        "got {:?}",
+        frame_kinds(state)
+    );
+}
+
 #[test]
 fn self_return_activation_cost_pauses_for_moved_redirect_without_pending_cast() {
     let mut scenario = GameScenario::new();
@@ -3318,6 +3908,7 @@ fn self_return_activation_cost_pauses_for_moved_redirect_without_pending_cast() 
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("announce self-return activation");
 
@@ -3402,6 +3993,7 @@ fn composite_return_cost_resurfaces_each_return_leg() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate two-return witness");
     assert!(matches!(
@@ -3482,6 +4074,7 @@ fn return_cost_keeps_selected_move_while_residual_self_move_pauses() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate residual self-move witness");
     let result = runner
@@ -3565,6 +4158,7 @@ fn modal_activation_self_exile_cost_resumes_after_moved_redirect() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("announce modal activation");
     let result = runner
@@ -3617,6 +4211,7 @@ fn synthesized_plot_redirect_resumes_as_special_action() {
         .act(GameAction::ActivateAbility {
             source_id: plotted,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("start synthesized plot special action");
     assert!(matches!(
@@ -3772,6 +4367,8 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
         trigger_event: None,
         effect_description: Some("unless payment witness".to_string()),
         remaining: vec![P1],
+        repeat: None,
+        affected_object: None,
     };
     let mut initial_events = Vec::new();
     let initial = activate_mana_ability(
@@ -3801,7 +4398,8 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
                 trigger_event: None,
                 effect_description: Some(description),
                 remaining,
-            } if cost.as_ref() == &unless_cost
+
+                ..} if cost.as_ref() == &unless_cost
                 && paused_effect.as_ref() == &pending_effect
                 && description == "unless payment witness"
                 && remaining == &vec![P1]
@@ -3843,6 +4441,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
             trigger_event,
             effect_description,
             remaining,
+            ..
         } => {
             assert_eq!(*player, P0);
             assert_eq!(cost, &unless_cost);
@@ -3984,6 +4583,8 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
         trigger_event: None,
         effect_description: Some("auto-tap unless payment witness".to_string()),
         remaining: vec![P1],
+        repeat: None,
+        affected_object: None,
     };
 
     let paused = runner
@@ -4004,7 +4605,8 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
                 trigger_event: None,
                 effect_description: Some(description),
                 remaining,
-            } if cost.as_ref() == &unless_cost
+
+                ..} if cost.as_ref() == &unless_cost
                 && paused_effect.as_ref() == &pending_effect
                 && description == "auto-tap unless payment witness"
                 && remaining == &vec![P1]
@@ -4110,24 +4712,11 @@ fn effect_pay_cost_auto_tap_redirect_serializes_exact_cost_and_trailing_effect_o
     assert!(runner.state().pending_cost_move_resume.is_none());
 }
 
-/// The plan's §"Exact no-ledger split" ordering, measured at a DURABLE-LEDGER
-/// root: *"For a completed root, invoke the wrapper immediately after mana
-/// production/activation completion and **before** `resume_mana_ability_root`."*
-///
-/// The witness is an `ManaAbilityResume::EffectPayCost` root — the one root
-/// family whose resume is not inert: `pay_ability_cost_for_resolution` spends
-/// the pool and then `resolve_effect_pay_cost_rider` runs the trailing effect,
-/// all inside `resume_mana_ability_root`. Two distinguishable observers pin the
-/// boundary: OT watches the frame's own tap, OL watches the RIDER's life gain.
-///
-/// With settlement before the resume, the frame's batch is exactly its own tap
-/// events, so OT is a one-member batch that needs no CR 603.3b ordering prompt,
-/// and the rider's life-gain event is not part of the frame at all. Restoring
-/// baseline's resume-then-settle order sweeps the rider's event into the same
-/// completed-frame batch, producing a two-member group and an `OrderTriggers`
-/// prompt — the exact durable-state difference this slice owns.
+/// CR 603.3b: at a durable-ledger `ManaAbilityResume::EffectPayCost` root, OT (the
+/// frame's own tap) and OL (the rider's life gain) trigger with no priority between them,
+/// so the resumed payment places them as one batch and runs the rider once.
 #[test]
-fn durable_ledger_effect_pay_cost_root_settles_before_its_resume_runs_the_rider() {
+fn durable_ledger_effect_pay_cost_root_batches_its_tap_and_rider_observers() {
     let (mut scenario, source) = mana_self_exile_cost_redirect_witness();
     let observer_t = scenario
         .add_creature(P0, "OT Source-Tap Observer", 0, 0)
@@ -4208,17 +4797,28 @@ fn durable_ledger_effect_pay_cost_root_settles_before_its_resume_runs_the_rider(
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("the redirected source cost resumes the exact outer effect cost");
 
-    // The frame settled BEFORE the rider ran, so its batch is exactly OT.
-    assert!(
-        !matches!(resumed.waiting_for, WaitingFor::OrderTriggers { .. }),
-        "a one-member completed-frame batch needs no CR 603.3b ordering prompt, got {:?}",
-        resumed.waiting_for
-    );
+    let WaitingFor::OrderTriggers { player, triggers } = &resumed.waiting_for else {
+        panic!(
+            "OT and OL wait together for their controller's order, got {:?}",
+            resumed.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let mut ordered: Vec<ObjectId> = triggers.iter().map(|t| t.source_id).collect();
+    ordered.sort();
+    let mut expected = vec![observer_t, observer_l];
+    expected.sort();
+    assert_eq!(ordered, expected, "the batch is exactly OT and OL");
     assert_eq!(
         runner.state().players[P0.0 as usize].life,
         life_before + 1,
-        "the rider ran exactly once, after the frame settled"
+        "the rider ran exactly once"
     );
+    runner
+        .act(GameAction::OrderTriggers {
+            order: (0..triggers.len()).collect(),
+        })
+        .expect("ordering accepted");
     let stacked: Vec<ObjectId> = runner
         .state()
         .stack
@@ -4367,6 +4967,7 @@ fn assert_repeated_interactive_activation_cost(
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the activation starts its interactive cost payment");
     if one_of {
@@ -4596,6 +5197,144 @@ fn repeated_unattach_activation_witness(
     (runner, source, [first, second])
 }
 
+/// Synthetic witness for a TWO-slot `UnattachFrom` leg. No printed card has a
+/// multi-attachment unattach cost (Captain America, First Avenger is the only
+/// `AbilityCost::UnattachFrom` card and its count is 1), so the distinctness
+/// conjunct — which a one-slot leg cannot distinguish — needs a count-2 leg.
+/// The nearest printed card is named as the justification for the shape; the
+/// behavior under test is CR 118.3 + CR 601.2h ("one object can't pay two
+/// slots"), not a claim about any printed card.
+fn two_slot_unattach_activation_witness() -> (
+    GameRunner,
+    engine::types::identifiers::ObjectId,
+    [engine::types::identifiers::ObjectId; 2],
+) {
+    let unattach = AbilityCost::UnattachFrom {
+        filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+        count: 2,
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature(P0, "Two-Slot Unattach Activation Witness", 1, 1)
+        .with_ability_definition(
+            AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+            )
+            .cost(unattach),
+        )
+        .id();
+    let first = scenario
+        .add_creature(P0, "First Two-Slot Unattach Witness", 0, 1)
+        .as_artifact()
+        .id();
+    let second = scenario
+        .add_creature(P0, "Second Two-Slot Unattach Witness", 0, 1)
+        .as_artifact()
+        .id();
+    let mut runner = scenario.build();
+    for attachment in [first, second] {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&attachment)
+            .unwrap()
+            .attached_to = Some(AttachTarget::Object(source));
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .attachments
+            .push(attachment);
+    }
+    (runner, source, [first, second])
+}
+
+/// CR 118.3 + CR 601.2h: a count-2 unattach leg needs two DISTINCT attachments.
+/// Submitting the same id twice passes the raw count (2 == 2) and detaches it
+/// once, so the leg is "paid" with one object — the duplicate guard must refuse
+/// it before any state changes, and the prompt must stay answerable.
+///
+/// Revert probe: at base the handler has no distinctness check, so `[a, a]`
+/// reaches the detach loop and the activation reaches the stack — the
+/// `expect_err` (and the exact-message assertion) panics.
+#[test]
+fn unattach_cost_rejects_the_same_attachment_for_two_slots() {
+    let (mut runner, source, [first, second]) = two_slot_unattach_activation_witness();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the two-slot unattach cost surfaces its payment prompt");
+
+    match runner.state().waiting_for.clone() {
+        WaitingFor::PayCost {
+            kind: PayCostKind::UnattachFrom { .. },
+            count,
+            min_count,
+            ..
+        } => assert_eq!(
+            (count, min_count),
+            (2, 2),
+            "the prompt advertises the leg's exact cardinality"
+        ),
+        other => panic!("expected PayCost UnattachFrom, got {other:?}"),
+    }
+
+    let duplicate = runner
+        .act(GameAction::SelectCards {
+            cards: vec![first, first],
+        })
+        .expect_err("CR 118.3: one attachment cannot pay two slots");
+    let engine::game::EngineError::InvalidAction(message) = &duplicate else {
+        panic!("a repeated attachment must be an InvalidAction, got {duplicate:?}");
+    };
+    assert_eq!(
+        message, "Cannot unattach the same attachment more than once for a cost",
+        "the distinctness guard must be what rejected the payment"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::UnattachFrom { .. },
+            ..
+        }
+    ));
+    for attachment in [first, second] {
+        assert!(
+            runner.state().objects[&attachment].attached_to.is_some(),
+            "a rejected payment must not detach anything"
+        );
+        assert_eq!(runner.state().objects[&attachment].zone, Zone::Battlefield);
+    }
+    assert_eq!(runner.state().stack.len(), 0, "no stack entry on refusal");
+
+    // Reach guard: two distinct attachments pay the two-slot leg.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first, second],
+        })
+        .expect("two distinct attachments pay the two-slot cost");
+    for attachment in [first, second] {
+        assert!(
+            runner.state().objects[&attachment].attached_to.is_none(),
+            "each paid attachment detaches"
+        );
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the activation reaches the stack"
+    );
+}
+
 #[test]
 fn repeated_and_one_of_interactive_activation_costs_surface_each_unpaid_leg() {
     for one_of in [false, true] {
@@ -4674,6 +5413,7 @@ fn mana_selected_exile_cost_redirect_resumes_after_the_paid_prefix_once() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("start the selected-exile mana ability");
     let initial = runner
@@ -4916,27 +5656,32 @@ fn effect_pay_cost_composite_mana_life_prevention_serializes_and_rides_once() {
         .description("Prevent the staged cost move".to_string())]
     .into();
     runner.state_mut().pending_replacement = Some(PendingReplacement {
+        damage_delivery_owner: None,
+        settled_damage_guards: Vec::new(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
             cant_regenerate: false,
             applied: Default::default(),
         },
+        token_substitute: None,
         sacrifice_provenance: None,
         candidates: vec![ReplacementId { source, index: 0 }],
         search_found_candidates: Vec::new(),
+        ordering_peers: Vec::new(),
         depth: 0,
         is_optional: false,
         choice_player: None,
-        library_placement: None,
         exile_controller: None,
         exile_duration: None,
         exile_tracking: engine::types::game_state::ZoneDeliveryExileTracking::None,
         excess_recipient: None,
         lifelink_bonus: 0,
+        source_incarnation: None,
         may_cost_paid: false,
         may_cost_remaining: None,
         delivery_boundary: None,
+        unrepresentable_life_change: Default::default(),
     });
     runner.state_mut().waiting_for = WaitingFor::ReplacementChoice {
         player: P0,
@@ -5526,6 +6271,7 @@ fn direct_priority_mana_root_suspends_its_parent_and_keeps_ledgers_disjoint() {
         .act(GameAction::ActivateAbility {
             source_id: source_a,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("A's {2} Mana component pays through B and pauses on its exile replacement");
 
@@ -5847,6 +6593,7 @@ fn direct_priority_mana_root_orders_the_ancestor_prefix_observer_with_both_refle
         .act(GameAction::ActivateAbility {
             source_id: source_a,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("A's {2} Mana component pays through B and pauses on its exile replacement");
     assert!(
@@ -5985,6 +6732,7 @@ fn masked_cast_root_mana_batch_stays_queued_until_the_spell_is_announced() {
         .act(GameAction::ActivateAbility {
             source_id: source_a,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("A is manually activated during the cast's mana payment");
     assert!(
@@ -6254,6 +7002,7 @@ fn masked_unless_payment_root_mana_batch_stays_queued_until_the_owner_settles() 
         .act(GameAction::ActivateAbility {
             source_id: source_a,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("A is manually activated during the unless payment (CR 118.12)");
     assert!(
@@ -6690,6 +7439,7 @@ fn direct_priority_no_pause_root_releases_its_reflexive_and_observer_as_one_grou
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
 
@@ -6764,6 +7514,7 @@ fn masked_cast_no_pause_root_queues_both_contexts_until_the_spell_is_announced()
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is manually activated during the cast's mana payment");
     assert!(
@@ -6856,6 +7607,7 @@ fn masked_resolution_no_pause_root_queues_both_contexts_until_the_owner_settles(
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is manually activated during the unless payment (CR 118.12)");
     assert!(
@@ -6991,6 +7743,7 @@ fn direct_priority_color_choice_root_releases_the_same_two_context_group() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N's AnyOneColor production opens the colour choice");
     assert!(
@@ -7058,6 +7811,7 @@ fn masked_cast_color_choice_root_releases_the_same_two_context_group() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is manually activated during the cast's mana payment");
     assert!(
@@ -7150,6 +7904,7 @@ fn masked_resolution_color_choice_root_releases_the_same_two_context_group() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is manually activated during the unless payment");
     assert!(
@@ -7418,7 +8173,9 @@ fn add_mana_added_observer(scenario: &mut GameScenario, label: &str, body: Effec
         .with_trigger_definition(
             TriggerDefinition::new(TriggerMode::ManaAdded)
                 .execute(AbilityDefinition::new(AbilityKind::Database, body))
-                .constraint(TriggerConstraint::OncePerTurn)
+                .constraint(TriggerConstraint::OncePerTurn {
+                    spent_by: TriggerLimitSpend::Triggering,
+                })
                 .trigger_zones(vec![Zone::Battlefield]),
         )
         .id()
@@ -7489,6 +8246,7 @@ fn direct_priority_mana_added_bonus_resolves_inline_without_queue_or_stack() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
 
@@ -7588,6 +8346,7 @@ fn direct_priority_mana_added_nonmana_body_is_deferred_as_an_ordinary_trigger() 
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
 
@@ -7688,6 +8447,7 @@ fn masked_cast_mana_added_bonus_is_spendable_before_the_spell_is_announced() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is manually activated during the cast's mana payment");
     assert!(
@@ -7973,6 +8733,7 @@ fn synchronous_delayed_one_shot_taps_for_mana_joins_the_frame_batch_once() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
     assert_eq!(
@@ -8007,6 +8768,7 @@ fn synchronous_delayed_one_shot_taps_for_mana_joins_the_frame_batch_once() {
         .act(GameAction::ActivateAbility {
             source_id: source_n2,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N2 taps for mana with no delayed source installed");
     assert!(
@@ -8050,6 +8812,7 @@ fn duration_bearing_delayed_whenever_event_stays_installed_and_fires_again() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
     assert_eq!(
@@ -8073,6 +8836,7 @@ fn duration_bearing_delayed_whenever_event_stays_installed_and_fires_again() {
         .act(GameAction::ActivateAbility {
             source_id: source_n2,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N2 taps for mana while the duration-bearing source is still installed");
     assert!(
@@ -9341,6 +10105,8 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
             trigger_event: None,
             effect_description: Some("prevented unless payment witness".to_string()),
             remaining: vec![P1],
+            repeat: None,
+            affected_object: None,
         },
         None,
     )
@@ -9366,7 +10132,8 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
             trigger_event: None,
             effect_description: Some(ref description),
             ref remaining,
-        } if cost == &unless_cost
+
+            ..} if cost == &unless_cost
             && resumed_effect.as_ref() == &pending_effect
             && description == "prevented unless payment witness"
             && remaining == &vec![P1]
@@ -9717,6 +10484,7 @@ fn automatic_phyrexian_activation_retries_after_source_cost_redirect() {
         .act(GameAction::ActivateAbility {
             source_id: activator,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("automatic activation reaches the source-cost replacement choice");
     assert!(matches!(
@@ -9791,6 +10559,7 @@ fn automatic_ordinary_activation_retries_after_source_cost_redirect() {
         .act(GameAction::ActivateAbility {
             source_id: activator,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("ordinary activation reaches the source-cost replacement choice");
     assert!(matches!(
@@ -9870,6 +10639,7 @@ fn targeted_mana_tap_hand_exile_cost_retries_after_source_cost_redirect_without_
         .act(GameAction::ActivateAbility {
             source_id: activator,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the targeted activation announces before paying its costs");
     assert!(matches!(
@@ -10235,6 +11005,7 @@ fn mana_cost_proliferate_post_effect_serializes_until_answered_then_resumes_root
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the real mana-ability action reaches its Proliferate post-effect");
     assert!(matches!(
@@ -10352,6 +11123,7 @@ fn optional_post_effect_settles_before_resuming_the_parked_mana_root() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the mana ability's mandatory redirect reaches its optional post-effect");
     assert!(
@@ -11349,19 +12121,24 @@ fn cascade_bottom_batch_pauses_for_library_redirect_before_completion() {
     resolve_ability_chain(runner.state_mut(), &ability, &mut initial_events, 0)
         .expect("cascade should reach its library-bottom cleanup");
 
+    // CR 101.4c: the staged bottom batch consults every miss before any
+    // prompt, so P0 holds one placement decision per miss and first chooses
+    // which to make (the first announced one). The later misses are the parked
+    // suffix as held decisions (unconsulted `remaining` entries before the
+    // scheduler), still batch-owned.
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
+            WaitingFor::ReplacementDecisionOrder { player: P0, .. }
         ),
         "the first cascade bottom placement must surface its competing Moved redirects"
     );
-    let parked_order = runner
-        .state()
-        .active_batch_delivery()
-        .expect("the remaining randomized cascade suffix must be batch-owned")
-        .remaining
-        .clone();
+    let announced = make_first_held_decision(&mut runner, P0, &misses);
+    let parked_order = announced[1..].to_vec();
+    assert!(
+        runner.state().active_batch_delivery().is_some(),
+        "the remaining randomized cascade suffix must be batch-owned"
+    );
     assert_eq!(
         parked_order.len(),
         misses.len() - 1,
@@ -11388,9 +12165,19 @@ fn cascade_bottom_batch_pauses_for_library_redirect_before_completion() {
         Zone::Library,
         "the chosen redirect suppresses the original bottom placement"
     );
+    // The suffix re-pauses: P0 still holds both later placements, so it orders
+    // them again (CR 101.4c) and makes the next announced one first.
     assert!(
-        matches!(redirected.waiting_for, WaitingFor::ReplacementChoice { .. }),
+        matches!(
+            redirected.waiting_for,
+            WaitingFor::ReplacementDecisionOrder { player: P0, .. }
+        ),
         "the remaining batch suffix must re-pause while the Library redirects remain active"
+    );
+    assert_eq!(
+        make_first_held_decision(&mut runner, P0, &parked_order),
+        parked_order,
+        "the re-pause offers the suffix in its announcement order"
     );
     for redirect_source in redirect_sources {
         runner
@@ -11404,6 +12191,15 @@ fn cascade_bottom_batch_pauses_for_library_redirect_before_completion() {
     let completed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("the now-unredirected parked cascade suffix drains");
+    // CR 616.1: the last miss's decision was held while the redirects were
+    // active. They are gone when it would be asked, so the scheduler consults
+    // that placement again instead of asking a choice that no longer exists,
+    // and the batch completes.
+    assert!(
+        matches!(completed.waiting_for, WaitingFor::Priority { .. }),
+        "a held decision whose replacements are gone is not asked, got {:?}",
+        completed.waiting_for
+    );
     let library: Vec<_> = runner.state().players[P0.0 as usize]
         .library
         .iter()
@@ -11812,6 +12608,7 @@ fn put_on_top_batch_redirects_and_preserves_chosen_order_without_redirects() {
             target: TargetFilter::Any,
             count: QuantityExpr::Fixed { value: 0 },
             position: engine::types::ability::LibraryPosition::Top,
+            arranger: None,
         },
         vec![TargetRef::Object(first), TargetRef::Object(second)],
         source,
@@ -11846,23 +12643,22 @@ fn put_on_top_batch_redirects_and_preserves_chosen_order_without_redirects() {
     resolve_ability_chain(redirected.state_mut(), &ability, &mut redirected_events, 0)
         .expect("put-on-top reaches its first library placement");
 
+    // CR 101.4c: the staged top placement consults both cards before any
+    // prompt, so P0 holds both placements and first chooses which to make (the
+    // first announced). The other card is the parked suffix as a held decision.
     assert!(
         matches!(
             redirected.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
+            WaitingFor::ReplacementDecisionOrder { player: P0, .. }
         ),
         "the first top placement must surface its competing Moved redirects"
     );
+    let announced = make_first_held_decision(&mut redirected, P0, &[first, second]);
     assert!(
         redirected.state().active_batch_delivery().is_some(),
         "the remaining placement must be carried by the batch across the pause"
     );
-    let parked_order = redirected
-        .state()
-        .active_batch_delivery()
-        .expect("the remaining top placement is batch-owned")
-        .remaining
-        .clone();
+    let parked_order = announced[1..].to_vec();
     assert!(
         !redirected_events.iter().any(|event| matches!(
             event,
@@ -11876,15 +12672,35 @@ fn put_on_top_batch_redirects_and_preserves_chosen_order_without_redirects() {
     );
     let first_redirect = redirected
         .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("choosing the first top-placement redirect delivers that card");
+        .expect("choosing the first redirect advances the batch's approval");
     let redirected_id = [first, second]
         .into_iter()
         .find(|id| !parked_order.contains(id))
         .expect("the attempted top card is outside the parked suffix");
     assert_eq!(
         redirected.state().objects[&redirected_id].zone,
-        Zone::Graveyard,
-        "the replacement suppresses placement at the old top position"
+        Zone::Hand,
+        "approved members wait for the entire batch's replacement consultation"
+    );
+    // CR 616.1: consult every member before delivering the modified batch event.
+    assert_eq!(
+        redirected.state().objects[&parked_order[0]].zone,
+        Zone::Hand
+    );
+    assert_eq!(
+        redirected.state().players[P0.0 as usize].library.front(),
+        Some(&marker)
+    );
+    assert_eq!(
+        redirected
+            .state()
+            .active_batch_delivery()
+            .expect("the approving batch remains parked")
+            .staged
+            .as_ref()
+            .expect("top placement uses staged delivery")
+            .stage,
+        engine::types::game_state::BatchDeliveryStage::Approving
     );
     assert!(
         matches!(
@@ -11905,6 +12721,11 @@ fn put_on_top_batch_redirects_and_preserves_chosen_order_without_redirects() {
     let completed = redirected
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("the now-unredirected top-placement suffix drains");
+    assert_eq!(
+        redirected.state().objects[&redirected_id].zone,
+        Zone::Graveyard,
+        "the first approved redirect is delivered when the batch settles"
+    );
     assert_eq!(
         redirected.state().players[P0.0 as usize]
             .library
@@ -11931,6 +12752,7 @@ fn put_on_top_batch_redirects_and_preserves_chosen_order_without_redirects() {
         1,
         "PutAtLibraryPosition completes exactly once after the whole batch settles"
     );
+    assert!(matches!(completed.waiting_for, WaitingFor::Priority { .. }));
 }
 
 /// W-L2: A declined Discover keeps its hit and chain tail parked until the
@@ -12030,9 +12852,12 @@ fn discover_bottom_batch_pauses_before_its_hit_and_continuation_complete() {
             choice: engine::types::actions::CastChoice::Decline,
         })
         .expect("declined discover starts the replacement-aware miss batch");
+    // CR 101.4c: the staged miss batch consults both misses before any prompt,
+    // so P0 holds both placements and first chooses which to make (the first
+    // announced). The other miss is the parked suffix as a held decision.
     assert!(matches!(
         paused.waiting_for,
-        WaitingFor::ReplacementChoice { .. }
+        WaitingFor::ReplacementDecisionOrder { player: P0, .. }
     ));
     assert_eq!(
         runner.state().objects[&hit].zone,
@@ -12040,12 +12865,12 @@ fn discover_bottom_batch_pauses_before_its_hit_and_continuation_complete() {
         "the raw hit-to-hand instruction waits until the miss batch completes"
     );
     assert_eq!(runner.state().players[P0.0 as usize].life, 20);
-    let parked_order = runner
-        .state()
-        .active_batch_delivery()
-        .expect("the remaining randomized discover misses are batch-owned")
-        .remaining
-        .clone();
+    let announced = make_first_held_decision(&mut runner, P0, &[miss_a, miss_b]);
+    assert!(
+        runner.state().active_batch_delivery().is_some(),
+        "the remaining randomized discover misses are batch-owned"
+    );
+    let parked_order = announced[1..].to_vec();
     let first_redirect = runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("the first discover miss is redirected before the batch completes");
@@ -12668,6 +13493,7 @@ fn library_effect_placements_stay_synchronous_without_redirects() {
                 target: TargetFilter::Any,
                 count: QuantityExpr::Fixed { value: 0 },
                 position: engine::types::ability::LibraryPosition::Top,
+                arranger: None,
             },
             vec![TargetRef::Object(first), TargetRef::Object(second)],
             put_source,
@@ -12728,6 +13554,7 @@ fn put_on_top_or_bottom_redirect_pauses_before_continuation() {
         Effect::PutOnTopOrBottom {
             target: TargetFilter::Any,
             chooser: TargetFilter::ParentTargetOwner,
+            top_position: Default::default(),
         },
         vec![TargetRef::Object(target)],
         source,
@@ -12822,6 +13649,7 @@ fn dig_kept_nonbattlefield_redirect_pauses_before_tail() {
             up_to: false,
             filter: TargetFilter::Any,
             rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -12922,6 +13750,7 @@ fn r2_effect_zone_moves_stay_synchronous_without_redirects() {
         Effect::PutOnTopOrBottom {
             target: TargetFilter::Any,
             chooser: TargetFilter::ParentTargetOwner,
+            top_position: Default::default(),
         },
         vec![TargetRef::Object(top_target)],
         top_source,
@@ -12972,6 +13801,7 @@ fn r2_effect_zone_moves_stay_synchronous_without_redirects() {
             up_to: false,
             filter: TargetFilter::Any,
             rest_destination: Some(Zone::Graveyard),
+            rest_remainder: engine::types::ability::DigRestRemainder::Route,
             rest_split_top_count: None,
             rest_order: DigRestOrder::Preserve,
             reveal: true,
@@ -13388,7 +14218,7 @@ fn targeted_sacrifice_reparks_replacement_before_terminal_effect_resolved() {
     let ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Any,
-            count: QuantityExpr::Fixed { value: 2 },
+            count: QuantityExpr::Fixed { value: 2 }.into(),
             min_count: 0,
         },
         vec![TargetRef::Object(first), TargetRef::Object(second)],
@@ -13418,12 +14248,15 @@ fn targeted_sacrifice_reparks_replacement_before_terminal_effect_resolved() {
 
     let first_resumed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("the first replacement delivers and re-parks the second sacrifice");
+        .expect("the first replacement queues its move and re-parks the second sacrifice");
     assert!(matches!(
         first_resumed.waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(runner.state().objects[&first].zone, Zone::Exile);
+    // CR 616.1: the answer decides how the first permanent moves, but the two
+    // sacrifices are one simultaneous action: nothing moves until the second
+    // permanent's replacements have been consulted too.
+    assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
     assert!(
         !initial_events
@@ -13444,6 +14277,7 @@ fn targeted_sacrifice_reparks_replacement_before_terminal_effect_resolved() {
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("the remaining selected sacrifice and terminal tail resolve");
     assert!(matches!(completed.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(runner.state().objects[&first].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&second].zone, Zone::Exile);
     assert_eq!(runner.state().last_effect_count, Some(2));
     assert_eq!(
@@ -13484,7 +14318,7 @@ fn mandatory_all_sacrifice_completes_synchronously() {
     let ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Typed(TypedFilter::creature()),
-            count: QuantityExpr::Fixed { value: 2 },
+            count: QuantityExpr::Fixed { value: 2 }.into(),
             min_count: 0,
         },
         vec![],
@@ -13538,7 +14372,7 @@ fn effect_zone_sacrifice_replacement_preserves_tracked_set_and_tail() {
     let ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Typed(TypedFilter::creature()),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![],
@@ -13878,6 +14712,7 @@ fn effect_zone_put_on_top_hand_redirect_pauses_before_tail() {
             ),
             count: QuantityExpr::Fixed { value: 1 },
             position: engine::types::ability::LibraryPosition::Top,
+            arranger: None,
         },
         vec![],
         source,
@@ -13990,6 +14825,7 @@ fn effect_zone_put_at_library_position_rejects_duplicate_selection() {
             ),
             count: QuantityExpr::Fixed { value: 2 },
             position: engine::types::ability::LibraryPosition::Top,
+            arranger: None,
         },
         vec![],
         source,
@@ -14116,6 +14952,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
     ] {
         let mut runner = GameRunner::from_state(base_state.clone());
         runner.state_mut().waiting_for = WaitingFor::EffectZoneChoice {
+            performed_by: None,
             player: P0,
             cards: vec![hand_first, library_first, hand_second, library_second],
             count: 4,
@@ -14133,14 +14970,17 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
             track_exiled_by_source: false,
             face_down_in_exile: engine::types::ability::ExileConcealment::Public,
             face_down_profile: None,
+            with_entry_effect: None,
             enter_with_counters: vec![],
             conditional_enter_with_counters: vec![],
             count_param: 0,
             library_position: Some(position),
+            library_shuffle: engine::types::ability::LibraryShuffleMode::PerObject,
             mass_library_order: None,
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            privacy_zones: None,
         };
 
         let completed = runner
@@ -15463,7 +16303,9 @@ fn optional_mana_added_bonus_observer(scenario: &mut GameScenario, label: &str) 
                     AbilityDefinition::new(AbilityKind::Database, mana_added_bonus_mana_body())
                         .optional(),
                 )
-                .constraint(TriggerConstraint::OncePerTurn)
+                .constraint(TriggerConstraint::OncePerTurn {
+                    spent_by: TriggerLimitSpend::Triggering,
+                })
                 .trigger_zones(vec![Zone::Battlefield]),
         )
         .id()
@@ -15530,6 +16372,7 @@ fn accepted_optional_mana_body_pauses_the_frame_and_resumes_it_on_accept() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
     assert_optional_pause_is_open_and_nothing_released(
@@ -15602,6 +16445,7 @@ fn accepted_optional_mana_body_declined_still_resumes_the_frame_once() {
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
     assert_optional_pause_is_open_and_nothing_released(
@@ -15656,7 +16500,9 @@ fn opponent_may_mana_added_bonus_observer(scenario: &mut GameScenario, label: &s
         .with_trigger_definition(
             TriggerDefinition::new(TriggerMode::ManaAdded)
                 .execute(body)
-                .constraint(TriggerConstraint::OncePerTurn)
+                .constraint(TriggerConstraint::OncePerTurn {
+                    spent_by: TriggerLimitSpend::Triggering,
+                })
                 .trigger_zones(vec![Zone::Battlefield]),
         )
         .id()
@@ -15678,6 +16524,7 @@ fn accepted_opponent_may_mana_body_pauses_on_the_nonactivator_and_resumes_the_fr
         .act(GameAction::ActivateAbility {
             source_id: source_n,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("N is activated directly from Priority");
     let WaitingFor::OpponentMayChoice { player, .. } = paused.waiting_for else {
@@ -15731,7 +16578,7 @@ fn accepted_opponent_may_mana_body_pauses_on_the_nonactivator_and_resumes_the_fr
 /// on two competing graveyard-to-Exile redirects (index 0 sends them to Hand);
 /// `a` and `c` are delivered to Exile. The watcher is a Murktide-class
 /// "leaves your graveyard" trigger.
-fn delve_commit_with_parking_fuel(selected: &str) -> ([Zone; 4], u32) {
+fn delve_commit_with_parking_fuel(selected: &str, mode: LoopDetectionMode) -> ([Zone; 4], u32) {
     let watcher_text = "Flying\nWhenever an instant or sorcery card leaves your graveyard, put a +1/+1 counter on this creature.";
     let delve_text = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nDraw three cards.";
     let mut scenario = GameScenario::new();
@@ -15774,6 +16621,7 @@ fn delve_commit_with_parking_fuel(selected: &str) -> ([Zone; 4], u32) {
         )],
     );
     let mut runner = scenario.build();
+    runner.state_mut().loop_detection = mode;
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -15812,6 +16660,22 @@ fn delve_commit_with_parking_fuel(selected: &str) -> ([Zone; 4], u32) {
     );
     assert!(matches!(waiting_for, WaitingFor::Priority { player: P0 }));
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    // CR 601.2h + CR 603.3 + CR 117.5: drain gate admits watcher triggers below a
+    // waiting spell — each fuel's trigger is above it at the first priority.
+    let state = runner.state();
+    let names: Vec<&str> = state
+        .stack
+        .iter()
+        .map(|entry| state.objects[&entry.source_id].name.as_str())
+        .collect();
+    assert!(
+        state.deferred_triggers.is_empty(),
+        "{mode:?}: {:?}",
+        state.deferred_triggers.len()
+    );
+    let mut expected = vec!["Delve Spell"];
+    expected.extend(std::iter::repeat_n("Graveyard Watcher", selected.len()));
+    assert_eq!(names, expected, "{mode:?}");
     for _ in 0..12 {
         if runner.state().stack.is_empty() {
             break;
@@ -15836,52 +16700,201 @@ fn delve_commit_with_parking_fuel(selected: &str) -> ([Zone; 4], u32) {
 /// leaves the graveyard as part of the cast, so its trigger is not lost.
 #[test]
 fn commit_parking_on_second_fuel_keeps_first_fuels_leaves_graveyard_trigger() {
-    let (zones, counters) = delve_commit_with_parking_fuel("ab");
-    assert_eq!(
-        zones,
-        [Zone::Exile, Zone::Hand, Zone::Graveyard, Zone::Graveyard]
-    );
-    assert_eq!(counters, 2);
+    for mode in MODES {
+        let (zones, counters) = delve_commit_with_parking_fuel("ab", mode);
+        assert_eq!(
+            zones,
+            [Zone::Exile, Zone::Hand, Zone::Graveyard, Zone::Graveyard]
+        );
+        assert_eq!(counters, 2);
+    }
 }
 
 /// Sibling of the above: the parking fuel comes first, so the span the park
 /// covers is empty and the delivered second fuel triggers normally.
 #[test]
 fn commit_parking_on_first_fuel_keeps_second_fuels_leaves_graveyard_trigger() {
-    let (zones, counters) = delve_commit_with_parking_fuel("bc");
-    assert_eq!(
-        zones,
-        [Zone::Graveyard, Zone::Hand, Zone::Exile, Zone::Graveyard]
-    );
-    assert_eq!(counters, 2);
+    for mode in MODES {
+        let (zones, counters) = delve_commit_with_parking_fuel("bc", mode);
+        assert_eq!(
+            zones,
+            [Zone::Graveyard, Zone::Hand, Zone::Exile, Zone::Graveyard]
+        );
+        assert_eq!(counters, 2);
+    }
 }
 
 /// CR 603.2 + CR 616.1: a commit that parks on its second fuel after resuming
 /// from the first keeps the triggers of both parked fuel.
 #[test]
 fn commit_two_parking_fuel_keeps_both_fuels_leaves_graveyard_trigger() {
-    let (zones, counters) = delve_commit_with_parking_fuel("bd");
-    assert_eq!(
-        zones,
-        [Zone::Graveyard, Zone::Hand, Zone::Graveyard, Zone::Hand]
-    );
-    assert_eq!(counters, 2);
+    for mode in MODES {
+        let (zones, counters) = delve_commit_with_parking_fuel("bd", mode);
+        assert_eq!(
+            zones,
+            [Zone::Graveyard, Zone::Hand, Zone::Graveyard, Zone::Hand]
+        );
+        assert_eq!(counters, 2);
+    }
 }
 
 #[test]
 fn commit_four_fuel_with_two_parks_triggers_for_every_fuel() {
-    let (zones, counters) = delve_commit_with_parking_fuel("abcd");
-    assert_eq!(zones, [Zone::Exile, Zone::Hand, Zone::Exile, Zone::Hand]);
-    assert_eq!(counters, 4);
+    for mode in MODES {
+        let (zones, counters) = delve_commit_with_parking_fuel("abcd", mode);
+        assert_eq!(zones, [Zone::Exile, Zone::Hand, Zone::Exile, Zone::Hand]);
+        assert_eq!(counters, 4);
+    }
 }
 
 /// Control: one park among three fuel, so the resume never parks again.
 #[test]
 fn commit_with_one_parking_fuel_among_three_triggers_for_every_fuel() {
-    let (zones, counters) = delve_commit_with_parking_fuel("abc");
-    assert_eq!(
-        zones,
-        [Zone::Exile, Zone::Hand, Zone::Exile, Zone::Graveyard]
+    for mode in MODES {
+        let (zones, counters) = delve_commit_with_parking_fuel("abc", mode);
+        assert_eq!(
+            zones,
+            [Zone::Exile, Zone::Hand, Zone::Exile, Zone::Graveyard]
+        );
+        assert_eq!(counters, 3);
+    }
+}
+
+/// CR 118.11 + CR 702.62a: the paid self-exile may be redirected. Only face-up exile gets counters.
+#[test]
+fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
+    use engine::ai_support::{candidate_actions, legal_actions, witness_payment_continuations};
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let mountain = s.add_basic_land(P0, ManaColor::Red);
+    let card = s.add_creature_to_hand_from_oracle(P0, "Greater Gargadon", 9, 7,
+        "Suspend 10—{R}\nSacrifice an artifact, creature, or land: Remove a time counter from this card. Activate only if this card is suspended.").id();
+    // No printed card makes this Hand-to-Exile move optionally go to the graveyard.
+    // Dauthi Voidwalker redirects moves in the opposite direction. This optional
+    // fixture exercises the same cost-move continuation as the Plot witness above.
+    s.add_creature(P0, "Optional Suspend Exile Redirect", 0, 0)
+        .as_enchantment()
+        .with_replacement_definition(
+            redirect_moved_to(Zone::Exile, Zone::Graveyard)
+                .mode(ReplacementMode::Optional { decline: None }),
+        );
+    let mut r = s.build();
+    let action = legal_actions(r.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action,
+                GameAction::ActivateAbility { source_id, .. } if *source_id == card
+            )
+        })
+        .expect("Suspend is offered through the real action");
+    let GameAction::ActivateAbility { ability_index, .. } = action else {
+        unreachable!()
+    };
+    let opened = r
+        .act(GameAction::ActivateAbility {
+            source_id: card,
+            ability_index,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("the selected Suspend opens Manual payment");
+    assert!(matches!(
+        opened.waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let (_, _, mut grouped) = engine::ai_support::legal_actions_for_viewer(r.state(), P0);
+    let tap = grouped
+        .remove(&mountain)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|action| {
+            matches!(
+                action,
+                GameAction::TapLandForMana { .. } | GameAction::ActivateManaSource { .. }
+            )
+        })
+        .expect("the Mountain offers its mana action");
+    r.act(tap).unwrap();
+
+    let confirm = witness_payment_continuations(r.state(), &[GameAction::PassPriority]);
+    assert!(
+        confirm.successors[0].is_some(),
+        "the witness follows the parked self-exile"
     );
-    assert_eq!(counters, 3);
+    let paused = r
+        .act(GameAction::PassPriority)
+        .expect("pay the red and reach the move choice");
+    assert!(matches!(
+        paused.waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+    assert!(r.state().objects[&card].counters.is_empty());
+    assert!(paused.events.iter().all(|event| !matches!(
+        event,
+        GameEvent::AbilityActivated { .. } | GameEvent::CounterAdded { .. }
+    )));
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().players[P0.0 as usize].mana_pool.total(), 0);
+
+    let actions: Vec<_> = candidate_actions(r.state())
+        .into_iter()
+        .map(|candidate| candidate.action)
+        .collect();
+    let certificates = witness_payment_continuations(r.state(), &actions);
+    for (index, destination) in [(0, Zone::Graveyard), (1, Zone::Exile)] {
+        let selection = GameAction::ChooseReplacement { index };
+        let slot = actions
+            .iter()
+            .position(|action| *action == selection)
+            .unwrap();
+        assert!(
+            certificates.successors[slot].is_some(),
+            "certify redirect and ordinary delivery"
+        );
+        let mut branch = GameRunner::from_state(r.state().clone());
+        let result = branch
+            .act(selection)
+            .expect("settle the selected replacement branch");
+        assert!(matches!(
+            result.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        let object = &branch.state().objects[&card];
+        assert_eq!(object.zone, destination);
+        assert!(!object.face_down);
+        let should_suspend = destination == Zone::Exile;
+        assert_eq!(
+            object
+                .counters
+                .get(&CounterType::Time)
+                .copied()
+                .unwrap_or_default(),
+            if should_suspend { 10 } else { 0 }
+        );
+        assert_eq!(branch.state().players[P0.0 as usize].mana_pool.total(), 0);
+        assert!(branch.state().stack.is_empty());
+        let events: Vec<_> = paused.events.iter().chain(&result.events).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::ZoneChanged {
+            object_id, from: Some(Zone::Hand), to, ..
+        } if *object_id == card && *to == destination))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::CounterAdded {
+            object_id, counter_type: CounterType::Time, count: 10, actor: P0,
+        } if *object_id == card))
+                .count(),
+            usize::from(should_suspend)
+        );
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::AbilityActivated { .. })));
+    }
 }

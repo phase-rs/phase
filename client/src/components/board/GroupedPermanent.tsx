@@ -70,12 +70,14 @@ function waitingForPlayer(waitingFor: WaitingFor | null | undefined): number | n
     case "ChooseTokenHost":
     case "TriggerTargetSelection":
     case "RetargetChoice":
+    case "ChooseObjectsSelection":
     case "PayCost":
     case "EffectZoneChoice":
     case "WardSacrificeChoice":
     case "UnlessBounceChoice":
     case "ChooseRingBearer":
     case "BlightChoice":
+    case "UnlessBlightChoice":
     case "CrewVehicle":
     case "StationTarget":
     case "SaddleMount":

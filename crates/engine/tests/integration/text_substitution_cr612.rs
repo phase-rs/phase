@@ -1,5 +1,6 @@
 //! CR 612: word-substitution text changes driven through the real cast pipeline with the cards' verbatim Oracle text from the shared card database.
 
+use engine::types::game_state::CastPaymentMode;
 use std::collections::BTreeSet;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -573,6 +574,7 @@ fn mana_symbols_are_not_words_but_the_color_word_is() {
         .act(GameAction::ActivateAbility {
             source_id: monument,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate the mana ability");
     let WaitingFor::ChooseManaColor { choice, .. } = &runner.state().waiting_for else {
@@ -832,8 +834,8 @@ fn crystal_spray_prompts_both_domains_then_draws() {
         let (a, b) = o.split_once(" -> ").unwrap();
         a != b
     }));
-    assert!(options.contains(&"Black -> Blue".to_string()));
-    assert!(options.contains(&"Forest -> Island".to_string()));
+    assert!(options.iter().any(|i: &String| i == "Black -> Blue"));
+    assert!(options.iter().any(|i: &String| i == "Forest -> Island"));
 
     runner
         .act(GameAction::ChooseOption {
@@ -879,8 +881,8 @@ fn sleight_of_mind_offers_only_color_pairs_and_latches_nothing_for_a_bad_answer(
         panic!("expected a labeled prompt");
     };
     assert_eq!(options.len(), 20, "only the 20 color pairs");
-    assert!(!options.contains(&"Black -> Black".to_string()));
-    assert!(!options.contains(&"Forest -> Island".to_string()));
+    assert!(!options.iter().any(|i: &String| i == "Black -> Black"));
+    assert!(!options.iter().any(|i: &String| i == "Forest -> Island"));
     assert!(
         runner
             .act(GameAction::ChooseOption {

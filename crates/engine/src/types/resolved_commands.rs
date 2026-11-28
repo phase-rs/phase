@@ -3,7 +3,7 @@
 //! P1 established provenance and ordering. P2 makes mana insert and exact
 //! spend commands executable through their owning authority appliers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -13,13 +13,15 @@ use crate::game::game_object::AttachTarget;
 use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
-use super::ability::{ContinuousModification, TriggerDefinitionRef};
+use super::ability::{
+    ChosenAttribute, ContinuousModification, ResolvedAbility, TriggerDefinitionRef,
+};
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::game_state::{
-    CastOccurrence, DelayedTrigger, SpellCastRecord, StackEntry, StackEntryKind, StackPaidSnapshot,
-    TransientContinuousEffect, ZoneChangeRecord,
+    CastOccurrence, CyclingOccurrence, CyclingRecord, DelayedTrigger, SpellCastRecord, StackEntry,
+    StackEntryKind, StackPaidSnapshot, TransientContinuousEffect, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
@@ -29,6 +31,7 @@ use super::mana::{ManaPipId, ManaUnit};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::proposed_event::{CopyTokenSpec, TokenSpec};
 use super::resolution::{FrameKind, ResolutionFrame, ResolutionStackError};
+use super::stickers::StickerLocator;
 use super::zones::Zone;
 
 /// Globally ordered identity of a resolved command.
@@ -158,7 +161,8 @@ pub struct ResolvedObjectCounterCommand {
 
 /// One exact CR 701.27a transform of a double-faced permanent.
 ///
-/// CR 613.7g: a permanent that transforms receives a NEW timestamp, which
+/// CR 613.7g + CR 730.2i: a double-faced permanent that transforms receives a new timestamp,
+/// and a merged permanent keeps its own; `resulting_timestamp` is the settled one, which
 /// orders it against continuous effects in the layer system. Replay installs
 /// the exact recorded timestamp instead of re-drawing one from
 /// `GameState::next_timestamp` — mirroring the zone-change family's
@@ -343,8 +347,9 @@ pub struct ResolvedContinuousEffectCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Exact records selected at one settled CR 611.2b state-duration boundary.
-/// Replay consumes these operands without rechecking their expired conditions.
+/// Exact records selected at one settled CR 611.2b state-duration boundary, or
+/// a single-cast grant its cast used up. Replay consumes these
+/// operands without rechecking their expired conditions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedContinuousEffectRetirementCommand {
@@ -424,8 +429,12 @@ pub enum ResolvedContinuousEffectRetirementInvariantError {
     EmptyBatch,
     #[error("continuous-effect retirement repeats operand id {0}")]
     DuplicateOperandId(u64),
-    #[error("continuous-effect retirement operand {0} is not a state duration")]
-    NotStateDuration(u64),
+    /// CR 611.2b: only a state duration, or a used single-cast grant,
+    /// ends outside its stated duration.
+    #[error(
+        "continuous-effect retirement operand {0} is neither a state duration nor a single-cast grant"
+    )]
+    NotRetirable(u64),
     #[error("continuous-effect retirement operand {0} is not installed")]
     MissingEffect(u64),
     #[error("continuous-effect retirement id {0} has multiple installed records")]
@@ -449,14 +458,33 @@ impl ResolvedContinuousEffectRetirementCommand {
                     ResolvedContinuousEffectRetirementInvariantError::DuplicateOperandId(effect.id),
                 );
             }
-            if !effect.duration.is_for_as_long_as() {
+            if !effect.duration.is_for_as_long_as() && !grants_single_cast(effect) {
                 return Err(
-                    ResolvedContinuousEffectRetirementInvariantError::NotStateDuration(effect.id),
+                    ResolvedContinuousEffectRetirementInvariantError::NotRetirable(effect.id),
                 );
             }
         }
         Ok(())
     }
+}
+
+/// An effect whose Oracle wording grants ONE cast ("you may cast a creature
+/// spell from your graveyard this turn") ends with the cast it authorized,
+/// before its stated duration runs out.
+fn grants_single_cast(effect: &TransientContinuousEffect) -> bool {
+    effect.modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantStaticAbility { definition }
+                if matches!(
+                    definition.mode,
+                    super::statics::StaticMode::GraveyardCastPermission {
+                        cast_limit: super::statics::PermissionCastLimit::Single,
+                        ..
+                    }
+                )
+        )
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -528,6 +556,8 @@ pub enum ResolvedCombatMembershipEdit {
     Attack {
         resulting_defending_player: PlayerId,
         resulting_attack_target: AttackTarget,
+        #[serde(default)]
+        resulting_attack_target_identity: Option<ObjectIncarnationRef>,
     },
     /// CR 509.1g + CR 506.3e: the object became a blocking creature for the
     /// recorded attacker, which becomes blocked per CR 509.1h.
@@ -550,6 +580,13 @@ pub enum ResolvedCombatMembershipEdit {
     Remove {
         expected_participation: CombatParticipation,
     },
+    /// CR 506.4 + CR 506.4c + CR 506.4d + CR 506.4e: the object, a planeswalker or
+    /// battle whose characteristics changed, stopped being attacked. Only its
+    /// incoming attacked relations end: the listed attackers (in declaration
+    /// order) stay attacking creatures, attacking nothing, and the object keeps
+    /// any role of its own. The applier requires the same attackers still attack
+    /// this exact object before retiring their edges.
+    RetireAttacked { expected_attacked_by: Vec<ObjectId> },
 }
 
 /// Typed failure while applying one already-resolved combat-membership edit.
@@ -588,6 +625,14 @@ pub enum ResolvedCombatMembershipReplayInvariantError {
         object: ObjectId,
         expected: Box<CombatParticipation>,
         found: Box<CombatParticipation>,
+    },
+    #[error(
+        "combat-membership attacked-relation retirement mismatch for {object:?}: expected attackers {expected:?}, found {found:?}"
+    )]
+    RetiredAttackMismatch {
+        object: ObjectId,
+        expected: Vec<ObjectId>,
+        found: Vec<ObjectId>,
     },
 }
 
@@ -818,9 +863,24 @@ pub struct ResolvedTokenCreationCommand {
     /// CR 614.1: the post-replacement tapped state the token actually entered
     /// with, not the spec's pre-replacement request.
     pub resulting_tapped: bool,
+    /// CR 614.12a + CR 400.7: the entrant's as-enters answers (entry-payment
+    /// latches, self `choose` latches) as they rode the entry event. The
+    /// applier installs them onto the materialized object before its
+    /// entry-record snapshot, mirroring the live fold; without them a replayed
+    /// copy of a payment creature has no latch and its CDA reads 0. `default`
+    /// keeps pre-change journals parsing; `skip_serializing_if` keeps the
+    /// empty case byte-identical on the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_choices: Vec<ChosenAttribute>,
     /// The `next_object_id` high-water after this token's id was drawn, so a
     /// replay resuming from a shorter prefix cannot hand the same id out twice.
     pub resulting_next_object_id: u64,
+    /// CR 614.6: the zone the token was created in when a replacement sent its
+    /// entry elsewhere (Hallowed Moonlight's exile); `None` is the ordinary
+    /// battlefield birth. `default` keeps pre-change journals parsing and
+    /// `skip_serializing_if` keeps the ordinary case byte-identical on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_zone: Option<Zone>,
     pub cause: RulesExecutionNodeRef,
 }
 
@@ -925,7 +985,7 @@ pub struct ResolvedInformationCommand {
 /// One exact constrained-trigger ledger fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTriggerLedgerEdit {
-    /// CR 603.2c: This trigger occurrence has used its one-per-turn fact.
+    /// CR 603.2: This trigger occurrence has used its once-each-turn trigger limit.
     OncePerTurn,
     /// CR 603.2c: This trigger occurrence has used its one-per-game fact.
     OncePerGame,
@@ -933,6 +993,8 @@ pub enum ResolvedTriggerLedgerEdit {
     OncePerOpponentPerTurn { opponent: PlayerId },
     /// Increment from the captured prior count for MaxTimesPerTurn.
     MaxTimesPerTurn { expected_old: u32 },
+    /// CR 603.2h: this player took this ability's indicated action this turn.
+    IndicatedActionTaken { player: PlayerId },
 }
 
 /// A named once-per-turn permission slot consumed by a completed play or cast.
@@ -953,6 +1015,13 @@ pub enum ResolvedOncePerTurnPermission {
 /// bulk clears intentionally belong to the future turn-transition family.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedLedgerEdit {
+    /// CR 702.29c + CR 702.29f: Append one completed cycling activation.
+    CompletedCycle {
+        player: PlayerId,
+        record: CyclingRecord,
+        expected_history_len: usize,
+        stack_entry: ObjectId,
+    },
     /// CR 601.2i: Append one finalized spell-cast fact to this player's history.
     SpellCast {
         player: PlayerId,
@@ -971,8 +1040,7 @@ pub enum ResolvedLedgerEdit {
     /// journal existed; it replays its counts and appends nothing (never a
     /// defaulted historical activation). A half-present pair is refused.
     AbilityActivated {
-        source: super::identifiers::ObjectId,
-        ability_index: usize,
+        key: super::game_state::AbilityUsageKey,
         expected_turn_count: u32,
         expected_game_count: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1040,12 +1108,20 @@ pub struct ResolvedLibraryShuffleCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// CR 613.7k: one retained sticker's renewal, in prior relative timestamp order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainedStickerTimestamp {
+    pub locator: StickerLocator,
+    pub prior_timestamp: u64,
+    pub timestamp: u64,
+}
+
 /// One exact transition of an object occurrence between zone containers.
 ///
 /// CR 400.7: the command binds the source occurrence and its resulting
 /// incarnation, so replay neither selects a new object nor creates a new
-/// incarnation. CR 613.7d: battlefield-entry timestamps are captured by the
-/// ordinary path and installed exactly on replay.
+/// incarnation. CR 613.7d + CR 613.7k: object-entry and retained-sticker
+/// timestamps are captured by the ordinary path and installed exactly on replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedZoneChangeCommand {
     pub object: ObjectIncarnationRef,
@@ -1061,9 +1137,64 @@ pub struct ResolvedZoneChangeCommand {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebound_from: Option<PlayerId>,
     pub entry_timestamp: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_sticker_timestamps: Option<Vec<RetainedStickerTimestamp>>,
     pub turn_zone_change_index: usize,
     pub zone_change_record: ZoneChangeRecord,
     pub cause: RulesExecutionNodeRef,
+}
+
+impl ResolvedZoneChangeCommand {
+    /// CR 613.7d + CR 613.7k: the structural authority for the timestamp
+    /// operands. A battlefield entry carries its entry timestamp; retained
+    /// sticker rows follow a recorded entry timestamp on a real move into a
+    /// zone that retains stickers, with unique locators, non-decreasing prior
+    /// stamps and strictly increasing installed stamps after the object's. A
+    /// real public nonbattlefield move with a scalar and no rows stays
+    /// loadable; the live prestate decides whether rows were required.
+    pub fn validate_timestamp_operands(
+        &self,
+    ) -> Result<(), ResolvedZoneChangeReplayInvariantError> {
+        if self.to == Zone::Battlefield && self.entry_timestamp.is_none() {
+            return Err(ResolvedZoneChangeReplayInvariantError::MissingBattlefieldEntryTimestamp);
+        }
+        let retains = crate::game::stickers::zone_retains_stickers(self.to);
+        match &self.retained_sticker_timestamps {
+            Some(rows) => {
+                let mismatch =
+                    || ResolvedZoneChangeReplayInvariantError::RetainedStickerMetadataMismatch {
+                        recorded: self.retained_sticker_timestamps.clone(),
+                    };
+                let Some(entry_timestamp) = self.entry_timestamp else {
+                    return Err(mismatch());
+                };
+                if rows.is_empty() || self.from == self.to || !retains {
+                    return Err(mismatch());
+                }
+                let mut locators = HashSet::new();
+                let mut prior_floor = 0;
+                let mut installed_floor = entry_timestamp;
+                for row in rows {
+                    if !locators.insert(&row.locator)
+                        || row.prior_timestamp < prior_floor
+                        || row.timestamp <= installed_floor
+                    {
+                        return Err(mismatch());
+                    }
+                    prior_floor = row.prior_timestamp;
+                    installed_floor = row.timestamp;
+                }
+                Ok(())
+            }
+            None if self.to != Zone::Battlefield
+                && self.entry_timestamp.is_some()
+                && (self.from == self.to || !retains) =>
+            {
+                Err(ResolvedZoneChangeReplayInvariantError::UnexpectedNonbattlefieldTimestamp)
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 /// Typed failure while applying one already-resolved zone transition.
@@ -1088,8 +1219,18 @@ pub enum ResolvedZoneChangeReplayInvariantError {
     RecordedTurnMismatch { expected: u32, found: u32 },
     #[error("zone-change battlefield entry is missing its timestamp")]
     MissingBattlefieldEntryTimestamp,
-    #[error("zone-change nonbattlefield entry unexpectedly has a timestamp")]
+    /// CR 613.7d + CR 613.7k: a nonbattlefield move carries an entry timestamp
+    /// only when it renews retained stickers.
+    #[error(
+        "zone-change entry timestamp is unexpected for a hidden, same-zone or unstickered nonbattlefield move"
+    )]
     UnexpectedNonbattlefieldTimestamp,
+    /// CR 613.7k: recorded retained timestamps disagree with the operand or the
+    /// source's stickers.
+    #[error("zone-change retained sticker timestamp metadata mismatch: {recorded:?}")]
+    RetainedStickerMetadataMismatch {
+        recorded: Option<Vec<RetainedStickerTimestamp>>,
+    },
     #[error("zone-change installed incarnation mismatch: expected {expected}, found {found}")]
     ResultingIncarnationMismatch { expected: u64, found: u64 },
 }
@@ -1324,17 +1465,95 @@ pub struct ResolvedStackEntryFinalizeCommand {
     pub expected_old_kind: Box<StackEntryKind>,
     pub resulting_kind: Box<StackEntryKind>,
     pub expected_old_paid_facts: Option<Box<StackPaidSnapshot>>,
-    pub resulting_paid_facts: Box<StackPaidSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resulting_paid_facts: Option<Box<StackPaidSnapshot>>,
     /// The spell object's occurrence carrier settles with the finalized entry.
     /// Legacy journals predate this provenance and therefore replay `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_old_cast_occurrence: Option<CastOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resulting_cast_occurrence: Option<CastOccurrence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resulting_cycling_occurrence: Option<CyclingOccurrence>,
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Typed failure while applying one already-resolved CR 601.2i finalization.
+impl ResolvedStackEntryFinalizeCommand {
+    pub(crate) fn validate_shape(
+        &self,
+    ) -> Result<(), ResolvedStackEntryFinalizeReplayInvariantError> {
+        use ResolvedStackEntryFinalizeReplayInvariantError as Error;
+
+        match (
+            self.expected_old_kind.as_ref(),
+            self.resulting_kind.as_ref(),
+        ) {
+            (StackEntryKind::Spell { .. }, StackEntryKind::Spell { ability, .. }) => {
+                if self.resulting_paid_facts.is_none() {
+                    return Err(Error::MissingResultPaidFacts(self.object));
+                }
+                if self.resulting_cycling_occurrence.is_some()
+                    || ability.as_deref().is_some_and(has_cycling_stamp)
+                {
+                    return Err(Error::CyclingOccurrenceMismatch(self.object));
+                }
+                if self.resulting_cast_occurrence.is_some_and(|occurrence| {
+                    ability
+                        .as_deref()
+                        .is_some_and(|root| !root.cast_occurrence_matches_recursive(occurrence))
+                }) {
+                    return Err(Error::CastOccurrenceMismatch(self.object));
+                }
+            }
+            (
+                StackEntryKind::ActivatedAbility { .. },
+                StackEntryKind::ActivatedAbility { ability, .. },
+            ) => {
+                if self.expected_old_paid_facts.is_some() || self.resulting_paid_facts.is_some() {
+                    return Err(Error::PaidFactsMismatch(self.object));
+                }
+                if self.expected_old_cast_occurrence.is_some()
+                    || self.resulting_cast_occurrence.is_some()
+                {
+                    return Err(Error::CastOccurrenceMismatch(self.object));
+                }
+                let invalid_cycling_graph = match self.resulting_cycling_occurrence {
+                    Some(occurrence) => !ability.cycling_occurrence_matches_recursive(occurrence),
+                    None => has_cycling_stamp(ability),
+                };
+                if invalid_cycling_graph {
+                    return Err(Error::CyclingOccurrenceMismatch(self.object));
+                }
+            }
+            // CR 601.2i + CR 602.2b: finalization settles a spell or an
+            // activated ability in place, so any other pairing changes the
+            // entry's kind or names a kind that is never finalized. Each kind
+            // is listed so a new one must be classified here.
+            (
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::TriggeredAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. },
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::TriggeredAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. },
+            ) => return Err(Error::EntryKindMismatch(self.entry_position)),
+        }
+        Ok(())
+    }
+}
+
+fn has_cycling_stamp(ability: &ResolvedAbility) -> bool {
+    ability.cycling_occurrence.is_some()
+        || ability
+            .child_links()
+            .any(|(_, child)| has_cycling_stamp(child))
+}
+
+/// Typed failure while applying one already-resolved stack entry finalization.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResolvedStackEntryFinalizeReplayInvariantError {
     #[error("stack-entry finalize targets position {position}, but the stack holds {depth}")]
@@ -1351,6 +1570,10 @@ pub enum ResolvedStackEntryFinalizeReplayInvariantError {
     PaidFactsMismatch(ObjectId),
     #[error("stack-entry finalize expected different cast provenance for {0:?}")]
     CastOccurrenceMismatch(ObjectId),
+    #[error("stack-entry finalize cycling provenance disagrees with the installed history or resulting ability graph for {0:?}")]
+    CyclingOccurrenceMismatch(ObjectId),
+    #[error("stack-entry finalize requires a resulting paid-facts snapshot for {0:?}")]
+    MissingResultPaidFacts(ObjectId),
 }
 
 /// One exact CR 603.3d removal of an uncommitted triggered ability.
@@ -1417,7 +1640,7 @@ pub enum ResolvedUncommittedTriggerRemovalReplayInvariantError {
 /// Recorded by `stack::remove_stack_entry_at`, the single authority behind every
 /// one-entry stack removal: the CR 405.5 resolution pop, the drain loops
 /// (batched resolution, inert no-op batches, CR 724.1b stack exile), the
-/// CR 701.6a counter, and the CR 601.2a/601.2i cast rollbacks.
+/// CR 701.6a counter, and the CR 733.1 cast rollbacks.
 ///
 /// PARAMETERIZED BY `index` RATHER THAN SPLIT INTO POP/REMOVE-AT SIBLINGS. A
 /// top-of-stack pop is exactly the removal at `index == resulting_depth`, so a
@@ -1501,6 +1724,60 @@ pub enum ResolvedRulesCommand {
     StackEntryFinalize(Box<ResolvedStackEntryFinalizeCommand>),
     UncommittedTriggerRemoval(Box<ResolvedUncommittedTriggerRemovalCommand>),
     StackRemoval(Box<ResolvedStackRemovalCommand>),
+}
+
+/// How long a journal entry is read after the action that recorded it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalRetention {
+    /// Read only inside the recording action, by the cast-scoped `entries_since`
+    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1).
+    Action,
+    /// Read after the recording action: by a keyed journal index, by the load validator's
+    /// cross-checks, by a reader at the action boundary, or by a restore migration.
+    Turn,
+}
+
+impl ResolvedRulesCommand {
+    /// The retention of this command, decided by every reader of its kind.
+    pub fn retention(&self) -> JournalRetention {
+        match self {
+            // The load validator checks both against the produced and spent mana
+            // records, which `has_produced_pip` and `latest_mana_producer_for_source` key.
+            Self::ManaInsert(_) | Self::ManaSpend(_) => JournalRetention::Turn,
+            // CR 603.7: `delayed_install_origins_sharing` keys these, and the delayed-trigger
+            // provenance validator walks them.
+            Self::DelayedTriggerInstall(_) => JournalRetention::Turn,
+            // CR 800.4: a leave is kept with its node (see `ResolvedCommandJournalEntry::retention`).
+            Self::PlayerLeave(_) => JournalRetention::Turn,
+            // CR 701.20a: `remember_public_reveals` reads the controller reveals since the action's
+            // start at the action boundary, after a shortcut's repetitions have committed.
+            Self::Information(_) => JournalRetention::Turn,
+            // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
+            Self::LedgerEdit(_) => JournalRetention::Turn,
+            // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
+            Self::CombatMembership(_) => JournalRetention::Turn,
+            // Read only by the cast-scoped classifications. A zone change a player's leave
+            // caused (CR 800.4a) belongs to that leave's node and is kept with it.
+            Self::PlayerEdit(_)
+            | Self::ObjectStatus(_)
+            | Self::ObjectCounter(_)
+            | Self::ObjectTransform(_)
+            | Self::Attachment(_)
+            | Self::ContinuousEffect(_)
+            | Self::ControllerOverride(_)
+            | Self::EntryProvenance(_)
+            | Self::ObjectCease(_)
+            | Self::TokenCreation(_)
+            | Self::LibraryShuffle(_)
+            | Self::ZoneChange(_)
+            | Self::FrameTransition(_)
+            | Self::TriggerCollection(_)
+            | Self::StackPush(_)
+            | Self::StackEntryFinalize(_)
+            | Self::UncommittedTriggerRemoval(_)
+            | Self::StackRemoval(_) => JournalRetention::Action,
+        }
+    }
 }
 
 /// An append-only trigger collection command has no replay-time precondition.
@@ -1854,6 +2131,7 @@ impl std::error::Error for ResolvedInformationReplayInvariantError {}
 pub enum ResolvedLedgerEditReplayInvariantError {
     UnknownPlayer(PlayerId),
     SpellCastPreconditionMismatch,
+    CompletedCyclePreconditionMismatch,
     AbilityActivationPreconditionMismatch,
     CrimeCommittedPreconditionMismatch,
     CardsDrawnPreconditionMismatch,
@@ -1881,6 +2159,10 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                     "resolved spell-cast command does not match its ledger prefix"
                 )
             }
+            Self::CompletedCyclePreconditionMismatch => write!(
+                f,
+                "resolved completed-cycle command has invalid facts or does not match its ledger prefix"
+            ),
             Self::AbilityActivationPreconditionMismatch => write!(
                 f,
                 "resolved activated-ability command does not match its ledger prefix"
@@ -2021,6 +2303,24 @@ impl Clone for ResolvedCommandJournalEntry {
     }
 }
 
+impl ResolvedCommandJournalEntry {
+    /// The retention of this entry. A node's opening slot is kept for as long as the node,
+    /// and CR 800.4a: every command of a player's leave is kept, so the sweep stays one causal
+    /// unit and `records_player_leave_move` still finds its zone changes.
+    pub fn retention(&self) -> JournalRetention {
+        match (&self.command, self.node) {
+            (None, _) | (Some(_), RulesExecutionNodeRef::PlayerLeave(_)) => JournalRetention::Turn,
+            (
+                Some(command),
+                RulesExecutionNodeRef::Proposal(_)
+                | RulesExecutionNodeRef::ActivatedMana(_)
+                | RulesExecutionNodeRef::TriggeredMana(_)
+                | RulesExecutionNodeRef::Payment(_),
+            ) => command.retention(),
+        }
+    }
+}
+
 /// Exact stamped mana created by one node.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(not(feature = "test-support"), derive(Clone))]
@@ -2146,9 +2446,46 @@ struct JournalIndex {
     latest_producer: im::HashMap<ObjectId, usize>,
     delayed_by_token: im::HashMap<DelayedTriggerToken, im::Vector<usize>>,
     delayed_by_instance: im::HashMap<DelayedTriggerInstanceId, im::Vector<usize>>,
+    player_leave_moves: im::HashSet<PlayerLeaveMove>,
+}
+
+/// CR 800.4a: a zone change caused by a player leaving the game. A log event carries no
+/// incarnation, so the turn zone-change index tells repeated identical moves apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlayerLeaveMove {
+    pub object_id: ObjectId,
+    pub from: Zone,
+    pub to: Zone,
+    pub turn_zone_change_index: usize,
 }
 
 impl JournalIndex {
+    fn record_entry(&mut self, position: usize, entry: &ResolvedCommandJournalEntry) {
+        self.record_delayed_install(position, entry);
+        if let Some(ResolvedRulesCommand::ZoneChange(command)) = &entry.command {
+            if matches!(command.cause, RulesExecutionNodeRef::PlayerLeave(_)) {
+                self.player_leave_moves.insert(PlayerLeaveMove {
+                    object_id: command.object.object_id,
+                    from: command.from,
+                    to: command.to,
+                    turn_zone_change_index: command.turn_zone_change_index,
+                });
+            }
+        }
+    }
+
+    /// Forgets the delayed-install positions at and after `start`, which `entries` held.
+    fn forget_delayed_installs_from(
+        &mut self,
+        start: usize,
+        entries: &im::Vector<ResolvedCommandJournalEntry>,
+    ) {
+        for origin in entries.iter().filter_map(delayed_install_origin) {
+            forget_positions_from(&mut self.delayed_by_token, origin.token, start);
+            forget_positions_from(&mut self.delayed_by_instance, origin.instance, start);
+        }
+    }
+
     fn record_delayed_install(&mut self, position: usize, entry: &ResolvedCommandJournalEntry) {
         if let Some(origin) = delayed_install_origin(entry) {
             self.delayed_by_token
@@ -2160,6 +2497,24 @@ impl JournalIndex {
                 .or_default()
                 .push_back(position);
         }
+    }
+}
+
+/// Drops `key`'s positions at and after `start`, and the key once it has none, so the index
+/// stays the one `rebuild_index` derives.
+fn forget_positions_from<K: std::hash::Hash + Eq + Clone>(
+    map: &mut im::HashMap<K, im::Vector<usize>>,
+    key: K,
+    start: usize,
+) {
+    let Some(positions) = map.get_mut(&key) else {
+        return;
+    };
+    while positions.back().is_some_and(|&position| position >= start) {
+        positions.pop_back();
+    }
+    if positions.is_empty() {
+        map.remove(&key);
     }
 }
 
@@ -2257,6 +2612,11 @@ impl ResolvedRulesJournal {
     /// boundary has truncated the journal under a caller's earlier length.
     pub fn entries_since(&self, start: usize) -> im::Vector<ResolvedCommandJournalEntry> {
         self.entries.skip(start.min(self.entries.len()))
+    }
+
+    /// CR 800.4a: whether this turn's journal records `key` as caused by a player leaving.
+    pub fn records_player_leave_move(&self, key: &PlayerLeaveMove) -> bool {
+        self.index.player_leave_moves.contains(key)
     }
 
     pub fn has_produced_pip(&self, pip: ManaPipId) -> bool {
@@ -2763,7 +3123,7 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// Records one exact CR 601.2i cast finalization under its causal node.
+    /// Records one resolved stack-entry finalization under its causal node.
     pub fn record_stack_entry_finalize(
         &mut self,
         command: ResolvedStackEntryFinalizeCommand,
@@ -2794,6 +3154,48 @@ impl ResolvedRulesJournal {
             command.cause,
             ResolvedRulesCommand::StackRemoval(Box::new(command)),
         )
+    }
+
+    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`.
+    ///
+    /// The shortcut rules settle how many times a loop's actions repeat without the players
+    /// performing each one, so each committed repetition of a taken shortcut keeps only the
+    /// entries read after its action; the board it leaves is its result. Kept entries keep their
+    /// ordinals and nodes, so the ordinals from `start` on may skip, and each retired ordinal
+    /// leaves its node's metadata with it.
+    pub fn retire_action_scoped_since(&mut self, start: usize) {
+        if start >= self.entries.len() {
+            return;
+        }
+        let tail = self.entries.split_off(start);
+        self.index.forget_delayed_installs_from(start, &tail);
+        let mut retired: HashMap<RulesExecutionNodeRef, Vec<ResolvedCommandOrdinal>> =
+            HashMap::new();
+        for entry in tail {
+            match entry.retention() {
+                JournalRetention::Turn => {
+                    self.index.record_entry(self.entries.len(), &entry);
+                    self.entries.push_back(entry);
+                }
+                JournalRetention::Action => {
+                    retired.entry(entry.node).or_default().push(entry.ordinal);
+                }
+            }
+        }
+        for (node, ordinals) in retired {
+            let node_index = self
+                .node_index(node)
+                .expect("a recorded entry's node is recorded");
+            // Ordinals ascend in both lists, so only the node's tail from the first retired
+            // ordinal can hold one.
+            let journal_ordinals = &mut self.nodes[node_index].journal_ordinals;
+            let first = journal_ordinals.partition_point(|ordinal| *ordinal < ordinals[0]);
+            let kept: Vec<_> = journal_ordinals
+                .drain(first..)
+                .filter(|ordinal| ordinals.binary_search(ordinal).is_err())
+                .collect();
+            journal_ordinals.extend(kept);
+        }
     }
 
     fn begin_settlement(
@@ -2843,8 +3245,7 @@ impl ResolvedRulesJournal {
             node,
             command: Some(command),
         };
-        self.index
-            .record_delayed_install(self.entries.len(), &entry);
+        self.index.record_entry(self.entries.len(), &entry);
         self.entries.push_back(entry);
         self.nodes[node_index].journal_ordinals.push(ordinal);
         Ok(ordinal)
@@ -2929,7 +3330,7 @@ impl ResolvedRulesJournal {
             index.spent.entry(record.unit.pip_id).or_insert(position);
         }
         for (position, entry) in self.entries.iter().enumerate() {
-            index.record_delayed_install(position, entry);
+            index.record_entry(position, entry);
         }
         self.index = index;
     }
@@ -2941,19 +3342,32 @@ impl ResolvedRulesJournal {
     }
 
     fn validate_serialized_authority(&self) -> Result<(), ResolvedRulesJournalError> {
-        if self.next_command_ordinal != self.entries.len() as u64
-            || self.next_settlement_node_ordinal != self.nodes.len() as u64
-        {
+        // CR 732.1b: command ordinals ascend below their allocator but may skip, where a taken
+        // shortcut's repetition retired an action-scoped entry (`retire_action_scoped_since`).
+        // Nodes are never retired, so their ordinals stay contiguous with their allocator.
+        if self.next_settlement_node_ordinal != self.nodes.len() as u64 {
             return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                "allocator is not contiguous with its records".to_string(),
+                "node allocator is not contiguous with its nodes".to_string(),
             ));
         }
-        for (expected, entry) in self.entries.iter().enumerate() {
-            if entry.ordinal != ResolvedCommandOrdinal(expected as u64) {
-                return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                    "command entries are duplicate or nonmonotonic".to_string(),
-                ));
-            }
+        if self
+            .entries
+            .back()
+            .is_some_and(|entry| entry.ordinal.0 >= self.next_command_ordinal)
+        {
+            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                "command allocator is behind its entries".to_string(),
+            ));
+        }
+        if self
+            .entries
+            .iter()
+            .zip(self.entries.iter().skip(1))
+            .any(|(earlier, later)| earlier.ordinal >= later.ordinal)
+        {
+            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                "command entries are duplicate or nonmonotonic".to_string(),
+            ));
         }
         for (expected, node) in self.nodes.iter().enumerate() {
             if node.ordinal != SettlementNodeOrdinal(expected as u64)
@@ -3380,6 +3794,30 @@ impl ResolvedRulesJournal {
                     ));
                 }
                 match &command.edit {
+                    ResolvedCombatMembershipEdit::Attack {
+                        resulting_attack_target,
+                        resulting_attack_target_identity: Some(pin),
+                        ..
+                    } if pin.incarnation == LEGACY_INCARNATION
+                        || match resulting_attack_target {
+                            AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) => {
+                                *id != pin.object_id
+                            }
+                            AttackTarget::Player(_) => true,
+                        } =>
+                    {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership attack has incoherent permanent identity"
+                                .to_string(),
+                        ));
+                    }
+                    ResolvedCombatMembershipEdit::Remove {
+                        expected_participation,
+                    } if !expected_participation.is_coherent(command.object.object_id) => {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership removal has incoherent attack authority".to_string(),
+                        ));
+                    }
                     // CR 509.1a: a creature is chosen to block an attacking
                     // creature, which is never itself.
                     ResolvedCombatMembershipEdit::Block {
@@ -3398,10 +3836,19 @@ impl ResolvedRulesJournal {
                             "combat-membership removal prunes no combat role".to_string(),
                         ));
                     }
+                    // CR 506.4: a retirement that ends no relation never happened.
+                    ResolvedCombatMembershipEdit::RetireAttacked {
+                        expected_attacked_by,
+                    } if expected_attacked_by.is_empty() => {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership retirement ends no attacked relation".to_string(),
+                        ));
+                    }
                     ResolvedCombatMembershipEdit::Attack { .. }
                     | ResolvedCombatMembershipEdit::Block { .. }
                     | ResolvedCombatMembershipEdit::MarkBlocked
-                    | ResolvedCombatMembershipEdit::Remove { .. } => {}
+                    | ResolvedCombatMembershipEdit::Remove { .. }
+                    | ResolvedCombatMembershipEdit::RetireAttacked { .. } => {}
                 }
             }
             ResolvedRulesCommand::ControllerOverride(command) => {
@@ -3540,20 +3987,35 @@ impl ResolvedRulesJournal {
                                 .to_string(),
                         ));
                     }
-                    let graph_matches = matches!(
-                        command.resulting_kind.as_ref(),
-                        StackEntryKind::Spell { ability, .. }
-                            if ability.as_deref().is_none_or(|ability| {
-                                ability.cast_occurrence_matches_recursive(occurrence)
-                            })
-                    );
-                    if !graph_matches {
+                }
+                if let Some(occurrence) = command.resulting_cycling_occurrence {
+                    let matching_cycles = self
+                        .entries
+                        .iter()
+                        .take_while(|candidate| candidate.ordinal != entry.ordinal)
+                        .filter(|candidate| {
+                            matches!(
+                                candidate.command.as_ref(),
+                                Some(ResolvedRulesCommand::LedgerEdit(ledger))
+                                    if matches!(&ledger.edit, ResolvedLedgerEdit::CompletedCycle {
+                                        player, expected_history_len, stack_entry, ..
+                                    } if *player == occurrence.activator
+                                        && *expected_history_len == occurrence.journal_index
+                                        && *stack_entry == command.object)
+                            )
+                        })
+                        .count();
+                    if matching_cycles != 1 {
                         return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                            "stack-entry finalize cast provenance disagrees with its resulting ability graph"
+                            "stack-entry finalize cycling provenance requires exactly one matching prior completed-cycle ledger edit"
                                 .to_string(),
                         ));
                     }
                 }
+                // A missing coordinate is valid only for an unstamped result graph.
+                command.validate_shape().map_err(|error| {
+                    ResolvedRulesJournalError::InvalidSerializedAuthority(error.to_string())
+                })?;
             }
             ResolvedRulesCommand::UncommittedTriggerRemoval(command) => {
                 // Cause-only, plus the one invariant checkable without state: a
@@ -3663,7 +4125,7 @@ fn zone_change_command_is_invalid(command: &ResolvedZoneChangeCommand) -> bool {
         || record.turn_zone_change_index != command.turn_zone_change_index
         || (changes_incarnation && command.resulting_incarnation <= command.object.incarnation)
         || (!changes_incarnation && command.resulting_incarnation != command.object.incarnation)
-        || (command.to == Zone::Battlefield) != command.entry_timestamp.is_some()
+        || command.validate_timestamp_operands().is_err()
         || (command.to == Zone::Battlefield
             && record.entered_incarnation != Some(command.resulting_incarnation))
         || (command.to != Zone::Battlefield && record.entered_incarnation.is_some())
@@ -3685,6 +4147,11 @@ fn zone_change_command_is_invalid(command: &ResolvedZoneChangeCommand) -> bool {
 
 pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
     match edit {
+        ResolvedLedgerEdit::CompletedCycle {
+            record,
+            stack_entry,
+            ..
+        } => record.name.is_empty() || stack_entry.0 == 0,
         ResolvedLedgerEdit::SpellCast {
             expected_game_count,
             expected_turn_history_len,
@@ -3700,7 +4167,7 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
                 || *expected_game_history_len == u32::MAX
         }
         ResolvedLedgerEdit::AbilityActivated {
-            source,
+            key,
             expected_turn_count,
             expected_game_count,
             record,
@@ -3713,7 +4180,7 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
                 || *expected_turn_history_len == Some(u32::MAX)
                 // CR 602.2: the record describes the very activation the
                 // command counts; a record for another source is malformed.
-                || record.as_ref().is_some_and(|record| record.source != *source)
+                || record.as_ref().is_some_and(|record| record.source != key.source)
         }
         ResolvedLedgerEdit::CrimeCommitted {
             expected_turn_count,
@@ -4253,8 +4720,13 @@ mod tests {
         journal
             .record_ledger_edit(ResolvedLedgerEditCommand {
                 edit: ResolvedLedgerEdit::AbilityActivated {
-                    source: ObjectId(9),
-                    ability_index: 0,
+                    key: crate::types::game_state::AbilityUsageKey {
+                        source: ObjectId(9),
+                        provenance: None,
+                        description: None,
+                        fingerprint: "test".to_string(),
+                        grant_chain: Vec::new(),
+                    },
                     expected_turn_count: 0,
                     expected_game_count: 0,
                     record: None,
@@ -4318,8 +4790,13 @@ mod tests {
             panic!("entry 2 must be the ledger command");
         };
         command.edit = ResolvedLedgerEdit::AbilityActivated {
-            source: ObjectId(9),
-            ability_index: 0,
+            key: crate::types::game_state::AbilityUsageKey {
+                source: ObjectId(9),
+                provenance: None,
+                description: None,
+                fingerprint: "test".to_string(),
+                grant_chain: Vec::new(),
+            },
             expected_turn_count: u32::MAX,
             expected_game_count: 0,
             record: None,
@@ -4350,6 +4827,7 @@ mod tests {
             source_zone: crate::types::zones::Zone::Battlefield,
             ability_tag: None,
             is_loyalty_ability: false,
+            activation_cost: crate::types::events::BoundActivationCost::Unknown,
             targets: vec![crate::types::game_state::ActivationTargetFact::Player(
                 PlayerId(1),
             )],
@@ -4360,8 +4838,13 @@ mod tests {
             journal
                 .record_ledger_edit(ResolvedLedgerEditCommand {
                     edit: ResolvedLedgerEdit::AbilityActivated {
-                        source: ObjectId(9),
-                        ability_index: 0,
+                        key: crate::types::game_state::AbilityUsageKey {
+                            source: ObjectId(9),
+                            provenance: None,
+                            description: None,
+                            fingerprint: "test".to_string(),
+                            grant_chain: Vec::new(),
+                        },
                         expected_turn_count: 0,
                         expected_game_count: 0,
                         record,
@@ -4566,5 +5049,198 @@ mod tests {
         let reloaded: GameState =
             serde_json::from_str(&serde_json::to_string(live).unwrap()).expect("the state reloads");
         assert_index_answers_as_the_scan("reloaded", &reloaded.resolved_rules_journal);
+    }
+
+    /// A hidden-origin Library → Exile move of one object under `cause`.
+    fn sweep_move(
+        cause: RulesExecutionNodeRef,
+        incarnation: u64,
+        turn_zone_change_index: usize,
+    ) -> ResolvedZoneChangeCommand {
+        let owner = PlayerId(1);
+        let mut record =
+            ZoneChangeRecord::test_minimal(ObjectId(5), Some(Zone::Library), Zone::Exile);
+        record.owner = owner;
+        record.arrival.owner = owner;
+        record.turn_zone_change_index = turn_zone_change_index;
+        ResolvedZoneChangeCommand {
+            object: ObjectIncarnationRef::of(ObjectId(5), incarnation),
+            resulting_incarnation: incarnation + 1,
+            from: Zone::Library,
+            to: Zone::Exile,
+            destination_position: 0,
+            owner,
+            rebound_from: None,
+            entry_timestamp: None,
+            retained_sticker_timestamps: None,
+            turn_zone_change_index,
+            zone_change_record: record,
+            cause,
+        }
+    }
+
+    /// CR 800.4a: the index holds exactly the zone changes a player leaving caused, survives a
+    /// reload, and starts empty.
+    #[test]
+    fn player_leave_move_index_tracks_leave_caused_zone_changes() {
+        let key = |turn_zone_change_index| PlayerLeaveMove {
+            object_id: ObjectId(5),
+            from: Zone::Library,
+            to: Zone::Exile,
+            turn_zone_change_index,
+        };
+        let mut journal = ResolvedRulesJournal::default();
+        let leave = journal.begin_player_leave().unwrap();
+        journal.record_zone_change(sweep_move(leave, 1, 0)).unwrap();
+        let proposal = journal.begin_proposal().unwrap();
+        journal
+            .record_zone_change(sweep_move(proposal, 2, 1))
+            .unwrap();
+        let assert_leave_only = |label: &str, journal: &ResolvedRulesJournal| {
+            assert!(
+                journal.records_player_leave_move(&key(0)),
+                "{label}: the leave-caused move is indexed"
+            );
+            assert!(
+                !journal.records_player_leave_move(&key(1)),
+                "{label}: the proposal-caused move is not"
+            );
+        };
+        assert_leave_only("live", &journal);
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serde_json::to_value(&journal).unwrap()).unwrap();
+        assert_leave_only("reloaded", &reloaded);
+        assert!(!ResolvedRulesJournal::default().records_player_leave_move(&key(0)));
+    }
+
+    /// Each node's metadata names exactly the entries recorded under it, in order.
+    fn assert_nodes_name_their_entries(label: &str, journal: &ResolvedRulesJournal) {
+        for node in journal.nodes() {
+            let recorded: Vec<_> = journal
+                .entries()
+                .iter()
+                .filter(|entry| entry.node == node.identity)
+                .map(|entry| entry.ordinal)
+                .collect();
+            assert_eq!(
+                node.journal_ordinals, recorded,
+                "{label}: {:?}",
+                node.identity
+            );
+        }
+    }
+
+    /// CR 732.1b: retiring the action-scoped entries from a position keeps every entry read after
+    /// its action — node slots, mana, a delayed install, a player leave's sweep — and the
+    /// earlier entries untouched, prunes each retired ordinal from its node, keeps the index the
+    /// one a reload derives, and reloads through the load validator with its ordinal gaps.
+    #[test]
+    fn retiring_action_scoped_entries_keeps_the_turn_record() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let strike = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db);
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.cast(strike).target_object(bears).resolve();
+        let mut journal = runner.state().resolved_rules_journal.clone();
+        let leave = journal.begin_player_leave().unwrap();
+        journal.record_zone_change(sweep_move(leave, 1, 0)).unwrap();
+        let proposal = journal.begin_proposal().unwrap();
+        journal
+            .record_zone_change(sweep_move(proposal, 2, 1))
+            .unwrap();
+
+        const START: usize = 1;
+        let before = journal.clone();
+        let tail = before.entries().skip(START);
+        let retired = tail
+            .iter()
+            .filter(|entry| entry.retention() == JournalRetention::Action)
+            .count();
+        assert!(
+            retired > 0
+                && tail
+                    .iter()
+                    .any(|entry| delayed_install_origin(entry).is_some())
+                && tail.iter().any(|entry| {
+                    matches!(
+                        entry.command,
+                        Some(
+                            ResolvedRulesCommand::StackPush(_)
+                                | ResolvedRulesCommand::StackRemoval(_)
+                        )
+                    )
+                }),
+            "reach: the tail holds stack commands to retire and a delayed install that moves \
+             down past them"
+        );
+
+        journal.retire_action_scoped_since(START);
+
+        assert_eq!(
+            journal.entries().take(START),
+            before.entries().take(START),
+            "entries before the start are untouched"
+        );
+        assert_eq!(
+            journal.entries().skip(START),
+            tail.iter()
+                .filter(|entry| entry.retention() == JournalRetention::Turn)
+                .cloned()
+                .collect::<im::Vector<_>>(),
+            "the tail keeps exactly its turn-retained entries, in order"
+        );
+        assert_eq!(journal.entries().len(), before.entries().len() - retired);
+        assert_eq!(
+            journal.next_command_ordinal(),
+            before.next_command_ordinal()
+        );
+        assert_eq!(journal.nodes().len(), before.nodes().len());
+        assert_eq!(journal.produced_mana(), before.produced_mana());
+        assert_eq!(journal.spent_mana(), before.spent_mana());
+        assert_nodes_name_their_entries("retired", &journal);
+        assert_index_answers_as_the_scan("retired", &journal);
+        let key = |turn_zone_change_index| PlayerLeaveMove {
+            object_id: ObjectId(5),
+            from: Zone::Library,
+            to: Zone::Exile,
+            turn_zone_change_index,
+        };
+        assert!(
+            journal.records_player_leave_move(&key(0)),
+            "CR 800.4a: the leave's sweep is kept"
+        );
+        assert!(
+            !journal.entries().iter().any(|entry| entry.node == proposal
+                && matches!(entry.command, Some(ResolvedRulesCommand::ZoneChange(_)))),
+            "the proposal's zone change is retired"
+        );
+
+        let serialized = serde_json::to_value(&journal).unwrap();
+        let reloaded: ResolvedRulesJournal = serde_json::from_value(serialized.clone())
+            .expect("the load validator admits the retired ordinals' gaps");
+        assert_eq!(reloaded, journal, "a reload derives the same index");
+
+        let mut behind = serialized.clone();
+        behind["next_command_ordinal"] = serde_json::json!(journal.entries().len() - 1);
+        assert!(
+            serde_json::from_value::<ResolvedRulesJournal>(behind).is_err(),
+            "an allocator behind its last entry is still refused"
+        );
+        let mut nonmonotonic = serialized;
+        let last = journal.entries().len() - 1;
+        nonmonotonic["entries"][last]["ordinal"] =
+            serde_json::json!(journal.entries()[last - 1].ordinal.0);
+        assert!(
+            serde_json::from_value::<ResolvedRulesJournal>(nonmonotonic).is_err(),
+            "a repeated ordinal is still refused"
+        );
     }
 }

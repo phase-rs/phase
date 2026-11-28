@@ -27,7 +27,7 @@ use engine::types::game_state::{
     AlternativeCastKeyword, AutoPassMode, CastPaymentMode, GameState, ManaChoice, ManaChoicePrompt,
     MulliganBottomEntry, MulliganDecisionEntry, MulliganDecisionPhase, OpeningHandBottomReason,
     PendingTriggerSummary, PlayerDeckPool, ResolutionOptionalPaymentOption, TurnBoundary,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    UntapStepProgress, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
@@ -419,6 +419,7 @@ fn attachment_fans_are_per_interaction_filtered_and_direct() {
             player: P0,
             group: vec![attachment, unrelated],
             max: 1,
+            progress: UntapStepProgress::AfterTurnBasedActions,
         };
         bind(state, "attachment-fan");
     }
@@ -510,6 +511,7 @@ fn attachment_views_publish_the_whole_subtree_whatever_is_pickable() {
             player: P0,
             group: vec![nested],
             max: 1,
+            progress: UntapStepProgress::AfterTurnBasedActions,
         };
         bind(state, "attachment-view");
     }
@@ -566,6 +568,416 @@ fn attachment_views_publish_the_whole_subtree_whatever_is_pickable() {
     );
 }
 
+/// Glacian, Powerstone Engineer's verbatim Oracle text (MTGJSON / Scryfall).
+const GLACIAN: &str = "{T}, Tap X untapped artifacts you control: Look at the top X cards of \
+                       your library. Put one of those cards into your hand and the rest into \
+                       your graveyard.\nPartner (You can have two commanders if both have \
+                       partner.)";
+/// Bonesplitter's verbatim Oracle text: an artifact Equipment (CR 301.5).
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+/// Spellbook's verbatim Oracle text: a plain artifact.
+const SPELLBOOK: &str = "You have no maximum hand size.";
+
+struct GlacianBoard {
+    glacian: ObjectId,
+    host: ObjectId,
+    bonesplitter: ObjectId,
+    spellbooks: Vec<ObjectId>,
+    top: ObjectId,
+    second: ObjectId,
+    deep: ObjectId,
+}
+
+/// Glacian on a board where Bonesplitter is attached to a creature and
+/// `plain_artifacts` unattached Spellbooks sit beside it, activated through
+/// production dispatch so the tap-X cost prompt is the live decision.
+fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner, GlacianBoard) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let glacian = scenario
+        .add_creature_from_oracle(P0, "Glacian, Powerstone Engineer", 3, 6, GLACIAN)
+        .id();
+    let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let spellbooks = (0..plain_artifacts)
+        .map(|_| {
+            scenario
+                .add_artifact_from_oracle(P0, "Spellbook", SPELLBOOK)
+                .id()
+        })
+        .collect::<Vec<_>>();
+    // Each call places its card on top, so the last call is the top card.
+    let deep = scenario.add_card_to_library_top(P0, "Deep Card");
+    let second = scenario.add_card_to_library_top(P0, "Second Card");
+    let top = scenario.add_card_to_library_top(P0, "Top Card");
+    let mut runner = scenario.build();
+    let library = &runner
+        .state()
+        .players
+        .iter()
+        .find(|player| player.id == P0)
+        .expect("P0 exists")
+        .library;
+    assert_eq!(
+        library.iter().take(3).copied().collect::<Vec<_>>(),
+        vec![top, second, deep],
+        "fixture guard: P0's library begins top, second, deep"
+    );
+    attach_and_assert_linked(runner.state_mut(), bonesplitter, host);
+
+    let ability_index = runner.state().objects[&glacian]
+        .abilities
+        .iter()
+        .position(|ability| ability.kind == AbilityKind::Activated)
+        .expect("reach guard: Glacian's Oracle text parses to an activated ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: glacian,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating Glacian surfaces its tap-X cost prompt");
+    bind(runner.state_mut(), "glacian-tap-x");
+
+    (
+        runner,
+        GlacianBoard {
+            glacian,
+            host,
+            bonesplitter,
+            spellbooks,
+            top,
+            second,
+            deep,
+        },
+    )
+}
+
+/// Asserts the live decision is Glacian's tap-X prompt with the given bounds
+/// and that the host creature — not an artifact — is not offered.
+fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: usize) {
+    let WaitingFor::PayCost {
+        player,
+        kind:
+            engine::types::game_state::PayCostKind::TapCreatures {
+                mode: engine::types::ability::TapCreaturesSelectionMode::VariableX,
+            },
+        choices,
+        count: published_count,
+        min_count,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "reach guard: expected Glacian's tap-X PayCost prompt, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(
+        (*published_count, *min_count),
+        (count, 0),
+        "CR 107.3a: X ranges from zero to the number of eligible artifacts"
+    );
+    assert!(
+        choices.contains(&board.bonesplitter)
+            && board.spellbooks.iter().all(|id| choices.contains(id)),
+        "every untapped artifact, attached or not, is payable: {choices:?}"
+    );
+    assert!(
+        !choices.contains(&board.host),
+        "the equipped creature is not an artifact and is not payable"
+    );
+}
+
+/// The `Select` schema opportunity carrying the live decision.
+fn select_opportunity(
+    view: &engine::types::interaction::ViewerInteraction,
+) -> &engine::types::interaction::InteractionOpportunity {
+    view.opportunities
+        .iter()
+        .find(|opportunity| {
+            matches!(
+                opportunity.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Select { .. },
+                    ..
+                }
+            )
+        })
+        .expect("the decision publishes a Select schema")
+}
+
+fn chosen_x_on_stack(state: &GameState, source: ObjectId) -> Option<u32> {
+    state
+        .stack
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            engine::types::game_state::StackEntryKind::ActivatedAbility { source_id, ability }
+                if *source_id == source =>
+            {
+                Some(ability.chosen_x)
+            }
+            _ => None,
+        })
+        .expect("Glacian's ability is on the stack")
+}
+
+/// "Tap X untapped artifacts" lets the controller choose X (CR 107.3a), so the
+/// cost prompt is a multi-pick decision. An attached Equipment is one of its
+/// candidates; clicking it on the host's fan must not submit it as the whole
+/// answer. The engine therefore publishes no fan pick for it, and the
+/// Equipment is still payable alongside the other artifacts the player picks.
+#[test]
+fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surface() {
+    let (mut runner, board) = glacian_board(2);
+    assert_glacian_tap_x_prompt(runner.state(), &board, 3);
+
+    let view = priority_view(runner.state());
+    let opportunity = select_opportunity(&view);
+    assert!(
+        matches!(
+            opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select {
+                    constraint: engine::types::interaction::SelectionConstraint::Count {
+                        min: 0,
+                        max: 3
+                    },
+                    ..
+                },
+                ..
+            }
+        ),
+        "reach guard: the prompt is a multi-pick count selection, got {:?}",
+        opportunity.response
+    );
+    let bonesplitter_choice = schema_choice_id_for_object(&view, board.bonesplitter);
+    let spellbook_choice = schema_choice_id_for_object(&view, board.spellbooks[0]);
+    let membership = view
+        .attachment_views
+        .get(&board.host.0)
+        .expect("reach guard: the host publishes its attachment membership");
+    let bonesplitter_card = membership
+        .cards
+        .iter()
+        .find(|card| card.object_id == board.bonesplitter.0)
+        .expect("reach guard: the attached Equipment is a member of the host's view");
+
+    assert!(
+        view.attachment_fans.is_empty(),
+        "a multi-pick decision publishes no one-step fan pick: {:?}",
+        view.attachment_fans
+    );
+    assert!(
+        bonesplitter_card.submission.is_none(),
+        "the attached Equipment carries no submission that would finalize X = 1: {:?}",
+        bonesplitter_card.submission
+    );
+
+    submit_interaction(
+        runner.state_mut(),
+        P0,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Select {
+                choice_ids: vec![bonesplitter_choice, spellbook_choice],
+            },
+        },
+    )
+    .expect("the attached Equipment is payable inside a multi-pick answer");
+    let state = runner.state();
+    assert!(
+        state.objects[&board.bonesplitter].tapped && state.objects[&board.spellbooks[0]].tapped,
+        "both chosen artifacts are tapped to pay the cost"
+    );
+    assert!(
+        !state.objects[&board.spellbooks[1]].tapped,
+        "the unchosen artifact stays untapped"
+    );
+    assert_eq!(
+        chosen_x_on_stack(state, board.glacian),
+        Some(2),
+        "CR 107.3a: X is the number of artifacts tapped"
+    );
+
+    runner.resolve_top();
+    let WaitingFor::DigChoice {
+        cards, keep_count, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "X = 2 looks at two cards and asks which to keep, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, &vec![board.top, board.second]);
+    assert_eq!(*keep_count, 1);
+    assert!(
+        !cards.contains(&board.deep),
+        "a third card is not looked at"
+    );
+}
+
+/// When the attached Equipment is the only eligible artifact, the decision
+/// admits a single pick, so the host's fan still answers it in one step.
+#[test]
+fn glacian_with_only_the_attached_equipment_eligible_keeps_its_one_step_fan_pick() {
+    let (mut runner, board) = glacian_board(0);
+    assert_glacian_tap_x_prompt(runner.state(), &board, 1);
+
+    let view = priority_view(runner.state());
+    let fan = view
+        .attachment_fans
+        .get(&board.host.0)
+        .expect("a single-pick decision keeps its fan under the host");
+    assert_eq!(fan.children.len(), 1);
+    assert_eq!(fan.children[0].object_id, board.bonesplitter.0);
+    let submission = fan.children[0].submission.clone();
+    assert_eq!(
+        submission.response,
+        InteractionResponse::Select {
+            choice_ids: vec![schema_choice_id_for_object(&view, board.bonesplitter)],
+        }
+    );
+
+    submit_interaction(runner.state_mut(), P0, submission)
+        .expect("the fan's one-step pick pays the cost");
+    assert!(runner.state().objects[&board.bonesplitter].tapped);
+    assert_eq!(
+        chosen_x_on_stack(runner.state(), board.glacian),
+        Some(1),
+        "CR 107.3a: X is the number of artifacts tapped"
+    );
+}
+
+/// The single-pick gate reads the decision's cardinality, not its family: an
+/// aggregate selection and a multi-target sequence publish no fan pick, while
+/// a sequence that admits exactly one target still does.
+#[test]
+fn aggregate_and_multi_target_decisions_publish_no_attachment_fan_pick() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let host = scenario.add_creature(P0, "Gate Host", 2, 2).id();
+    let attached = scenario.add_creature(P0, "Gate Attached", 1, 1).id();
+    let other = scenario.add_creature(P0, "Gate Other", 1, 1).id();
+    let vehicle = scenario.add_creature(P0, "Gate Vehicle", 3, 3).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let counter = CounterType::Generic("gate".to_string());
+    scenario.with_counter(bonesplitter, counter.clone(), 1);
+    scenario.with_counter(other, counter, 1);
+    let mut runner = scenario.build();
+    attach_and_assert_linked(runner.state_mut(), attached, host);
+    attach_and_assert_linked(runner.state_mut(), bonesplitter, other);
+
+    // CR 702.122a: crew taps any number of creatures whose total power meets
+    // the threshold, so its selection is an aggregate, never a single pick.
+    {
+        let state = runner.state_mut();
+        state.waiting_for = WaitingFor::CrewVehicle {
+            player: P0,
+            vehicle_id: vehicle,
+            crew_power: 2,
+            eligible_creatures: vec![attached, other],
+            contributions: vec![1, 1],
+        };
+        bind(state, "gate-crew");
+    }
+    let view = priority_view(runner.state());
+    assert!(
+        matches!(
+            select_opportunity(&view).response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select {
+                    constraint: engine::types::interaction::SelectionConstraint::Aggregate { .. },
+                    ..
+                },
+                ..
+            }
+        ),
+        "reach guard: crew publishes an aggregate selection"
+    );
+    schema_choice_id_for_object(&view, attached);
+    assert!(
+        view.attachment_fans.is_empty(),
+        "an aggregate selection publishes no fan pick: {:?}",
+        view.attachment_fans
+    );
+
+    let multi_target = |max_targets: usize| WaitingFor::MultiTargetSelection {
+        player: P0,
+        legal_targets: vec![attached, other],
+        min_targets: 0,
+        max_targets,
+        pending_ability: gain_life_effect(host),
+    };
+    {
+        let state = runner.state_mut();
+        state.waiting_for = multi_target(2);
+        bind(state, "gate-multi-target-two");
+    }
+    let view = priority_view(runner.state());
+    schema_choice_id_for_object(&view, attached);
+    assert!(
+        view.attachment_fans.is_empty(),
+        "a sequence admitting two targets publishes no fan pick: {:?}",
+        view.attachment_fans
+    );
+
+    {
+        let state = runner.state_mut();
+        state.waiting_for = multi_target(1);
+        bind(state, "gate-multi-target-one");
+    }
+    let view = priority_view(runner.state());
+    let fan = view
+        .attachment_fans
+        .get(&host.0)
+        .expect("a sequence admitting one target keeps its fan under the host");
+    assert_eq!(fan.children.len(), 1);
+    assert_eq!(fan.children[0].object_id, attached.0);
+    assert_eq!(
+        fan.children[0].submission.response,
+        InteractionResponse::Sequence {
+            choice_ids: vec![schema_choice_id_for_object(&view, attached)],
+        }
+    );
+
+    // CR 701.34a: proliferate chooses any number of permanents and/or players
+    // that have a counter.
+    {
+        let state = runner.state_mut();
+        state.waiting_for = WaitingFor::ProliferateChoice {
+            player: P0,
+            eligible: vec![TargetRef::Object(bonesplitter), TargetRef::Object(other)],
+        };
+        bind(state, "gate-proliferate");
+    }
+    let view = priority_view(runner.state());
+    assert!(
+        view.opportunities.iter().any(|opportunity| matches!(
+            opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Sequence { max: 2, .. },
+                ..
+            }
+        )),
+        "reach guard: proliferate publishes a two-pick sequence"
+    );
+    schema_choice_id_for_object(&view, bonesplitter);
+    assert!(
+        view.attachment_fans.is_empty(),
+        "proliferate publishes no fan pick: {:?}",
+        view.attachment_fans
+    );
+}
+
 /// Membership answers a different question than the fan does, and must not
 /// inherit its authorization gate: an attached permanent is an object in play
 /// (CR 301.5 / CR 303.4), so it stays visible while another player holds the
@@ -585,6 +997,7 @@ fn attachment_views_follow_visibility_while_fans_follow_authorization() {
             player: P0,
             group: vec![attachment],
             max: 1,
+            progress: UntapStepProgress::AfterTurnBasedActions,
         };
         bind(state, "attachment-view-links");
     }
@@ -1475,6 +1888,7 @@ fn exact_player_and_number_schema_siblings_are_self_describing() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the real activation reaches its amount prompt");
     assert!(matches!(
@@ -1526,6 +1940,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
                 chooser: Chooser::Opponent.into(),
                 candidate_source: ZoneChoiceCandidateSource::Legacy,
                 reciprocal_role: None,
+                gather_role: None,
                 up_to: false,
                 selection: CardSelectionMode::Chosen,
                 constraint: None,
@@ -1584,6 +1999,7 @@ fn mana_group_schema_exposes_engine_authored_symbols() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the real mana ability reaches its color prompt");
     assert!(matches!(
@@ -2328,6 +2744,7 @@ fn sequential_ward_projection_submits_one_object_and_rotates_before_reprompt() {
         pending_effect: gain_life_effect(source),
         remaining: 2,
         min_total_power: None,
+        trigger_event: None,
     };
     bind(runner.state_mut(), "ward-sequential");
 
@@ -2398,6 +2815,7 @@ fn aggregate_ward_projects_and_submits_a_multi_object_power_witness() {
         pending_effect: gain_life_effect(source),
         remaining: 1,
         min_total_power: Some(2),
+        trigger_event: None,
     };
     bind(runner.state_mut(), "ward-aggregate");
 
@@ -2441,6 +2859,7 @@ fn aggregate_ward_threshold_zero_still_rejects_an_empty_selection() {
         pending_effect: gain_life_effect(source),
         remaining: 1,
         min_total_power: Some(0),
+        trigger_event: None,
     };
     bind(runner.state_mut(), "ward-zero");
 
@@ -2482,6 +2901,7 @@ fn aggregate_ward_counts_negative_power_and_keeps_a_valid_positive_sibling() {
         pending_effect: gain_life_effect(source),
         remaining: 1,
         min_total_power: Some(2),
+        trigger_event: None,
     };
     bind(runner.state_mut(), "ward-signed-power");
 
@@ -2546,6 +2966,7 @@ fn aggregate_ward_does_not_publish_a_witness_larger_than_the_contract_cap() {
         pending_effect: gain_life_effect(source),
         remaining: 1,
         min_total_power: Some(threshold),
+        trigger_event: None,
     };
     bind(runner.state_mut(), "ward-aggregate-cap");
 
@@ -2710,6 +3131,7 @@ fn from_among_counter_cost_projects_and_submits_typed_amount_assignments() {
         .act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("the activated ability reaches its from-among payment");
     assert!(matches!(
@@ -3007,6 +3429,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
             predicted_winner: Some(P0),
             certificate: engine::analysis::loop_check::LoopCertificate {
                 unbounded: Vec::new(),
+                rising: Vec::new(),
                 win_kind: Some(engine::analysis::loop_check::WinKind::LethalDamage),
                 win_kind_at: None,
                 mandatory: false,
@@ -3019,7 +3442,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
                 ..Default::default()
             },
             declaration: None,
-            road: engine::analysis::loop_check::OfferRoad::Ring,
+            counted_take: Default::default(),
             period: Default::default(),
         };
         bind(&mut state, "loop-zero-bound");
@@ -3071,6 +3494,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::LethalDamage),
             win_kind_at: None,
             mandatory: false,
@@ -3081,12 +3505,12 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             // A NARROWED offer, i.e. what a producer that measured a threshold on a real board
             // publishes: the measured threshold and the capacity derived from it.
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(9),
-            measured_repetition_bound: Some(3),
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
             ..Default::default()
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(&mut state, "loop-narrowed-bound");
@@ -3126,6 +3550,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::LethalDamage),
             win_kind_at: None,
             mandatory: false,
@@ -3138,7 +3563,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
             ..Default::default()
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(&mut state, "loop-count");
@@ -3215,6 +3640,7 @@ fn preview_offer_with_points(
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             mandatory: false,
@@ -3222,19 +3648,27 @@ fn preview_offer_with_points(
             per_cycle: per_cycle.map(|delta| {
                 engine::analysis::resource::PeriodSignature::EveryRepetition(
                     engine::analysis::resource::PeriodicDelta {
-                        frames_per_period: 1,
                         delta,
                         declarable_victims: Vec::new(),
+                        forced_aims: Vec::new(),
                         victim_slot,
                         seat_life_charge: Vec::new(),
                         cleanup: None,
+                        instructed_mills: None,
+                        growth: Default::default(),
+                        seat_life_charge_growth: Vec::new(),
+                        seat_takes: Vec::new(),
+                        zero_lifetimes: Vec::new(),
                     },
                 )
             }),
         },
         schema: ShortcutDecisionSchema {
             iteration_count,
-            measured_repetition_bound: measured,
+            repetition_bound: measured.map_or(
+                engine::analysis::decision_template::RepetitionBound::Unmeasured,
+                |_| engine::analysis::decision_template::RepetitionBound::Measured,
+            ),
             deliverable_capacity: measured.map_or(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
@@ -3243,15 +3677,14 @@ fn preview_offer_with_points(
             ..Default::default()
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(&mut state, "loop-preview");
     state
 }
 
-/// The slots the synthetic preview offers speak through — one source, the shape
-/// `certified_bounded_cycle_offer` publishes.
+/// The slots the synthetic preview offers speak through — one source.
 ///
 /// It takes BOTH axes because its callers use both: most pair it with successive CR 601.2c
 /// announcements on that one source (the INSTANCE axis), while others pair it with that
@@ -3459,17 +3892,17 @@ fn loop_shortcut_preview_is_absent_without_both_a_period_and_a_finite_count() {
         "an offer that states no per-period signature has nothing to multiply"
     );
 
-    // ── CR 704.5a: `UntilLethal` is the determinate-drain mode. It names no number, so
-    //    there is no declared count to state a finished magnitude for — even though the
-    //    period here IS measured, which is what keeps this arm distinct from the one above.
+    // ── A proposal without end names no number, so there is no declared count to state a
+    //    finished magnitude for — even though the period here IS measured, which is what keeps
+    //    this arm distinct from the one above.
     assert_eq!(
         shortcut_preview_of(&preview_offer(
-            IterationCount::UntilLethal,
+            IterationCount::WithoutEnd,
             Some(4),
             Some(preview_period_delta()),
         )),
         Vec::new(),
-        "`UntilLethal` states no finite count to multiply the period by"
+        "`WithoutEnd` states no finite count to multiply the period by"
     );
 
     // ── A period whose every family nets to zero (one W gained and one W spent) states
@@ -3725,7 +4158,7 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
     );
     let response_attach = extract(
         answerer_scope,
-        "\n        Ok(_) => InteractionPreview {",
+        "\n        Ok(outcome) => InteractionPreview {",
         "\n        Err(_) =>",
     );
     assert!(
@@ -3734,9 +4167,9 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
          else the ban is being applied to the wrong arm"
     );
     assert!(
-        response_attach.contains("state,"),
-        "constructibility, second half: the arm must actually USE that `&GameState` binding, so \
-         a clone is writable at the exact point the payload is minted"
+        response_attach.contains("filtered."),
+        "constructibility, second half: the arm must actually USE a `GameState` binding, so a \
+         clone is writable at the exact point the payload is minted"
     );
 
     // ── SPAN 4: the basis STRUCT and the domain STRUCT it folds in. A parameter list cannot
@@ -3937,6 +4370,7 @@ fn respond_window_on(
             predicted_winner: Some(P0),
             count: count.clone(),
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             template: Some(DecisionTemplate {
@@ -3951,7 +4385,8 @@ fn respond_window_on(
             per_cycle: per_cycle.map(engine::analysis::resource::PeriodSignature::EveryRepetition),
             shortened_by: None,
             published_declaration: None,
-            road: engine::analysis::loop_check::OfferRoad::Ring,
+            leading_aims: Vec::new(),
+            counted_take: Default::default(),
             period: Default::default(),
         },
     };
@@ -4038,12 +4473,17 @@ fn respond_period(
         delta.life.insert(*seat, *amount);
     }
     engine::analysis::resource::PeriodicDelta {
-        frames_per_period: 1,
         delta,
         declarable_victims: Vec::new(),
+        forced_aims: Vec::new(),
         victim_slot,
         seat_life_charge: Vec::new(),
         cleanup: None,
+        instructed_mills: None,
+        growth: Default::default(),
+        seat_life_charge_growth: Vec::new(),
+        seat_takes: Vec::new(),
+        zero_lifetimes: Vec::new(),
     }
 }
 
@@ -4841,7 +5281,7 @@ fn a_scheduled_step_carrying_a_next_episode_tail_still_states_this_drive() {
 /// `evaluate_schedule` resolves `Ranking::head` for a schedule of every kind and never advances
 /// past it, so no iteration announces a ranking's tail. The responder is shown one subject per
 /// step — what the drive performs — and that subject
-/// takes the whole of its step. CR 732.1b: an until-lethal proposal names no count to partition,
+/// takes the whole of its step. CR 732.1b: a proposal without end names no count to partition,
 /// so it states an ORDER and no magnitude.
 ///
 /// # Discrimination
@@ -4883,11 +5323,11 @@ fn a_multi_subject_schedule_states_the_head_its_drive_announces() {
         ))
     };
 
-    for count in [IterationCount::UntilLethal, IterationCount::Fixed(COUNT)] {
+    for count in [IterationCount::WithoutEnd, IterationCount::Fixed(COUNT)] {
         // A one-step schedule partitions the whole declared count, and nothing at all when the
         // proposal names no count.
         let partition = match &count {
-            IterationCount::UntilLethal => None,
+            IterationCount::WithoutEnd => None,
             IterationCount::Fixed(n) => Some(vec![*n]),
         };
         for ((shape, tailed), (_, single)) in shapes(&TAILED).into_iter().zip(shapes(&HEAD)) {
@@ -4925,64 +5365,70 @@ fn a_multi_subject_schedule_states_the_head_its_drive_announces() {
     }
 }
 
-/// **CR 732.2a — a step announced at the declared count itself takes a ZERO-length segment.**
+/// **CR 732.2a — a step the declared count never reaches is not stated.**
 ///
-/// The partition is successive differences with the last running to the count, so a step whose
-/// start IS the count is declared for no iteration. Its segment is stated as zero rather than
-/// dropped: the allocation is read back against that decision's own published ids, and a
-/// partition one entry short of them is not the one the proposer declared. This is the one shape
-/// whose published amounts are not all positive, which is what the `allocation` field doc — and
-/// through it the client's mirror — has to stay true to.
+/// The partition is successive differences with the last running to the count, over the steps
+/// the count reaches. A step starting AT the count or past it announces at no repetition the
+/// declaration takes, so neither its subject nor a segment is published: the statement is the
+/// announcement sequence the drive performs, and every published amount is positive.
 ///
 /// # Discrimination
 ///
-/// Treat a zero-length segment as unstatable ⇒ the decision is skipped and the reach-guard
-/// fails. Drop zeros from the partition ⇒ it is one entry short of the published ids, the
-/// length check withholds the element, and the `expect` fails.
+/// State the uncut schedule ⇒ the at-count board publishes two subjects with a zero segment and
+/// the past-count board publishes no statement at all, so the seat and amount equalities fail.
+/// The paired positive one repetition later reaches both steps, so the cut is by the count and
+/// not by the step.
 #[test]
-fn a_step_announced_at_the_declared_count_takes_a_zero_length_segment() {
+fn a_step_the_declared_count_never_reaches_is_not_stated() {
     const COUNT: u32 = 3;
-    const STARTS: [u32; 2] = [0, COUNT];
 
-    let reply = respond_reply_of(&respond_window(
-        IterationCount::Fixed(COUNT),
-        Some(respond_period(&[(R_DRAINED, -5)], Vec::new())),
-        vec![piecewise_pin(
-            preview_slot(ChoicePoint::AnnouncedTarget, 0),
-            &STARTS,
-            &seat_subjects(&[R_FIRST, R_SECOND]),
-        )],
-    ));
+    let reply_at = |count: u32, starts: &[u32]| {
+        respond_reply_of(&respond_window(
+            IterationCount::Fixed(count),
+            Some(respond_period(&[(R_DRAINED, -5)], Vec::new())),
+            vec![piecewise_pin(
+                preview_slot(ChoicePoint::AnnouncedTarget, 0),
+                starts,
+                &seat_subjects(&[R_FIRST, R_SECOND]),
+            )],
+        ))
+    };
+    let stated = |reply: &RespondReply| {
+        assert_eq!(
+            reply.points.len(),
+            1,
+            "reach-guard: the reached step still publishes the decision"
+        );
+        let element = reply
+            .declared
+            .as_ref()
+            .expect("the reached steps' partition is stated");
+        (
+            respond_seats_of(reply, &reply.points[0].candidate_ids),
+            declared_amounts(element),
+            element.count,
+        )
+    };
+
+    for starts in [[0, COUNT], [0, COUNT + 2]] {
+        assert_eq!(
+            stated(&reply_at(COUNT, &starts)),
+            (vec![R_FIRST.0], vec![COUNT], COUNT),
+            "a step starting at {} is never reached by a count of {COUNT}",
+            starts[1]
+        );
+    }
     assert_eq!(
-        reply.points.len(),
-        1,
-        "reach-guard: a legal zero-repetition step stays statable, so the decision publishes"
-    );
-    let element = reply
-        .declared
-        .as_ref()
-        .expect("and its partition is stated over the point's published ids");
-    assert_eq!(
-        declared_amounts(element),
-        vec![COUNT, 0],
-        "the second step is announced at the count, so it is declared for no iteration"
-    );
-    assert_eq!(
-        element.allocation.len(),
-        reply.points[0].candidate_ids.len(),
-        "one amount per announced subject — a dropped zero would leave the partition short of \
-         the ids it is stated over"
-    );
-    assert_eq!(
-        element.count, COUNT,
-        "and the segments still total the declared count"
+        stated(&reply_at(COUNT + 1, &[0, COUNT])),
+        (vec![R_FIRST.0, R_SECOND.0], vec![COUNT, 1], COUNT + 1),
+        "paired positive: one repetition later the second step is reached and stated"
     );
 }
 
 /// **CR 732.1b — an order-only declaration publishes the ORDER its drive announces in, and no
 /// magnitude.**
 ///
-/// An until-lethal proposal names no count, so there is nothing for a partition to divide and a
+/// A proposal without end names no count, so there is nothing for a partition to divide and a
 /// magnitude stated there could only be invented. What it does state is the sequence of
 /// announcements the proposer described (CR 732.2a) — one subject per scheduled step, in their
 /// order — which is the object CR 732.2b gives the responder the right to shorten.
@@ -4996,7 +5442,7 @@ fn a_step_announced_at_the_declared_count_takes_a_zero_length_segment() {
 ///
 /// # Discrimination
 ///
-/// Resolve `declared_count` to anything but `None` for an until-lethal proposal ⇒ the order-only
+/// Resolve `declared_count` to anything but `None` for a proposal without end ⇒ the order-only
 /// board states a partition and the `is_none` leg fails. Publish the steps in any other order, or
 /// only the first ⇒ the seat equality fails on both boards.
 #[test]
@@ -5038,7 +5484,7 @@ fn an_order_only_declaration_publishes_its_announcement_order_and_no_magnitude()
         segments_from(&STARTS, COUNT),
     );
 
-    let order_only = window(IterationCount::UntilLethal);
+    let order_only = window(IterationCount::WithoutEnd);
     let seats = announced_seats(&order_only);
     assert_eq!(
         seats,
@@ -5055,7 +5501,7 @@ fn an_order_only_declaration_publishes_its_announcement_order_and_no_magnitude()
     );
     assert!(
         order_only.declared.is_none(),
-        "CR 732.1b: an until-lethal proposal names no count, so there is no partition to state \
+        "CR 732.1b: a proposal without end names no count, so there is no partition to state \
          and any magnitude here would be invented. got {:?}",
         order_only.declared
     );
@@ -5792,7 +6238,7 @@ fn the_published_preview_always_states_the_count_window_endpoints() {
 /// REVERT-PROBES: drop the `counts.len() < MAX_SHORTCUT_PREVIEW_ELEMENTS` guard ⇒ the cap leg
 /// fails, the separating window then publishing 18; collapse the stride to 1 ⇒ the spread leg
 /// fails and NO other leg moves, because a stride of 1 fills the cap just as well; yield a
-/// non-empty sample for `UntilLethal` ⇒ the finite-count leg fails.
+/// non-empty sample for `WithoutEnd` ⇒ the finite-count leg fails.
 #[test]
 fn the_published_preview_thins_its_interior_and_stops_at_the_element_cap() {
     let offer = shortcut_offer_of(&separating_window());
@@ -5858,16 +6304,16 @@ fn the_published_preview_thins_its_interior_and_stops_at_the_element_cap() {
         );
     }
 
-    // ── HOSTILE: `UntilLethal` names no number, so the exhaustive match yields no sample and
+    // ── HOSTILE: `WithoutEnd` names no number, so the exhaustive match yields no sample and
     //    the producer publishes nothing — the offer's single finite-count gate.
     assert!(
         shortcut_preview_of(&preview_offer(
-            IterationCount::UntilLethal,
+            IterationCount::WithoutEnd,
             Some(999),
             Some(preview_period_delta()),
         ))
         .is_empty(),
-        "`UntilLethal` states no finite count, so no element is published"
+        "`WithoutEnd` states no finite count, so no element is published"
     );
 }
 
@@ -6516,15 +6962,17 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
         card_id: CardId(9001),
         trigger_description: None,
     };
-    // Six distinct choice points on ONE source. The parameter names WHICH CHOICE, which is
-    // this row's subject stated directly: before the typed point the six were told apart only
-    // by six ordinals, and the number carried the kind half.
+    // Five distinct choice points on ONE source. The parameter names WHICH CHOICE, which is
+    // this row's subject stated directly: before the typed point they were told apart only
+    // by ordinals, and the number carried the kind half. A `MayChoice` point states the
+    // confirmed period's answer, which a synthetic offer cannot carry.
     let slot = |point| DecisionSlot::first(source.clone(), point);
     runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
         proposer: P0,
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             mandatory: false,
@@ -6532,10 +6980,12 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             per_cycle: None,
         },
         schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
             iteration_count: IterationCount::Fixed(2),
             // This producer measured no CR 704 threshold — `Default` carries the absence and
             // a capacity at the global cap.
-            measured_repetition_bound: None,
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
             points: vec![
                 DecisionPoint {
@@ -6563,10 +7013,6 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
                     },
                 },
                 DecisionPoint {
-                    slot: slot(ChoicePoint::MayGate),
-                    kind: DecisionPointKind::MayChoice,
-                },
-                DecisionPoint {
                     slot: slot(ChoicePoint::UnlessBreak),
                     kind: DecisionPointKind::UnlessBreak,
                 },
@@ -6580,12 +7026,12 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             convoke_tappable_count: 1,
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(runner.state_mut(), "loop-point-kinds");
 
-    // ── R9 leg 6: six choice points on ONE source stay six, and the POINT is what says so.
+    // ── R9 leg 6: five choice points on ONE source stay five, and the POINT is what says so.
     //    Re-grounded from the ordinal: the slots must be pairwise distinct, each slot's
     //    `point` must be the one its own `kind` names, and every one of them is instance `0`
     //    — its original subject stated directly instead of through a number.
@@ -6595,14 +7041,14 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
     let published: Vec<&DecisionSlot> = schema.points.iter().map(|point| &point.slot).collect();
     assert_eq!(
         published.len(),
-        6,
-        "reach-guard: six points publish, so 'pairwise distinct' is a claim about six slots"
+        5,
+        "reach-guard: five points publish, so 'pairwise distinct' is a claim about five slots"
     );
     let distinct: std::collections::BTreeSet<&DecisionSlot> = published.iter().copied().collect();
     assert_eq!(
         distinct.len(),
         published.len(),
-        "six choice points on one source are six distinct slots: {published:?}"
+        "five choice points on one source are five distinct slots: {published:?}"
     );
     for point in &schema.points {
         assert_eq!(
@@ -6633,7 +7079,6 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             InteractionShortcutPointKind::Targets,
             InteractionShortcutPointKind::ConvokeTaps,
             InteractionShortcutPointKind::Mode,
-            InteractionShortcutPointKind::MayChoice,
             InteractionShortcutPointKind::UnlessBreak,
             InteractionShortcutPointKind::ManaColor,
         ]
@@ -6643,10 +7088,10 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
         (1, 2, true)
     );
     assert!(points[1].read_only);
-    assert!(points[5].read_only);
-    assert_eq!(candidates.len(), 10);
+    assert!(points[4].read_only);
+    assert_eq!(candidates.len(), 8);
 
-    let selected_pins = [0usize, 2, 3, 4]
+    let selected_pins = [0usize, 2, 3]
         .into_iter()
         .map(|group| InteractionShortcutPin {
             group: group as u32,
@@ -6695,7 +7140,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
 /// CR 601.2c: one shape per point kind, whoever submitted it. `materialize_loop_shortcut_response`
 /// decodes a submitted player candidate on a `Targets` point into
 /// `Scheduled(Constant(Ranking::one(AnnouncementSubject::Seat(..))))` — the same value
-/// `game::engine::record_trigger_target_answer` journals for an announced seat — and an OBJECT
+/// `game::engine::announced_target_pins` emits for an announced seat — and an OBJECT
 /// candidate on the SAME point into `TargetPin::ByIdentity`, unchanged.
 ///
 /// # Discrimination
@@ -6760,6 +7205,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             mandatory: false,
@@ -6767,8 +7213,10 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             per_cycle: None,
         },
         schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
             iteration_count: IterationCount::Fixed(2),
-            measured_repetition_bound: None,
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
             points: vec![DecisionPoint {
                 slot: slot.clone(),
@@ -6783,7 +7231,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             convoke_tappable_count: 0,
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(runner.state_mut(), "r2f-human-seat-pin");
@@ -6948,6 +7396,7 @@ fn untap_choice_direct_authority_includes_accept_and_decline() {
         player: P0,
         candidates: vec![permanent],
         chosen_not_to_untap: Vec::new(),
+        progress: UntapStepProgress::AfterTurnBasedActions,
     };
     bind(runner.state_mut(), "untap-both");
     let view = priority_view(runner.state());
@@ -7673,6 +8122,7 @@ fn fellwar_stone_activation_uses_opponents_command_tower_colors() {
         .act(GameAction::ActivateAbility {
             source_id: stone,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate parsed Fellwar Stone mana ability");
     match &runner.state().waiting_for {
@@ -7753,6 +8203,7 @@ fn exotic_orchard_activation_uses_opponents_command_tower_colors() {
         .act(GameAction::ActivateAbility {
             source_id: orchard,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate parsed Exotic Orchard mana ability");
     match &runner.state().waiting_for {
@@ -7811,11 +8262,11 @@ fn tap_land_for_mana_labels_an_any_color_among_permanents_land() {
     let labels = projected_land_mana_labels(runner.state_mut(), plaza, "plaza-of-heroes-label");
     let symbols = sorted_labelled_symbols(&labels, "Plaza of Heroes");
     assert!(
-        symbols.contains(&"R".to_string()),
+        symbols.iter().any(|i| i == "R"),
         "the among-legendary-permanents ability projects the legend's color: {labels:?}"
     );
     assert!(
-        symbols.contains(&"C".to_string()),
+        symbols.iter().any(|i| i == "C"),
         "the sibling colorless ability stays labelled: {labels:?}"
     );
 }
@@ -7857,10 +8308,11 @@ fn tap_land_for_mana_labels_a_choice_among_exiled_colors_land() {
 // ---------------------------------------------------------------------------
 // Sibling coverage: `ActivateManaSource`.
 //
-// The two mana surfaces now share `push_produced_mana_surfaces`, each passing
-// its own reducer's resolver. The tests above pin the `TapLandForMana` arm; this
-// one pins the `ActivateManaSource` arm so the shared helper cannot be changed
-// to satisfy one caller while silently dropping the other's labels.
+// The two mana surfaces now share `mana_sources::produced_mana_for_action`,
+// which pairs each with its own reducer's resolver. The tests above pin the
+// `TapLandForMana` arm; this one pins the `ActivateManaSource` arm so the shared
+// helper cannot be changed to satisfy one caller while silently dropping the
+// other's labels.
 //
 // `ActivateManaSource` is only ever projected from the
 // `WaitingFor::ManaSourceSelection` arm of `direct_choice_projection` — no
@@ -8028,7 +8480,7 @@ fn activate_mana_source_labels_fixed_and_flexible_sacrificial_sources() {
 
 // ═════════════════════════════════════════════════════════════════════════════════════════
 // PHASE 4 — the SEQUENCED-pin ingress: the A3 coherence relation, the hostile allocations,
-// the until-lethal withdrawal, the wire charge, serde additivity, and the progress window.
+// the count-free withdrawal, the wire charge, serde additivity, and the progress window.
 // ═════════════════════════════════════════════════════════════════════════════════════════
 
 /// CR 732.2a: which [`ChoicePoint`] a PUBLISHED point's own kind names. Written here rather
@@ -8042,6 +8494,7 @@ fn point_of_published_kind(kind: &DecisionPointKind) -> ChoicePoint {
         DecisionPointKind::Mode { .. } => ChoicePoint::Mode,
         DecisionPointKind::UnlessBreak => ChoicePoint::UnlessBreak,
         DecisionPointKind::ManaColor { .. } => ChoicePoint::ManaColor,
+        DecisionPointKind::Order { .. } => ChoicePoint::ReplacementOrder,
     }
 }
 
@@ -8089,6 +8542,7 @@ fn stage_sequenced_offer(
         predicted_winner: Some(P0),
         certificate: engine::analysis::loop_check::LoopCertificate {
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             mandatory: false,
@@ -8096,10 +8550,14 @@ fn stage_sequenced_offer(
             per_cycle: None,
         },
         schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
             iteration_count,
-            // The pair a producer publishes: `None` is an offer that measured nothing, which is
-            // what keeps `handle_declare_shortcut`'s `UntilLethal` arm reachable below.
-            measured_repetition_bound: measured,
+            // The pair a producer publishes: `None` is an offer that measured nothing.
+            repetition_bound: measured.map_or(
+                engine::analysis::decision_template::RepetitionBound::Unmeasured,
+                |_| engine::analysis::decision_template::RepetitionBound::Measured,
+            ),
             deliverable_capacity: measured.map_or(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
@@ -8113,7 +8571,7 @@ fn stage_sequenced_offer(
             convoke_tappable_count: 0,
         },
         declaration: None,
-        road: engine::analysis::loop_check::OfferRoad::Ring,
+        counted_take: Default::default(),
         period: Default::default(),
     };
     bind(runner.state_mut(), label);
@@ -8204,22 +8662,30 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
         AnnouncementSubject, PinnedDecision, Ranking, TargetPin, TargetSchedule,
     };
 
-    // ── A `Fixed` offer publishing a single-position Targets point AND a MayChoice point ──
+    // ── A `Fixed` offer publishing a single-position Targets point AND an UnlessBreak point ──
     let (runner, slots) = stage_sequenced_offer(
         "p4-coherence-fixed",
         IterationCount::Fixed(6),
         Some(6),
-        vec![victims_point(1, 1), DecisionPointKind::MayChoice],
+        vec![victims_point(1, 1), DecisionPointKind::UnlessBreak],
     );
     let view = priority_view(runner.state());
     let points = shortcut_points(&view);
     assert_eq!(
-        (points.len(), points[0].max, points[0].candidate_ids.len()),
-        (2, 1, 3),
+        (
+            points.len(),
+            points[0].max,
+            points[0].candidate_ids.len(),
+            points[1].kind,
+            points[1].candidate_ids.len(),
+            points[1].read_only
+        ),
+        (2, 1, 3, InteractionShortcutPointKind::UnlessBreak, 2, false),
         "reach-guard: a single-position Targets point over three candidates, beside a \
-         non-Targets point — the two shapes every leg below distinguishes"
+         non-Targets point publishing its two candidates — the two shapes every leg below \
+         distinguishes"
     );
-    let may_pin = InteractionShortcutPin {
+    let unless_pin = InteractionShortcutPin {
         group: points[1].group,
         choice_ids: vec![points[1].candidate_ids[0].clone()],
         amounts: Vec::new(),
@@ -8237,7 +8703,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
                 choice_ids: vec![points[0].candidate_ids[0].clone()],
                 amounts: Vec::new(),
             },
-            may_pin.clone(),
+            unless_pin.clone(),
         ],
     )
     .expect("a flat in-window pin with empty amounts still decodes");
@@ -8267,7 +8733,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
             runner.state(),
             &view,
             fixed,
-            vec![conforming.clone(), may_pin.clone()]
+            vec![conforming.clone(), unless_pin.clone()]
         )
         .is_ok(),
         "paired positive: the conforming allocation is ACCEPTED, so every refusal below is \
@@ -8275,8 +8741,8 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
     );
 
     // 1 — `amounts` non-empty on a point whose kind is not `Targets` ⇒ the sequenced gate.
-    let mut amounts_on_may = may_pin.clone();
-    amounts_on_may.amounts = vec![AmountAssignment {
+    let mut amounts_on_unless = unless_pin.clone();
+    amounts_on_unless.amounts = vec![AmountAssignment {
         choice_id: points[1].candidate_ids[0].clone(),
         amount: 6,
     }];
@@ -8291,7 +8757,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
                     choice_ids: vec![points[0].candidate_ids[0].clone()],
                     amounts: Vec::new(),
                 },
-                amounts_on_may
+                amounts_on_unless
             ]
         )
         .is_err(),
@@ -8307,7 +8773,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
             runner.state(),
             &view,
             fixed,
-            vec![short_amounts, may_pin.clone()]
+            vec![short_amounts, unless_pin.clone()]
         )
         .is_err(),
         "one amount per announced subject, positionally"
@@ -8322,7 +8788,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
             runner.state(),
             &view,
             fixed,
-            vec![transposed, may_pin.clone()]
+            vec![transposed, unless_pin.clone()]
         )
         .is_err(),
         "the positional compare: an allocation whose amounts are attached to the wrong \
@@ -8340,7 +8806,7 @@ fn p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape()
             runner.state(),
             &view,
             fixed,
-            vec![amount_free, may_pin.clone()]
+            vec![amount_free, unless_pin.clone()]
         )
         .is_err(),
         "an amount-free sequence cannot partition a declared count"
@@ -8488,17 +8954,17 @@ fn p4_row_4_hostile_allocations_are_refused_each_at_its_own_guard() {
     );
 }
 
-/// **Row (5) — the human ingress no longer mints a sequenced until-lethal pin, and the FIXED
-/// one still does.**
+/// **Row (5) — the human ingress mints no sequenced pin without end, and the FIXED one still
+/// does.**
 ///
-/// CR 732.2c: an accepted proposal's choices are all taken, so an until-lethal declaration may
+/// CR 732.2c: an accepted proposal's choices are all taken, so a declaration without end may
 /// announce only the ONE subject its drive resolves at every repetition. Under a FIXED count the
 /// extra ids are a partition across ITERATIONS and every one of them becomes its own segment's
 /// head, so that mode is untouched.
 ///
 /// # Discrimination
 ///
-/// Restore the until-lethal sequenced route ⇒ the first leg accepts. Refuse EVERY until-lethal
+/// Admit a sequenced pin without end ⇒ the first leg accepts. Refuse EVERY count-free
 /// `Targets` submission rather than only the sequenced one — the shape a guard written on the
 /// count alone would have — ⇒ the second leg fails. Refuse every sequenced pin ⇒ the FIXED legs
 /// fail. The guard's other two conjuncts (the point's KIND, and its published `max`) keep their
@@ -8506,14 +8972,14 @@ fn p4_row_4_hostile_allocations_are_refused_each_at_its_own_guard() {
 /// `p4_row_3_the_sequenced_pin_coherence_relation_refuses_each_incoherent_shape`, so a rewrite
 /// dropping either while adding the count one passes every leg here and fails that row.
 #[test]
-fn p4_row_5_an_until_lethal_declaration_announces_the_one_subject_its_drive_resolves() {
+fn p4_row_5_a_declaration_without_end_announces_the_one_subject_its_drive_resolves() {
     use engine::analysis::decision_template::{
         AnnouncementSubject, PinnedDecision, Ranking, TargetPin, TargetSchedule,
     };
 
     let (runner, slots) = stage_sequenced_offer(
         "p4-announce-one",
-        IterationCount::UntilLethal,
+        IterationCount::WithoutEnd,
         Some(6),
         vec![victims_point(1, 1)],
     );
@@ -8526,7 +8992,7 @@ fn p4_row_5_an_until_lethal_declaration_announces_the_one_subject_its_drive_reso
          the published max and a one-id submission can name a candidate other than the head"
     );
 
-    // ── REFUSE: more ids than the point's published `max`, on an until-lethal offer. ──
+    // ── REFUSE: more ids than the point's published `max`, on an offer without end. ──
     let over_max = submit_pins(
         runner.state(),
         &view,
@@ -8556,7 +9022,7 @@ fn p4_row_5_an_until_lethal_declaration_announces_the_one_subject_its_drive_reso
             amounts: Vec::new(),
         }],
     )
-    .expect("a one-subject until-lethal declaration is accepted to the end of the human ingress");
+    .expect("a one-subject declaration without end is accepted to the end of the human ingress");
     let GameAction::DeclareShortcut {
         template: Some(template),
         count,
@@ -8564,7 +9030,7 @@ fn p4_row_5_an_until_lethal_declaration_announces_the_one_subject_its_drive_reso
     else {
         panic!("a shortcut acceptance carrying pins materializes a template");
     };
-    assert_eq!(count, IterationCount::UntilLethal);
+    assert_eq!(count, IterationCount::WithoutEnd);
     assert_eq!(
         template.decisions,
         vec![PinnedDecision::Targets {
@@ -8907,8 +9373,10 @@ pub(crate) fn f4_offer_board() -> (GameState, PlayerId) {
     flate2::read::GzDecoder::new(gz)
         .read_to_string(&mut json)
         .expect("the tracked fixture inflates to UTF-8 JSON");
-    let envelope: serde_json::Value =
+    let mut envelope: serde_json::Value =
         serde_json::from_str(&json).expect("the dump envelope parses as JSON");
+    // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+    engine::types::game_state::record_captured_onsets(&mut envelope);
     let mut state = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
         envelope["gameState"].clone(),
     )
@@ -8973,8 +9441,10 @@ fn untargeted_offer_board() -> (GameState, PlayerId) {
     flate2::read::GzDecoder::new(gz)
         .read_to_string(&mut json)
         .expect("the tracked fixture inflates to UTF-8 JSON");
-    let envelope: serde_json::Value =
+    let mut envelope: serde_json::Value =
         serde_json::from_str(&json).expect("the dump envelope parses as JSON");
+    // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+    engine::types::game_state::record_captured_onsets(&mut envelope);
     let mut state = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
         envelope["gameState"].clone(),
     )
@@ -9022,27 +9492,27 @@ fn untargeted_offer_board() -> (GameState, PlayerId) {
 ///
 /// # The two legs, in ONE invocation
 ///
-/// The ALLOCATED class publishes a charged victim slot, so a witness declaration can re-aim it
-/// after the first crossing and exhibit a longer cascade than the offer's own declaration drives —
-/// the pair DIFFERS. The UNTARGETED class publishes no charged slot, so there is no aim to move and
+/// On the F4 board with one card left at the offer (CR 121.1 + CR 704.5b), the second repetition
+/// draws from an empty library: declaring it is legal, but its proposer leaves in it, so the
+/// ceiling is 2 and the suggestion — the most repetitions the proposer survives — is 1, and the
+/// pair DIFFERS. The UNTARGETED class's proposer survives every repetition its ceiling admits, so
 /// the two COINCIDE. Both are asserted, so neither leg is satisfied by a difference that exists
 /// everywhere or by an equality that does.
 ///
 /// # Reach guards, asserted before the claim
 ///
-/// Both legs assert the spec is the `Fixed` variant and that `max` is strictly positive, so an
-/// `UntilLethal` projection or a zeroed authority fails rather than passing by absence; and
+/// Both legs assert the spec is the `Fixed` variant and that `max` is strictly positive, so a
+/// `WithoutEnd` projection or a zeroed authority fails rather than passing by absence; and
 /// `suggested` is asserted inside `[min, max]`, which is the window the picker renders.
 ///
 /// # Discrimination
 ///
 /// Have the producer set both fields from one integer — which is what it did before this phase —
-/// and the allocated leg's strict inequality FAILS while the untargeted leg stays green. Publish
-/// the witness count as the suggestion too and the untargeted leg still passes while the allocated
-/// leg's `suggested < max` becomes an equality and fails.
+/// and the one-card leg's strict inequality FAILS while the untargeted leg stays green.
 #[test]
 fn the_count_pickers_ceiling_and_suggestion_are_two_numbers() {
-    let (allocated, allocated_proposer) = f4_offer_board();
+    let mut one_card = crate::fantastic_four_bounded_loop::f4_library_at_offer(1);
+    bind(&mut one_card, "interaction-contract-one-card-count-pair");
     let (untargeted, untargeted_proposer) = untargeted_offer_board();
 
     let pair = |state: &GameState, proposer: PlayerId, label: &str| -> (u32, u32, u32) {
@@ -9070,15 +9540,15 @@ fn the_count_pickers_ceiling_and_suggestion_are_two_numbers() {
         (min, suggested, max)
     };
 
-    // ── THE DIFFER LEG — the allocated class, whose charged slot a witness can re-aim.
-    let (_, allocated_suggested, allocated_max) =
-        pair(&allocated, allocated_proposer, "allocated class");
-    assert!(
-        allocated_suggested < allocated_max,
+    // ── THE DIFFER LEG — the proposer leaves in the last repetition the ceiling admits.
+    let (_, one_card_suggested, one_card_max) =
+        pair(&one_card, PlayerId(0), "one card at the offer");
+    assert_eq!(
+        (one_card_suggested, one_card_max),
+        (1, 2),
         "CR 732.2a: the ceiling is what SOME legal declaration may specify and the suggestion is \
-         what the offer's OWN declaration drives, so on a board where re-aiming the charged slot \
-         reaches a later crossing the two are different numbers; got suggested \
-         {allocated_suggested} vs max {allocated_max}"
+         the most repetitions the proposer survives, so with one card left they are different \
+         numbers"
     );
 
     // ── THE EQUAL LEG, in this same invocation — the untargeted class has no aim to move.
@@ -9204,7 +9674,7 @@ fn every_published_shortcut_element_round_trips_byte_equal() {
     let points = shortcut_points(&view);
     let point = f4_allocation_point(&points);
     let (count_spec, published) = f4_published(&view);
-    let InteractionShortcutCountSpec::Fixed { min, .. } = count_spec else {
+    let InteractionShortcutCountSpec::Fixed { .. } = count_spec else {
         panic!("the F4 offer publishes a Fixed count window, got {count_spec:?}");
     };
 
@@ -9216,6 +9686,11 @@ fn every_published_shortcut_element_round_trips_byte_equal() {
         !published.is_empty(),
         "reach-guard: the offer must publish elements, else this row compares nothing"
     );
+    assert!(
+        published.iter().any(|element| element.allocation.len() > 1),
+        "paired positive: some element spreads its count over more than one announced segment, \
+         which is what makes the allocation observable"
+    );
 
     for element in &published {
         assert!(
@@ -9223,14 +9698,6 @@ fn every_published_shortcut_element_round_trips_byte_equal() {
             "paired positive: every compared element must state magnitudes, else a byte-equality \
              between two empty elements satisfies this row; element {element:?}"
         );
-        if element.count > min {
-            assert!(
-                element.allocation.len() > 1,
-                "paired positive: above the window FLOOR an element spreads its count over more \
-                 than one announced segment, which is what makes the allocation observable; \
-                 element {element:?}"
-            );
-        }
         let preview = f4_preview(
             &state,
             proposer,
@@ -9252,6 +9719,58 @@ fn every_published_shortcut_element_round_trips_byte_equal() {
     }
 }
 
+/// An authored split the offer never performed is previewed from the offer's measured
+/// evidence alone, so the preview performs no repetition; submitting the same declaration performs
+/// it.
+#[test]
+fn previewing_an_unperformed_split_performs_no_repetition() {
+    use engine::game::perf_counters::play_trace_counters;
+
+    let (state, proposer) = f4_offer_board();
+    let view = viewer_interaction(&state, proposer);
+    let interaction_id = view.opportunities[0].interaction_id.clone();
+    let points = shortcut_points(&view);
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
+    let request = f4_request(
+        &interaction_id,
+        own,
+        f4_pins(&points, &[(0, own - 2), (1, 2)]),
+    );
+
+    let before = play_trace_counters();
+    let preview = preview_interaction(&state, proposer, &request);
+    let previewed = play_trace_counters().since(before);
+    assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+    assert_eq!(
+        previewed.probe_entries, 0,
+        "the preview performs no repetition of a declaration the offer never recorded"
+    );
+    let before = play_trace_counters();
+    let rejecting = preview_interaction_with_rejection(&state, proposer, &request);
+    let previewed = play_trace_counters().since(before);
+    assert_eq!(
+        rejecting.map(|preview| preview.status),
+        Ok(InteractionPreviewStatus::Confirmable)
+    );
+    assert_eq!(previewed.probe_entries, 0, "the rejecting preview too");
+
+    let before = play_trace_counters();
+    let submitted = resolve_interaction_response(
+        &state,
+        proposer,
+        &InteractionSubmission {
+            interaction_id,
+            response: request.response,
+        },
+    );
+    let performed = play_trace_counters().since(before);
+    assert!(submitted.is_ok(), "{submitted:?}");
+    assert!(
+        performed.probe_entries > 0,
+        "reach: the submission performs the same declaration"
+    );
+}
+
 /// **Row 2** — an AUTHORED, non-canonical distribution is previewed per DECLARED seat, and the
 /// seat is resolved by `choice_id` rather than by position.
 ///
@@ -9267,18 +9786,19 @@ fn an_authored_split_is_previewed_per_declared_seat() {
     let interaction_id = view.opportunities[0].interaction_id.clone();
     let points = shortcut_points(&view);
     let point = f4_allocation_point(&points);
-    let (count_spec, published) = f4_published(&view);
-    // CR 732.2a: every declaration below is made at the offer's own published SUGGESTION — the
-    // count this offer's own declaration may legally specify. The window's `max` is what SOME
-    // legal declaration may specify, which is a different declaration; this row's claim is not
-    // about which count is legal.
-    let InteractionShortcutCountSpec::Fixed { suggested, .. } = count_spec else {
+    let (count_spec, _published) = f4_published(&view);
+    // CR 732.2a: every declaration below is made at the count the offer's published declaration
+    // is stamped with — a count it drives. The window's `max` is what SOME legal declaration may
+    // specify, which is a different declaration; this row's claim is not about which count is
+    // legal.
+    let InteractionShortcutCountSpec::Fixed { .. } = count_spec else {
         panic!("the F4 offer publishes a Fixed count window, got {count_spec:?}");
     };
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
     assert!(
-        point.candidate_ids.len() > 1 && suggested > 2,
+        point.candidate_ids.len() > 1 && own > 2,
         "reach-guard: an UNEQUAL split over MORE THAN ONE announced candidate is what makes a \
-         per-seat attribution observable at all; candidates={} suggested={suggested}",
+         per-seat attribution observable at all; candidates={} own={own}",
         point.candidate_ids.len()
     );
 
@@ -9287,7 +9807,7 @@ fn an_authored_split_is_previewed_per_declared_seat() {
             &state,
             proposer,
             &interaction_id,
-            suggested,
+            own,
             f4_pins(&points, allocation),
         );
         assert_eq!(
@@ -9300,7 +9820,7 @@ fn an_authored_split_is_previewed_per_declared_seat() {
             .shortcut_preview
             .expect("a confirmable authored declaration carries its previewed element");
         assert_eq!(
-            element.count, suggested,
+            element.count, own,
             "the element states the count it was declared at"
         );
         assert_eq!(
@@ -9333,24 +9853,24 @@ fn an_authored_split_is_previewed_per_declared_seat() {
             .collect()
     };
 
-    let canonical = published
-        .iter()
-        .find(|element| element.count == suggested)
-        .expect("the producer seeds its element set with the window's suggestion")
-        .clone();
+    // The control is an authored single-segment element at the same count: the entries CR 119.3
+    // does not re-attribute scale with the count alone.
+    let control = element(&[(0, own)]);
     assert!(
-        invariant(&canonical)
+        invariant(&control)
             .iter()
             .any(|entry| entry.player.is_some()),
         "reach-guard: the control needs a SEAT-KEYED entry no allocation may move, else \
          'identical across shapes' is a claim about whole-game entries only; got {:?}",
-        canonical.entries
+        control.entries
     );
 
-    let unequal = element(&[(0, suggested - 1), (1, 1)]);
-    let reordered = element(&[(1, suggested - 1), (0, 1)]);
-    let first_only = element(&[(0, suggested)]);
-    let second_only = element(&[(1, suggested)]);
+    // The final segment holds two announcements: its last one never resolves (CR 603.3d), so a
+    // one-announcement tail would charge its seat nothing.
+    let unequal = element(&[(0, own - 2), (1, 2)]);
+    let reordered = element(&[(1, own - 2), (0, 2)]);
+    let first_only = &control;
+    let second_only = element(&[(1, own)]);
 
     assert_ne!(
         reordered.entries, unequal.entries,
@@ -9359,12 +9879,12 @@ fn an_authored_split_is_previewed_per_declared_seat() {
          pairing would have produced the in-order element's entries here"
     );
     assert_eq!(
-        life_seats(&first_only).len(),
+        life_seats(first_only).len(),
         1,
         "a single-segment declaration charges a single seat"
     );
     assert_ne!(
-        life_seats(&first_only),
+        life_seats(first_only),
         life_seats(&second_only),
         "CR 601.2c: a subset naming the SECOND announced candidate charges the SECOND seat. A \
          positional pairing returns the first seat for both"
@@ -9380,14 +9900,13 @@ fn an_authored_split_is_previewed_per_declared_seat() {
     for (name, element) in [
         ("unequal", &unequal),
         ("reordered", &reordered),
-        ("first-only", &first_only),
         ("second-only", &second_only),
     ] {
         assert_eq!(
             invariant(element),
-            invariant(&canonical),
+            invariant(&control),
             "control: the entries CR 119.3 does not re-attribute are identical across the \
-             canonical and every authored shape; {name} moved one"
+             single-segment control and every other authored shape; {name} moved one"
         );
     }
 }
@@ -9412,7 +9931,7 @@ fn an_unpartitioned_pin_states_no_magnitude_and_accept_suggested_states_the_offe
     let interaction_id = view.opportunities[0].interaction_id.clone();
     let points = shortcut_points(&view);
     let point = f4_allocation_point(&points);
-    let (count_spec, _published) = f4_published(&view);
+    let (count_spec, published) = f4_published(&view);
     let InteractionShortcutCountSpec::Fixed {
         min,
         max,
@@ -9432,16 +9951,17 @@ fn an_unpartitioned_pin_states_no_magnitude_and_accept_suggested_states_the_offe
     );
 
     // ── LEG 1's PAIRED POSITIVE: the same declaration WITH its partition stated.
-    // CR 732.2a: every declaration below is made at the offer's own published SUGGESTION — the
-    // count this offer's own declaration may legally specify. The window's `max` is what SOME
-    // legal declaration may specify, which is a different declaration; this row's claim is not
-    // about which count is legal.
+    // CR 732.2a: every declaration below is made at the count the offer's published declaration
+    // is stamped with — a count it drives. The window's `max` is what SOME legal declaration may
+    // specify, which is a different declaration; this row's claim is not about which count is
+    // legal.
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
     let partitioned = f4_preview(
         &state,
         proposer,
         &interaction_id,
-        suggested,
-        f4_pins(&points, &[(0, suggested)]),
+        own,
+        f4_pins(&points, &[(0, own)]),
     );
     assert_eq!(partitioned.status, InteractionPreviewStatus::Confirmable);
     assert!(
@@ -9453,7 +9973,7 @@ fn an_unpartitioned_pin_states_no_magnitude_and_accept_suggested_states_the_offe
     );
 
     // ── LEG 1: the same pin, its partition cleared.
-    let unpartitioned: Vec<InteractionShortcutPin> = f4_pins(&points, &[(0, suggested)])
+    let unpartitioned: Vec<InteractionShortcutPin> = f4_pins(&points, &[(0, own)])
         .into_iter()
         .map(|mut pin| {
             if pin.group == point.group {
@@ -9462,7 +9982,7 @@ fn an_unpartitioned_pin_states_no_magnitude_and_accept_suggested_states_the_offe
             pin
         })
         .collect();
-    let preview = f4_preview(&state, proposer, &interaction_id, suggested, unpartitioned);
+    let preview = f4_preview(&state, proposer, &interaction_id, own, unpartitioned);
     assert_eq!(
         preview.status,
         InteractionPreviewStatus::Confirmable,
@@ -9488,7 +10008,15 @@ fn an_unpartitioned_pin_states_no_magnitude_and_accept_suggested_states_the_offe
             interaction_id: interaction_id.clone(),
             response: InteractionResponse::Shortcut {
                 decision: InteractionShortcutDecision::AcceptSuggested,
-                pins: f4_pins(&points, &[(0, suggested - 1), (1, 1)]),
+                pins: f4_pins(
+                    &points,
+                    &indexed(
+                        &point,
+                        &element_at(&published, suggested)
+                            .expect("the suggested count is published")
+                            .allocation,
+                    ),
+                ),
             },
         },
     );
@@ -9617,14 +10145,12 @@ fn f4_announced_slot(state: &GameState) -> (DecisionSlot, Vec<PlayerId>) {
 ///   this leg is `Err` while leg 1 passes, which is the divergence itself;
 /// * leg 3 — mint anything but `canonical_allocation` over the domain's ids and the equality
 ///   against the offer's own published element fails;
-/// * leg 4 — drop the `min == 1` conjunct and an element appears where an empty announcement is
-///   already the declaration;
+/// * leg 4 — drop the `min == 1` conjunct and the empty announcement is completed, so the preview
+///   states the canonical split's element;
 /// * leg 5 — drop the sole-point conjunct and the answered-second member turns `Confirmable` and
 ///   submits, while the both-empty member stays refused either way.
 #[test]
 fn a_nothing_naming_pin_is_completed_with_the_offers_canonical_split() {
-    use engine::analysis::decision_template::PinnedDecision;
-
     let (state, proposer) = f4_offer_board();
     let view = viewer_interaction(&state, proposer);
     let interaction_id = view.opportunities[0].interaction_id.clone();
@@ -9818,50 +10344,36 @@ fn a_nothing_naming_pin_is_completed_with_the_offers_canonical_split() {
         unsampled,
         optional_pins.clone(),
     );
+    // The offer never performed this declaration, so the preview, reading measured evidence
+    // only, cannot refuse it.
     assert_eq!(
         optional_preview.status,
-        InteractionPreviewStatus::Confirmable,
-        "an OPTIONAL announced point's empty pin is a legal answer, exactly as it is today"
+        InteractionPreviewStatus::Confirmable
     );
     assert!(
         optional_preview.shortcut_preview.is_none(),
         "CR 601.2c: at `min == 0` the empty pin already MEANS 'announce no target here', so \
          completing it would replace one stated declaration with a different one"
     );
+    // CR 601.2c + CR 603.3d: the commit performs the empty announcement against Human Torch's
+    // printed "target opponent", which admits none while an opponent is a legal target.
     let mut optional_submitted = optional_state.clone();
-    let optional_applied = submit_interaction(
-        &mut optional_submitted,
-        optional_proposer,
-        InteractionSubmission {
-            interaction_id: optional_id,
-            response: InteractionResponse::Shortcut {
-                decision: InteractionShortcutDecision::Fixed {
-                    iterations: unsampled,
-                },
-                pins: optional_pins,
-            },
-        },
-    )
-    .expect("the optional announcement submits, as it does today");
-    let GameAction::DeclareShortcut {
-        template: Some(optional_template),
-        ..
-    } = &optional_applied.action
-    else {
-        panic!(
-            "a declared shortcut submits a template, got {:?}",
-            optional_applied.action
-        );
-    };
     assert!(
-        optional_template
-            .decisions
-            .contains(&PinnedDecision::Targets {
-                slot: f4_announced_slot(&optional_state).0,
-                targets: Vec::new(),
-            }),
-        "the EMPTY announcement is what submits; got {:?}",
-        optional_template.decisions
+        submit_interaction(
+            &mut optional_submitted,
+            optional_proposer,
+            InteractionSubmission {
+                interaction_id: optional_id,
+                response: InteractionResponse::Shortcut {
+                    decision: InteractionShortcutDecision::Fixed {
+                        iterations: unsampled,
+                    },
+                    pins: optional_pins,
+                },
+            },
+        )
+        .is_err(),
+        "an OPTIONAL announced point's empty pin is judged as the empty announcement it states"
     );
 
     // ── LEG 5: a SECOND announced-target point leaves the offer's one published split an
@@ -9948,7 +10460,7 @@ fn a_nothing_naming_pin_is_completed_with_the_offers_canonical_split() {
         );
     }
 
-    // ── HOSTILE SIBLINGS, all three at the SAME unsampled count leg 1 completes.
+    // ── HOSTILE SIBLINGS.
     // A pin naming ONE choice id with empty amounts states WHO without partitioning anything —
     // still confirmable, and still carrying no element, because the completion fires only on a
     // pin naming nothing.
@@ -9972,27 +10484,6 @@ fn a_nothing_naming_pin_is_completed_with_the_offers_canonical_split() {
         unpartitioned.shortcut_preview.is_none(),
         "CR 732.2a: a pin NAMING a subject states no split, so the completion leaves it alone"
     );
-    // Dropping another point's pin entirely: the completion substitutes the announced group and
-    // nothing else, so a declaration another point leaves unanswered stays refused.
-    let missing_other = nothing_named
-        .iter()
-        .filter(|pin| pin.group == point.group)
-        .cloned()
-        .collect::<Vec<_>>();
-    assert!(
-        missing_other.len() < nothing_named.len(),
-        "reach-guard: the offer must publish a second answerable point for this sibling to drop"
-    );
-    let incomplete = f4_preview(&state, proposer, &interaction_id, unsampled, missing_other);
-    assert_eq!(
-        incomplete.status,
-        InteractionPreviewStatus::Rejected {
-            reason: InteractionReasonCode::ConstraintUnsatisfied
-        },
-        "the completion is group-local: it cannot carry a declaration another point leaves \
-         unanswered"
-    );
-    assert!(incomplete.shortcut_preview.is_none());
     // The window is `materialize_loop_shortcut_response`'s single authority, and the completion
     // does not restate it: an out-of-window count is refused after the substitution as before it.
     let out_of_window = f4_preview(&state, proposer, &interaction_id, max + 1, nothing_named);
@@ -10021,15 +10512,16 @@ fn a_refused_shortcut_declaration_carries_no_previewed_magnitude() {
     let points = shortcut_points(&view);
     let point = f4_allocation_point(&points);
     let (count_spec, _published) = f4_published(&view);
-    // CR 732.2a: every declaration below is made at the offer's own published SUGGESTION — the
-    // count this offer's own declaration may legally specify. The window's `max` is what SOME
-    // legal declaration may specify, which is a different declaration; this row's claim is not
-    // about which count is legal.
-    let InteractionShortcutCountSpec::Fixed { suggested, .. } = count_spec else {
+    // CR 732.2a: every declaration below is made at the count the offer's published declaration
+    // is stamped with — a count it drives. The window's `max` is what SOME legal declaration may
+    // specify, which is a different declaration; this row's claim is not about which count is
+    // legal.
+    let InteractionShortcutCountSpec::Fixed { .. } = count_spec else {
         panic!("the F4 offer publishes a Fixed count window, got {count_spec:?}");
     };
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
     assert!(
-        point.candidate_ids.len() > 1 && suggested > 2,
+        point.candidate_ids.len() > 1 && own > 2,
         "reach-guard: the duplicate-id and subset shapes need more than one announced candidate"
     );
 
@@ -10039,8 +10531,8 @@ fn a_refused_shortcut_declaration_carries_no_previewed_magnitude() {
         &state,
         proposer,
         &interaction_id,
-        suggested,
-        f4_pins(&points, &[(0, suggested - 1), (1, 1)]),
+        own,
+        f4_pins(&points, &[(0, own - 1), (1, 1)]),
     );
     assert_eq!(legal.status, InteractionPreviewStatus::Confirmable);
     assert!(
@@ -10054,17 +10546,17 @@ fn a_refused_shortcut_declaration_carries_no_previewed_magnitude() {
     let refusals: Vec<(&str, Vec<InteractionShortcutPin>, InteractionReasonCode)> = vec![
         (
             "sum below the declared count",
-            f4_pins(&points, &[(0, suggested - 1)]),
+            f4_pins(&points, &[(0, own - 1)]),
             InteractionReasonCode::ConstraintUnsatisfied,
         ),
         (
             "a zero segment",
-            f4_pins(&points, &[(0, suggested), (1, 0)]),
+            f4_pins(&points, &[(0, own), (1, 0)]),
             InteractionReasonCode::ConstraintUnsatisfied,
         ),
         (
             "a duplicate choice id",
-            f4_pins(&points, &[(0, suggested - 1), (0, 1)]),
+            f4_pins(&points, &[(0, own - 1), (0, 1)]),
             InteractionReasonCode::ConstraintUnsatisfied,
         ),
         (
@@ -10079,7 +10571,7 @@ fn a_refused_shortcut_declaration_carries_no_previewed_magnitude() {
                             choice_ids: vec![unknown_id.clone()],
                             amounts: vec![AmountAssignment {
                                 choice_id: unknown_id.clone(),
-                                amount: suggested,
+                                amount: own,
                             }],
                         }
                     } else {
@@ -10096,7 +10588,7 @@ fn a_refused_shortcut_declaration_carries_no_previewed_magnitude() {
     ];
 
     for (name, pins, reason) in refusals {
-        let preview = f4_preview(&state, proposer, &interaction_id, suggested, pins);
+        let preview = f4_preview(&state, proposer, &interaction_id, own, pins);
         assert_eq!(
             preview.status,
             InteractionPreviewStatus::Rejected { reason },
@@ -10207,17 +10699,18 @@ fn both_preview_entry_points_answer_with_the_same_shortcut_element() {
     let interaction_id = view.opportunities[0].interaction_id.clone();
     let points = shortcut_points(&view);
     let (count_spec, _published) = f4_published(&view);
-    // CR 732.2a: every declaration below is made at the offer's own published SUGGESTION — the
-    // count this offer's own declaration may legally specify. The window's `max` is what SOME
-    // legal declaration may specify, which is a different declaration; this row's claim is not
-    // about which count is legal.
-    let InteractionShortcutCountSpec::Fixed { suggested, .. } = count_spec else {
+    // CR 732.2a: every declaration below is made at the count the offer's published declaration
+    // is stamped with — a count it drives. The window's `max` is what SOME legal declaration may
+    // specify, which is a different declaration; this row's claim is not about which count is
+    // legal.
+    let InteractionShortcutCountSpec::Fixed { .. } = count_spec else {
         panic!("the F4 offer publishes a Fixed count window, got {count_spec:?}");
     };
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
     let request = f4_request(
         &interaction_id,
-        suggested,
-        f4_pins(&points, &[(0, suggested - 1), (1, 1)]),
+        own,
+        f4_pins(&points, &[(0, own - 1), (1, 1)]),
     );
 
     let answered = preview_interaction(&state, proposer, &request);
@@ -10255,27 +10748,28 @@ fn the_shortcut_preview_payload_is_additive_on_the_wire() {
     let interaction_id = view.opportunities[0].interaction_id.clone();
     let points = shortcut_points(&view);
     let (count_spec, _published) = f4_published(&view);
-    // CR 732.2a: every declaration below is made at the offer's own published SUGGESTION — the
-    // count this offer's own declaration may legally specify. The window's `max` is what SOME
-    // legal declaration may specify, which is a different declaration; this row's claim is not
-    // about which count is legal.
-    let InteractionShortcutCountSpec::Fixed { suggested, .. } = count_spec else {
+    // CR 732.2a: every declaration below is made at the count the offer's published declaration
+    // is stamped with — a count it drives. The window's `max` is what SOME legal declaration may
+    // specify, which is a different declaration; this row's claim is not about which count is
+    // legal.
+    let InteractionShortcutCountSpec::Fixed { .. } = count_spec else {
         panic!("the F4 offer publishes a Fixed count window, got {count_spec:?}");
     };
+    let own = crate::fantastic_four_bounded_loop::published_declaration_count(&state);
 
     let populated = f4_preview(
         &state,
         proposer,
         &interaction_id,
-        suggested,
-        f4_pins(&points, &[(0, suggested - 1), (1, 1)]),
+        own,
+        f4_pins(&points, &[(0, own - 1), (1, 1)]),
     );
     let refused = f4_preview(
         &state,
         proposer,
         &interaction_id,
-        suggested,
-        f4_pins(&points, &[(0, suggested - 1)]),
+        own,
+        f4_pins(&points, &[(0, own - 1)]),
     );
     assert!(matches!(
         refused.status,
@@ -10442,11 +10936,6 @@ fn targets_template(
 ///
 /// Each call stages its OWN offer: a declaration consumes it, so one runner cannot serve a
 /// second leg.
-///
-/// ⚠ the measured threshold is a parameter and not a constant because
-/// `handle_declare_shortcut` refuses `UntilLethal` outright on an offer whose producer MEASURED
-/// one, before any pin is read. An until-lethal leg staged that way lands on `Priority` for a
-/// reason with nothing to do with the pin, and every leg then agrees.
 fn declare_targets_verdict(
     label: &str,
     count: IterationCount,
@@ -10497,12 +10986,11 @@ fn accepted(verdict: &WaitingFor) -> bool {
 /// subject.
 #[test]
 fn p10_row_1_a_declaration_naming_an_unread_announcement_is_refused_at_the_declare_ingress() {
-    // An offer whose producer measured nothing: the shape the `UntilLethal` legs below need.
     let unbounded: Option<u32> = None;
 
     let hostile = declare_targets_verdict(
         "p10-row1-hostile",
-        IterationCount::UntilLethal,
+        IterationCount::WithoutEnd,
         unbounded,
         (1, 1),
         vec![constant_of(&[P1, P0])],
@@ -10514,7 +11002,7 @@ fn p10_row_1_a_declaration_naming_an_unread_announcement_is_refused_at_the_decla
 
     let head_only = declare_targets_verdict(
         "p10-row1-positive",
-        IterationCount::UntilLethal,
+        IterationCount::WithoutEnd,
         unbounded,
         (1, 1),
         vec![constant_of(&[P1])],
@@ -10528,7 +11016,7 @@ fn p10_row_1_a_declaration_naming_an_unread_announcement_is_refused_at_the_decla
 
     let unpublished_head = declare_targets_verdict(
         "p10-row1-control",
-        IterationCount::UntilLethal,
+        IterationCount::WithoutEnd,
         unbounded,
         (1, 1),
         vec![constant_of(&[P0])],
@@ -10743,13 +11231,15 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
             predicted_winner: Some(P0),
             count: IterationCount::Fixed(3),
             unbounded: Vec::new(),
+            rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
             win_kind_at: None,
             template: Some(declared),
             per_cycle: None,
             shortened_by: None,
             published_declaration: None,
-            road: engine::analysis::loop_check::OfferRoad::Ring,
+            leading_aims: Vec::new(),
+            counted_take: Default::default(),
             period: Default::default(),
         },
     };

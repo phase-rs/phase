@@ -15,8 +15,15 @@ fn load_state() -> GameState {
     )
     .read_to_string(&mut json)
     .expect("fixture .json.gz must inflate to UTF-8 JSON");
-    let envelope: serde_json::Value =
+    let mut envelope: serde_json::Value =
         serde_json::from_str(&json).expect("game-state envelope parses as JSON");
+    // CR 117.1 + CR 603.4: the capture predates the per-player `spells_cast_last_turn` snapshot and
+    // carries a nonzero table-wide total that restore refuses; this test's subject does not read
+    // last turn's casts, so the total is declared absent (the committed bytes stay as recorded).
+    envelope["gameState"]
+        .as_object_mut()
+        .expect("the capture's game state is an object")
+        .remove("spells_cast_last_turn");
     serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
         .expect("gameState deserializes through the production decoder")
         .into_game_state()
@@ -64,7 +71,16 @@ fn pass_priority_until_combat(runner: &mut GameRunner) {
 
 #[test]
 fn recruit_discard_with_a_sibling_etb_trigger_records_its_own_result() {
-    let mut runner = GameRunner::from_state(load_state());
+    // CR 611.2e: this committed capture predates the onset record and holds no ability node of
+    // an onset-admitting kind, so the production admission accepts it unmarked (deliberately not
+    // routed through `record_captured_onsets`) and records it as onset-recorded.
+    let restored = load_state();
+    assert_eq!(
+        restored.ability_onset_record,
+        engine::types::game_state::AbilityOnsetRecord::Recorded,
+        "an onset-free pre-onset capture is admitted and becomes Recorded"
+    );
+    let mut runner = GameRunner::from_state(restored);
     let tokens_before = token_count(runner.state());
     let graveyard_before = graveyard_count(runner.state(), P0);
 

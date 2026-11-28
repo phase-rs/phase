@@ -529,6 +529,7 @@ mod tests {
             .act(GameAction::ActivateAbility {
                 source_id: mamba_id,
                 ability_index,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
             })
             .expect("activation must succeed");
         resolve_stack_to_empty(&mut runner);
@@ -660,7 +661,7 @@ mod tests {
         let sac_ability = ResolvedAbility::new(
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
             vec![crate::types::ability::TargetRef::Object(bear_id)],
@@ -728,6 +729,7 @@ mod tests {
             .act(GameAction::ActivateAbility {
                 source_id: card_id,
                 ability_index: regen_idx,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
             })
             .expect("activation must succeed");
         resolve_stack_to_empty(&mut runner);

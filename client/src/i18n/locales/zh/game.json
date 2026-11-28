@@ -223,6 +223,11 @@
     "splitAttacks": "分配攻击",
     "spread": "分散",
     "spreadEvenly": "均匀分散",
+    "targetTotal_few": "{{count}}个攻击者 · {{damage}}点伤害",
+    "targetTotal_many": "{{count}}个攻击者 · {{damage}}点伤害",
+    "targetTotal_one": "{{count}}个攻击者 · {{damage}}点伤害",
+    "targetTotal_other": "{{count}}个攻击者 · {{damage}}点伤害",
+    "totalsHeading": "攻击合计",
     "unassigned": "未分配",
     "unassignedRemaining_one": "{{count}}个未分配",
     "unassignedRemaining_other": "{{count}}个未分配",
@@ -236,6 +241,10 @@
     "boundedLoopTooltip": "来自已检出循环的{{resource}}，以{{bound}}次重复为上限",
     "cityBlessing": "城市祝福",
     "cityBlessingTooltip": "城市祝福 —— 操控十个或更多永久物（扬升）",
+    "day": "白天",
+    "dayTooltip": "现在是白天 —— 永久物于白天状态下进入战场；若某牌手在其回合中未施放任何咒语，则下一回合将变为黑夜",
+    "night": "黑夜",
+    "nightTooltip": "现在是黑夜 —— 永久物于黑夜状态下进入战场；若某牌手在其回合中施放了两个或更多咒语，则下一回合将变为白天",
     "companion": "行侣",
     "condCantActivate": "不能起动异能",
     "condCantCast": "不能施放咒语",
@@ -272,7 +281,9 @@
     "pendingSpell": "下一个咒语",
     "poisonAriaLabel_one": "{{count}}个中毒指示物",
     "poisonAriaLabel_other": "{{count}}个中毒指示物",
-    "poisonTooltip": "中毒指示物：{{count}}\n拥有十个或更多中毒指示物的牌手输掉这盘游戏。",
+    "poisonTooltip": "中毒指示物：{{count}}",
+    "poisonLossPlayer": "拥有{{threshold}}个或更多中毒指示物的牌手输掉这盘游戏。",
+    "poisonLossTeam": "拥有{{threshold}}个或更多中毒指示物的队伍输掉这盘游戏。",
     "radAriaLabel_one": "{{count}}个辐射指示物",
     "radAriaLabel_other": "{{count}}个辐射指示物",
     "radTooltip": "辐射指示物：{{count}}\n在该牌手的战斗前主阶段开始时，该牌手磨等同于其辐射指示物数量的牌，然后每有一张以此法磨掉的非地牌，便失去1点生命。",
@@ -301,7 +312,8 @@
     "unboundedTokens": "衍生物",
     "unboundedTooltip": "无限{{resource}}（∞）",
     "unboundedTriggers": "触发",
-    "unboundedTurns": "回合"
+    "unboundedTurns": "回合",
+    "hordeRulesAriaLabel": "Horde deck rules"
   },
   "battleProtector": {
     "battleFallback": "战役",
@@ -420,6 +432,9 @@
     "prompt": {
       "exactCount_one": "{{action}}{{count}}个永久物",
       "exactCount_other": "{{action}}{{count}}个永久物",
+      "protectedObject": "支付以保护{{object}}",
+      "blightCounters_one": "在一个由你操控的生物上放置一个-1/-1指示物",
+      "blightCounters_other": "在一个由你操控的生物上放置{{count}}个-1/-1指示物",
       "rangeCount_one": "{{action}}{{min}}-{{count}}个永久物",
       "rangeCount_other": "{{action}}{{min}}-{{count}}个永久物",
       "single": "{{action}}一个永久物",
@@ -442,12 +457,14 @@
     "dfc": "双面牌",
     "faceDownName": "面朝下的牌",
     "loading": "正在加载{{name}}",
+    "reloadArt": "点击重新加载插画",
     "tapped": "已横置",
     "unimplemented": "未实现：{{mechanics}}"
   },
   "cardChoice": {
     "badges": {
       "attach": "贴附",
+      "cast": "施放",
       "battlefield": "战场",
       "bottom": "牌库底",
       "choose": "选择",
@@ -468,7 +485,8 @@
       "tap": "横置",
       "target": "目标",
       "top": "牌库顶",
-      "untap": "竖置"
+      "untap": "竖置",
+      "destroy": "Destroy"
     },
     "behold": {
       "labelBehold": "请援",
@@ -505,7 +523,8 @@
       "searchLabel": "筛选",
       "searchPlaceholder": "牌名",
       "selectAll": "全选",
-      "sortLabel": "排序"
+      "sortLabel": "排序",
+      "counterChoose": "Choose {{selected}} of {{cap}}"
     },
     "buttons": {
       "collectCount": "搜证（{{total}}/{{minimum}}）",
@@ -578,6 +597,13 @@
       "titleSplit": "分配剩余的牌"
     },
     "discard": {
+      "instructionWithReason": "{{reason}}：{{instruction}}",
+      "reason": {
+        "additionalCost": "额外费用",
+        "connive": "筹谋",
+        "manaAbility": "法术力异能",
+        "ward": "守护"
+      },
       "subtitleExact_one": "选择{{count}}张牌弃掉",
       "subtitleExact_other": "选择{{count}}张牌弃掉",
       "subtitleKeep_one": "选择1张牌保留 —— 其余的弃掉",
@@ -610,14 +636,18 @@
     },
     "effectZone": {
       "labelAttach": "贴附（{{selected}}/{{count}}）",
+      "labelBottom": "牌库底（{{selected}}/{{count}}）",
+      "labelCast": "施放（{{selected}}/{{count}}）",
       "labelConfirm": "确认（{{selected}}/{{count}}）",
       "labelDecline": "拒绝",
       "labelExile": "放逐（{{selected}}/{{count}}）",
       "labelPut": "放置（{{selected}}/{{count}}）",
+      "labelPutOnBottom": "置于牌库底（{{order}}）",
       "labelPutOnTop": "置于牌库顶（{{order}}）",
       "labelReturn": "移回（{{selected}}/{{count}}）",
       "labelSkip": "跳过",
       "labelTop": "牌库顶（{{selected}}/{{count}}）",
+      "orderBottom": "底部",
       "orderFifth": "第5张",
       "orderFourth": "第4张",
       "orderPosition": "第{{position}}位",
@@ -628,6 +658,18 @@
       "subtitleAttachExact_other": "选择{{count}}件要贴附的武具",
       "subtitleAttachRange_one": "选择{{min}}-{{count}}件要贴附的武具",
       "subtitleAttachRange_other": "选择{{min}}-{{count}}件要贴附的武具",
+      "subtitleBottomdeckExact_one": "选择{{count}}张要置于你牌库底的牌",
+      "subtitleBottomdeckExact_other": "选择{{count}}张要置于你牌库底的牌",
+      "subtitleBottomdeckRange_one": "选择{{min}}-{{count}}张要置于你牌库底的牌",
+      "subtitleBottomdeckRange_other": "选择{{min}}-{{count}}张要置于你牌库底的牌",
+      "subtitleBottomdeckUpTo_one": "至多选择{{count}}张要置于你牌库底的牌",
+      "subtitleBottomdeckUpTo_other": "至多选择{{count}}张要置于你牌库底的牌",
+      "subtitleCastExact_one": "选择{{count}}张要施放的牌",
+      "subtitleCastExact_other": "选择{{count}}张要施放的牌",
+      "subtitleCastUpTo_one": "至多选择{{count}}张要施放的牌",
+      "subtitleCastUpTo_other": "至多选择{{count}}张要施放的牌",
+      "subtitleCastRange_one": "选择{{min}}-{{count}}张要施放的牌",
+      "subtitleCastRange_other": "选择{{min}}-{{count}}张要施放的牌",
       "subtitleAttachUpTo_one": "至多选择{{count}}件要贴附的武具",
       "subtitleAttachUpTo_other": "至多选择{{count}}件要贴附的武具",
       "subtitleBattlefieldExact_one": "选择{{count}}张要放进战场的牌",
@@ -674,6 +716,8 @@
       "subtitleUntapUpTo_other": "至多选择{{count}}个要竖置的永久物",
       "titleAttach": "贴附",
       "titleBattlefield": "放进战场",
+      "titleBottomdeck": "置于牌库底",
+      "titleCast": "施放",
       "titleExile": "放逐",
       "titleHand": "移回",
       "titleSacrifice": "牺牲",
@@ -804,7 +848,9 @@
     },
     "reveal": {
       "subtitleChoose": "选择一张牌",
+      "subtitleChooseCount": "选择{{count}}张牌",
       "subtitleReveal": "选择一张牌展示，或拒绝",
+      "subtitleRevealAnyNumber": "选择任意数量的牌展示",
       "titleOpponentHand": "对手的手牌",
       "titleReveal": "从手牌展示"
     },
@@ -886,6 +932,10 @@
       "subtitle": "选择其复制品将下一个进入堆叠的咒语",
       "title": "排列复制品顺序"
     },
+    "memberOrder": {
+      "title": "排列牌张顺序",
+      "subtitle": "选择下一张要处理的牌"
+    },
     "station": {
       "label": "蓄势",
       "labelWithCharge": "蓄势（+{{charge}}个充电指示物）",
@@ -910,6 +960,42 @@
       "subtitle": "选择一个要牺牲的永久物",
       "title_one": "守护 —— 牺牲一个永久物",
       "title_other": "守护 —— 牺牲{{count}}个永久物"
+    },
+    "heroEvent": {
+      "chromeOverload": {
+        "title": "Chrome Dome's Overload",
+        "subtitle": "Choose a tapped creature you control to sacrifice"
+      },
+      "krangStratagem": {
+        "title": "Krang's Stratagem",
+        "subtitleUpTo_one": "Choose up to {{count}} card to discard (team owes {{remaining}} total)",
+        "subtitleUpTo_other": "Choose up to {{count}} cards to discard (team owes {{remaining}} total)",
+        "subtitleMin_one": "Choose {{min}} to {{count}} card to discard (team owes {{remaining}} total)",
+        "subtitleMin_other": "Choose {{min}} to {{count}} cards to discard (team owes {{remaining}} total)",
+        "subtitleExact_one": "Choose {{count}} card to discard",
+        "subtitleExact_other": "Choose {{count}} cards to discard"
+      },
+      "smackdown": {
+        "title": "Leatherhead's Smackdown",
+        "subtitle": "As a team, choose a creature with the greatest power to destroy it"
+      },
+      "ratKingRevolution": {
+        "title": "Rat King's Revolution",
+        "subtitle": "Choose a creature you control to tap and stun"
+      },
+      "savantiCurse": {
+        "title": "Savanti Romero's Curse",
+        "subtitle_one": "Choose {{count}} creature you control to return to its owner's hand",
+        "subtitle_other": "Choose {{count}} creatures you control to return to their owners' hands"
+      },
+      "infiltration": {
+        "title": "Villain Infiltration",
+        "subtitle": "As a team, choose a creature with the greatest power to destroy it"
+      },
+      "villainMayhem": {
+        "title": "Villain Mayhem!",
+        "subtitle": "As a team, choose {{count}} creatures to spare — every other creature is destroyed"
+      }
     }
   },
   "cardDataMissing": {
@@ -1015,7 +1101,8 @@
     "confirm": "确认",
     "eyebrow": "对局选择",
     "scrollLeft": "向左滚动",
-    "scrollRight": "向右滚动"
+    "scrollRight": "向右滚动",
+    "titleWithInstruction": "{{title}} • {{instruction}}"
   },
   "chooseOneOfBranch": {
     "eyebrow": "选择",
@@ -1052,6 +1139,17 @@
     "assignDamageButton": "分配伤害",
     "assignDamageSubtitle": "{{name}} —— 剩余：{{remaining}}",
     "assignDamageTitle": "分配{{amount}}点战斗伤害",
+    "lethalButton": "致命",
+    "clearButton": "清除",
+    "assignLethalTo": "向{{target}}分配致命伤害",
+    "clearDamageFor": "清除分配给{{target}}的伤害",
+    "lethalFirstButton": "优先分配致命伤害",
+    "lethalFirstTitle": "按顺序向每个阻挡生物分配致命伤害，再分配剩余伤害",
+    "assignRemainingButton": "+{{amount}}",
+    "assignRemainingTo_few": "将剩余的{{count}}点伤害分配给{{target}}",
+    "assignRemainingTo_many": "将剩余的{{count}}点伤害分配给{{target}}",
+    "assignRemainingTo_one": "将剩余的{{count}}点伤害分配给{{target}}",
+    "assignRemainingTo_other": "将剩余的{{count}}点伤害分配给{{target}}",
     "attackAll": "全部攻击",
     "band": "组队",
     "bandBadge": "组队 {{n}}",
@@ -1068,6 +1166,7 @@
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "defendingPlayerTrample": "防御牌手（践踏）",
+    "attackTargetTrample": "{{name}}（践踏）",
     "lethalBadge": "致命",
     "lethalLabel": "致命：{{amount}}",
     "menaceRequirement": "必须被{{count}}个生物阻挡，否则不能被阻挡",
@@ -1103,9 +1202,6 @@
     "allocationIncreaseAria": "增加{{subject}}的重复次数",
     "allocationSum": "已分配 {{total}} 次重复中的 {{allocated}} 次。",
     "allocationTitle": "将重复次数分配到各目标：",
-    "announce": "宣告",
-    "announceAria": "宣告{{subject}}",
-    "announceTitle": "选择每次重复宣告的目标：",
     "confirm": "使用捷径",
     "convokeInfo_one": "每次循环自动横置至多 1 个生物以召集。",
     "convokeInfo_other": "每次循环自动横置至多 {{count}} 个生物以召集。",
@@ -1135,20 +1231,26 @@
     },
     "respondDeclaredTitle": "提议的宣告：",
     "respondOrderEntry": "{{position}}. {{subject}}",
+    "respondReplacementOrderEntry": "{{position}}. {{subject}}的替代性效应",
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
-    "untilLethal": "重复直到游戏结束。",
+    "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",
       "Decking": "此循环让一名对手抓空牌库。",
       "ExtraTurns": "此循环能获得无限个额外回合。",
       "ImmediateWin": "此循环能赢得游戏。",
-      "LethalDamage": "此循环造成致命伤害。",
+      "LethalDamage": "此循环使一名对手的生命值降至0或更低。",
       "PoisonLoss": "此循环会造成致命的中毒指示物。"
     }
   },
+  "costRecipient": {
+    "subtitle": "选择此费用的对手：{{cost}}",
+    "title": "选择对手"
+  },
   "costReductionOrder": {
+    "announcedHybrids": "已宣告的混血法术力支付",
     "appliedFirst": "最先应用",
     "appliedLast": "最后应用",
     "cancel": "取消",
@@ -1316,7 +1418,15 @@
     "title": "{{name}}已断开连接"
   },
   "distributeAmong": {
+    "assignRemainingButton": "+{{amount}}",
+    "assignRemainingTo_few": "将剩余的{{count}}分配给{{target}}",
+    "assignRemainingTo_many": "将剩余的{{count}}分配给{{target}}",
+    "assignRemainingTo_one": "将剩余的{{count}}分配给{{target}}",
+    "assignRemainingTo_other": "将剩余的{{count}}分配给{{target}}",
+    "clearButton": "清除",
+    "clearTarget": "清除分配给{{target}}的数值",
     "subtitle": "每个目标至少分配1{{unit}}。剩余：{{remaining}}",
+    "subtitleAnyNumber": "可选择任意数量，每个选中的对象至少分配1{{unit}}。剩余：{{remaining}}",
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
@@ -1362,16 +1472,28 @@
     "subtitle": "选择该永久物进场时由哪位对手操控。",
     "title": "选择进场时的操控者"
   },
+  "replacementDecisionOrder": {
+    "title": "选择先做哪个决定",
+    "subtitle": "这些替代选择同时发生。请选择先做哪一个。",
+    "unknownObject": "未知对象",
+    "attachedTo": "结附于{{host}}",
+    "attachments": "带有{{names}}"
+  },
   "freeCastWindow": {
     "castNamed": "施放{{name}}",
     "castSuffix": "（不支付其法术力费用）",
     "done": "完成",
     "doneSuffix": "（停止以此方式施放咒语）",
+    "doneSuffixPlay": "（停止以此方式使用牌）",
     "eyebrow": "免费施放",
+    "playNamed": "使用{{name}}",
     "remainingAny": "任意数量",
     "subtitle": "选择要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。剩余总法术力费用：{{budget}}。",
     "subtitleNoBudget": "选择要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。",
-    "title": "免费施放一个咒语"
+    "subtitleNoBudgetPlay": "选择要使用的地，或要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。",
+    "subtitlePlay": "选择要使用的地，或要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。剩余总法术力费用：{{budget}}。",
+    "title": "免费施放一个咒语",
+    "titlePlay": "免费使用牌"
   },
   "fullControl": {
     "label": "控制",
@@ -1422,6 +1544,8 @@
       "discardCard": "弃一张牌",
       "energy": "{{amount}}点能量",
       "generic": "一项费用",
+      "blight": "衰萎 {{count}}",
+      "blightBoundedX": "衰萎 X (至多为由你操控的生物中的最大防御力)",
       "life": "{{amount}}点生命",
       "pay": "支付{{cost}}",
       "playerCounterKind": {
@@ -1435,7 +1559,10 @@
       "returnToHand_one": "将一个永久物移回手牌",
       "returnToHand_other": "将{{count}}个永久物移回手牌",
       "sacrifice_one": "牺牲一个永久物",
-      "sacrifice_other": "牺牲{{count}}个永久物"
+      "sacrifice_other": "牺牲{{count}}个永久物",
+      "draw": "抓一张牌",
+      "drawCount_one": "抓{{count}}张牌",
+      "drawCount_other": "抓{{count}}张牌"
     },
     "debug": {
       "modeBanner": "调试模式 —— 点击任意牌",
@@ -1468,6 +1595,7 @@
     "gameOver": {
       "backToDraft": "返回轮抽",
       "backToLobby": "返回大厅",
+      "complete": "游戏结束",
       "continueRun": "继续挑战",
       "defeat": "失败",
       "draw": "平局",
@@ -1480,6 +1608,7 @@
     "manaRestrictions": {
       "anySpell": "任意",
       "cannotCastSpellFromZone": "不能用于从{{zone}}施放咒语。",
+      "cannotCastSpellsOutsideType": "不能用于施放类别不属于{{spellType}}的咒语。",
       "convokePayment": "仅可用于本次召集支付。",
       "hasXInCostCriterion": "费用中包含 X",
       "impossible": "此法术力无法被使用。",
@@ -1534,7 +1663,10 @@
       "subtitleKeepWithBottom": "保留这手牌（你需将{{count}}张牌置于牌库底），或再次调度以获得全新的七张牌。",
       "subtitleOpeningFree": "保留这手牌，或进行一次免费调度（无需将牌置于牌库底）。",
       "subtitleOpeningOne": "保留这手牌，或调度以获得全新的七张牌（保留时你需将 1 张牌置于牌库底）。",
-      "usePowder": "使用{{name}}"
+      "usePowder": "使用{{name}}",
+      "onThePlay": "你先手",
+      "onTheDraw": "你后手",
+      "takeTurn": "你在第 {{turn}} 回合行动"
     },
     "opponentDisconnected": {
       "body": "等待对手重新连接…",
@@ -1568,6 +1700,11 @@
       "title": "通联古咒？",
       "unknownCard": "牌 #{{id}}"
     },
+    "startingPlayer": {
+      "opponentChoosing": "{{name}} 正在选择先手玩家…",
+      "playerPlaysFirst": "{{name}} 先手",
+      "title": "选择先手玩家"
+    },
     "toasts": {
       "gamePausedPlayerDisconnected": "游戏已暂停 —— {{name}}已断开连接",
       "hostReconnecting": "房主已断开连接 —— 正在重连（第 {{attempt}} 次尝试）…",
@@ -1580,6 +1717,7 @@
       "defaultEffect": "除非你支付，否则反击",
       "dontPay": "不支付",
       "takeEffect": "承受效应",
+      "priorChoice": "玩家{{id}}：{{choice}}",
       "title": "除非你支付，否则{{effect}}",
       "titleChooseOne": "除非你支付其中一项，否则{{effect}}"
     },
@@ -1610,7 +1748,8 @@
     },
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
-      "eliminatedSpectating": "你已被淘汰。现在进入观战。"
+      "eliminatedSpectating": "你已被淘汰。现在进入观战。",
+      "retainedTerminalUnreadable": "无法读取已保留的终局投递"
     }
   },
   "gameSetup": {
@@ -1624,6 +1763,8 @@
     "cedhWarningUntagged": "未标记",
     "commanderNote": "指挥官：100 张单例套牌，指挥官伤害为 {{threshold}}",
     "config": {
+      "commanderDamage": "指挥官伤害",
+      "poisonCounters": "中毒指示物",
       "firstPlayer": {
         "draw": "后手",
         "play": "先手",
@@ -1631,7 +1772,10 @@
       },
       "players": "牌手",
       "startingLife": "起始生命",
-      "whoGoesFirst": "谁先手"
+      "whoGoesFirst": "谁先手",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "你",
+      "archenemyOpponent": "对手{{number}}"
     },
     "deckNotLegal": "套牌在{{format}}中不合法。",
     "deckPreview": {
@@ -1661,7 +1805,12 @@
     "selectDeckPrompt": "选择套牌",
     "startMatch": "开始对局",
     "startMatchWithOpponents": "开始对局（{{count}}名对手）",
-    "title": "开始一场对局。"
+    "title": "开始一场对局。",
+    "hordeDeck": {
+      "title": "Horde Deck",
+      "subtitle": "The self-piloting deck your team faces. The engine supplies it — you don't need an AI deck.",
+      "selected": "Selected"
+    }
   },
   "giftRecipient": {
     "subtitle": "选择由哪位对手获得所承诺的赠礼。",
@@ -1684,7 +1833,31 @@
     "manaCostReduced": "其法术力费用减少{{reduction}}",
     "selfManaCost": "其法术力费用",
     "selfManaValue": "其总法术力费用",
-    "spliceOnto": "通联于{{subtype}}{{cost}}"
+    "spliceOnto": "通联于{{subtype}}{{cost}}",
+    "sacrificeArtifact_few": "牺牲{{count}}个神器",
+    "sacrificeArtifact_many": "牺牲{{count}}个神器",
+    "sacrificeArtifact_one": "牺牲一个神器",
+    "sacrificeArtifact_other": "牺牲{{count}}个神器",
+    "sacrificeCreature_few": "牺牲{{count}}个生物",
+    "sacrificeCreature_many": "牺牲{{count}}个生物",
+    "sacrificeCreature_one": "牺牲一个生物",
+    "sacrificeCreature_other": "牺牲{{count}}个生物",
+    "sacrificeLand_few": "牺牲{{count}}个地",
+    "sacrificeLand_many": "牺牲{{count}}个地",
+    "sacrificeLand_one": "牺牲一个地",
+    "sacrificeLand_other": "牺牲{{count}}个地",
+    "sacrificePermanent_few": "牺牲{{count}}个永久物",
+    "sacrificePermanent_many": "牺牲{{count}}个永久物",
+    "sacrificePermanent_one": "牺牲一个永久物",
+    "sacrificePermanent_other": "牺牲{{count}}个永久物",
+    "wardDiscardAtRandom_few": "随机弃{{count}}张牌",
+    "wardDiscardAtRandom_many": "随机弃{{count}}张牌",
+    "wardDiscardAtRandom_one": "随机弃一张牌",
+    "wardDiscardAtRandom_other": "随机弃{{count}}张牌",
+    "wardDiscard_few": "弃{{count}}张牌",
+    "wardDiscard_many": "弃{{count}}张牌",
+    "wardDiscard_one": "弃一张牌",
+    "wardDiscard_other": "弃{{count}}张牌"
   },
   "kickDialog": {
     "body": "他们将放弃此盘游戏，且无法重新加入。",
@@ -1692,7 +1865,9 @@
     "title": "将{{name}}移出？"
   },
   "lifeTotal": {
-    "playerLabel": "P{{seat}}"
+    "playerLabel": "P{{seat}}",
+    "libraryLabel": "CARDS",
+    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
   },
   "log": {
     "abilityActivated": "异能已起动（来源 {{sourceId}}）",
@@ -1953,6 +2128,8 @@
     "numberSubtitle": "输入{{min}}或更大的整数",
     "searchPlaceholder": "按名称搜寻…",
     "searchSubtitle": "输入以搜寻所有牌",
+    "secretAgendaTitle": "秘密指定一个牌名（{{current}}/{{total}}）",
+    "secretAgendaSubtitle": "在你将此阴谋翻为正面之前保持隐藏",
     "title": {
       "basicLandType": "选择基本地类别",
       "cardName": "说出一个牌名",
@@ -2012,6 +2189,14 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "支付复诵费用？",
+      "again": "再次支付复诵费用？（已支付{{times}}次）",
+      "decline": "完成",
+      "tapSubtype": "横置一个由你操控且未横置的{{subtype}}",
+      "tapCreature": "横置一个未横置的生物",
+      "payEnergy": "支付{{amount}}点能量"
+    },
     "gift": {
       "decline": "不承诺施放",
       "kind": {
@@ -2025,6 +2210,9 @@
       "title": "承诺赠礼？"
     }
   },
+  "choiceModal": {
+    "holdForFullCard": "长按查看整张牌"
+  },
   "optionalEffect": {
     "dontAskAgain": "本局游戏不再询问",
     "dontAskAgainForSameCard": "本局游戏中，对这张牌的每张同名牌都使用此选择",
@@ -2037,6 +2225,7 @@
     "fromBoosterPack": "来自 {{setCode}} 补充包",
     "fromCubeBoosterPack": "来自 Cube 补充包",
     "fromExile": "来自放逐区",
+    "fromCompanion": "来自伙伴",
     "fromSideboard": "来自备牌"
   },
   "passButton": {
@@ -2084,7 +2273,6 @@
     "ringBearerTooltip": "持戒人",
     "sacrifice": "牺牲",
     "selectedCount": "已选{{count}}",
-    "target": "目标",
     "token": "衍生物",
     "tokenTooltip": "真实牌的衍生物复制品",
     "unblocked": "未被阻挡",
@@ -2115,6 +2303,20 @@
     "PreCombatMain": "战斗前主阶段",
     "Untap": "重置步骤",
     "Upkeep": "维持步骤"
+  },
+  "phaseShortName": {
+    "BeginCombat": "战斗开始",
+    "Cleanup": "净化",
+    "CombatDamage": "战斗伤害",
+    "DeclareAttackers": "攻击",
+    "DeclareBlockers": "阻挡",
+    "Draw": "抓牌",
+    "End": "结束",
+    "EndCombat": "战斗结束",
+    "PostCombatMain": "主阶段2",
+    "PreCombatMain": "主阶段1",
+    "Untap": "重置",
+    "Upkeep": "维持"
   },
   "phaseStop": {
     "beginCombatDescription": "选择攻击者之前的最后一个优先权窗口。",
@@ -2205,6 +2407,14 @@
     "activateCost": "起动 —— {{cost}}",
     "altKey": "Alt",
     "altParsedAbilities": "Alt：已解析的异能",
+    "attacking": {
+      "battle": "正在攻击战役{{name}}",
+      "nothing": "正在攻击，但未攻击任何玩家、鹏洛客或战役",
+      "planeswalker": "正在攻击{{player}}的鹏洛客{{name}}",
+      "player": "正在攻击{{player}}",
+      "you": "正在攻击你",
+      "yourPlaneswalker": "正在攻击你的鹏洛客{{name}}"
+    },
     "basePT": "（基础{{power}}/{{toughness}}）",
     "chosen": {
       "entry": "{{kind}}：{{value}}",
@@ -2240,7 +2450,9 @@
     "holdCtrlFront": "按住 Ctrl 以显示正面",
     "parse": "解析",
     "ptDeltaFrom": "来自{{source}}的{{delta}}",
+    "reloadArt": "重新加载插画",
     "report": "报告问题",
+    "reportNotSent": "未发送",
     "reported": "已报告 ✓",
     "rulingCount_one": "{{count}}条规则释疑",
     "rulingCount_other": "{{count}}条规则释疑",
@@ -2295,7 +2507,8 @@
     "chooseSubtitle": "选择要让哪个替代性效应生效。",
     "composesNote": "每个效应都会生效 —— 顺序会改变它们的结合方式。",
     "confirmOrder": "确认顺序",
-    "dragHint": "拖动以重新排序，或使用箭头。",
+    "dragHandleNamed": "拖动{{name}}以重新排序",
+    "dragHint": "拖动 <grip>⠿</grip> 手柄以重新排序，或使用箭头。",
     "eyebrow": "结算顺序",
     "moveDownNamed": "将{{name}}后移",
     "moveUpNamed": "将{{name}}前移",
@@ -2315,6 +2528,8 @@
       "exile": "从{{zone}}放逐{{count}}张{{cards}}",
       "filteredCard": "{{types}}牌",
       "filteredCards": "{{types}}牌",
+      "haveOpponentGainLife": "让一位对手获得{{amount}}点生命",
+      "haveEachOtherPlayerGainLife": "让其他每位玩家获得{{amount}}点生命",
       "nonType": "非{{type}}",
       "orSeparator": " 或 ",
       "reveal": "从{{zone}}展示{{count}}张{{cards}}",
@@ -2413,6 +2628,9 @@
     "chooseTitle": "选择一个牌堆",
     "chooserName": "牌手 {{number}}",
     "empty": "（空）",
+    "partitionInstruction": "{{chooser}}选择其中一个",
+    "partitionInstructionRemaining_one": "{{chooser}}选择其中一个（你之后还有{{count}}名牌手）",
+    "partitionInstructionRemaining_other": "{{chooser}}选择其中一个（你之后还有{{count}}名牌手）",
     "partitionSubtitle": "将你的生物分成两个牌堆。{{chooser}}将选择其中一个。",
     "partitionSubtitleRemaining_one": "将你的生物分成两个牌堆。{{chooser}}将选择其中一个。（你之后还有{{count}}名牌手）",
     "partitionSubtitleRemaining_other": "将你的生物分成两个牌堆。{{chooser}}将选择其中一个。（你之后还有{{count}}名牌手）",
@@ -2470,7 +2688,7 @@
     "selectedModes": "已选模式",
     "targetingLabel": "正在指定目标：{{label}}",
     "title": "堆叠",
-    "titleContext": "上下文：{{context}}",
+    "titleContext": "上下文：{{items}}",
     "titlePaid": "已支付：{{paid}}",
     "titleTargets": "目标：{{targets}}",
     "triggered": "触发式",
@@ -2543,6 +2761,8 @@
     "chooseTargetForCopySlot": "为复制品选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTargetOf": "选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTokenHost": "选择一个衍生物的宿主",
+    "chooseOneHighlighted": "从高亮选项中选择一个",
+    "chooseUpToOneHighlighted": "从高亮选项中最多选择一个",
     "collapseDescription": "收起",
     "confirmSacrifice": "牺牲（{{selected}}/{{count}}）",
     "confirmTap": "确认横置（{{selected}}/{{count}}）",
@@ -2589,6 +2809,7 @@
   "topOrBottom": {
     "bottom": "牌库底",
     "cardFallback": "牌",
+    "nthFromTop": "Position {{n}} from the top of library",
     "title": "将{{name}}置于牌库顶或牌库底",
     "top": "牌库顶"
   },
@@ -2646,10 +2867,14 @@
     "commander": "指挥官",
     "commanderTitle": "指挥官：{{name}}",
     "commanderTitleTax": "指挥官：{{name}}（税：+{{tax}}）",
+    "boss": "头目",
+    "bossTitle": "头目: {{name}}",
     "companion": "行侣",
     "companionActivate": "支付{3}：将{{name}}置于你手上",
     "companionTitle": "行侣：{{name}}",
     "companionTitleUsed": "行侣：{{name}}（已使用）",
+    "conspiracy": "谋略",
+    "conspiracyTitle": "谋略: {{name}}",
     "emblem": "徽记",
     "emblemFallback": "徽记",
     "exile": "放逐",
@@ -2673,6 +2898,7 @@
     "signatureSpellTitleTax": "招牌咒语：{{name}}（税：+{{tax}}）",
     "tax": "税：+{{tax}}",
     "topOfLibrary": "牌库顶",
+    "turnFaceUp": "将{{name}}翻回正面",
     "used": "已使用",
     "viewCount": "查看{{count}}",
     "zoneTitle": "{{zone}}（{{count}}）"
@@ -2684,6 +2910,160 @@
     "substituteTitle": "选择牌手",
     "subtitle": "选择由哪位对手做出选择。",
     "title": "选择对手"
+  },
+  "sandboxTools": {
+    "permissionDenied": "Debug actions are disabled for this seat. The host can grant permission from their own Debug panel.",
+    "actionsTitle": "Debug Actions",
+    "clickModeDescription": "Click Mode: when ON, click any card on the board, in a hand, or in a zone viewer to open a debug menu for it (move zones, modify P/T, add counters, remove) instead of playing it normally. A banner appears at the top while it's active.",
+    "clickModeOn": "● Click Mode ON",
+    "clickMode": "Click Mode",
+    "player": "Player",
+    "life": "Life",
+    "setLife": "Set Life",
+    "gainLife": "Gain Life",
+    "loseLife": "Lose Life",
+    "amount": "Amount",
+    "count": "Count",
+    "drawCards": "Draw Cards",
+    "mill": "Mill",
+    "revealTop": "Reveal Top",
+    "shuffleLibrary": "Shuffle Library",
+    "proliferate": "Proliferate",
+    "mana": "Mana",
+    "addMana": "Add Mana",
+    "state": "State",
+    "enabled": "Enabled",
+    "apply": "Apply",
+    "counter": "Counter",
+    "delta": "Delta",
+    "modifyCounters": "Modify Counters",
+    "modifyEnergy": "Modify Energy",
+    "givePlayerCounters": "Give Counters",
+    "giveEnergy": "Give Energy",
+    "browseDescription": "Opens a modal of your library in randomized order. Click a card to move it to any zone, or use the quick Battlefield / Hand buttons.",
+    "browseLibrary": "Browse Library",
+    "infiniteMana": "Infinite Mana",
+    "toZone": "To Zone",
+    "position": "Position",
+    "move": "Move",
+    "remove": "Remove",
+    "source": "Source",
+    "pickCopySource": "Pick object to copy…",
+    "owner": "Owner",
+    "nonlegendary": "Make nonlegendary",
+    "copyObject": "Copy Object",
+    "power": "Power",
+    "toughness": "Toughness",
+    "setPT": "Set P/T",
+    "tapped": "Tapped",
+    "setTapState": "Set Tap State",
+    "prepared": "Prepared",
+    "setPreparedState": "Set Prepared State",
+    "controller": "Controller",
+    "setController": "Set Controller",
+    "summoningSick": "Summoning Sick",
+    "setSummoningSickness": "Set Summoning Sickness",
+    "faceDown": "Face Down",
+    "transformed": "Transformed",
+    "flipped": "Flipped",
+    "setFaceState": "Set Face State",
+    "attach": "Attach",
+    "pickAttachment": "Pick an Aura/Equipment…",
+    "targetKind": "Target Kind",
+    "toObject": "To Object",
+    "pickHost": "Pick a host…",
+    "toPlayer": "To Player",
+    "detach": "Detach",
+    "moveToZone": "Move to Zone",
+    "removeObject": "Remove Object",
+    "setBasePT": "Set Base P/T",
+    "setTapped": "Set Tapped",
+    "setPrepared": "Set Prepared",
+    "summoningSickness": "Summoning Sickness",
+    "faceState": "Face State",
+    "counterType": "Counter Type",
+    "counters": "Counters",
+    "cardName": "Card Name",
+    "zone": "Zone",
+    "hostKind": "Host Kind",
+    "attachTo": "Attach To",
+    "runEtb": "Run ETB effects",
+    "createCard": "Create Card",
+    "loadingTokens": "Loading token catalog…",
+    "search": "Search",
+    "searchTokens": "Token, source card, set",
+    "noTokenPresets": "No presets match.",
+    "bodyOnly": "body only",
+    "createSelectedToken": "Create Selected Token",
+    "name": "Name",
+    "token": "Token",
+    "types": "Types",
+    "subtypes": "Subtypes",
+    "subtypesExample": "Human, Soldier",
+    "colors": "Colors",
+    "keywords": "Keywords",
+    "keywordsExample": "Flying, Haste",
+    "createCustomToken": "Create Custom Token",
+    "copyOf": "Copy Of",
+    "pickPermanent": "Pick a permanent…",
+    "createCopy": "Create Copy",
+    "cardCreationUnavailable": "Spawning a card by name needs the in-browser engine. The token forms below work on this connection.",
+    "createCatalogToken": "Create Token (Catalog)",
+    "customToken": "Create Token (Custom)",
+    "copyPermanent": "Copy Permanent",
+    "phase": "Phase",
+    "activePlayer": "Active Player",
+    "setPhase": "Set Phase",
+    "runSBAs": "Run SBAs",
+    "runStateBasedActions": "Run State-Based Actions",
+    "libraryDescription": "Debug: shown in randomized order. Click a card for all zones; use the buttons for quick moves.",
+    "emptyLibrary": "Library is empty.",
+    "battlefieldShort": "BF",
+    "moveBattlefield": "Move to battlefield",
+    "hand": "Hand",
+    "moveHand": "Move to hand",
+    "untap": "Untap",
+    "tap": "Tap",
+    "removeSickness": "Remove Summoning Sickness",
+    "giveSickness": "Give Summoning Sickness",
+    "untransform": "Un-transform",
+    "transform": "Transform",
+    "turnFaceUp": "Turn Face Up",
+    "turnFaceDown": "Turn Face Down",
+    "sacrifice": "Sacrifice",
+    "libraryTop": "Library (top)",
+    "libraryBottom": "Library (bottom)",
+    "set": "Set",
+    "panelTitle": "Debug Panel",
+    "object": "Object",
+    "flow": "Flow",
+    "create": "Create",
+    "console": "console",
+    "actions": "actions",
+    "actionApplied": "{{action}} applied",
+    "actionFailed": "{{action}} failed",
+    "libraryTitle": "Library — Player {{player}} ({{count}})",
+    "tokenLoadFailed": "Failed to load token catalog: {{error}}",
+    "objectId": "Object ID",
+    "useSelectedName": "Use {{name}} ({{id}})",
+    "useSelectedId": "Use {{id}}",
+    "useSelection": "sel",
+    "pickObject": "Pick an object…",
+    "searchObjects": "Search by name or id…",
+    "noObjects": "No matching objects",
+    "you": "you",
+    "artifactTokens": "Artifact tokens (with abilities)",
+    "creatureTokens": "Creature tokens",
+    "auraTokens": "Auras / Roles / Curses",
+    "equipmentTokens": "Equipment tokens",
+    "vehicleTokens": "Vehicle tokens",
+    "enchantmentTokens": "Enchantment tokens",
+    "landTokens": "Land tokens",
+    "planeswalkerTokens": "Planeswalker tokens",
+    "otherArtifactTokens": "Other artifact tokens",
+    "predefinedTokens": "{{kind}} tokens",
+    "objectFallback": "Object {{id}}",
+    "zeroToughnessHint": "0/0 creature dies to state-based actions — add +1/+1 counters to keep it alive (CR 704.5f)."
   },
   "physicalContest": {
     "title": {
@@ -2712,6 +3092,36 @@
       "winner": "{{name}} 赢得了比赛。",
       "tie": "平局：什么也不会发生。",
       "cancelled": "比赛已取消：什么也不会发生。"
+    }
+  },
+  "unActions": {
+    "menu": {
+      "title": "Un-Actions",
+      "open": "Open Un-actions menu",
+      "close": "Close Un-actions menu",
+      "TouchFace": "Touch your face",
+      "TouchTable": "Slap the table",
+      "Laugh": "Laugh out loud",
+      "FlickCards": "Flick your cards",
+      "saysWord": "Say a word…",
+      "saysNumber": "Say a number…",
+      "wordPlaceholder": "A word",
+      "numberPlaceholder": "A number",
+      "say": "Say it!"
+    },
+    "gotcha": {
+      "button": "Gotcha!"
+    },
+    "sayPhrase": {
+      "title": "Say it to stop the effect",
+      "say": "Say “{{phrase}}”",
+      "stayQuiet": "Stay quiet"
+    },
+    "fx": {
+      "touchFace": "*smack*",
+      "touchTable": "SLAP!",
+      "laugh": "HA HA HA!",
+      "flickCards": "thwip thwip!"
     }
   }
 }

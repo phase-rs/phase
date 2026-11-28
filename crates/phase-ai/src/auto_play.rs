@@ -14,12 +14,12 @@ use rand::Rng;
 use std::sync::Arc;
 
 use crate::config::AiConfig;
-use crate::search::choose_action_with_session;
+use crate::search::choose_action_with_issued_contract;
 use crate::session::AiSession;
 
 /// Maximum AI actions before forcing a stop (safety invariant — not CR-derived).
 /// Typical AI sequences (mulligans + full turn) are 30–50 actions.
-const MAX_AI_ACTIONS_PER_SEQUENCE: usize = 200;
+pub const MAX_AI_ACTIONS_PER_SEQUENCE: usize = 200;
 
 /// Maximum host contest settlements one headless batch may perform before it
 /// gives up (safety invariant — not CR-derived). Settlement is host work, not an
@@ -96,7 +96,7 @@ pub enum AiActionsStop {
     /// remedy is caller wiring (register a config for this seat), not "wait
     /// for a human" or "the game ended".
     MissingAiConfig { player: PlayerId },
-    /// `choose_action_with_session` returned `None` for `player` — the AI
+    /// `choose_action_with_issued_contract` returned `None` for `player` — the AI
     /// policy stack produced no legal action for a decision it was asked to
     /// make.
     ChooseActionNone { player: PlayerId },
@@ -127,20 +127,43 @@ pub struct AiActionsRun {
     pub stop: AiActionsStop,
 }
 
-fn eligible_ai_decision(
+/// Resolve the next AI-owned decision using the driver's authorization boundary.
+///
+/// CR 805.5a: under shared team turns every living teammate may act when the
+/// team has priority, so an AI teammate is eligible even while the window is
+/// parked on the human representative.
+///
+/// The pending bindings come from the engine authority
+/// (`turn_control::pending_decision_bindings`); the all-owners fallback below
+/// stays this driver's own documented policy and is never folded into the
+/// published authority, so the browser view cannot schedule an AI teammate to
+/// pass again where the human holder decides today.
+pub fn eligible_ai_decision(
     state: &GameState,
     ai_players: &HashSet<PlayerId>,
 ) -> Option<(PlayerId, PlayerId)> {
-    state
-        .waiting_for
-        .acting_players()
-        .into_iter()
-        .find_map(|semantic_owner| {
-            let actor = turn_control::authorized_submitter_for_player(state, semantic_owner);
-            ai_players
-                .contains(&actor)
-                .then_some((semantic_owner, actor))
-        })
+    // CR 805.5b: a member who already passed this window has no new decision
+    // until someone acts (which clears passes) — the authority lists strict
+    // pending bindings only, so the driver hands the window to an unpassed
+    // teammate instead of re-prompting the passer until the safety cap.
+    let bindings = turn_control::pending_decision_bindings(state);
+    // Headless fallback policy: when nothing is strictly pending (every
+    // member passed, or a window with no owners at all), the headless driver
+    // still scans every owner through the same binding constructor — the
+    // published authority never carries this fallback.
+    let bindings = if bindings.is_empty() {
+        turn_control::decision_owners(state)
+            .into_iter()
+            .map(|owner| turn_control::DecisionBinding::for_owner(state, owner))
+            .collect()
+    } else {
+        bindings
+    };
+    bindings.into_iter().find_map(|binding| {
+        ai_players
+            .contains(&binding.authorized_actor)
+            .then_some((binding.semantic_owner, binding.authorized_actor))
+    })
 }
 
 impl std::ops::Deref for AiActionsRun {
@@ -184,7 +207,7 @@ impl<'a> IntoIterator for &'a mut AiActionsRun {
 /// * `ai_players` — set of AI-controlled player IDs
 /// * `ai_configs` — per-player AI configuration
 ///
-/// CR 116.3: AI players receive and pass priority automatically.
+/// CR 117.3d: A player who passes gives priority to the next player in turn order.
 /// The loop terminates when a non-AI player receives priority or the game ends.
 pub fn run_ai_actions(
     state: &mut GameState,
@@ -243,10 +266,81 @@ pub fn run_ai_actions_bounded(
     )
 }
 
-/// [`run_ai_actions`] for a headless host: an Eye to Eye / Mouth to Mouth contest
-/// between two AI seats is settled in-batch on a deterministic virtual clock
-/// (`contest::settle_headless_contest`) instead of stopping the batch at a wait no seat
-/// acts on. A contest with a human contestant still hands off (`NoEligibleAiActor`).
+/// Choose and commit one AI action through the sequence driver's existing
+/// decision contract and apply boundaries, without a one-element result vector.
+/// The sequence caller owns its cumulative `MAX_AI_ACTIONS_PER_SEQUENCE` budget.
+pub fn run_ai_action(
+    state: &mut GameState,
+    ai_players: &HashSet<PlayerId>,
+    ai_configs: &HashMap<PlayerId, AiConfig>,
+    rng: &mut impl Rng,
+    session: &Arc<AiSession>,
+) -> std::ops::ControlFlow<AiActionsStop, AiActionResult> {
+    // CR 723.5: The controller makes the controlled player's decisions, so the
+    // authorized submitter, not the semantic owner, selects the AI config.
+    let Some((semantic_owner, actor)) = eligible_ai_decision(state, ai_players) else {
+        return std::ops::ControlFlow::Break(AiActionsStop::NoEligibleAiActor);
+    };
+    let config = match ai_configs.get(&actor) {
+        Some(config) => config,
+        None => {
+            tracing::warn!(player = ?actor, "AI seat has no config — stopping AI loop");
+            return std::ops::ControlFlow::Break(AiActionsStop::MissingAiConfig { player: actor });
+        }
+    };
+    let contract = AiDecisionContract::issue(state, semantic_owner);
+    let action = match choose_action_with_issued_contract(state, config, rng, session, &contract) {
+        Some(action) => action,
+        None => {
+            tracing::warn!(player = ?actor, "choose_action returned None — stopping AI loop");
+            return std::ops::ControlFlow::Break(AiActionsStop::ChooseActionNone { player: actor });
+        }
+    };
+    // The verified helper is the single classifier and checks that boundary
+    // again when applying. Everything else, including payment finalize, uses
+    // the ordinary interaction boundary and its issued revision/domain check.
+    // CR 601.2h: The reducer owns payment of the spell's total cost.
+    let is_stack_recheck_pass = verified_ai_stack_pass_player(state, &action).is_some();
+    if !is_stack_recheck_pass && !contract.permits(state, actor, &action) {
+        let error = EngineError::InvalidAction(
+            "AI chose an action outside its issued decision contract".to_string(),
+        );
+        tracing::error!(
+            ?semantic_owner,
+            ?actor,
+            "AI action violated decision contract"
+        );
+        return std::ops::ControlFlow::Break(AiActionsStop::ApplyFailed {
+            player: actor,
+            action: Box::new(action),
+            error,
+        });
+    }
+    let applied = if is_stack_recheck_pass {
+        apply_verified_ai_priority_pass(state, actor, &contract, action.clone())
+    } else {
+        apply_interaction(state, actor, semantic_owner, action.clone())
+    };
+    match applied {
+        Ok(result) => std::ops::ControlFlow::Continue(AiActionResult {
+            action,
+            state: state.clone(),
+            events: result.events,
+            log_entries: result.log_entries,
+        }),
+        Err(error) => {
+            tracing::error!(player = ?actor, %error, "AI action apply failed — stopping");
+            std::ops::ControlFlow::Break(AiActionsStop::ApplyFailed {
+                player: actor,
+                action: Box::new(action),
+                error,
+            })
+        }
+    }
+}
+
+/// [`run_ai_actions`] for a headless host. All-AI physical contests use a
+/// deterministic virtual clock; contests with a human still hand off.
 pub fn run_ai_actions_headless(
     state: &mut GameState,
     ai_players: &HashSet<PlayerId>,
@@ -265,11 +359,7 @@ pub fn run_ai_actions_headless(
     )
 }
 
-/// [`run_ai_actions_bounded`] for a headless host; see [`run_ai_actions_headless`].
-/// Settling a contest is host work and does not spend the batch budget: `max_actions`
-/// bounds applied AI actions only, so a bounded batch that settles a contest still
-/// applies its resumed action(s) and never returns `ActionBudgetReached` empty. A
-/// separate finite bound ([`MAX_HOST_SETTLEMENTS_PER_SEQUENCE`]) guards the settlements.
+/// Headless host work does not spend the caller's AI action budget.
 pub fn run_ai_actions_bounded_headless(
     state: &mut GameState,
     ai_players: &HashSet<PlayerId>,
@@ -291,10 +381,7 @@ pub fn run_ai_actions_bounded_headless(
     )
 }
 
-/// Settles any pending physical contest between AI seats when running under headless
-/// hosting. Host settlements are counted apart from AI actions. Returns `Ok(true)` if
-/// at least one contest settled, `Ok(false)` if no contest was present or if a contestant
-/// is human (so host settlement must not run), and `Err(())` if settlements hit the safety cap.
+/// Host settlements have their own finite budget, independent of AI actions.
 fn settle_headless_host_contests(
     state: &mut GameState,
     ai_players: &HashSet<PlayerId>,
@@ -315,7 +402,6 @@ fn settle_headless_host_contests(
             return Err(());
         }
         if !crate::contest::settle_headless_contest(state, ai_players, rng) {
-            // A human contestant's contest is not this host's to play.
             break;
         }
         *settlements += 1;
@@ -343,127 +429,38 @@ fn run_ai_actions_with_limit(
         };
     }
 
-    // The budget counts applied AI actions only; host settlements are counted apart.
+    // Only committed AI actions spend the caller's budget. Host settlement may
+    // resume another action at this same ordinal, even for a cap-one caller.
     let mut settlements = 0;
     while results.len() < limit {
-        // CR 723.5: Under turn control (Mindslaver, Emrakul), the authorized
-        // submitter is the controller — not the active player. Only run AI when
-        // that submitter is an AI seat; otherwise wait for the human controller
-        // (issue #1189).
-        let decision = eligible_ai_decision(state, ai_players);
-
-        let Some((semantic_owner, actor)) = decision else {
-            // A contest between AI seats has no actor, but a headless host has no clock
-            // or input to settle it with: play it out here and carry on.
-            match settle_headless_host_contests(
-                state,
-                ai_players,
-                contest_hosting,
-                &mut settlements,
-                rng,
-            ) {
-                Ok(true) => continue,
-                Ok(false) => {
-                    return AiActionsRun {
-                        results,
-                        stop: AiActionsStop::NoEligibleAiActor,
-                    };
-                }
-                Err(()) => {
-                    return AiActionsRun {
-                        results,
-                        stop: AiActionsStop::ActionSafetyCapReached {
-                            limit: MAX_HOST_SETTLEMENTS_PER_SEQUENCE,
-                        },
-                    };
+        match run_ai_action(state, ai_players, ai_configs, rng, session) {
+            std::ops::ControlFlow::Continue(result) => results.push(result),
+            std::ops::ControlFlow::Break(AiActionsStop::NoEligibleAiActor) => {
+                match settle_headless_host_contests(
+                    state,
+                    ai_players,
+                    contest_hosting,
+                    &mut settlements,
+                    rng,
+                ) {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        return AiActionsRun {
+                            results,
+                            stop: AiActionsStop::NoEligibleAiActor,
+                        };
+                    }
+                    Err(()) => {
+                        return AiActionsRun {
+                            results,
+                            stop: AiActionsStop::ActionSafetyCapReached {
+                                limit: MAX_HOST_SETTLEMENTS_PER_SEQUENCE,
+                            },
+                        };
+                    }
                 }
             }
-        };
-
-        let config = match ai_configs.get(&actor) {
-            Some(c) => c,
-            None => {
-                tracing::warn!(player = ?actor, "AI seat has no config — stopping AI loop");
-                return AiActionsRun {
-                    results,
-                    stop: AiActionsStop::MissingAiConfig { player: actor },
-                };
-            }
-        };
-
-        let contract = AiDecisionContract::issue(state, semantic_owner);
-        let action = match choose_action_with_session(state, semantic_owner, config, rng, session) {
-            Some(a) => a,
-            None => {
-                tracing::warn!(player = ?actor, "choose_action returned None — stopping AI loop");
-                return AiActionsRun {
-                    results,
-                    stop: AiActionsStop::ChooseActionNone { player: actor },
-                };
-            }
-        };
-
-        // `verified_ai_stack_pass_player` is the single authority for this
-        // classification and is what `apply_verified_ai_priority_pass` itself
-        // gates on, so this router cannot drift from the boundary it selects.
-        // Everything it rejects belongs on the ordinary `apply_interaction`
-        // boundary — including a payment finalize, which the reducer routes to
-        // `finalize_mana_payment` (CR 601.2h).
-        let is_stack_recheck_pass = verified_ai_stack_pass_player(state, &action).is_some();
-        // Note the coupling: narrowing the classification above also brings a
-        // payment finalize back under `contract.permits`, which it bypassed
-        // while it was misclassified. `permits` additionally requires
-        // `state_revision` to still match, so a finalize proposed against a
-        // superseded state is now refused here rather than reaching the
-        // reducer — the same staleness discipline every other action already
-        // gets, not a special case.
-        if !is_stack_recheck_pass && !contract.permits(state, actor, &action) {
-            let error = EngineError::InvalidAction(
-                "AI chose an action outside its issued decision contract".to_string(),
-            );
-            tracing::error!(
-                ?semantic_owner,
-                ?actor,
-                "AI action violated decision contract"
-            );
-            return AiActionsRun {
-                results,
-                stop: AiActionsStop::ApplyFailed {
-                    player: actor,
-                    action: Box::new(action),
-                    error,
-                },
-            };
-        }
-
-        // The decision owner and authenticated AI actor are intentionally
-        // separate: control effects can make one player submit another
-        // player's pending choice.
-        let applied = if is_stack_recheck_pass {
-            apply_verified_ai_priority_pass(state, actor, &contract, action.clone())
-        } else {
-            apply_interaction(state, actor, semantic_owner, action.clone())
-        };
-        match applied {
-            Ok(result) => {
-                results.push(AiActionResult {
-                    action,
-                    state: state.clone(),
-                    events: result.events,
-                    log_entries: result.log_entries,
-                });
-            }
-            Err(e) => {
-                tracing::error!(player = ?actor, error = %e, "AI action apply failed — stopping");
-                return AiActionsRun {
-                    results,
-                    stop: AiActionsStop::ApplyFailed {
-                        player: actor,
-                        action: Box::new(action),
-                        error: e,
-                    },
-                };
-            }
+            std::ops::ControlFlow::Break(stop) => return AiActionsRun { results, stop },
         }
     }
 
@@ -631,16 +628,18 @@ mod tests {
     };
     use engine::game::engine::{apply, start_game_with_starting_player};
     use engine::game::mulligan::free_reveal_futile_for;
+    use engine::game::topology::shared_poison_members;
     use engine::game::zones::{add_to_zone, create_object, remove_from_zone};
+    use engine::types::ability::EffectKind;
     use engine::types::ability::{
         AbilityDefinition, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
     };
     use engine::types::actions::MulliganChoice;
     use engine::types::card_type::CoreType;
-    use engine::types::format::FormatConfig;
+    use engine::types::format::{ChallengeDeck, FormatConfig};
     use engine::types::game_state::{
         AutoMayChoice, MayTriggerAutoChoiceKey, MayTriggerOrigin, StackEntry, StackEntryKind,
-        StackResolutionPolicy, WaitingFor,
+        StackResolutionPolicy, UntapStepProgress, WaitingFor,
     };
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::phase::Phase;
@@ -1018,13 +1017,8 @@ mod tests {
     }
 
     fn integration_db() -> engine::database::card_db::CardDatabase {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../engine/tests/fixtures/integration_cards.json.gz");
-        let file = std::fs::File::open(path).expect("integration fixture should open");
-        engine::database::card_db::CardDatabase::from_export_reader(flate2::read::GzDecoder::new(
-            std::io::BufReader::new(file),
-        ))
-        .expect("integration fixture should load")
+        engine::database::card_db::CardDatabase::from_integration_fixture()
+            .expect("integration fixture should load")
     }
 
     fn dandan_pile(
@@ -1037,6 +1031,7 @@ mod tests {
             .collect();
         resolve_deck_list(
             db,
+            &engine::database::ComboTable::default(),
             &DeckList {
                 player: PlayerDeckList {
                     main_deck,
@@ -1205,5 +1200,390 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// CR 805.5a: on a shared survivor turn parked on the human
+    /// representative, AI allies are driven — their actions pass the
+    /// decision-contract gate and apply. Pre-fix, `permits` required the
+    /// semantic owner to be the single holder, so every ally action was
+    /// rejected and the driver stopped with `ApplyFailed`: allies never
+    /// played a land or passed (the Horde idle-allies report).
+    #[test]
+    fn ai_ally_acts_on_shared_survivor_turn() {
+        let rep = PlayerId(1);
+        let ally = PlayerId(2);
+        let ally2 = PlayerId(3);
+        let mut state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::ZombiesHorde.default_ruleset()),
+            4,
+            42,
+        );
+        state.phase = Phase::PreCombatMain;
+        state.active_player = rep;
+        state.priority_player = rep;
+        state.waiting_for = WaitingFor::Priority { player: rep };
+        for (seat, name) in [(ally, "Ally Forest"), (ally2, "Ally2 Forest")] {
+            let forest = create_object(&mut state, CardId(1), seat, name.to_string(), Zone::Hand);
+            state
+                .objects
+                .get_mut(&forest)
+                .expect("created land must exist")
+                .card_types
+                .core_types
+                .push(CoreType::Land);
+            state.players[seat.0 as usize].hand.push_back(forest);
+        }
+
+        let ai_players = HashSet::from([ally, ally2]);
+        let ai_configs = HashMap::from([(ally, AiConfig::default()), (ally2, AiConfig::default())]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
+        let run = run_ai_actions(&mut state, &ai_players, &ai_configs, &mut rng, &session);
+
+        assert!(
+            !matches!(run.stop, AiActionsStop::ApplyFailed { .. }),
+            "ally actions must apply, got {:?}",
+            run.stop
+        );
+        let ally_passed = state.priority_passes.contains(&ally);
+        let ally_land_played = state
+            .battlefield
+            .iter()
+            .any(|id| state.objects.get(id).is_some_and(|o| o.controller == ally));
+        assert!(
+            ally_passed || ally_land_played,
+            "the ally must act or pass on its team's turn"
+        );
+
+        // S1 context (labelled, never asserted): Stage 1's unbounded drain
+        // ends this horde fixture's game (`GameOver`), so no same-fixture
+        // Stage-2 presence is asserted here — a presence on the drained
+        // fixture is unachievable. The Stage-2 honesty proof lives in
+        // `ai_ally_pass_records_on_live_team_stack`, on a dedicated live 2HG
+        // fixture, instead.
+    }
+
+    /// CR 805.5b Stage-2 honesty on a live stack: the AI ally's pass records
+    /// on a dedicated 2HG fixture. Stage 1's horde fixture cannot carry this
+    /// proof — its unbounded drain ends the game — so this test parks a live
+    /// window on the human representative with the ally holding an empty hand:
+    /// the ally's only legal action is the pass, and the human rep never
+    /// passes, so unanimous pass is unreachable and the stack must stay.
+    #[test]
+    fn ai_ally_pass_records_on_live_team_stack() {
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 7);
+        state.phase = Phase::PreCombatMain;
+        state.active_player = rep;
+        state.priority_player = rep;
+        state.waiting_for = WaitingFor::Priority { player: rep };
+        push_no_op_stack_entry(&mut state, 91_001);
+        // Layout probe: the 2HG family pools poison per team off the same
+        // `team_members` authority (`topology.rs`), so the public
+        // `shared_poison_members` read-out proves the ally shares the rep's
+        // team. If the 2HG seat layout ever differs, this reds first.
+        assert!(
+            shared_poison_members(&state, rep).contains(&ally),
+            "layout: the ally must share the representative's team"
+        );
+        // Pre-run liveness quartet: a dead fixture must red here, never as a
+        // vacuous post-run green.
+        assert!(
+            state.game_end.is_none(),
+            "the fixture must be live before the driver runs"
+        );
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::Priority { player } if *player == rep),
+            "the window must be parked on the human rep, got {:?}",
+            state.waiting_for
+        );
+        assert!(!state.stack.is_empty(), "the stack must be live");
+        assert!(
+            state.priority_passes.is_empty(),
+            "no passes may be recorded before the driver runs"
+        );
+        // Absence: construction yields empty passes; pre-seeding the ally
+        // reds this and proves the presence below is driver-produced.
+        assert!(
+            !state.priority_passes.contains(&ally),
+            "absence: the ally must hold no pass before the driver runs"
+        );
+        let top_id = state.stack.back().map(|entry| entry.id);
+
+        let ai_players = HashSet::from([ally]);
+        let ai_configs = HashMap::from([(ally, AiConfig::default())]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+        let run = run_ai_actions(&mut state, &ai_players, &ai_configs, &mut rng, &session);
+
+        assert!(
+            !matches!(run.stop, AiActionsStop::ApplyFailed { .. }),
+            "ally stack passes must apply, got {:?}",
+            run.stop
+        );
+        // Presence is `contains`, not equality: the driver's verified-pass
+        // session path may also account the parked representative's window,
+        // while a direct `apply` records exactly the acting teammate. The
+        // test proves the ally's pass records; it does not lock in the
+        // session path's extra record.
+        assert!(
+            state.priority_passes.contains(&ally),
+            "presence: the ally's pass must record on the live stack"
+        );
+        assert_eq!(
+            run.results.len(),
+            1,
+            "exactly the ally's single pass — Stage-2 honesty, not a vacuous green"
+        );
+        assert!(
+            matches!(run.stop, AiActionsStop::NoEligibleAiActor),
+            "clean handoff once no AI seat can act, got {:?}",
+            run.stop
+        );
+        assert!(
+            state.game_end.is_none(),
+            "anti-S1 tripwire: the game must still be live after the run"
+        );
+        assert_eq!(state.stack.len(), 1, "the stack must stay");
+        assert_eq!(
+            state.stack.back().map(|entry| entry.id),
+            top_id,
+            "the same top entry must survive — no resolution ran"
+        );
+    }
+
+    /// U6 hardening (no revert claim): outside `Priority`, an already-passed
+    /// member stays eligible — the unpassed filter lives only on the
+    /// `Priority` arm. Exhaustiveness is compile-time (no fallback arm); this
+    /// pins dispatch parity for one window per family (turn action, step
+    /// choice, resolution choice).
+    #[test]
+    fn non_priority_windows_ignore_pass_records() {
+        let rep = PlayerId(1);
+        let ally = PlayerId(2);
+        let mut state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::ZombiesHorde.default_ruleset()),
+            4,
+            42,
+        );
+        state.phase = Phase::PreCombatMain;
+        state.active_player = rep;
+        state.priority_player = rep;
+        state.priority_passes.insert(ally);
+        state.priority_pass_count = 1;
+        let ai_players = HashSet::from([ally]);
+
+        // Contrast: on `Priority` the passed ally is filtered out, so nobody
+        // is eligible.
+        state.waiting_for = WaitingFor::Priority { player: rep };
+        assert!(
+            eligible_ai_decision(&state, &ai_players).is_none(),
+            "the unpassed filter must hide a passed member on Priority"
+        );
+
+        let windows = [
+            (
+                "DeclareAttackers",
+                WaitingFor::DeclareAttackers {
+                    player: ally,
+                    valid_attacker_ids: Vec::new(),
+                    valid_attack_targets: Vec::new(),
+                    valid_attack_targets_by_attacker: None,
+                    attacker_constraints: Default::default(),
+                },
+            ),
+            (
+                "ChooseUntapSubset",
+                WaitingFor::ChooseUntapSubset {
+                    player: ally,
+                    group: Vec::new(),
+                    max: 1,
+                    progress: UntapStepProgress::AfterTurnBasedActions,
+                },
+            ),
+            (
+                "DiscardChoice",
+                WaitingFor::DiscardChoice {
+                    player: ally,
+                    count: 1,
+                    cards: Vec::new(),
+                    source_id: ObjectId(9),
+                    effect_kind: EffectKind::Discard,
+                    up_to: false,
+                    unless_filter: None,
+                    discard_frame: None,
+                },
+            ),
+        ];
+        for (label, waiting) in windows {
+            state.waiting_for = waiting;
+            assert_eq!(
+                eligible_ai_decision(&state, &ai_players),
+                Some((ally, ally)),
+                "{label} must resolve to the engine's acting players unchanged"
+            );
+        }
+    }
+
+    /// VM-H1 (PARITY PIN — revert-green expected on every leg): the delegated
+    /// driver schedules an AI controller of humans, leaves a human controller
+    /// of AI manual, and preserves the all-owners fallback. Priority has no
+    /// frozen arm, so each leg computes identically at base and new.
+    #[test]
+    fn controlled_team_schedules_controller_not_owners() {
+        use engine::game::turn_control;
+
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::PreCombatMain;
+        state.active_player = p0;
+        state.priority_player = p0;
+        state.waiting_for = WaitingFor::Priority { player: p0 };
+        state.turn_decision_controller = Some(p2);
+
+        // Pre: the authority is live.
+        assert_eq!(
+            turn_control::pending_decision_bindings(&state),
+            vec![
+                turn_control::DecisionBinding {
+                    semantic_owner: p0,
+                    authorized_actor: p2,
+                },
+                turn_control::DecisionBinding {
+                    semantic_owner: p1,
+                    authorized_actor: p2,
+                },
+            ]
+        );
+
+        // AI controller of humans is scheduled.
+        assert_eq!(
+            eligible_ai_decision(&state, &HashSet::from([p2])),
+            Some((p0, p2))
+        );
+        // Human controller of AI stays manual.
+        assert_eq!(eligible_ai_decision(&state, &HashSet::from([p0])), None);
+        assert_eq!(eligible_ai_decision(&state, &HashSet::from([p0, p1])), None);
+        // Driver handoff, not stall, on the None legs.
+        for ai in [HashSet::from([p0]), HashSet::from([p0, p1])] {
+            let mut rng = rand::rng();
+            let session = AiSession::arc_from_game(&state);
+            let run =
+                run_ai_actions_bounded(&mut state, &ai, &HashMap::new(), &mut rng, &session, 1);
+            assert!(run.is_empty());
+            assert!(
+                matches!(run.stop, AiActionsStop::NoEligibleAiActor),
+                "clean handoff once no AI seat can act, got {:?}",
+                run.stop
+            );
+        }
+
+        // Uncontrolled fallback: every member passed, so the all-owners
+        // fallback scans owners and the AI passer is eligible again.
+        state.turn_decision_controller = None;
+        state.priority_passes.insert(p0);
+        state.priority_passes.insert(p1);
+        assert_eq!(
+            eligible_ai_decision(&state, &HashSet::from([p1])),
+            Some((p1, p1))
+        );
+
+        // Sibling: the actor mapping applies outside Priority too.
+        state.turn_decision_controller = Some(p2);
+        state.priority_passes.clear();
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: p0,
+            valid_attacker_ids: Vec::new(),
+            valid_attack_targets: Vec::new(),
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        assert_eq!(
+            eligible_ai_decision(&state, &HashSet::from([p2])),
+            Some((p0, p2))
+        );
+    }
+
+    /// VM-H2: Consent-parity (the delegation preserves the frozen path) +
+    /// Ready-emptiness (Ready schedules nothing — it has no acting players).
+    /// The Consent leg and the eligible-`None` half are parity pins with
+    /// revert-green expected; the authority-`[]` half is new surface
+    /// (compile-red on revert).
+    #[test]
+    fn eligible_decision_preserves_frozen_consent_actor_and_schedules_nothing_on_ready() {
+        use engine::game::turn_control;
+        use engine::types::actions::ResolveAllScope;
+        use engine::types::game_state::{
+            ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot,
+            StackResolutionBudget,
+        };
+        use std::collections::BTreeSet;
+
+        let rep = PlayerId(0);
+        let frozen = PlayerId(2);
+
+        // Consent with a granted run whose frozen submitter diverges from live.
+        let mut consent = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        consent.waiting_for = WaitingFor::ResolveAllConsent {
+            epoch: 0,
+            representative: rep,
+        };
+        consent.resolve_all_consent_run = Some(ResolveAllConsentRun {
+            epoch: 0,
+            max_resolutions: StackResolutionBudget::Unlimited,
+            priority_snapshot: ResolveAllPrioritySnapshot {
+                waiting_player: rep,
+                priority_player: rep,
+                priority_pass_count: 0,
+                priority_passes: BTreeSet::new(),
+            },
+            scope: ResolveAllScope::Shared,
+            participants: vec![ResolveAllConsentParticipant {
+                representative: rep,
+                authorized_submitter: frozen,
+                granted: true,
+            }],
+            auto_pass_baseline: None,
+        });
+        // Run live, and the frozen-vs-live divergence is REAL (no latch, so
+        // the live submitter is the representative itself).
+        assert_eq!(
+            turn_control::resolve_all_granted_submitter(&consent, 0, rep),
+            Some(frozen)
+        );
+        assert!(consent.turn_decision_controller.is_none());
+        assert_ne!(frozen, rep);
+        // Contract cross-check on the Consent leg.
+        assert_eq!(
+            AiDecisionContract::issue(&consent, rep).authorized_actor,
+            frozen
+        );
+        // Consent leg: PARITY — base `authorized_submitter`'s Consent arm
+        // returns the same run submitter.
+        assert_eq!(
+            eligible_ai_decision(&consent, &HashSet::from([frozen])),
+            Some((rep, frozen))
+        );
+
+        // Ready: the authority is empty and nothing is scheduled.
+        let mut ready = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        ready.waiting_for = WaitingFor::ResolveAllReady { epoch: 0 };
+        assert!(
+            turn_control::decision_owners(&ready).is_empty(),
+            "reach: Ready has no acting players, so vacuity is documented, not assumed"
+        );
+        assert!(turn_control::pending_decision_bindings(&ready).is_empty());
+        assert_eq!(eligible_ai_decision(&ready, &HashSet::from([frozen])), None);
+
+        // Hostile: Ready WITH a live granted run — still None (no owners to
+        // map, so the frozen composition is never enumerated).
+        ready.resolve_all_consent_run = consent.resolve_all_consent_run.clone();
+        assert!(turn_control::decision_owners(&ready).is_empty());
+        assert!(turn_control::pending_decision_bindings(&ready).is_empty());
+        assert_eq!(eligible_ai_decision(&ready, &HashSet::from([frozen])), None);
+        assert_eq!(eligible_ai_decision(&ready, &HashSet::from([rep])), None);
     }
 }

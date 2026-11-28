@@ -15,6 +15,9 @@
 //! production aggregator (`search::emit_trace_for_candidate`) directly, so
 //! we are exercising the exact formatter and registry call that runs inside
 //! `choose_action` — no reimplementation in the test.
+// The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
+// recursion limit of 128 (a future-incompatibility error on newer toolchains).
+#![recursion_limit = "512"]
 
 use std::sync::{Arc, Mutex};
 
@@ -104,6 +107,8 @@ fn make_fetch_ability() -> AbilityDefinition {
     ability.sub_ability = Some(Box::new(AbilityDefinition::new(
         AbilityKind::Activated,
         Effect::ChangeZone {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: Some(Zone::Library),
             destination: Zone::Battlefield,
             target: TargetFilter::Typed(TypedFilter::land()),
@@ -173,6 +178,7 @@ fn fetchland_candidate(fetch: ObjectId) -> CandidateAction {
         action: GameAction::ActivateAbility {
             source_id: fetch,
             ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         },
         metadata: ActionMetadata::for_actor(Some(AI), TacticalClass::Ability),
     }
