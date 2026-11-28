@@ -1311,7 +1311,7 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
     }
     let seven = scenario.add_real_card(P0, "Seven of Nine", Zone::Battlefield, db);
     let grenzo = scenario.add_real_card(P0, "Grenzo, Havoc Raiser", Zone::Battlefield, db);
-    let attacker = scenario.add_creature(P0, "Goblin Raider", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Synthetic Attacker", 2, 2).id();
     // Two legal Goad targets so the mode raises a real prompt (one auto-resolves).
     let foe_bear = scenario.add_creature(P1, "Foe Bear", 2, 2).id();
     let foe_wolf = scenario.add_creature(P1, "Foe Wolf", 3, 1).id();
@@ -1428,6 +1428,152 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
     drive(&mut runner, Plan::default());
     assert!(runner.state().stack.is_empty());
     assert_eq!(hand_len(&runner, P0), hand + 1, "Seven drew exactly once");
+    assert_eq!(dilemmas(&runner, P0), 1);
+}
+
+/// F4 — CR 603.3d + CR 601.2c + CR 115.3: Vindictive Lich's death trigger
+/// chooses two modes, each "target opponent", and the chosen modes must target
+/// different players. P2 leaves the game while the trigger is still choosing
+/// targets; every required slot still has P1 as a legal target, but no complete
+/// assignment can give two different players, so the half-built ability is
+/// removed from the stack (CR 603.3d) instead of stranding the prompt. The
+/// dilemma P0 faced at the mode choice stays in history exactly once,
+/// Melkotian Adjudicator's observer puts exactly one +1/+1 counter on it, and
+/// play resumes at priority.
+#[test]
+fn a_conceding_target_owner_drops_a_trigger_with_no_legal_target_combination() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, p2] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    let melkotian = scenario.add_real_card(P0, "Melkotian Adjudicator", Zone::Battlefield, db);
+    let lich = scenario.add_real_card(P0, "Vindictive Lich", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let p1_life = runner.life(P1);
+
+    // The bolt kills P0's own Lich (4/1, three damage), triggering "When this
+    // creature dies, choose one or more. Each mode must target a different
+    // player."
+    cast(&mut runner, bolt);
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(lich)),
+                    })
+                    .expect("bolt the Lich");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::AbilityModeChoice { .. } | WaitingFor::ModeChoice { .. } => {
+                // Mode 1 = "target opponent discards two cards", mode 2 =
+                // "target opponent loses 5 life" (printed order, fixture).
+                runner
+                    .act(GameAction::SelectModes {
+                        indices: vec![1, 2],
+                    })
+                    .expect("choose the discard and life-loss modes");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the Lich's death trigger");
+            }
+            other => panic!("unexpected prompt before the Lich's target prompt: {other:?}"),
+        }
+    }
+    let prompt = runner.state().waiting_for.clone();
+    match &prompt {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                target_slots.len(),
+                2,
+                "the two chosen modes each need a target"
+            );
+            // Each slot is individually answerable by either opponent; there is
+            // simply no combination that gives each mode a different one.
+            let current = &target_slots[selection.current_slot].legal_targets;
+            assert!(current.contains(&TargetRef::Player(P1)));
+            assert!(current.contains(&TargetRef::Player(p2)));
+        }
+        other => panic!("REACH: the Lich's trigger asks P0 for its two targets, got {other:?}"),
+    }
+    let lich_entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == lich)
+        .map(|entry| entry.id)
+        .expect("the mid-construction Lich trigger is on the stack");
+    assert_eq!(
+        dilemmas(&runner, P0),
+        0,
+        "the history is written at placement, not at the mode choice"
+    );
+    assert_eq!(plus_counters(&runner, melkotian), 0);
+
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concedes while the target prompt is open");
+    assert!(runner.state().players[p2.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(
+        !runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == lich_entry),
+        "CR 603.3d: no legal target combination remained, so the trigger left the stack"
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "the half-built Lich entry's construction cursor is released"
+    );
+    assert!(runner.state().pending_trigger_entry.is_none());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "play resumes at priority: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "the dilemma P0 faced at the mode choice is not undone"
+    );
+    assert_eq!(
+        runner.life(P1),
+        p1_life,
+        "the dropped trigger resolved neither chosen mode"
+    );
+
+    drive(&mut runner, Plan::default());
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        plus_counters(&runner, melkotian),
+        1,
+        "Melkotian Adjudicator's dilemma observer resolved exactly once"
+    );
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 

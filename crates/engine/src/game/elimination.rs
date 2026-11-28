@@ -1662,9 +1662,9 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 
 /// CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06; the repo's
 /// pinned edition predates it): a targeted modal trigger still choosing its
-/// targets is being put on the stack, so a departure that removes every legal
-/// choice for a required slot leaves nothing to choose and the ability is
-/// simply removed from the stack. Its mode choice already faced its dilemma and
+/// targets is being put on the stack, so a departure that leaves no legal
+/// complete assignment for its required targets leaves nothing to choose and the
+/// ability is simply removed from the stack. Its mode choice already faced its dilemma and
 /// its observers were matched and queued at that point (CR 603.2), so the
 /// surviving chooser's per-turn history keeps it — placement never records it
 /// (mirrors `abandon_pending_casts`). Releasing the construction cursors also
@@ -1679,7 +1679,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
     };
     // CR 603.3d: only the topmost in-construction entry is the ability being
     // put on the stack; the helper returns false if another path already took
-    // it or if a required slot still has a legal choice.
+    // it or if a legal complete assignment for its required targets remains.
     if !super::stack::top_pending_trigger_has_no_legal_required_targets(state, entry_id) {
         return;
     }

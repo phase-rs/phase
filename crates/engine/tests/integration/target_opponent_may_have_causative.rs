@@ -272,7 +272,7 @@ fn bane_board(db: &CardDatabase, leylines: &[PlayerId]) -> BaneBoard {
     let c0b = scenario
         .add_creature_to_hand(P0, "P0 Second Creature Card", 2, 2)
         .id();
-    scenario.add_land_to_hand(P0, "Forest");
+    scenario.add_land_to_hand(P0, "Synthetic Land Card");
     let c1 = scenario
         .add_creature_to_hand(P1, "P1 Creature Card", 2, 2)
         .id();

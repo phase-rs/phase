@@ -13,7 +13,7 @@ use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, CastingVariant, CyclingOccurrence, DepartedStackSpell, ExileLink,
     ExileLinkKind, GameState, MayTriggerAutoChoiceKey, OwedSpellFinalPart,
     PendingCounterPostAction, PendingSpellResolution, StackEntry, StackEntryKind,
-    StackPaidSnapshot, TriggerSourceContext, WaitingFor,
+    StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
 use crate::types::player::PlayerId;
@@ -1372,19 +1372,6 @@ pub(crate) fn has_missing_required_stack_targets(
     }
 }
 
-fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbility) -> bool {
-    if !flatten_targets_in_chain(ability).is_empty() {
-        return false;
-    }
-
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots
-            .iter()
-            .any(|slot| !slot.optional && slot.legal_targets.is_empty()),
-        Err(_) => true,
-    }
-}
-
 pub(super) fn top_pending_trigger_has_no_legal_required_targets(
     state: &mut GameState,
     pending_id: ObjectId,
@@ -1414,15 +1401,90 @@ pub(super) fn top_pending_trigger_has_no_legal_required_targets(
         return false;
     };
 
+    // CR 603.3d: once the chain records chosen targets the target step is done,
+    // so this guard must not judge a later step.
+    if !flatten_targets_in_chain(&ability).is_empty() {
+        return false;
+    }
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
         trigger_event.as_ref(),
         &trigger_events,
         subject_match_count,
     );
-    let missing_required_targets = has_no_legal_required_stack_targets(state, &ability);
+    // CR 603.3d: a required slot with no legal target is the direct case. With
+    // every slot individually satisfiable, the ability can still have no legal
+    // target choice as a whole — a cross-target constraint (CR 601.2c /
+    // CR 115.3, e.g. Vindictive Lich's "each mode must target a different
+    // player") can leave every slot with a legal target while no combination
+    // satisfies the set. Ask the same full-assignment authority the target
+    // prompt itself was built from.
+    let missing_required_targets = match build_target_slots(state, &ability) {
+        // `build_target_slots` reports exactly "no legal target for a required
+        // slot" as an error, which is likewise nothing to choose.
+        Err(_) => true,
+        Ok(slots) => {
+            slots
+                .iter()
+                .any(|slot| !slot.optional && slot.legal_targets.is_empty())
+                || pending_trigger_prompt_has_no_legal_target_assignment(state, &ability, &slots)
+        }
+    };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
     missing_required_targets
+}
+
+/// CR 603.3d + CR 601.2c + CR 115.3: a trigger still choosing its targets (its
+/// stack entry is mid-construction) has no legal choice when no complete
+/// assignment satisfies both per-slot legality and the trigger's cross-target
+/// constraints. `DifferentTargetPlayers` (Vindictive Lich) can leave every
+/// required slot with a legal target yet admit no legal combination once an
+/// opponent has left the game, which the empty-slot test alone cannot detect.
+///
+/// The constraints come from the live prompt, which
+/// `begin_pending_trigger_target_selection`/`handle_triggered_mode_choice` built
+/// from the trigger's own `target_constraints` and mode set; the already-chosen
+/// prefix in `selection` is honored, so a partly answered prompt is judged on
+/// what remains. With no live prompt (a stale construction cursor), the pending
+/// trigger's constraints and an empty prefix are used.
+fn pending_trigger_prompt_has_no_legal_target_assignment(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    slots: &[TargetSelectionSlot],
+) -> bool {
+    if slots.is_empty() {
+        // No target is required, so there is nothing that could be unanswerable.
+        return false;
+    }
+    let (constraints, selected_prefix) = match &state.waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            target_constraints,
+            selection,
+            ..
+        } => (target_constraints.clone(), selection.selected_slots.clone()),
+        _ => {
+            let constraints = state
+                .pending_trigger
+                .as_ref()
+                .map(|trigger| trigger.target_constraints.clone())
+                .unwrap_or_default();
+            (constraints, Vec::new())
+        }
+    };
+    // The slots were just rebuilt from the entry's ability, so legality is read
+    // from the post-departure board rather than the slot sets captured when the
+    // prompt opened. A prefix that no longer fits is inconsistent prompt data,
+    // not proof that the prompt is unanswerable — never drop the trigger on it.
+    if selected_prefix.len() > slots.len() {
+        return false;
+    }
+    !super::ability_utils::has_legal_target_assignment_extending(
+        state,
+        ability,
+        slots,
+        &constraints,
+        &selected_prefix,
+    )
 }
 
 /// CR 614.1a + CR 608.2n + CR 607.2b: The per-object linked source is also the

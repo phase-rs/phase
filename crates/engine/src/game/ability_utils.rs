@@ -2210,6 +2210,36 @@ pub fn has_legal_target_assignment_for_ability(
     has_legal_completion_with_specs(state, ability, &specs, target_slots, constraints, 0, &[])
 }
 
+/// CR 603.3d + CR 601.2c + CR 115.3: does any legal *complete* assignment exist
+/// that extends `selected_prefix`? [`has_legal_target_assignment_for_ability`]
+/// answers the same question from an unwalked start; this is its prefix-aware
+/// form for a target prompt already in progress, so a departure that leaves each
+/// remaining slot individually legal while the combination is unsatisfiable
+/// (e.g. `DifferentTargetPlayers` with one opponent left) is detected.
+pub(crate) fn has_legal_target_assignment_extending(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    selected_prefix: &[Option<TargetRef>],
+) -> bool {
+    // A prefix longer than the slot list is an inconsistent prompt, not proof of
+    // impossibility; never turn it into a destructive "no legal choice" verdict.
+    if selected_prefix.len() > target_slots.len() {
+        return false;
+    }
+    let specs = target_slot_specs(state, ability);
+    has_legal_completion_with_specs(
+        state,
+        ability,
+        &specs,
+        target_slots,
+        constraints,
+        selected_prefix.len(),
+        selected_prefix,
+    )
+}
+
 pub fn simple_legal_target_assignment_exists_for_ability(
     state: &GameState,
     ability: &ResolvedAbility,
