@@ -42802,18 +42802,27 @@ fn word_boundary_guard_refuses_the_attackers_minimal_pair() {
 /// `parse_static_condition(..).unwrap_or(Unrecognized{..})` fallback turned a printed
 /// gate it could not type into an UNCONDITIONAL attack permission. Four corpus cards
 /// print this shape — Novice Knight, Karsus Depthguard, Ichor Aberration and
-/// Surveillance Phantasm — and all four attacked without regard to their gate.
+/// Surveillance Phantasm — and all four attacked without regard to their gate before
+/// the fix.
 ///
 /// The fallback now routes through `unenforceable_gate_marker`, whose
 /// `Not(Unrecognized)` reads FALSE forever while `contains_unrecognized` and
-/// `coverage::check_statics` still report the clause as an unimplemented gap. The
-/// permission is therefore withheld rather than granted when the engine does not
-/// understand the condition — wrong in the safe direction, and visible.
+/// `coverage::check_statics` still report the clause as an unimplemented gap.
+/// Novice Knight's gate now parses to the typed attachment disjunction
+/// (`SourceIsEnchanted`/`SourceIsEquipped`; see
+/// `novice_knight_leading_condition_form_parses_the_attachment_gate`) and
+/// Surveillance Phantasm's scry-or-surveil gate types through the condition
+/// authority, so neither needs the marker. Karsus Depthguard and Ichor Aberration
+/// keep a gate the parser cannot type, so they keep the inert marker
+/// (`karsus_depthguard_unsupported_power_gate_stays_inert`). The permission is
+/// withheld rather than granted when the engine does not understand the condition —
+/// wrong in the safe direction, and visible.
 ///
-/// This MOVES those four cards in the card-data artifact (condition shape) and at
-/// runtime (permission now withheld). That is the intended correction, not a
-/// regression: see `unsupported_trailing_gate_on_the_defender_permission_fails_closed`
-/// for the runtime half.
+/// This MOVES the remaining card-data artifact entries (condition shape) and their
+/// runtime behavior (permission now withheld). That is the intended correction, not
+/// a regression: see
+/// `unsupported_trailing_gate_on_the_defender_permission_fails_closed` for the
+/// runtime half.
 /// CR 702.3b + CR 509.1b: a RULES-BEARING remainder after the defender-exception
 /// clause must COMPOSE both statics; a PUNCTUATION-ONLY tail stays on production (b).
 ///
@@ -43135,6 +43144,41 @@ fn novice_knight_leading_condition_form_parses_the_attachment_gate() {
             .expect("control")
             .condition,
         None
+    );
+}
+
+/// Karsus Depthguard's printed gate — "As long as this creature's power is 5 or
+/// greater, …" — names a power threshold the static-condition authority cannot
+/// type, so the leading-condition rewrite must still land the permission on the
+/// INERT `Not(Unrecognized)` marker rather than a bare `Unrecognized`.
+///
+/// The bare shape evaluates TRUE (`game/layers.rs`) and would grant the attack
+/// unconditionally. `Not(Unrecognized)` reads FALSE forever while
+/// `contains_unrecognized`/`coverage::check_statics` still report the gap, so the
+/// permission is withheld and visible (CR 611.3a). This is the companion witness
+/// to Novice Knight above: that gate now TYPES, this one cannot.
+#[test]
+fn karsus_depthguard_unsupported_power_gate_stays_inert() {
+    let def = parse_static_line(
+        "As long as this creature's power is 5 or greater, it can attack as though it didn't have defender.",
+    )
+    .expect("Karsus Depthguard's verbatim printed line must still parse");
+    assert_eq!(def.mode, StaticMode::CanAttackWithDefender);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(
+        !matches!(def.condition, Some(StaticCondition::Unrecognized { .. })),
+        "a bare `Unrecognized` evaluates TRUE and would grant the attack \
+         unconditionally; got {:?}",
+        def.condition
+    );
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::Unrecognized {
+                text: "this creature's power is 5 or greater".to_string(),
+            }),
+        }),
+        "an untypeable power gate must take the INERT `Not(Unrecognized)` marker"
     );
 }
 

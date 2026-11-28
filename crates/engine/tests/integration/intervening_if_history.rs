@@ -4,10 +4,15 @@
 //!   creature card left your graveyard this turn, target Phoenix you control
 //!   deals damage equal to its power to any target."
 //!
-//! The witness uses the printed card through `add_real_card`, drives real
-//! player actions, asserts every prompt it meets, and ends in a settled state.
-//! The negative siblings pair the same observable with a positive control run
-//! so a missing trigger cannot pass for the wrong reason.
+//! The whole-card witnesses use the printed card through `add_real_card`; the
+//! parsed witness (`syrix_printed_text_parsed_hoists_gate_and_uses_chosen_phoenix_power`)
+//! instead feeds Syrix's printed trigger line straight to
+//! `add_creature_from_oracle` with no card-database row, so the parser itself
+//! must hoist the intervening-if gate and the resolution must read the chosen
+//! Phoenix's power. Every witness drives real player actions, asserts every
+//! prompt it meets, and ends in a settled state. The negative siblings pair the
+//! same observable with a positive control run so a missing trigger cannot pass
+//! for the wrong reason.
 //!
 //! CR references (verified against the Comprehensive Rules):
 //!   - CR 603.4: an intervening "if" is checked when the trigger event occurs
@@ -412,4 +417,158 @@ fn syrix_carrier_of_the_flame_opponent_graveyard_departure_does_not_trigger() {
     );
     assert_eq!(board.runner.life(P1), 20, "P1 must not take Syrix damage");
     assert_settled(&board.runner, P0, "Syrix after an opponent's card left");
+}
+
+/// Parsed witness: Syrix's printed trigger line is fed straight to
+/// `add_creature_from_oracle` — no card-database row, no `add_real_card` — so the
+/// parser itself must hoist the intervening-if gate, and the resolution must read
+/// the CHOSEN Phoenix's power. A second Phoenix (5/5) on P0's battlefield is
+/// chosen for the source slot; P1 takes 5, not Syrix's 3. (CR 603.4.)
+#[test]
+fn syrix_printed_text_parsed_hoists_gate_and_uses_chosen_phoenix_power() {
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+
+    let syrix = {
+        let mut builder = scenario.add_creature_from_oracle(
+            P0,
+            "Syrix, Carrier of the Flame",
+            3,
+            3,
+            "At the beginning of each end step, if a creature card left your graveyard this turn, target Phoenix you control deals damage equal to its power to any target.",
+        );
+        builder.with_subtypes(vec!["Phoenix"]);
+        builder.id()
+    };
+    let chosen_phoenix = {
+        let mut builder = scenario.add_creature(P0, "Test Phoenix", 5, 5);
+        builder.with_subtypes(vec!["Phoenix"]);
+        builder.id()
+    };
+    let graveyard_creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let raise_dead = scenario.add_real_card(P0, "Raise Dead", Zone::Hand, db);
+    // Raise Dead {B}.
+    scenario.with_mana_pool(P0, pool(ManaType::Black, 1));
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner.state_mut().phase = Phase::PostCombatMain;
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    assert_eq!(
+        runner.state().objects[&chosen_phoenix].power,
+        Some(5),
+        "precondition: the second Phoenix is a 5/5"
+    );
+
+    runner
+        .cast(raise_dead)
+        .target_object(graveyard_creature)
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&graveyard_creature].zone,
+        Zone::Hand,
+        "precondition: Raise Dead must return the creature card to P0's hand"
+    );
+    assert!(
+        zone_departures_from(&runner, Zone::Graveyard)
+            .iter()
+            .any(|(id, _)| *id == graveyard_creature),
+        "reach guard: the creature card really left P0's graveyard"
+    );
+
+    runner.advance_to_end_step();
+    pass_to_syrix_prompt(&mut runner);
+
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        trigger_controller,
+        trigger_event: _trigger_event,
+        trigger_events: _trigger_events,
+        target_slots,
+        mode_labels: _mode_labels,
+        target_constraints: _target_constraints,
+        selection,
+        source_id,
+        description: _description,
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "CR 603.4: the parsed printed line must hoist the intervening-if gate and ask for \
+             targets after a creature card left P0's graveyard; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(trigger_controller, Some(P0));
+    assert_eq!(source_id, Some(syrix));
+    assert_eq!(
+        target_slots.len(),
+        2,
+        "Syrix has two target slots: the Phoenix source and the damage recipient"
+    );
+    assert_eq!(
+        selection.current_slot, 0,
+        "the written order puts the Phoenix source first"
+    );
+    for phoenix in [syrix, chosen_phoenix] {
+        assert!(
+            target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(phoenix)),
+            "both Phoenixes you control must be legal source targets; legal = {:?}",
+            target_slots[0].legal_targets
+        );
+    }
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(chosen_phoenix)),
+        })
+        .expect("the second Phoenix is a legal 'target Phoenix you control'");
+
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        trigger_controller: _trigger_controller,
+        trigger_event: _trigger_event,
+        trigger_events: _trigger_events,
+        target_slots,
+        mode_labels: _mode_labels,
+        target_constraints: _target_constraints,
+        selection,
+        source_id: _source_id,
+        description: _description,
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "after the source target, the second damage-recipient slot must open; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(selection.current_slot, 1);
+    assert!(
+        target_slots[1]
+            .legal_targets
+            .contains(&TargetRef::Player(P1)),
+        "P1 must be a legal 'any target' recipient; legal = {:?}",
+        target_slots[1].legal_targets
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P1 must be a legal damage recipient");
+
+    settle(&mut runner);
+    assert_settled(&runner, P0, "parsed Syrix after its trigger resolved");
+    assert_eq!(
+        runner.life(P1),
+        15,
+        "the CHOSEN Phoenix (5 power) deals the damage, not Syrix (3 power)"
+    );
 }

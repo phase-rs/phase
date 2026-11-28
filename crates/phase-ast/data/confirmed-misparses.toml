@@ -1934,7 +1934,6 @@ face = [
   { key = "sanctum of all", class = "condition_wrong", clauses = ["If you search your library this way, shuffle."] },
   { key = "sand scout", class = "other", clauses = ["Whenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token."] },
   { key = "sandals of abdallah", class = "wrong_object", clauses = ["When that creature dies this turn, destroy this artifact."] },
-  { key = "sandstalker moloch", class = "wrong_object", clauses = ["Look at the top four cards of your library. You may reveal a permanent card from among them and put it into your hand."] },
   { key = "sandstone deadfall", class = "cost_wrong", clauses = ["{T}, Sacrifice two lands and this artifact:"] },
   { key = "sandswirl wanderglyph", class = "dropped_qualifier", clauses = ["Whenever an opponent casts a spell during their turn, they can't attack you or planeswalkers you control this turn.", "Each opponent who attacked you or a planeswalker you control this turn can't cast spells."] },
   { key = "sanguine brushstroke", class = "missing_effect", clauses = ["When Sanguine Brushstroke enters the battlefield, create a Blood token and conjure a card named Blood Artist onto the battlefield."] },
