@@ -39,7 +39,13 @@ fn floating_ubr() -> Vec<ManaUnit> {
 /// `ZoneChangedThisWay { destination: Exile }`.
 #[test]
 fn corpse_appraiser_etb_parses_exile_then_conditional_dig() {
-    let parsed = parse_oracle_text(CORPSE_APPRAISER, "Corpse Appraiser", &[], &[], &[]);
+    let parsed = parse_oracle_text(
+        CORPSE_APPRAISER,
+        "Corpse Appraiser",
+        &[],
+        &["Creature".to_string()],
+        &["Vampire".to_string(), "Rogue".to_string()],
+    );
     let etb = parsed
         .triggers
         .iter()
@@ -101,6 +107,8 @@ fn corpse_appraiser_etb_exile_surfaces_dig_choice() {
     scenario.at_phase(Phase::PreCombatMain);
     let appraiser = scenario
         .add_creature_to_hand_from_oracle(P0, "Corpse Appraiser", 3, 3, CORPSE_APPRAISER)
+        .with_subtypes(vec!["Vampire", "Rogue"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{U}{B}{R}"))
         .id();
     let gy_creature = scenario
         .add_creature_to_graveyard(P1, "Doomed Bear", 2, 2)
@@ -173,6 +181,8 @@ fn corpse_appraiser_no_graveyard_creature_does_not_dig() {
     scenario.at_phase(Phase::PreCombatMain);
     let appraiser = scenario
         .add_creature_to_hand_from_oracle(P0, "Corpse Appraiser", 3, 3, CORPSE_APPRAISER)
+        .with_subtypes(vec!["Vampire", "Rogue"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{U}{B}{R}"))
         .id();
     let library = [
         scenario.add_card_to_library_top(P0, "Library Three"),
@@ -210,8 +220,8 @@ fn mysterious_limousine_return_is_gated_by_creature_put_into_exile() {
         MYSTERIOUS_LIMOUSINE,
         "Mysterious Limousine",
         &[],
-        &["Artifact".to_string(), "Vehicle".to_string()],
-        &[],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
     );
     let trigger = parsed
         .triggers
@@ -276,6 +286,7 @@ fn limousine_attack(choose_opposing: bool) -> (GameRunner, ObjectId, ObjectId) {
         .as_artifact()
         .with_subtypes(vec!["Vehicle"])
         .from_oracle_text(MYSTERIOUS_LIMOUSINE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
         .id();
     let crewer = scenario.add_creature(P0, "Crewer", 2, 2).id();
     let prior = scenario
@@ -395,12 +406,14 @@ fn mysterious_limousine_exiling_a_crewed_vehicle_returns_the_other_exiled_card()
     let limo = scenario
         .add_artifact_to_hand_from_oracle(P0, "Mysterious Limousine", MYSTERIOUS_LIMOUSINE)
         .with_subtypes(vec!["Vehicle"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
         .id();
     let second_limo = scenario
         .add_creature(P0, "Mysterious Limousine", 4, 4)
         .as_artifact()
         .with_subtypes(vec!["Vehicle"])
         .from_oracle_text(MYSTERIOUS_LIMOUSINE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
         .id();
     let limo_crewer = scenario.add_creature(P0, "Limousine Crewer", 2, 2).id();
     let second_crewer = scenario.add_creature(P0, "Second Crewer", 2, 2).id();
@@ -515,6 +528,7 @@ fn deathgorge_scavenger_stale_exit_snapshot_does_not_count_as_a_creature_card() 
         .as_artifact()
         .with_subtypes(vec!["Vehicle"])
         .from_oracle_text(MYSTERIOUS_LIMOUSINE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
         .id();
     let crewer = scenario.add_creature(P0, "Crewer", 2, 2).id();
     let murder = scenario
@@ -522,6 +536,8 @@ fn deathgorge_scavenger_stale_exit_snapshot_does_not_count_as_a_creature_card() 
         .id();
     let scavenger = scenario
         .add_creature_to_hand_from_oracle(P0, "Deathgorge Scavenger", 3, 2, DEATHGORGE_SCAVENGER)
+        .with_subtypes(vec!["Dinosaur"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}"))
         .id();
     let mut pool: Vec<ManaUnit> = (0..3)
         .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
@@ -573,6 +589,7 @@ fn come_back_wrong_scenario(crewed_vehicle: bool) -> (GameRunner, ObjectId, Obje
             .as_artifact()
             .with_subtypes(vec!["Vehicle"])
             .from_oracle_text(MYSTERIOUS_LIMOUSINE)
+            .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
             .id()
     } else {
         scenario.add_creature(P1, "Doomed Bear", 2, 2).id()
@@ -652,9 +669,17 @@ fn mimic_vat_imprint_returns_only_the_previously_exiled_card() {
         .add_artifact_from_oracle(P0, "Mimic Vat", MIMIC_VAT)
         .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
         .id();
-    // Two printed vanilla 2/2s for the Vat to imprint, one death each.
-    let first = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let second = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    // Two printed vanilla 2/2 bears for the Vat to imprint, one death each.
+    let first = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
+    let second = scenario
+        .add_creature(P1, "Runeclaw Bear", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
     let first_murder = scenario
         .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
@@ -741,10 +766,12 @@ fn mirror_of_life_trapping_returns_the_earlier_creature_not_the_one_just_exiled(
     // Two printed vanilla 2/2s for P0 to cast, one per Mirror trigger.
     let first = scenario
         .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
         .id();
     let second = scenario
         .add_creature_to_hand(P0, "Runeclaw Bear", 2, 2)
+        .with_subtypes(vec!["Bear"])
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
         .id();
     // {1}{G} twice: four green mana pays for both casts in this main phase.
@@ -859,6 +886,7 @@ fn moonring_mirror_upkeep_returns_the_earlier_hand_exile_not_the_one_just_exiled
     // The only card in hand for the first upkeep's optional exile.
     let first = scenario
         .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
         .id();
     // Both players must draw through the turn cycle without decking. P0's top

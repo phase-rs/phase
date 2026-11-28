@@ -268,14 +268,26 @@ fn borg_cube_assimilate_replaced_by_containment_priest_does_not_run_the_fallback
     scenario
         .add_creature(P0, "Containment Priest", 2, 2)
         .with_subtypes(vec!["Human", "Cleric"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
         .from_oracle_text_with_keywords(&["Flash"], CONTAINMENT_PRIEST);
     let linked_bear = scenario
         .add_creature(P1, "Grizzly Bears", 2, 2)
         .with_subtypes(vec!["Bear"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
         .id();
     let fallback_target = scenario
         .add_creature(P1, "Runeclaw Bear", 2, 2)
         .with_subtypes(vec!["Bear"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
         .id();
     fund_borg_cube(&mut scenario);
     let cube = borg_cube_in_hand(&mut scenario);

@@ -18086,7 +18086,7 @@ mod tests {
         };
 
         let limousine = piles_of(
-            "Whenever this Vehicle enters or attacks, exile up to one other target creature until this Vehicle leaves the battlefield. If a creature is put into exile this way, return each other card exiled with this Vehicle to the battlefield under its owner's control.",
+            "Whenever this Vehicle enters or attacks, exile up to one other target creature until this Vehicle leaves the battlefield. If a creature is put into exile this way, return each other card exiled with this Vehicle to the battlefield under its owner's control.\nCrew 2",
             "Mysterious Limousine",
             &["Artifact"],
             &["Vehicle"],

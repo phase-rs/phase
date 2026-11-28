@@ -43,33 +43,43 @@
 //! an any-color one (CR 106.1a vs CR 106.1b). `ManaSpendPermission::
 //! allows_payment_as` is the one projection every payment path reads; before
 //! it, both permissions collapsed to "any color" and `{C}` stayed unpayable.
+//!
+//! Every real card is input by its card-data Oracle text verbatim and its
+//! printed cost/type line. The grant spell's own cost is paid from dedicated
+//! lands floated into the pool before the cast, so the lands the tests measure
+//! stay untapped for the granted card.
 
 use engine::ai_support::legal_actions;
 use engine::game::derived_views::derive_views;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CastingPermission, ManaSpendPermission, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::card_type::Supertype;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
+/// Siphon Insight, card-data text verbatim (single-faced Instant). The
+/// trailing keyword line is part of the card; the scenario's keyword router
+/// extracts it from the exact text, so it must not be omitted.
 const SIPHON_INSIGHT: &str = "Look at the top two cards of target opponent's library. Exile one of \
 them face down and put the other on the bottom of that library. You may play the exiled card for as \
 long as it remains exiled, and you may spend mana as though it were mana of any color to cast that \
-spell.";
+spell.\nFlashback {1}{U}{B}";
 
 const MATTER_RESHAPER_ORACLE: &str = "({C} represents colorless mana.)\n\
 When this creature dies, reveal the top card of your library. You may put that card onto the battlefield \
 if it's a permanent card with mana value 3 or less. Otherwise, put that card into your hand.";
 
-/// Court of Locthwain's printed text, used for its inline "and mana of any type
-/// can be spent to cast it" conjunct and, through `COURT_OF_LOCTHWAIN` below,
-/// for the free-monarch cast tests. The card's free pile grant is per-object,
-/// so `SHARED_BUDGET_PILE_ELECTION_GAP` does not fire for it: the engine
-/// offers no election between a free pile grant and a pile card's own
-/// cast-from-exile permission.
+/// Synthetic card with a fictional name: the fixture feeds the inline-conjunct
+/// recognizer with Court of Locthwain's printed text, used for its inline "and
+/// mana of any type can be spent to cast it" conjunct and, through
+/// `COURT_OF_LOCTHWAIN` below, for the free-monarch cast tests. The card's free
+/// pile grant is per-object, so `SHARED_BUDGET_PILE_ELECTION_GAP` does not fire
+/// for it: the engine offers no election between a free pile grant and a pile
+/// card's own cast-from-exile permission.
 const INLINE_CONJUNCT_ORACLE: &str = COURT_OF_LOCTHWAIN;
 
 /// The same printed text, as the Court's own card input for the free-monarch
@@ -88,13 +98,53 @@ with a collection counter on it.\n\
 Once each turn, you may play a card from exile with a collection counter on it if it was exiled by an \
 ability you controlled, and you may spend mana as though it were mana of any color to cast it.";
 
-/// Vizier of the Menagerie's concession line — "mana of any type", so a
-/// colored mana may pay a creature spell's `{C}` (CR 118.14).
-const VIZIER_CONCESSION: &str = "You can spend mana of any type to cast creature spells.";
+/// Vizier of the Menagerie, card-data text verbatim. The any-type concession is
+/// its third line; the first two are real statics of the printed card.
+const VIZIER_OF_THE_MENAGERIE: &str = "You may look at the top card of your library any time.\n\
+You may cast creature spells from the top of your library.\n\
+You can spend mana of any type to cast creature spells.";
 
-const BLOODSOAKED_INSIGHT: &str = "Target opponent exiles the top three cards of their library. Until \
-the end of your next turn, you may play those cards. If you cast a spell this way, mana of any type \
-can be spent to cast it.";
+/// Chromatic Orrery, card-data text verbatim. Its printed `{T}: Add
+/// {C}{C}{C}{C}{C}` produces real colorless mana, so a control that wants only
+/// its any-color static leaves it tapped.
+const CHROMATIC_ORRERY: &str = "You may spend mana as though it were mana of any color.\n\
+{T}: Add {C}{C}{C}{C}{C}.\n\
+{5}, {T}: Draw a card for each color among permanents you control.";
+
+/// Bloodsoaked Insight, card-data front-face text verbatim (modal DFC; these
+/// tests use the sorcery face). The printed cost-reduction line is part of the
+/// card and the parser lowers it to a static.
+const BLOODSOAKED_INSIGHT: &str = "This spell costs {1} less to cast for each 1 life your opponents \
+have lost this turn.\nTarget opponent exiles the top three cards of their library. Until the end of \
+your next turn, you may play those cards. If you cast a spell this way, mana of any type can be spent \
+to cast it.";
+
+/// Printed mana cost from card data — the file's single authority for each real
+/// card's cost, so the fixture and the assertion can never disagree.
+fn printed_cost(name: &str) -> ManaCost {
+    match name {
+        // Siphon Insight: {U}{B}
+        "Siphon Insight" => ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
+            generic: 0,
+        },
+        // Bloodsoaked Insight: {5}{B/R}{B/R}
+        "Bloodsoaked Insight" => ManaCost::Cost {
+            shards: vec![ManaCostShard::BlackRed, ManaCostShard::BlackRed],
+            generic: 5,
+        },
+        // Evelyn, the Covetous: {2}{U/B}{B}{B/R}
+        "Evelyn, the Covetous" => ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::BlueBlack,
+                ManaCostShard::Black,
+                ManaCostShard::BlackRed,
+            ],
+            generic: 2,
+        },
+        other => unreachable!("no printed cost in this file for {other}"),
+    }
+}
 
 /// What the drive saw: every prompt kind it answered, in order, plus the cards
 /// the dig offered. The prompt list is the reach guard — the dig step proves
@@ -105,8 +155,9 @@ struct Drive {
     dug: Vec<ObjectId>,
 }
 
-/// Cast `spell` (already free) and resolve it, answering only the prompts the
-/// card's own text calls for. Any other prompt fails the test by name.
+/// Cast `spell` (its printed cost already floated into the pool) and resolve
+/// it, answering only the prompts the card's own text calls for. Any other
+/// prompt fails the test by name.
 fn cast_and_resolve(runner: &mut GameRunner, spell: ObjectId) -> Drive {
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -241,6 +292,62 @@ fn cast_granted_card(runner: &mut GameRunner, card: ObjectId, lands: &[ObjectId]
         .count()
 }
 
+/// Tap each land for mana before a cast, so the pool — not the auto-tapper —
+/// pays the spell's printed cost. `auto_tap_mana_sources_inner` plans against
+/// the residual the pool cannot cover, so pre-floated mana is spent first and
+/// lands the test measures for the granted card stay untapped.
+fn float_mana(runner: &mut GameRunner, lands: &[ObjectId]) {
+    for land in lands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: *land,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the land taps for mana");
+    }
+}
+
+/// Write printed characteristics the `CardBuilder` surface cannot express:
+/// supertypes/subtypes, and power/toughness on a card staged through the spell
+/// builder. Both the live and printed type lines are written so a layer pass
+/// keeps them.
+fn set_printed_types(
+    runner: &mut GameRunner,
+    card: ObjectId,
+    supertypes: &[Supertype],
+    subtypes: &[&str],
+    power_toughness: Option<(i32, i32)>,
+) {
+    let object = runner
+        .state_mut()
+        .objects
+        .get_mut(&card)
+        .expect("fixture card exists");
+    for supertype in supertypes {
+        if !object.card_types.supertypes.contains(supertype) {
+            object.card_types.supertypes.push(*supertype);
+        }
+    }
+    for subtype in subtypes {
+        if !object
+            .card_types
+            .subtypes
+            .iter()
+            .any(|existing| existing.as_str() == *subtype)
+        {
+            object.card_types.subtypes.push((*subtype).to_string());
+        }
+    }
+    object.base_card_types = object.card_types.clone();
+    if let Some((power, toughness)) = power_toughness {
+        object.power = Some(power);
+        object.toughness = Some(toughness);
+        object.base_power = Some(power);
+        object.base_toughness = Some(toughness);
+    }
+}
+
 /// Siphon Insight: ", and you may spend mana as though it were mana of any
 /// color to cast that spell" — the conjunct form, on a `CastFromZone` grant.
 #[test]
@@ -257,18 +364,24 @@ fn siphon_insights_any_color_rider_is_scoped_to_the_exiled_card_and_asks_nothing
         });
         b.id()
     };
-    // P0 has only Swamps to pay with.
+    // The granted {G} card is paid with Swamps. Siphon's own printed {U}{B} is
+    // floated from separate lands first, so both Swamps stay untapped.
     let swamps = [
         scenario.add_basic_land(P0, ManaColor::Black),
         scenario.add_basic_land(P0, ManaColor::Black),
     ];
+    let siphon_mana = [
+        scenario.add_basic_land(P0, ManaColor::Blue),
+        scenario.add_basic_land(P0, ManaColor::Black),
+    ];
     let siphon = {
         let mut b =
-            scenario.add_spell_to_hand_from_oracle(P0, "Siphon Insight", false, SIPHON_INSIGHT);
-        b.with_mana_cost(ManaCost::default());
+            scenario.add_spell_to_hand_from_oracle(P0, "Siphon Insight", true, SIPHON_INSIGHT);
+        b.with_mana_cost(printed_cost("Siphon Insight"));
         b.id()
     };
     let mut runner = scenario.build();
+    float_mana(&mut runner, &siphon_mana);
 
     let drive = cast_and_resolve(&mut runner, siphon);
 
@@ -327,6 +440,12 @@ fn bloodsoaked_insights_any_type_rider_is_scoped_to_the_exiled_cards() {
         scenario.add_basic_land(P0, ManaColor::Black),
         scenario.add_basic_land(P0, ManaColor::Black),
     ];
+    // Bloodsoaked's printed cost is {5}{B/R}{B/R}: float seven Swamps' black
+    // mana so its own cast leaves the Swamps above untapped for the granted
+    // card (either color of the hybrid shards is payable with black).
+    let payment_lands: Vec<_> = (0..7)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Black))
+        .collect();
     let bloodsoaked = {
         let mut b = scenario.add_spell_to_hand_from_oracle(
             P0,
@@ -334,10 +453,11 @@ fn bloodsoaked_insights_any_type_rider_is_scoped_to_the_exiled_cards() {
             false,
             BLOODSOAKED_INSIGHT,
         );
-        b.with_mana_cost(ManaCost::default());
+        b.with_mana_cost(printed_cost("Bloodsoaked Insight"));
         b.id()
     };
     let mut runner = scenario.build();
+    float_mana(&mut runner, &payment_lands);
 
     let drive = cast_and_resolve(&mut runner, bloodsoaked);
     assert_eq!(
@@ -502,6 +622,10 @@ fn court_of_locthwain_with_older_link(monarch: bool, older_link: bool) {
     ];
     let court = scenario
         .add_enchantment_from_oracle(P0, "Court of Locthwain", COURT_OF_LOCTHWAIN)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 2,
+        })
         .id();
     let older = older_link.then(|| {
         let mut b = scenario.add_spell_to_exile(P0, "Older Sorcery", false);
@@ -657,6 +781,10 @@ fn court_of_locthwains_one_resolution_frees_only_the_older_linked_card() {
     ];
     let court = scenario
         .add_enchantment_from_oracle(P0, "Court of Locthwain", COURT_OF_LOCTHWAIN)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 2,
+        })
         .id();
     let older = {
         let mut b = scenario.add_spell_to_exile(P0, "Older Sorcery", false);
@@ -763,10 +891,13 @@ fn pass_priority_to(runner: &mut GameRunner, phase: Phase) {
 }
 
 /// Exile a `{C}` spell from P1's library with `grant` and try to cast it from
-/// Swamps (plus a Wastes played from hand when `wastes`). `orrery` adds
-/// Chromatic Orrery — a board-wide ANY-COLOR static that must not mask the
-/// any-type concession elected with the grant. `creature` makes the exiled
-/// spell a real Matter Reshaper; `vizier_controller` adds Vizier's
+/// Swamps (plus a Wastes played from hand when `wastes`). `grant` is paid by
+/// dedicated lands floated into the pool at its printed cost, so the Swamps
+/// measured below stay untapped for the granted card. `orrery` adds Chromatic
+/// Orrery — a board-wide ANY-COLOR static that must not mask the any-type
+/// concession elected with the grant — left tapped so its own `{T}: Add
+/// {C}{C}{C}{C}{C}` cannot supply real colorless mana. `creature` makes the
+/// exiled spell a real Matter Reshaper; `vizier_controller` adds Vizier's
 /// creature-spell static under that player's control. Returns whether P0 can
 /// cast it.
 fn colorless_requirement_case(
@@ -777,14 +908,33 @@ fn colorless_requirement_case(
     vizier_controller: Option<engine::types::player::PlayerId>,
     mode: CastPaymentMode,
 ) -> bool {
-    let (grant_text, expected) = match grant {
-        "Siphon Insight" => (SIPHON_INSIGHT, ManaSpendPermission::AnyColor),
-        "Bloodsoaked Insight" => (BLOODSOAKED_INSIGHT, ManaSpendPermission::AnyTypeOrColor),
-        "Evelyn, the Covetous" => (EVELYN_THE_COVETOUS, ManaSpendPermission::AnyColor),
-        other => unreachable!("no such grant in this file: {other}"),
-    };
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    let (grant_text, expected, grant_payment_lands) = match grant {
+        "Siphon Insight" => (
+            SIPHON_INSIGHT,
+            ManaSpendPermission::AnyColor,
+            vec![
+                scenario.add_basic_land(P0, ManaColor::Blue),
+                scenario.add_basic_land(P0, ManaColor::Black),
+            ],
+        ),
+        "Bloodsoaked Insight" => (
+            BLOODSOAKED_INSIGHT,
+            ManaSpendPermission::AnyTypeOrColor,
+            (0..7)
+                .map(|_| scenario.add_basic_land(P0, ManaColor::Black))
+                .collect(),
+        ),
+        "Evelyn, the Covetous" => (
+            EVELYN_THE_COVETOUS,
+            ManaSpendPermission::AnyColor,
+            (0..5)
+                .map(|_| scenario.add_basic_land(P0, ManaColor::Black))
+                .collect(),
+        ),
+        other => unreachable!("no such grant in this file: {other}"),
+    };
     for name in ["Deep", "Third", "Second"] {
         scenario.add_card_to_library_top(P1, name);
     }
@@ -797,24 +947,27 @@ fn colorless_requirement_case(
             "Colorless Sorcery"
         };
         let mut b = scenario.add_spell_to_library_top(P1, name, false);
+        if creature {
+            b.as_creature();
+            // Printed: Creature — Eldrazi, 3/2. Subtypes before the parse so
+            // the Oracle face sees the real type line.
+            b.with_subtypes(vec!["Eldrazi"]);
+            b.from_oracle_text(MATTER_RESHAPER_ORACLE);
+        }
         b.with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Colorless],
             generic: if creature { 2 } else { 0 },
         });
-        if creature {
-            b.from_oracle_text(MATTER_RESHAPER_ORACLE);
-            b.as_creature();
-        }
         b.id()
     };
     if let Some(controller) = vizier_controller {
-        scenario.add_creature_from_oracle(
-            controller,
-            "Vizier of the Menagerie",
-            3,
-            4,
-            VIZIER_CONCESSION,
-        );
+        let mut b = scenario.add_creature(controller, "Vizier of the Menagerie", 3, 4);
+        b.with_subtypes(vec!["Snake", "Cleric"]);
+        b.from_oracle_text(VIZIER_OF_THE_MENAGERIE);
+        b.with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 3,
+        });
     }
     let land_count = if creature { 3 } else { 2 };
     let mut lands: Vec<_> = (0..land_count)
@@ -827,23 +980,56 @@ fn colorless_requirement_case(
             .id()
     });
     let expected_mana_amount = if creature { 3 } else { 1 };
-    if orrery {
-        scenario.add_artifact_from_oracle(
-            P0,
-            "Chromatic Orrery",
-            "You may spend mana as though it were mana of any color.",
-        );
-    }
+    let orrery = orrery.then(|| {
+        scenario
+            .add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
+            .with_mana_cost(ManaCost::generic(7))
+            .id()
+    });
     let spell = {
-        let mut b = if grant == "Evelyn, the Covetous" {
-            scenario.add_creature_to_hand_from_oracle(P0, grant, 2, 5, grant_text)
+        if grant == "Evelyn, the Covetous" {
+            // Printed: Legendary Creature — Vampire Rogue, 2/5.
+            let mut b = scenario.add_creature_to_hand(P0, grant, 2, 5);
+            b.with_subtypes(vec!["Vampire", "Rogue"]);
+            b.from_oracle_text(grant_text);
+            b.with_mana_cost(printed_cost(grant));
+            b.id()
         } else {
-            scenario.add_spell_to_hand_from_oracle(P0, grant, false, grant_text)
-        };
-        b.with_mana_cost(ManaCost::default());
-        b.id()
+            let mut b = scenario.add_spell_to_hand_from_oracle(
+                P0,
+                grant,
+                grant == "Siphon Insight",
+                grant_text,
+            );
+            b.with_mana_cost(printed_cost(grant));
+            b.id()
+        }
     };
     let mut runner = scenario.build();
+    if grant == "Evelyn, the Covetous" {
+        set_printed_types(&mut runner, spell, &[Supertype::Legendary], &[], None);
+    }
+    if creature {
+        set_printed_types(&mut runner, colorless, &[], &[], Some((3, 2)));
+    }
+    if let Some(orrery) = orrery {
+        // Its printed {T}: Add {C}{C}{C}{C}{C} would satisfy the {C}
+        // requirement with real colorless mana and mask the
+        // any-color-vs-any-type control; tap it so only its any-color static
+        // is in play.
+        set_printed_types(&mut runner, orrery, &[Supertype::Legendary], &[], None);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&orrery)
+            .expect("Chromatic Orrery")
+            .tapped = true;
+    }
+    if let Some(wastes) = wastes {
+        // Printed: Basic Land. `add_land_to_hand` seeds only the core type.
+        set_printed_types(&mut runner, wastes, &[Supertype::Basic], &[], None);
+    }
+    float_mana(&mut runner, &grant_payment_lands);
     cast_and_resolve(&mut runner, spell);
     // Reach guard: the {C} card is exiled and carries the printed concession.
     assert_eq!(runner.state().objects[&colorless].zone, Zone::Exile);
@@ -1093,7 +1279,8 @@ fn any_type_rider_pays_a_colorless_requirement_with_colored_mana() {
 
 /// CR 609.4b + CR 106.1a: "as though it were mana of any color" does not reach
 /// colorless — the `{C}` card is refused with only Swamps (Orrery, also any
-/// color, changes nothing) and cast once a Wastes supplies real `{C}`. The
+/// color, changes nothing: the fixture leaves it tapped so its own colorless
+/// mana cannot pay the pip) and cast once a Wastes supplies real `{C}`. The
 /// half that keeps the any-type test above from passing on an engine that
 /// lets any mana pay anything. Evelyn, the Covetous prints "any color" too;
 /// her collection-counter grant used to be recorded as any type.
@@ -1123,8 +1310,10 @@ fn any_color_rider_still_needs_real_colorless_mana() {
 /// CR 118.14 + CR 609.4b: Vizier of the Menagerie's STATIC "mana of any type"
 /// concession pays a creature spell's `{C}` with a Swamp — and nothing else:
 /// a `{C}` sorcery stays unpayable (the concession names creature spells), and
-/// Chromatic Orrery's any-COLOR static never pays `{C}`. Pre-fix every static
-/// concession projected to "any color", so the creature was refused too.
+/// Chromatic Orrery's any-COLOR static never pays `{C}` (the Orrery stays
+/// tapped, so its own colorless mana cannot supply the pip instead). Pre-fix
+/// every static concession projected to "any color", so the creature was
+/// refused too.
 #[test]
 fn vizier_static_any_type_pays_a_colorless_creature_spell() {
     for (vizier, orrery, creature, castable) in [
@@ -1136,21 +1325,20 @@ fn vizier_static_any_type_pays_a_colorless_creature_spell() {
         scenario.at_phase(Phase::PreCombatMain);
         let swamp = scenario.add_basic_land(P0, ManaColor::Black);
         if vizier {
-            scenario.add_creature_from_oracle(
-                P0,
-                "Vizier of the Menagerie",
-                3,
-                4,
-                VIZIER_CONCESSION,
-            );
+            let mut b = scenario.add_creature(P0, "Vizier of the Menagerie", 3, 4);
+            b.with_subtypes(vec!["Snake", "Cleric"]);
+            b.from_oracle_text(VIZIER_OF_THE_MENAGERIE);
+            b.with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 3,
+            });
         }
-        if orrery {
-            scenario.add_artifact_from_oracle(
-                P0,
-                "Chromatic Orrery",
-                "You may spend mana as though it were mana of any color.",
-            );
-        }
+        let orrery_id = orrery.then(|| {
+            scenario
+                .add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
+                .with_mana_cost(ManaCost::generic(7))
+                .id()
+        });
         let spell = {
             let mut b = scenario.add_spell_to_hand(P0, "Colorless Card", false);
             b.with_mana_cost(ManaCost::Cost {
@@ -1163,6 +1351,17 @@ fn vizier_static_any_type_pays_a_colorless_creature_spell() {
             b.id()
         };
         let mut runner = scenario.build();
+        if let Some(orrery) = orrery_id {
+            // Its printed {T}: Add {C}{C}{C}{C}{C} would pay the {C} itself;
+            // tap it so this row tests only the any-color static.
+            set_printed_types(&mut runner, orrery, &[Supertype::Legendary], &[], None);
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&orrery)
+                .expect("Chromatic Orrery")
+                .tapped = true;
+        }
         let label = format!("Vizier={vizier}, Orrery={orrery}, creature={creature}");
         let offered = legal_actions(runner.state()).iter().any(
             |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
@@ -1255,6 +1454,7 @@ fn north_star_gap_grants_no_payment() {
         .id();
     let north_star = scenario
         .add_artifact_from_oracle(P0, "North Star", NORTH_STAR)
+        .with_mana_cost(ManaCost::generic(4))
         .id();
     let mut runner = scenario.build();
     runner.activate(north_star, 0).resolve();

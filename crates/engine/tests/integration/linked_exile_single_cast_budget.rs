@@ -670,13 +670,13 @@ fn morph_pile(with_key: bool, land_count: usize) -> MorphPile {
     let first = scenario
         .add_creature(P0, "Birchlore Rangers", 1, 1)
         .from_oracle_text(BIRCHLORE_RANGERS)
-        .with_subtypes(vec!["Elf", "Druid", "Shaman"])
+        .with_subtypes(vec!["Elf", "Druid", "Ranger"])
         .with_mana_cost(cost(&[ManaCostShard::Green], 0))
         .id();
     let second = scenario
         .add_creature(P0, "Patron of the Wild", 1, 1)
         .from_oracle_text(PATRON_OF_THE_WILD)
-        .with_subtypes(vec!["Elf", "Shaman"])
+        .with_subtypes(vec!["Elf"])
         .with_mana_cost(cost(&[ManaCostShard::Green], 0))
         .id();
     let key = with_key.then(|| {

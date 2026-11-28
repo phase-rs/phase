@@ -102,8 +102,16 @@ fn drive_accepting_optionals(runner: &mut GameRunner) -> usize {
 fn doubled_mysterious_limousine_returns_the_first_instances_card_only() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let first_target = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let second_target = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let first_target = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
+    let second_target = scenario
+        .add_creature(P1, "Runeclaw Bear", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
     scenario
         .add_artifact_from_oracle(P0, "Panharmonicon", PANHARMONICON)
         .with_mana_cost(parse_mtgjson_mana_cost("{4}"));
@@ -203,8 +211,16 @@ fn vat_board_with_wrath() -> (VatBoard, ObjectId) {
         .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
         .id();
     let victims = [
-        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
-        scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id(),
+        scenario
+            .add_creature(P1, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+            .id(),
+        scenario
+            .add_creature(P1, "Runeclaw Bear", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+            .id(),
     ];
     let wrath = scenario
         .add_spell_to_hand_from_oracle(P0, "Wrath of God", false, WRATH_OF_GOD)

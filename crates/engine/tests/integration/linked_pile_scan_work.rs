@@ -115,6 +115,10 @@ fn idol_world(filler: usize, pile: usize) -> (GameState, ObjectId, Vec<ObjectId>
     let mut scenario = GameScenario::new();
     let idol = scenario
         .add_artifact_from_oracle(P0, "Idol of Endurance", IDOL_OF_ENDURANCE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 2,
+        })
         .id();
     for n in 0..filler {
         scenario.add_creature_to_exile(P0, &format!("Filler {n}"), 1, 1);

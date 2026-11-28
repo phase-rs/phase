@@ -75398,7 +75398,10 @@ fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
 
     // No stated duration (Jeleva's attack trigger): the per-object permission stays.
     let jeleva = parse_oracle_text(
-        "Whenever Jeleva attacks, you may cast an instant or sorcery spell from among cards \
+        "Flying\n\
+         When Jeleva enters, each player exiles the top X cards of their library, where X is the \
+         amount of mana spent to cast Jeleva.\n\
+         Whenever Jeleva attacks, you may cast an instant or sorcery spell from among cards \
          exiled with Jeleva without paying its mana cost.",
         "Jeleva, Nephalia's Scourge",
         &[],
@@ -75424,7 +75427,7 @@ fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
         "Kaho, Minamo Historian",
         &[],
         &["Creature".to_string()],
-        &["Merfolk".to_string(), "Wizard".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
     );
     let (driver, _) = kaho
         .abilities

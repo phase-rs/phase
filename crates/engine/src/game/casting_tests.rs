@@ -47710,6 +47710,33 @@ fn add_exiled_card(state: &mut GameState, player: PlayerId, name: &str) -> Objec
     object_id
 }
 
+/// Variant of [`add_exiled_card`] for a card with a real printed identity: the
+/// same scaffolding, plus the printed Creature subtypes, P/T and mana cost.
+/// The callers pass the real card's characteristics so a fixture that names a
+/// printed card never carries invented stats.
+fn add_exiled_printed_creature(
+    state: &mut GameState,
+    player: PlayerId,
+    name: &str,
+    cost: ManaCost,
+    subtypes: &[&str],
+    power: i32,
+    toughness: i32,
+) -> ObjectId {
+    let object_id = add_exiled_card(state, player, name);
+    let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+    let obj = state.objects.get_mut(&object_id).unwrap();
+    obj.card_types.subtypes = subtypes;
+    obj.base_card_types = obj.card_types.clone();
+    obj.power = Some(power);
+    obj.toughness = Some(toughness);
+    obj.base_power = Some(power);
+    obj.base_toughness = Some(toughness);
+    obj.mana_cost = cost;
+    obj.base_mana_cost = obj.mana_cost.clone();
+    object_id
+}
+
 /// CR 113.6b + CR 406.6 + CR 406.2 (V-fast-exit): `exile_permission_pools_empty`
 /// preserves the short-circuit for every pool scope. A live `CounterLinked`
 /// source (Tinybones shape) is present for every leg, so an empty offer proves
@@ -63661,7 +63688,18 @@ fn grant_digest_covers_the_enters_tapped_rider() {
 #[test]
 fn shared_exile_alt_cost_budget_is_spent_only_by_the_elected_permission() {
     let mut state = setup_game_at_main_phase();
-    let exiled = add_exiled_card(&mut state, PlayerId(0), "Grizzly Bears");
+    let exiled = add_exiled_printed_creature(
+        &mut state,
+        PlayerId(0),
+        "Grizzly Bears",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        },
+        &["Bear"],
+        2,
+        2,
+    );
     state
         .objects
         .get_mut(&exiled)
@@ -63715,7 +63753,21 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
 
     let mut state = setup_game_at_main_phase();
     let player = PlayerId(0);
-    let exiled = add_exiled_card(&mut state, player, "Eternal Scourge");
+    let scourge_text = "You may cast this card from exile.\n\
+         When this creature becomes the target of a spell or ability an opponent controls, exile \
+         this creature.";
+    let exiled = add_exiled_printed_creature(
+        &mut state,
+        player,
+        "Eternal Scourge",
+        ManaCost::Cost {
+            shards: vec![],
+            generic: 3,
+        },
+        &["Eldrazi", "Horror"],
+        3,
+        3,
+    );
     state
         .objects
         .get_mut(&exiled)
@@ -63752,28 +63804,29 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
         "reach guard: without the own permission the elected grant is charged"
     );
 
-    state
-        .objects
-        .get_mut(&exiled)
-        .unwrap()
-        .static_definitions
-        .push(
-            StaticDefinition::new(StaticMode::GraveyardCastPermission {
-                frequency: CastFrequency::Unlimited,
-                play_mode: CardPlayMode::Cast,
-                graveyard_destination_replacement: None,
-                extra_cost: None,
-                enters_with_counter: None,
-                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                required_cast_keyword: None,
-                pool: crate::types::statics::GraveyardPermissionPool::OwnGraveyard,
-                cast_limit: crate::types::statics::PermissionCastLimit::Unlimited,
-                mana_spend_permission: None,
-                enters_modifications: Default::default(),
-            })
-            .affected(TargetFilter::SelfRef)
-            .active_zones(vec![Zone::Exile]),
-        );
+    // The own permission comes from the card's printed text through the same
+    // parser a card-data export uses, not a hand-built StaticDefinition.
+    let parsed = parse_oracle_text(
+        scourge_text,
+        "Eternal Scourge",
+        &[],
+        &["Creature".to_string()],
+        &["Eldrazi".to_string(), "Horror".to_string()],
+    );
+    assert!(
+        parsed
+            .statics
+            .iter()
+            .any(|def| matches!(&def.mode, StaticMode::GraveyardCastPermission { .. })),
+        "reach guard: the printed text parses to the cast-from-exile permission"
+    );
+    {
+        let obj = state.objects.get_mut(&exiled).unwrap();
+        obj.base_trigger_definitions = Arc::new(parsed.triggers.clone());
+        obj.trigger_definitions = parsed.triggers.clone().into();
+        obj.base_static_definitions = Arc::new(parsed.statics.clone());
+        obj.static_definitions = parsed.statics.clone().into();
+    }
     assert!(
         own_exile_cast_permission(&state, &state.objects[&exiled], player),
         "reach guard: the fixture carries a functioning own exile permission"
