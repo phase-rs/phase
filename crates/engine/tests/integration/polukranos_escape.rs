@@ -642,6 +642,20 @@ fn polukranos_escape_refuses_the_ambiguous_legacy_entry_and_loads_before_entry()
     );
     let ordering = runner.state().pending_replacement.as_ref().unwrap();
     assert_eq!(ordering.candidates[old_ordinary].index, 0);
+    assert!(!ordering
+        .proposed
+        .already_applied(&ordering.candidates[old_ordinary]));
+    assert!(matches!(
+        &ordering.proposed,
+        ProposedEvent::ZoneChange { enter_with_counters, .. } if enter_with_counters.is_empty()
+    ));
+
+    let before_choice = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the older game must serialize while choosing an entry replacement");
+    let error =
+        restore_saved_game(before_choice).expect_err("the obsolete option is still offered");
+    assert_eq!(error, PersistedRestoreError::LegacyEscapeEntryNotRestorable);
+
     runner
         .act(GameAction::ChooseReplacement {
             index: old_ordinary,

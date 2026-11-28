@@ -42378,7 +42378,39 @@ impl ReplacementCondition {
             Self::And { conditions } => conditions.iter().find_map(Self::first_unrecognized),
             Self::Not { condition } => condition.first_unrecognized(),
             Self::OnlyIfStatic { condition } => condition.unrecognized_texts().into_iter().next(),
-            _ => None,
+            Self::UnlessControlsSubtype { .. }
+            | Self::UnlessControlsOtherLeq { .. }
+            | Self::UnlessControlsMatching { .. }
+            | Self::UnlessControlsCountMatching { .. }
+            | Self::UnlessPlayerLifeAtMost { .. }
+            | Self::UnlessMultipleOpponents
+            | Self::UnlessYourTurn
+            | Self::UnlessQuantity { .. }
+            | Self::OnlyIfQuantity { .. }
+            | Self::HasMaxSpeed
+            | Self::CastViaEscape
+            | Self::CastVariantPaid { .. }
+            | Self::TurnUpCostSourcePaid { .. }
+            | Self::CastFromZone { .. }
+            | Self::EnteredFromZone { .. }
+            | Self::YouAttackedThisTurn
+            | Self::OpponentDamagedThisTurn
+            | Self::CastViaKicker { .. }
+            | Self::SourceTappedState { .. }
+            | Self::DealtDamageThisTurnBySource { .. }
+            | Self::EventSourceControlledBy { .. }
+            | Self::EffectCausedDiscard
+            | Self::EffectCausedPlacement
+            | Self::OnlyExtraTurn
+            | Self::TokenSubtypeMatches { .. }
+            | Self::TokenCoreTypeMatches { .. }
+            | Self::FirstTokenCreationEachTurn { .. }
+            | Self::ExceptFirstDrawInDrawStep
+            | Self::IfControlsMatching { .. }
+            | Self::ClassLevelGE { .. }
+            | Self::DuringUntapStep
+            | Self::DuringDrawStep { .. }
+            | Self::ControllerControlsSource { .. } => None,
         }
     }
 }
