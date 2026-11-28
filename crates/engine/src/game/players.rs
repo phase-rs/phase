@@ -1402,21 +1402,23 @@ mod tests {
     }
 
     /// CR 810.4 + CR 810.9: an eliminated teammate is not part of the shared
-    /// total a life change adjusts. With P1 eliminated and P0 at `i32::MAX`, a
-    /// gain of 3 for P0 holds P0 at the cap and leaves P1's stored field alone.
+    /// total a life change adjusts. With P1 eliminated at -5 and P0 at
+    /// `i32::MAX`, a gain of 3 for P0 holds P0 at the cap and leaves P1's stored
+    /// field alone; were P1 still counted, the part P0's field cannot hold
+    /// would move P1 to -2.
     #[test]
     fn life_gain_at_the_cap_leaves_an_eliminated_teammates_field_alone() {
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
         state.players[0].life = i32::MAX;
+        state.players[1].life = -5;
         eliminate(&mut state, PlayerId(1));
-        let teammate_field = state.players[1].life;
 
         state
             .resolve_and_apply_player_edit(PlayerId(0), ResolvedPlayerEdit::Life { delta: 3 })
             .unwrap();
 
         assert_eq!(state.players[0].life, i32::MAX);
-        assert_eq!(state.players[1].life, teammate_field);
+        assert_eq!(state.players[1].life, -5);
     }
 
     #[test]

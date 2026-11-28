@@ -5429,8 +5429,9 @@ fn build_shortcut_schema(
     build_shortcut_schema_within(points, iteration_count, threshold, MAX_SHORTCUT_CYCLES)
 }
 
-/// The most repetitions of `delta` every seat's life total stays below `i32::MAX` across, so an
-/// offered count lands exactly; a life total saturates there. An engine limit: CR 119.3 sets no
+/// The most repetitions of `delta` that keep every seat's own life field at or below `i32::MAX`,
+/// so outside a shared-life format an offered count lands exactly; a shared team total (CR 810.4)
+/// can reach the cap sooner, and a life total saturates there. An engine limit: CR 119.3 sets no
 /// maximum life total.
 fn repetition_budget(state: &GameState, delta: &crate::analysis::resource::ResourceVector) -> u32 {
     state

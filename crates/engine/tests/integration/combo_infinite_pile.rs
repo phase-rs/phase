@@ -3465,7 +3465,8 @@ fn low3_batched_life_collapse_ends_where_a_seat_can_act_at_both_ends() {
 
 /// CR 119.3: the batched loop-collapse life arm holds a life total at `i32::MAX` and the collapse
 /// still completes. The Lifedynamo rig has no life observer, so the boundary batches its `Life`
-/// axis; the take is accepted at 2 and the stash is replaced through
+/// axis. Lifedynamo is this file's synthetic loop rig; the nearest printed card for its life gain
+/// is Pristine Talisman ("{T}: Add {C}. You gain 1 life."). The take is accepted at 2 and the stash is replaced through
 /// `register_pending_materialization` with a 3-life-per-cycle growth. At ordinary life the collapse
 /// lands exactly (+6). With P0 at `i32::MAX - 2` the total ends at `i32::MAX`, the gained-this-turn
 /// counter still moves by the full 6, and the collapse ends at Priority.
