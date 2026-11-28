@@ -93,6 +93,10 @@ fn who_may_block(
         .map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db))
         .collect();
     let mut runner = scenario.build();
+    // CR 702.73a + CR 205.3m: Changeling grants every creature type.
+    // GameScenario skips deck hydration, so seed its registry from the fixture DB.
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    runner.state_mut().layers_dirty.mark_full();
     before_combat(&mut runner, &spells);
     assert_settled(&runner);
     runner.advance_to_combat();
