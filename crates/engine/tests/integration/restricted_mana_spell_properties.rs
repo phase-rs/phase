@@ -650,6 +650,78 @@ fn jasmine_boreal_no_abilities_gate_rejects_a_creature_with_an_ability() {
     assert!(!spent_sources(&runner, elves).contains(&jasmine));
 }
 
+/// CR 113.1a: The First Sliver's "Sliver spells you cast have cascade." is an
+/// ability granted to the spell, so Metallic Sliver (printed with no abilities)
+/// is NOT a "creature spell with no abilities" while it is being cast. This is
+/// the row that fails if the `&& keyword_kinds.is_empty()` conjunct in
+/// `casting.rs::build_spell_meta`'s `has_no_abilities` census is removed.
+#[test]
+fn jasmine_boreal_no_abilities_gate_sees_granted_cascade() {
+    // Hostile: only Jasmine's two units float, and Metallic Sliver has been
+    // granted cascade, so it cannot consume them.
+    let mut scenario = main_phase();
+    let jasmine =
+        scenario.add_real_card(P0, "Jasmine Boreal of the Seven", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "The First Sliver", Zone::Battlefield, db());
+    let sliver = scenario.add_real_card(P0, "Metallic Sliver", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, jasmine, 0);
+    assert_units_restricted(&runner, &jasmine_restrictions(), 2);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, sliver),
+        "The First Sliver grants Metallic Sliver cascade, so it has an ability"
+    );
+
+    // Control: a Forest pays the {1}, and both Jasmine units stay unspent.
+    let mut scenario = main_phase();
+    let jasmine =
+        scenario.add_real_card(P0, "Jasmine Boreal of the Seven", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "The First Sliver", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let sliver = scenario.add_real_card(P0, "Metallic Sliver", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, jasmine, 0);
+    assert_units_restricted(&runner, &jasmine_restrictions(), 2);
+    assert!(
+        can_cast_object_now(runner.state(), P0, sliver),
+        "the Forest pays the {{1}}"
+    );
+    runner.cast(sliver).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "both Jasmine units must remain unspent"
+    );
+    assert!(
+        !spent_sources(&runner, sliver).contains(&jasmine),
+        "the granted-cascade spell must not be paid by Jasmine Boreal: {:?}",
+        spent_sources(&runner, sliver)
+    );
+
+    // Control without The First Sliver: no cascade is granted, so Jasmine's
+    // restricted units pay for the same printed no-abilities creature spell.
+    let mut scenario = main_phase();
+    let jasmine =
+        scenario.add_real_card(P0, "Jasmine Boreal of the Seven", Zone::Battlefield, db());
+    let sliver = scenario.add_real_card(P0, "Metallic Sliver", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, jasmine, 0);
+    assert_units_restricted(&runner, &jasmine_restrictions(), 2);
+    assert!(
+        can_cast_object_now(runner.state(), P0, sliver),
+        "without the grant, Metallic Sliver has no abilities"
+    );
+    runner.cast(sliver).commit();
+    assert!(
+        spent_sources(&runner, sliver).contains(&jasmine),
+        "Metallic Sliver's payment must name Jasmine Boreal: {:?}",
+        spent_sources(&runner, sliver)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Row 12: Titans' Nest — "one or more colors without {X} in its mana cost".
 // ---------------------------------------------------------------------------
