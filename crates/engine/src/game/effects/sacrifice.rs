@@ -3350,6 +3350,9 @@ mod tests {
     /// the creature body, subtypes and {2}{R} cost are arbitrary filler, and no
     /// upkeep trigger is modeled because these tests resolve a constructed
     /// sacrifice against the bar alone.
+    /// The nearest printed card is Quark, Humble Proprietor, whose static
+    /// ability "You can't sacrifice Treasure tokens." this fixture models in
+    /// isolation.
     fn synthetic_treasure_barring_static(state: &mut GameState) -> ObjectId {
         // Synthetic: not a real card; the prohibition is the only modeled
         // characteristic.
