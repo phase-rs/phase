@@ -75,6 +75,7 @@ mod combo_infinite_pile;
 mod combo_table;
 mod combo_table_on_resolve;
 mod concede_resumed_family_sba;
+mod conditional_body_single_gate;
 mod corpse_appraiser;
 mod counter_removed_last_counter_threshold;
 mod cr732_shortcut_journal_retention;
