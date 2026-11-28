@@ -14,7 +14,7 @@ use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::PlayerActionKind;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -235,5 +235,125 @@ fn a_departure_offers_the_returned_permanent_to_the_surviving_target_prompt() {
         "Seven drew exactly once after the Scoundrel left P1's hand"
     );
     assert_eq!(dilemmas(&runner, P1), 1);
+    assert!(runner.state().stack.is_empty());
+}
+
+/// CR 603.3d + CR 115.6: P0's Gilded Drake enters and asks for "up to one
+/// target creature an opponent controls". P1 controls the only eligible
+/// creature and concedes while that prompt is open. Rebuilding the offer now
+/// auto-skips the emptied optional slot, so the walk is complete and the
+/// announcement must be finished — the trigger goes on the stack with zero
+/// targets — instead of publishing a prompt whose only slot is gone. With no
+/// exchange possible, the Drake is sacrificed and play resumes at priority.
+#[test]
+fn a_departure_that_empties_the_last_optional_slot_completes_the_announcement() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let prey = scenario.add_creature(P1, "Prey Bear", 2, 2).id();
+    let drake = scenario.add_real_card(P0, "Gilded Drake", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+
+    let hand = hand_len(&runner, P0);
+    cast(&mut runner, drake);
+    assert_eq!(hand_len(&runner, P0), hand - 1, "the Drake left P0's hand");
+
+    let mut prompted = None;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                prompted = Some((target_slots, selection));
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass so the Drake resolves");
+            }
+            other => panic!("unexpected prompt while staging Gilded Drake: {other:?}"),
+        }
+    }
+    let (target_slots, selection) =
+        prompted.expect("REACH: the Drake's enters trigger asks for a target");
+    let [slot] = target_slots.as_slice() else {
+        panic!("REACH: the trigger declares one slot, got {target_slots:?}");
+    };
+    assert!(
+        slot.optional,
+        "REACH: CR 115.6 makes \"up to one target\" optional (slot: {slot:?})"
+    );
+    assert!(
+        slot.legal_targets.contains(&TargetRef::Object(prey)),
+        "REACH: the opponent's only creature is a legal choice (slot: {slot:?})"
+    );
+    assert_eq!(selection.current_slot, 0);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the Drake's target prompt is open");
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert_ne!(
+        runner.state().objects[&prey].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the departing player's creature leaves the game"
+    );
+
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the completed announcement must not leave a prompt with no active slot: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "play resumes at priority: {:?}",
+        runner.state().waiting_for
+    );
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| {
+            entry.source_id == drake
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .expect("REACH: the announcement completed onto the stack");
+    assert_eq!(
+        entry
+            .ability()
+            .expect("the trigger carries its ability")
+            .targets,
+        Vec::<TargetRef>::new(),
+        "the completed announcement has zero declared targets"
+    );
+
+    resolve_to_idle(&mut runner);
+    let drake_object = &runner.state().objects[&drake];
+    assert_eq!(
+        drake_object.zone,
+        Zone::Graveyard,
+        "CR 701.21a: with no exchange made, the Drake's controller sacrifices it"
+    );
+    assert!(
+        runner.state().players[P0.0 as usize]
+            .graveyard
+            .contains(&drake),
+        "the Drake is in its owner P0's graveyard"
+    );
     assert!(runner.state().stack.is_empty());
 }

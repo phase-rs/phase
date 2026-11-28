@@ -1261,8 +1261,11 @@ pub(crate) fn eliminate_players(
         // offer the target set cached before the departure. Recomputing it here
         // makes a permanent returned to its owner (the departure ended the
         // control effect, CR 800.4a) choosable instead of rejecting it against
-        // the stale cached offer.
-        rebuild_surviving_pending_trigger_target_prompt_after_departure(state);
+        // the stale cached offer. When the removal instead emptied the last
+        // optional slot, the rebuilt walk is already complete; the helper
+        // finishes the announcement rather than publishing a prompt with no
+        // active slot.
+        rebuild_surviving_pending_trigger_target_prompt_after_departure(state, events);
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1728,7 +1731,19 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
 /// offer with the pending trigger's own firing context (the same save/restore
 /// the prompt and its choose-target handler use), keeping the chosen prefix
 /// when it still validates and restarting the announcement when it does not.
-fn rebuild_surviving_pending_trigger_target_prompt_after_departure(state: &mut GameState) {
+///
+/// The rebuilt walk can also come back complete: CR 115.6 makes the last slot
+/// optional when the ability says "up to one target", so emptying its only
+/// legal choice auto-skips it (Gilded Drake with no opponent creature left).
+/// A prompt with no active slot accepts nothing — `choose_target_for_ability`
+/// rejects every `ChooseTarget`, `Skip` included — so the announcement is
+/// completed here through the same finisher
+/// `handle_trigger_target_selection_choose_target` uses for its last slot
+/// (CR 603.3d).
+fn rebuild_surviving_pending_trigger_target_prompt_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
     let WaitingFor::TriggerTargetSelection {
         target_slots,
         target_constraints,
@@ -1784,7 +1799,65 @@ fn rebuild_surviving_pending_trigger_target_prompt_after_departure(state: &mut G
             Vec::new(),
         )
     });
+    // CR 115.6 + CR 603.3d: a complete walk leaves no slot for the prompt to
+    // ask about. Assign under the same firing context the walk used, exactly as
+    // the ChooseTarget seam assigns before its finisher, so chain-relative
+    // filters resolve to the announced slots.
+    let completed = match &rebuilt {
+        Ok(progress) if progress.current_slot == target_slots.len() => {
+            let mut assigned = ability;
+            match super::ability_utils::assign_selected_slots_in_chain(
+                state,
+                &mut assigned,
+                &progress.selected_slots,
+            ) {
+                Ok(()) => Some(assigned),
+                Err(error) => {
+                    // The walk validated these slots; a failure here is an
+                    // internal divergence. Keep the (rebuilt) prompt alive for
+                    // the recovery paths rather than half-finishing.
+                    debug_assert!(
+                        false,
+                        "a complete trigger target walk did not assign: {error}"
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
+
+    if let Some(assigned) = completed {
+        // CR 800.4a: the finisher below consumes the construction recipient and
+        // hands them priority, so a recipient who left must be re-pointed here
+        // first — the outer reconciliation that does this runs after the
+        // helper, too late to affect the wait the finisher returns.
+        if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
+            if !players::is_alive(state, recipient) {
+                state.pending_trigger_construction_priority_recipient =
+                    Some(players::next_player_in_turn_order(state, recipient));
+            }
+        }
+        // CR 603.3d: consume the pending trigger only after the fallible
+        // assignment succeeded, mirroring the ChooseTarget seam.
+        let Some(trigger) = state.pending_trigger.take() else {
+            return;
+        };
+        let produced = super::engine_stack::finalize_trigger_target_selection(
+            state,
+            trigger,
+            assigned,
+            events,
+            super::triggers::ConstructionSpanOwner::Finisher,
+            super::engine_stack::ModeDilemmaMatching::AtModeChoice,
+        );
+        // The ChooseTarget seam applies the same wrap: a settled announcement
+        // hands priority over only after the deferred queue is placed.
+        state.waiting_for =
+            super::triggers::finish_trigger_construction_action(state, events, produced);
+        return;
+    }
 
     // No legal announcement at all: leave the prompt to the other departure
     // reconcilers rather than install an empty progress.
