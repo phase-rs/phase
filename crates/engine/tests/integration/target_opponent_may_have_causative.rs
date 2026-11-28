@@ -866,6 +866,88 @@ fn risk_factor_decline_controller_draws_three() {
     assert_eq!(hand_len(&runner, P0), p0_hand - 1 + 3);
 }
 
+/// T-Risk-concede — CR 800.4f + CR 118.12 + CR 608.2d + CR 800.4a: P1
+/// concedes while its may prompt is open. The departed chooser cannot pay the
+/// optional cost, so the choice resolves as a decline and the "If that player
+/// doesn't" rider runs: P0 draws exactly three, the parked optional-effect frame
+/// is consumed, the stack is empty, and priority resumes for a living player.
+#[test]
+fn risk_factor_conceding_chooser_resolves_as_decline() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (mut runner, risk) = risk_factor_board(db, &[]);
+    let before = lives(&runner);
+    let p0_hand = hand_len(&runner, P0);
+    announce_cast(&mut runner, risk);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("CR 115.1: P1 is a legal target");
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P1, "only the declared target is asked");
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority so Risk Factor resolves");
+            }
+            other => panic!("unexpected prompt before the may choice: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "REACH: P1's may prompt is open: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .resolving_stack_entry
+            .as_ref()
+            .map(|entry| entry.id),
+        Some(risk),
+        "REACH: Risk Factor is the resolving entry (its card left the stack while resolving)"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the open may prompt");
+
+    let state = runner.state();
+    assert!(state.players[P1.0 as usize].is_eliminated);
+    assert!(!state.players[P0.0 as usize].is_eliminated);
+    assert!(!state.players[P2.0 as usize].is_eliminated);
+    assert_eq!(
+        state.objects[&risk].zone,
+        Zone::Graveyard,
+        "CR 608.2n: Risk Factor resolved and left the stack"
+    );
+    assert!(state.stack.is_empty(), "the stack finished resolving");
+    assert!(
+        state.resolution_stack.is_empty(),
+        "the optional-effect frame was consumed, not left parked"
+    );
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "play resumes with priority for the living active player: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(lives(&runner), before, "nobody was damaged");
+    assert_eq!(hand_len(&runner, P0), p0_hand - 1 + 3);
+}
+
 /// L-Risk — CR 601.2c + CR 115.1a: with every opponent hexproof Risk Factor
 /// has no legal target and cannot be cast; it stays in hand.
 #[test]

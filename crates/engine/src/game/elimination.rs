@@ -171,6 +171,49 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
     Some(frame)
 }
 
+/// CR 800.4f + CR 118.12 + CR 608.2d: a player who has left the game cannot pay
+/// an optional cost or choose to pay it, so an open optional ("may") prompt is
+/// answered as a decline and the "If that player doesn't" rider runs. The answer
+/// goes through the ordinary decision handler, so the surviving controller's
+/// continuation resolves exactly as it does for a live decline and the parked
+/// optional-effect frame is consumed.
+///
+/// CR 800.4a + CR 608.2m: when the instruction's own controller left, its
+/// resolution is abandoned instead; settling it here would resolve the
+/// instruction for a player no longer in the game. The paused-spell retirement
+/// owns that case.
+fn settle_departed_optional_effect_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
+    let player = match &state.waiting_for {
+        WaitingFor::OptionalEffectChoice { player, .. } => *player,
+        _ => return,
+    };
+    if players::is_alive(state, player) {
+        return;
+    }
+    let Some(controller) = state
+        .active_optional_effect_frame()
+        .filter(|frame| frame.parked_poll.is_none())
+        .map(|frame| frame.ability.controller)
+    else {
+        return;
+    };
+    if !players::is_alive(state, controller) {
+        return;
+    }
+    if let Err(error) =
+        super::engine_payment_choices::handle_optional_effect_choice(state, false, events)
+    {
+        tracing::error!(%error, "optional effect was not declined after its chooser left");
+        debug_assert!(
+            false,
+            "optional effect was not declined after its chooser left: {error}"
+        );
+    }
+}
+
 /// Eliminate a player from the game per CR 800.4.
 ///
 /// - Marks the player as eliminated
@@ -787,6 +830,20 @@ pub(crate) fn eliminate_players(
     // resolves to a draw (`winner: None`) rather than a spurious winner.
     check_game_over(state, events);
 
+    // CR 800.4f + CR 118.12 + CR 608.2d: a departed optional-effect chooser's
+    // open "may" prompt is settled as a decline before the departure's own
+    // trigger collection below, so the surviving controller's rider (Risk
+    // Factor: "If that player doesn't, you draw three cards") runs and any
+    // trigger it causes is collected with the departure's events. Without it,
+    // the generic dead-actor repoint inside the block below would give priority
+    // with the optional-effect frame still parked.
+    // CR 104.1: nothing is settled once the game has ended.
+    if !matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        settle_departed_optional_effect_choice_after_departure(state, events);
+    }
+
+    // CR 704.3 + CR 104.4a: read the game-over result of the departure — and of
+    // the settled decline above, whose rider can itself end the game.
     let game_over_winner = match &state.waiting_for {
         WaitingFor::GameOver { winner } => Some(*winner),
         _ => None,
