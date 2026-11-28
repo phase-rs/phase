@@ -210,7 +210,15 @@ export function TriggerTagLayer() {
     // Mount/StrictMode and re-renders replay the same committed array.
     if (events === lastEvents.current) return;
     lastEvents.current = events;
-    if (events.length === 0) return;
+    if (events.length === 0) {
+      // A commit that reports nothing is a restored state (an undo, a resync):
+      // whatever was still waiting to be announced belongs to the old one.
+      for (const cancel of waits.current) cancel();
+      waits.current.clear();
+      latestPush.current.clear();
+      resolvedIds.current.clear();
+      return;
+    }
     for (const event of events) {
       if (event.type === "StackResolved") resolvedIds.current.add(event.data.object_id);
     }
@@ -329,7 +337,13 @@ export function TriggerTagLayer() {
         created.push(tag);
         scheduleRemoval(tag.key, tag.delayMs + lifetimeMs);
         const outline = outlineCard(candidate.element, tag.delayMs, lifetimeMs, speedScale);
-        if (outline) outlines.current.add(outline);
+        if (outline) {
+          // Only unfinished outlines are held, so a departed card can be freed.
+          outlines.current.add(outline);
+          const release = () => outlines.current.delete(outline);
+          outline.onfinish = release;
+          outline.oncancel = release;
+        }
       }
 
       const firstOmitted = candidates[shown.length];

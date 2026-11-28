@@ -327,6 +327,16 @@ describe("TriggerTagLayer", () => {
       expect(tags()).toHaveLength(1);
     });
 
+    it("drops a resolved ability if the state is then restored", () => {
+      const { entry, land } = pendingTag();
+      const emptyStack = () =>
+        buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] });
+      commit(emptyStack(), [{ type: "StackResolved", data: { object_id: entry.id } }]);
+      commit(emptyStack(), []);
+      land();
+      expect(tags()).toHaveLength(0);
+    });
+
     it("tags a re-pushed entry once", () => {
       const { entry, land } = pendingTag();
       restore(buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] }));
@@ -374,6 +384,28 @@ describe("TriggerTagLayer", () => {
     });
 
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("releases an outline once it has finished", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    const outline = { cancel: vi.fn(), onfinish: null as null | (() => void) };
+    document.querySelector<HTMLElement>('[data-object-id="7"]')!.animate = vi.fn(
+      () => outline as unknown as Animation,
+    );
+    commit(stateWith(entry), [push(entry.id)]);
+
+    act(() => outline.onfinish?.());
+    act(() => {
+      useGameStore.setState({
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+        events: [],
+      });
+    });
+
+    expect(outline.onfinish).not.toBeNull();
+    expect(outline.cancel).not.toHaveBeenCalled();
   });
 
   it("tags an entry once across re-commits", () => {
