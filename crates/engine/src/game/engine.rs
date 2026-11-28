@@ -9341,24 +9341,32 @@ pub(super) fn resume_pending_continuation_if_priority(
     }
 }
 
-/// CR 603.3c + CR 603.3d + CR 608.2c: close out a reducer action whose answer
+/// CR 603.3c + CR 603.3d + CR 603.12a: close out a reducer action whose answer
 /// completed a triggered ability's construction — its mode choice, its last
-/// manual target, or its announced division — and hand a `Priority` result to
-/// the common priority boundary. A reflexive trigger built mid-resolution
-/// (CR 603.12, e.g. a modal "choose up to that many" after "pay {G} up to
-/// three times") is constructed while its parent is still resolving, so the
-/// parent resumes here; no player receives priority while it is resolving
-/// (CR 117.2e). Resuming also retires the completed repeated-payment frame
-/// whose payment count sized the mode cap (CR 603.12a). Intermediate
-/// construction prompts are returned unchanged: the boundary is inert unless
-/// the finished wait is `Priority`.
+/// manual target, or its announced division.
+///
+/// A completed repeated-payment frame (its payment driver gone) survives
+/// only so its payment count stays readable as the reflexive modal's "up to
+/// that many" cap while that reflexive is being put on the stack (CR 603.12a +
+/// CR 700.2b). The answer that finishes the construction ends that need, so
+/// when such a frame is on top and the finished wait is `Priority`, the
+/// common priority boundary retires it and resumes the resolution beneath it
+/// (CR 608.2c); no player receives priority while that resolution is still
+/// following its instructions (CR 117.2e). Without that frame the boundary is
+/// not run here, so every other construction seam keeps its existing
+/// hand-off. Intermediate construction prompts are returned unchanged.
 pub(super) fn finish_trigger_construction_at_priority_boundary(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     produced: WaitingFor,
 ) -> Result<WaitingFor, EngineError> {
+    let construction_held_completed_payment_frame = state
+        .active_repeated_optional_payment_frame()
+        .is_some_and(|frame| frame.pending.is_none());
     state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
-    resume_pending_continuation_if_priority(state, events)?;
+    if construction_held_completed_payment_frame {
+        resume_pending_continuation_if_priority(state, events)?;
+    }
     Ok(state.waiting_for.clone())
 }
 
@@ -17890,9 +17898,9 @@ fn apply_non_priority_pass_action(
                         // wait — dangling recovery, deferred sibling, or success — goes
                         // through the construction finisher exactly once. The
                         // resolution-time and cast-time distribution arms below are not
-                        // trigger-owned and are deliberately untouched. CR 117.2e +
-                        // CR 603.12: the division answer of a reflexive built
-                        // mid-resolution returns control to its still-resolving parent.
+                        // trigger-owned and are deliberately untouched. CR 603.12a:
+                        // the division answer of a reflexive sized by a completed
+                        // repeated-payment frame retires that frame and resumes its owner.
                         finish_trigger_construction_at_priority_boundary(
                             state,
                             &mut events,
