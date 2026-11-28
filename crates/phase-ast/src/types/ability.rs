@@ -5605,9 +5605,6 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "PlayFromExileProvenance::is_impulse")]
         provenance: PlayFromExileProvenance,
     },
-    /// CR 122.3: Cast from exile by paying {E} equal to the card's mana value.
-    /// Building block for Amped Raptor and similar energy-based casting mechanics.
-    ExileWithEnergyCost,
     /// CR 118.9 + CR 119.4: Cast from exile by paying a non-mana alternative
     /// cost in lieu of the spell's mana cost. Building block for "play it ...
     /// pay [non-mana cost] rather than paying its mana cost" patterns
@@ -5754,10 +5751,9 @@ impl CastingPermission {
             },
             // CR 702.170d + CR 702.143a: Plot and Foretell are explicitly
             // castable on a LATER turn, so no turn/step window may end them.
-            // The remaining three are exile-resident standing grants ended by
+            // The remaining two are exile-resident standing grants ended by
             // `zones::apply_zone_exit_cleanup` when the card leaves exile.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => PermissionLifetime {
@@ -5813,7 +5809,6 @@ impl CastingPermission {
                 (duration.as_mut(), keyed)
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => (None, None),
@@ -5853,10 +5848,8 @@ impl CastingPermission {
             // CR 702.170a + CR 702.143a + CR 715.3d: the card-native exile
             // casting methods carry their own printed cost and no grant-scoped
             // rider slot — no printed card attaches a "cast this way costs
-            // {N} more/less" rider to Adventure, Energy, Warp, Plot, or
-            // Foretell.
+            // {N} more/less" rider to Adventure, Warp, Plot, or Foretell.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => None,
@@ -5901,7 +5894,6 @@ impl CastingPermission {
                     && alt_ability_cost.is_none()
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::ExileWithAltAbilityCost { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }

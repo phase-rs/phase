@@ -296,7 +296,6 @@ fn redact_casting_permission_cleanup_authority(
         match permission {
             crate::types::ability::CastingPermission::AdventureCreature
             | crate::types::ability::CastingPermission::PlayFromExile { .. }
-            | crate::types::ability::CastingPermission::ExileWithEnergyCost
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
             | crate::types::ability::CastingPermission::Plotted { .. }

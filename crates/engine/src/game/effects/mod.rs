@@ -11879,7 +11879,6 @@ fn effect_fields_read_filter_population(
                             || duration.as_ref().is_some_and(has_duration)
                     }
                     CastingPermission::AdventureCreature
-                    | CastingPermission::ExileWithEnergyCost
                     | CastingPermission::WarpExile { .. }
                     | CastingPermission::Plotted { .. }
                     | CastingPermission::Foretold { .. } => false,

@@ -2258,7 +2258,17 @@
     "decline": "Odmów",
     "discoverDeclineSuffix": "(połóż resztę na spód)",
     "cascadeDeclineSuffix": "(przetasuj wszystkie wygnane karty na spód)",
-    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)"
+    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)",
+    "alternativePaidEyebrow": "Koszt alternatywny",
+    "subtitleAlternativePaid": "Rzuć {{name}}, {{cost}}{{extra}} zamiast płacić jej koszt many. Albo odmów i zostaw ją tam, gdzie jest.",
+    "castAlternativeSuffix": "({{cost}}{{extra}} zamiast jej kosztu many)",
+    "alternativePaidDeclineSuffix": "(zostaw ją tam, gdzie jest)",
+    "altCostEnergyAmount": "płacąc {{amount}} energii",
+    "altCostEnergyManaValue": "płacąc energię równą jej wartości many",
+    "altCostLifeAmount": "płacąc {{amount}} życia",
+    "altCostLifeManaValue": "płacąc życie równe jej wartości many",
+    "altCostDiscard": "odrzucając kartę",
+    "altCostGeneric": "płacąc koszt alternatywny"
   },
   "freeCastWindow": {
     "eyebrow": "Darmowe rzucenie",

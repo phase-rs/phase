@@ -2940,7 +2940,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
 /// permission is compared with. Its caller consults only `history` and `that_player`.
 fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Axes<'_> {
     match permission {
-        CastingPermission::AdventureCreature | CastingPermission::ExileWithEnergyCost => Axes::NONE,
+        CastingPermission::AdventureCreature => Axes::NONE,
         CastingPermission::WarpExile {
             castable_after_turn: _,
         }

@@ -1,0 +1,323 @@
+//! Issue #778: Amped Raptor's energy cast happens while its trigger resolves.
+//!
+//! Oracle:
+//!   First strike
+//!   When this creature enters, you get {E}{E} (two energy counters). Then if you
+//!   cast it from your hand, exile cards from the top of your library until you
+//!   exile a nonland card. You may cast that card by paying an amount of {E} equal
+//!   to its mana value rather than paying its mana cost.
+//!
+//! CR 608.2g: an effect that lets a player cast a spell during its resolution
+//! has the player cast it then; the ruling says "You can't wait to cast it later
+//! in the turn" and "If you choose not to cast the exiled nonland card ... that
+//! card will remain in exile". CR 118.9: the energy is an alternative cost paid
+//! instead of the mana cost. CR 107.14: paying {E} removes energy counters.
+//!
+//! Before the fix the trigger granted a lasting permission, so the exiled card
+//! stayed castable for energy at any later priority window, turns afterwards.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityCost, QuantityExpr, QuantityRef};
+use engine::types::actions::{CastChoice, GameAction};
+use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+const AMPED_RAPTOR: &str = "First strike\n\
+When this creature enters, you get {E}{E} (two energy counters). Then if you cast it \
+from your hand, exile cards from the top of your library until you exile a nonland card. \
+You may cast that card by paying an amount of {E} equal to its mana value rather than \
+paying its mana cost.";
+
+fn db() -> &'static engine::database::card_db::CardDatabase {
+    crate::support::shared_card_db().expect("integration card fixture must load")
+}
+
+struct Table {
+    runner: GameRunner,
+    raptor: ObjectId,
+    land: ObjectId,
+    hit: ObjectId,
+    ephemerate: ObjectId,
+}
+
+/// Amped Raptor ({1}{R}) and Ephemerate in P0's hand with exactly {1}{R}
+/// floating, and P0's library holding a land on top of `hit_name`.
+fn table(hit_name: &str) -> Table {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let raptor = {
+        let mut builder =
+            scenario.add_creature_to_hand_from_oracle(P0, "Amped Raptor", 2, 1, AMPED_RAPTOR);
+        builder
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .with_subtypes(vec!["Dinosaur"]);
+        builder.id()
+    };
+    let land = scenario.add_real_card(P0, "Island", Zone::Library, db());
+    let hit = scenario.add_real_card(P0, hit_name, Zone::Library, db());
+    let ephemerate = scenario.add_real_card(P0, "Ephemerate", Zone::Hand, db());
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    let library = &mut runner.state_mut().players[0].library;
+    library.retain(|id| *id != land && *id != hit);
+    library.insert(0, hit);
+    library.insert(0, land);
+    let pool = &mut runner.state_mut().players[0].mana_pool;
+    for mana in [ManaType::Red, ManaType::Colorless] {
+        pool.add(ManaUnit::new(mana, ObjectId(0), false, vec![]));
+    }
+    Table {
+        runner,
+        raptor,
+        land,
+        hit,
+        ephemerate,
+    }
+}
+
+/// Cast Raptor from hand and resolve it, then its enters trigger, stopping at
+/// the trigger's cast offer if it opens one.
+fn cast_raptor_and_resolve_trigger(table: &mut Table) {
+    table.runner.cast(table.raptor).commit();
+    for _ in 0..40 {
+        match table.runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer { .. } => return,
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                table
+                    .runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order triggers");
+            }
+            WaitingFor::Priority { .. } if !table.runner.state().stack.is_empty() => {
+                table.runner.pass_holding_team().expect("pass priority");
+            }
+            _ => return,
+        }
+    }
+}
+
+fn energy(runner: &GameRunner) -> u32 {
+    runner.state().players[0].energy
+}
+
+/// The open during-resolution offer's card and alternative cost.
+fn open_offer(runner: &GameRunner) -> Option<(ObjectId, Option<AbilityCost>)> {
+    match &runner.state().waiting_for {
+        WaitingFor::CastOffer {
+            kind:
+                CastOfferKind::GraveyardPaidCast {
+                    hit_card,
+                    alternative_cost,
+                    ..
+                },
+            ..
+        } => Some((*hit_card, alternative_cost.clone())),
+        _ => None,
+    }
+}
+
+/// Whether the engine's legal-action surface offers a cast of `id`.
+fn castable(runner: &GameRunner, id: ObjectId) -> bool {
+    engine::ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == id))
+}
+
+/// CR 608.2g + CR 118.9 + CR 107.14: the trigger offers the cast while it
+/// resolves, and accepting pays energy equal to the spell's mana value — here
+/// all of it ({E}{E} for Grizzly Bears, mana value 2) — and no mana.
+#[test]
+fn raptor_offers_the_energy_cast_while_its_trigger_resolves() {
+    let mut table = table("Grizzly Bears");
+    cast_raptor_and_resolve_trigger(&mut table);
+
+    assert_eq!(
+        energy(&table.runner),
+        2,
+        "the trigger gives {{E}}{{E}} first"
+    );
+    let (offered, cost) = open_offer(&table.runner).expect(
+        "the trigger must offer the cast while it resolves, not grant a lasting permission",
+    );
+    assert_eq!(offered, table.hit);
+    assert_eq!(
+        cost,
+        Some(AbilityCost::PayEnergy {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::SelfManaValue,
+            },
+        })
+    );
+    assert_eq!(table.runner.state().objects[&table.hit].zone, Zone::Exile);
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    assert!(
+        table
+            .runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == table.hit),
+        "the accepted card is cast onto the stack, found {:?}",
+        table.runner.state().waiting_for
+    );
+    assert_eq!(
+        energy(&table.runner),
+        0,
+        "the cast pays {{E}} equal to its mana value"
+    );
+    table.runner.advance_until_stack_empty();
+
+    assert_eq!(
+        table.runner.state().objects[&table.hit].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(
+        table.runner.state().objects[&table.raptor].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(
+        table.runner.state().objects[&table.land].zone,
+        Zone::Exile,
+        "an exiled land stays in exile"
+    );
+}
+
+/// CR 608.2g: declining leaves the card in exile with nothing that lets it be
+/// cast later, this turn or any other (the #778 report: still castable on
+/// turn 4).
+#[test]
+fn raptor_declined_card_stays_exiled_and_uncastable() {
+    let mut table = table("Grizzly Bears");
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert!(
+        open_offer(&table.runner).is_some(),
+        "reach: the offer opens"
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Decline,
+        })
+        .expect("decline the energy cast");
+    table.runner.advance_until_stack_empty();
+
+    let hit = &table.runner.state().objects[&table.hit];
+    assert_eq!(hit.zone, Zone::Exile);
+    assert!(
+        hit.casting_permissions.is_empty(),
+        "no permission may outlive the declined offer, found {:?}",
+        hit.casting_permissions
+    );
+    assert_eq!(energy(&table.runner), 2, "declining pays nothing");
+    assert!(
+        matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ),
+        "reach: back at a priority window"
+    );
+    assert!(
+        !castable(&table.runner, table.hit),
+        "the declined card must not be castable for energy afterwards"
+    );
+}
+
+/// CR 118.9 + CR 107.14: a card whose mana value is more than the energy the
+/// player has cannot be cast this way, so no offer opens and the card stays
+/// exiled (Centaur Courser, mana value 3, against {E}{E}).
+#[test]
+fn raptor_offers_nothing_when_the_energy_falls_short() {
+    let mut table = table("Centaur Courser");
+    cast_raptor_and_resolve_trigger(&mut table);
+
+    assert!(
+        open_offer(&table.runner).is_none(),
+        "an unpayable cast is not offered, found {:?}",
+        table.runner.state().waiting_for
+    );
+    table.runner.advance_until_stack_empty();
+    let hit = &table.runner.state().objects[&table.hit];
+    assert_eq!(hit.zone, Zone::Exile);
+    assert!(hit.casting_permissions.is_empty());
+    assert_eq!(energy(&table.runner), 2);
+    assert!(!castable(&table.runner, table.hit));
+}
+
+/// "Then if you cast it from your hand": a Raptor that enters any other way
+/// (Ephemerate's flicker) still gets {E}{E} but exiles nothing and offers no
+/// cast.
+#[test]
+fn raptor_not_cast_from_hand_exiles_nothing() {
+    let mut table = table("Grizzly Bears");
+    cast_raptor_and_resolve_trigger(&mut table);
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Decline,
+        })
+        .expect("decline the first offer");
+    table.runner.advance_until_stack_empty();
+    assert_eq!(energy(&table.runner), 2);
+
+    let library_before = table.runner.state().players[0].library.clone();
+    table.runner.state_mut().players[0]
+        .mana_pool
+        .add(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
+    table
+        .runner
+        .cast(table.ephemerate)
+        .target_object(table.raptor)
+        .commit();
+    for _ in 0..40 {
+        match table.runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer { .. } => break,
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                table
+                    .runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order triggers");
+            }
+            WaitingFor::Priority { .. } if !table.runner.state().stack.is_empty() => {
+                table.runner.pass_holding_team().expect("pass priority");
+            }
+            _ => break,
+        }
+    }
+
+    assert!(
+        open_offer(&table.runner).is_none(),
+        "a Raptor that was not cast from hand offers no cast"
+    );
+    assert_eq!(
+        energy(&table.runner),
+        4,
+        "the flickered Raptor still gets {{E}}{{E}}"
+    );
+    assert_eq!(
+        table.runner.state().players[0].library,
+        library_before,
+        "nothing is exiled from the library"
+    );
+    assert!(table
+        .runner
+        .state()
+        .battlefield
+        .iter()
+        .any(|id| table.runner.state().objects[id].name == "Amped Raptor"));
+}

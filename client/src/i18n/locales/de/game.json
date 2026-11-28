@@ -2258,7 +2258,17 @@
     "decline": "Ablehnen",
     "discoverDeclineSuffix": "(den Rest unter die Bibliothek legen)",
     "cascadeDeclineSuffix": "(alle ins Exil geschickten Karten unter die Bibliothek mischen)",
-    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)"
+    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)",
+    "alternativePaidEyebrow": "Alternative Kosten",
+    "subtitleAlternativePaid": "Wirke {{name}}, indem du {{cost}}{{extra}}, statt seine Manakosten zu bezahlen. Oder lehne ab und lass es, wo es ist.",
+    "castAlternativeSuffix": "({{cost}}{{extra}} statt seiner Manakosten)",
+    "alternativePaidDeclineSuffix": "(lassen, wo es ist)",
+    "altCostEnergyAmount": "{{amount}} Energie bezahlst",
+    "altCostEnergyManaValue": "Energie in Höhe seines Manabetrags bezahlst",
+    "altCostLifeAmount": "{{amount}} Lebenspunkte bezahlst",
+    "altCostLifeManaValue": "Lebenspunkte in Höhe seines Manabetrags bezahlst",
+    "altCostDiscard": "eine Karte abwirfst",
+    "altCostGeneric": "alternative Kosten bezahlst"
   },
   "freeCastWindow": {
     "eyebrow": "Kostenlos wirken",

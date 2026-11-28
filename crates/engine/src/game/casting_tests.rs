@@ -49169,10 +49169,10 @@ fn a_resolution_offer_lends_no_zone_authority_to_an_evoke_election() {
     assert!(matches!(free.mana_cost, ManaCost::NoCost));
 }
 
-/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy permission is
-/// never the elected authority (it is not electable at all), so it must not
-/// zero the cost of an evoke election that a sibling normal-cost grant
-/// authorized. The evoke cost is the one alternative cost on that cast.
+/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy alternative-cost
+/// permission (Amped Raptor's) that this cast did not elect must not zero the
+/// cost of an evoke election that a sibling normal-cost grant authorized. The
+/// evoke cost is the one alternative cost on that cast.
 #[test]
 fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     let mut state = setup_game_at_main_phase();
@@ -49181,7 +49181,16 @@ fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     {
         let obj = state.objects.get_mut(&exiled).unwrap();
         obj.casting_permissions
-            .push(crate::types::ability::CastingPermission::ExileWithEnergyCost);
+            .push(crate::types::ability::CastingPermission::ExileWithAltCost {
+                cost: ManaCost::zero(),
+                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+                alt_ability_cost: Some(AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::SelfManaValue,
+                    },
+                }),
+                ..normal_cost_grant(player, ManaCost::zero())
+            });
         obj.casting_permissions
             .push(normal_cost_grant(player, ManaCost::generic(4)));
     }

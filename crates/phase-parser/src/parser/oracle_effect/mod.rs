@@ -14630,18 +14630,6 @@ fn parse_effect_clause_inner_with_damage_context(
         }
     }
 
-    // CR 122.3: "cast that card by paying an amount of {E} equal to its mana value"
-    // → GrantCastingPermission with ExileWithEnergyCost
-    if scan_contains_phrase(tp.lower, "by paying an amount of {e}")
-        && scan_contains_phrase(tp.lower, "equal to its mana value")
-    {
-        return parsed_clause(Effect::GrantCastingPermission {
-            permission: CastingPermission::ExileWithEnergyCost,
-            target: TargetFilter::ParentTarget,
-            grantee: Default::default(),
-        });
-    }
-
     // CR 707.10c: A standalone "You may choose new targets for the copy/copies."
     // sentence normally patches the immediately-preceding `CopySpell` via
     // `parse_followup_continuation_ast` (which descends a `CreateDelayedTrigger`
@@ -41051,9 +41039,9 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // grant delivers to exile; a spell//land MDFC takes the resolution-owned
         // face election at runtime (`ResolutionPlayRoute::ElectFace`: cast the
         // spell face or play the land face, CR 712.11b + CR 712.12), so this
-        // classification is unchanged for it. An `alt_ability_cost` or an explicit
-        // `duration` likewise keeps the lingering grant (Cruelclaw's discard
-        // alt cost; Rebound-style durational recasts). A `constraint` (a
+        // classification is unchanged for it. An explicit `duration` likewise keeps the
+        // lingering grant (Rebound-style durational recasts; Nashi's and Xander's
+        // Pact's "until end of turn" life-paid casts). A `constraint` (a
         // conditional free-cast such as Beseech the Mirror's "you may cast the
         // exiled card without paying its mana cost if that spell's mana value
         // is 4 or less", with a "put into your hand if it wasn't cast this way"
@@ -41094,11 +41082,21 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 CastAnaphor::PluralCardsExiled | CastAnaphor::OneOfBatch => false,
             },
         };
+        // CR 608.2g + CR 118.9: "you may cast that card by <non-mana cost> rather
+        // than paying its mana cost" with no duration (Amped Raptor, The Infamous
+        // Cruelclaw, Bismuth Mindrender) is cast as the ability resolves too:
+        // "You can't wait to cast it later in the turn."
         let resolves_now = mode_resolves_now
-            && alt_ability_cost.is_none()
             && duration.is_none()
             && constraint.is_none()
-            && (without_paying || ctx.parent_target_is_chosen);
+            && match &alt_ability_cost {
+                None => without_paying || ctx.parent_target_is_chosen,
+                Some(_) => {
+                    !without_paying
+                        && mode == CardPlayMode::Cast
+                        && matches!(matched_anaphor, CastAnaphor::Other)
+                }
+            };
         let one_cast_window = resolves_now && without_paying;
         // CR 608.2g: only the one-cast window carries "one of those N cards"'s
         // one-card bound. A paid or Play form (or a duration that reaches this
@@ -42113,6 +42111,15 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
             },
         });
     }
+    // CR 107.14 + CR 202.3: pay energy equal to the spell's mana value (Amped
+    // Raptor).
+    if has_pay_energy_equal_to_spell_mana_value_rider(lower) {
+        return Some(crate::types::ability::AbilityCost::PayEnergy {
+            amount: crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::SelfManaValue,
+            },
+        });
+    }
     // CR 702.62a + CR 118.9: "pay its suspend cost rather than its mana cost"
     // (The Face of Boe). Ordered AFTER discard/pay-life so Cruelclaw and Nashi
     // keep their existing costs; the suspend body fires only when neither
@@ -42123,6 +42130,26 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
         });
     }
     None
+}
+
+/// CR 107.14 + CR 202.3: "[by] paying an amount of {E} equal to its mana value"
+/// — the energy counterpart of the pay-life rider above.
+fn has_pay_energy_equal_to_spell_mana_value_rider(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |input| {
+        value(
+            (),
+            (
+                tag::<_, _, OracleError<'_>>("paying an amount of {e} equal to "),
+                alt((
+                    tag("its mana value"),
+                    tag("that spell's mana value"),
+                    tag("the spell's mana value"),
+                )),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
 }
 
 fn has_pay_life_equal_to_spell_mana_value_rider(lower: &str) -> bool {

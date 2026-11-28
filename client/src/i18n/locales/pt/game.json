@@ -2258,7 +2258,17 @@
     "decline": "Recusar",
     "discoverDeclineSuffix": "(colocar o restante no fundo)",
     "cascadeDeclineSuffix": "(embaralhar todas as cartas exiladas no fundo)",
-    "graveyardPaidDeclineSuffix": "(deixá-la no cemitério)"
+    "graveyardPaidDeclineSuffix": "(deixá-la no cemitério)",
+    "alternativePaidEyebrow": "Custo alternativo",
+    "subtitleAlternativePaid": "Conjure {{name}} {{cost}}{{extra}} em vez de pagar seu custo de mana. Ou recuse e deixe-a onde está.",
+    "castAlternativeSuffix": "({{cost}}{{extra}} em vez de seu custo de mana)",
+    "alternativePaidDeclineSuffix": "(deixá-la onde está)",
+    "altCostEnergyAmount": "pagando {{amount}} de energia",
+    "altCostEnergyManaValue": "pagando energia igual ao seu valor de mana",
+    "altCostLifeAmount": "pagando {{amount}} pontos de vida",
+    "altCostLifeManaValue": "pagando pontos de vida iguais ao seu valor de mana",
+    "altCostDiscard": "descartando um card",
+    "altCostGeneric": "pagando um custo alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Conjuração grátis",

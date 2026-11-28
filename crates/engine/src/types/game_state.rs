@@ -19158,16 +19158,24 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     {
         observe(cleanup)?;
     }
+    // CR 118.9: a paid offer's permission is the printed-cost shape, or, for a
+    // cast paying a non-mana alternative cost (Amped Raptor), a zero-cost one
+    // that already carries the offer's owner.
     for object in state.objects.values() {
         for permission in &object.casting_permissions {
             if let CastingPermission::ExileWithAltCost {
-                cost: ManaCost::SelfManaCost,
-                cost_provenance: crate::types::ability::ExileGrantCostProvenance::NormalCost,
+                cost,
+                cost_provenance,
                 resolution_cleanup: Some(cleanup),
                 ..
             } = permission
             {
-                observe(cleanup)?;
+                let printed_cost_shape = matches!(cost, ManaCost::SelfManaCost)
+                    && *cost_provenance
+                        == crate::types::ability::ExileGrantCostProvenance::NormalCost;
+                if printed_cost_shape || cleanup.offer_id.is_some() {
+                    observe(cleanup)?;
+                }
             }
         }
     }
@@ -21021,6 +21029,39 @@ fn migrate_legacy_coin_flip_effect(effect: &mut serde_json::Value) {
         serde_json::Value::String("FlipCoins".to_string()),
     );
     effect.insert("flips".to_string(), flips);
+}
+
+/// CR 608.2g + CR 118.9: drop the retired `ExileWithEnergyCost` casting
+/// permission at the persisted-state boundary. It was Amped Raptor's lasting
+/// grant, a defect: the card is cast while the ability resolves or not at all,
+/// so a saved grant authorizes nothing the card's text allows, and removing it
+/// leaves the card where the ruling leaves it ("that card will remain in
+/// exile"). Only `casting_permissions` lists are touched; every other
+/// permission keeps its place and order.
+///
+/// Idempotent: a current state never carries the tag.
+fn migrate_legacy_energy_casting_permissions(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_energy_casting_permissions(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(serde_json::Value::Array(permissions)) =
+                object.get_mut("casting_permissions")
+            {
+                permissions.retain(|permission| {
+                    permission.get("type").and_then(serde_json::Value::as_str)
+                        != Some("ExileWithEnergyCost")
+                });
+            }
+            for value in object.values_mut() {
+                migrate_legacy_energy_casting_permissions(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Maps the pre-Option turn-face-up continuation wire shape onto the typed
@@ -35732,6 +35773,7 @@ impl GameStateDecode {
         migrate_legacy_mana_target_roles(value)?;
         migrate_legacy_tap_effects(value);
         migrate_legacy_coin_flip_effects(value);
+        migrate_legacy_energy_casting_permissions(value);
         migrate_legacy_turn_face_up_resume(value)?;
         // Protocol 36: a v2 resolution wire is still accepted, and a v2 save can
         // be paused at either dungeon prompt, so the compatibility boundary has
@@ -52437,6 +52479,38 @@ mod tests {
             persisted["unrelated"],
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
+        );
+    }
+
+    #[test]
+    fn persisted_legacy_energy_casting_permission_is_dropped() {
+        let mut persisted = serde_json::json!({
+            "objects": {
+                "7": {
+                    "casting_permissions": [
+                        { "type": "AdventureCreature" },
+                        { "type": "ExileWithEnergyCost" },
+                        { "type": "WarpExile", "castable_after_turn": 3 }
+                    ]
+                }
+            },
+            "unrelated": [{ "type": "ExileWithEnergyCost" }]
+        });
+
+        migrate_legacy_energy_casting_permissions(&mut persisted);
+
+        assert_eq!(
+            persisted["objects"]["7"]["casting_permissions"],
+            serde_json::json!([
+                { "type": "AdventureCreature" },
+                { "type": "WarpExile", "castable_after_turn": 3 }
+            ]),
+            "only the retired energy grant is dropped, and the rest keep their order"
+        );
+        assert_eq!(
+            persisted["unrelated"],
+            serde_json::json!([{ "type": "ExileWithEnergyCost" }]),
+            "a list that is not `casting_permissions` is left alone"
         );
     }
 

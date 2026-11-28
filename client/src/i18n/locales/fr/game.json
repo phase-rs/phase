@@ -2258,7 +2258,17 @@
     "decline": "Refuser",
     "discoverDeclineSuffix": "(mettre le reste en dessous)",
     "cascadeDeclineSuffix": "(mélanger toutes les cartes exilées en dessous)",
-    "graveyardPaidDeclineSuffix": "(la laisser dans le cimetière)"
+    "graveyardPaidDeclineSuffix": "(la laisser dans le cimetière)",
+    "alternativePaidEyebrow": "Coût alternatif",
+    "subtitleAlternativePaid": "Lancez {{name}} en {{cost}}{{extra}} plutôt qu'en payant son coût de mana. Ou refusez et laissez-la où elle est.",
+    "castAlternativeSuffix": "(en {{cost}}{{extra}} au lieu de son coût de mana)",
+    "alternativePaidDeclineSuffix": "(la laisser où elle est)",
+    "altCostEnergyAmount": "payant {{amount}} énergie",
+    "altCostEnergyManaValue": "payant une quantité d'énergie égale à sa valeur de mana",
+    "altCostLifeAmount": "payant {{amount}} points de vie",
+    "altCostLifeManaValue": "payant un nombre de points de vie égal à sa valeur de mana",
+    "altCostDiscard": "défaussant une carte",
+    "altCostGeneric": "payant un coût alternatif"
   },
   "freeCastWindow": {
     "eyebrow": "Lancement gratuit",

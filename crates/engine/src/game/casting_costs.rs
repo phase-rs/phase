@@ -12650,9 +12650,6 @@ fn encode_declaration_exit(
 /// when the cast is paying it; `None` otherwise. The mana sub-cost, if any, was
 /// already substituted as the spell's mana cost upstream.
 ///
-/// - CR 107.14: casting from exile for energy (`ExileWithEnergyCost`) pays {E}
-///   equal to the card's mana value (CR 202.3d + CR 709.4b: a split card off the
-///   stack has its combined mana value).
 /// - CR 702.81a: Retrace's land discard.
 /// - CR 702.133a: Jump-start's discard.
 /// - A card's own compound alternative cost (`alternative_cost_residual`),
@@ -12667,23 +12664,6 @@ fn cast_variant_cost_residual(
     casting_variant: CastingVariant,
     alternative_cost_keyword: Option<&crate::types::keywords::Keyword>,
 ) -> Result<Option<AbilityCost>, EngineError> {
-    let energy_mv = state.objects.get(&object_id).and_then(|obj| {
-        (obj.zone == Zone::Exile
-            && obj.casting_permissions.iter().any(|p| {
-                matches!(
-                    p,
-                    crate::types::ability::CastingPermission::ExileWithEnergyCost
-                )
-            }))
-        .then(|| obj.effective_mana_value())
-    });
-    if let Some(energy_mv) = energy_mv {
-        return Ok(Some(AbilityCost::PayEnergy {
-            amount: QuantityExpr::Fixed {
-                value: energy_mv as i32,
-            },
-        }));
-    }
     match casting_variant {
         CastingVariant::Retrace => return Ok(Some(retrace_discard_land_cost())),
         CastingVariant::JumpStart => return Ok(Some(jumpstart_discard_card_cost())),
@@ -17604,24 +17584,32 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         .expect("object present above")
         .casting_permissions[index]
         .clone();
-    let (constraint, cast_transformed, cleanup, mana_spend_permission, granted_to) =
-        match permission {
-            CastingPermission::ExileWithAltCost {
-                constraint,
-                cast_transformed,
-                resolution_cleanup: Some(cleanup),
-                mana_spend_permission,
-                granted_to,
-                ..
-            } => (
-                constraint,
-                cast_transformed,
-                cleanup,
-                mana_spend_permission,
-                granted_to,
-            ),
-            _ => unreachable!("position() already filtered to this variant"),
-        };
+    let (
+        constraint,
+        cast_transformed,
+        cleanup,
+        mana_spend_permission,
+        granted_to,
+        alt_ability_cost,
+    ) = match permission {
+        CastingPermission::ExileWithAltCost {
+            constraint,
+            cast_transformed,
+            resolution_cleanup: Some(cleanup),
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+            ..
+        } => (
+            constraint,
+            cast_transformed,
+            cleanup,
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+        ),
+        _ => unreachable!("position() already filtered to this variant"),
+    };
 
     // CR 702.85a / CR 701.57a: evaluate the resulting-MV gate carried on the
     // permission (`< source_mv` for Cascade, `<= N` for Discover).
@@ -17656,12 +17644,26 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         // a sibling permission into the elected slot. Normal zone-exit cleanup
         // removes the neutral entry when the spell leaves exile for the stack.
         let cleanup_for_pending_cancel = cleanup.clone();
+        // CR 118.9 + CR 118.9a: a cast paying a non-mana alternative cost (Amped
+        // Raptor's energy) keeps that shape, zero mana and the alternative cost
+        // itself, so the re-homed entry still says what this cast paid.
+        // Otherwise `SelfManaCost` is the card's own printed cost, a
+        // normal-payment shape.
+        let (cost, cost_provenance) = if alt_ability_cost.is_some() {
+            (
+                crate::types::mana::ManaCost::zero(),
+                crate::types::ability::ExileGrantCostProvenance::Alternative,
+            )
+        } else {
+            (
+                crate::types::mana::ManaCost::SelfManaCost,
+                crate::types::ability::ExileGrantCostProvenance::NormalCost,
+            )
+        };
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
-                cost: crate::types::mana::ManaCost::SelfManaCost,
-                // CR 609.4b + CR 118.9a: `SelfManaCost` is the card's own
-                // printed cost — a normal-payment shape, not an alternative.
-                cost_provenance: crate::types::ability::ExileGrantCostProvenance::NormalCost,
+                cost,
+                cost_provenance,
                 cast_transformed: false,
                 constraint: None,
                 granted_to,
@@ -17674,7 +17676,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
                 cast_cost_modifier: None,
-                alt_ability_cost: None,
+                alt_ability_cost,
             };
         }
         let waiting_for = handle_resolution_cast_success(

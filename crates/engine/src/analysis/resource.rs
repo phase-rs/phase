@@ -6361,7 +6361,6 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
         CastingPermission::AdventureCreature
         | CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. } => None,
     };
     let relation = |state: &GameState, object: &GameObject| {
