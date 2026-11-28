@@ -24,6 +24,7 @@ const MOX: &str = "Mox Amber";
 const MOX_ORACLE: &str =
     "{T}: Add one mana of any color among legendary creatures and planeswalkers you control.";
 const ACT_OF_AGGRESSION: &str = "({R/P} can be paid with either {R} or 2 life.)\nGain control of target creature an opponent controls until end of turn. Untap that creature. It gains haste until end of turn.";
+const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
 const BEAST_WITHIN: &str =
     "Destroy target permanent. Its controller creates a 3/3 green Beast creature token.";
 const HALL_COPY_ABILITY: usize = 1;
@@ -260,6 +261,54 @@ fn hall_of_echoes_exempts_live_permanents_for_its_activator() {
 }
 
 #[test]
+fn hall_of_echoes_exempts_a_legendary_permanent_gained_during_its_effect() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 8],
+    );
+    let hall = scenario.add_land_from_oracle(P0, HALL, HALL_ORACLE).id();
+    let donor = add_isamaru(&mut scenario, P0);
+    let opposing_isamaru = add_isamaru(&mut scenario, P1);
+    let takeover = scenario
+        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    let activation = runner
+        .activate(hall, HALL_COPY_ABILITY)
+        .target_object(donor)
+        .resolve();
+    let state = activation.state();
+    // CR 109.5 + CR 611.2c: Hall exempts the activator's current permanents.
+    assert_isamaru_on_battlefield(state, opposing_isamaru);
+    assert_eq!(state.objects[&opposing_isamaru].controller, P1);
+    assert!(legend_rule_exempt(state, donor));
+    assert!(!legend_rule_exempt(state, opposing_isamaru));
+
+    let cast = runner
+        .cast(takeover)
+        .target_object(opposing_isamaru)
+        .resolve();
+    cast.assert_zone(&[takeover], Zone::Graveyard);
+    let state = cast.state();
+    // CR 613.1b + CR 613.11 + CR 704.5j: after the control change, Hall's
+    // rule also exempts the gained Isamaru and all three can coexist.
+    for id in [hall, donor, opposing_isamaru] {
+        assert_isamaru_on_battlefield(state, id);
+        assert_eq!(state.objects[&id].controller, P0);
+    }
+    assert!(legend_rule_exempt(state, opposing_isamaru));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+#[test]
 fn hall_of_echoes_copy_and_exemption_expire_together_in_cleanup() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
@@ -354,6 +403,7 @@ fn hall_of_echoes_losing_its_only_target_prevents_both_instructions() {
     let hall = add_funded_hall(&mut scenario);
     let donor = add_isamaru(&mut scenario, P0);
     let alternate_donor = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let opposing_donor = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let (incumbent_mox, incoming_mox) = add_mox_pair(&mut scenario);
     scenario.with_mana_pool(
         P1,
@@ -368,7 +418,7 @@ fn hall_of_echoes_losing_its_only_target_prevents_both_instructions() {
         .id();
     let mut runner = scenario.build();
 
-    // CR 115.1c: the copy donor is the single mandatory target of the activation.
+    // CR 115.1c + CR 109.5: Hall requires one target creature its activator controls.
     let announced = runner
         .act(GameAction::ActivateAbility {
             source_id: hall,
@@ -389,9 +439,10 @@ fn hall_of_echoes_losing_its_only_target_prevents_both_instructions() {
     };
     assert_eq!(target_slots.len(), 1);
     let legal_targets = &target_slots[0].legal_targets;
-    assert_eq!(legal_targets.len(), 2);
     assert!(legal_targets.contains(&TargetRef::Object(donor)));
     assert!(legal_targets.contains(&TargetRef::Object(alternate_donor)));
+    assert!(!legal_targets.contains(&TargetRef::Object(opposing_donor)));
+    assert_eq!(legal_targets.len(), 2);
     assert!(!target_slots[0].optional);
     runner
         .act(GameAction::ChooseTarget {
