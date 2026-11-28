@@ -17392,6 +17392,13 @@ pub enum CastOfferKind {
         /// is accepted. `None` for every other paid offer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         additional_cost: Option<crate::types::mana::ManaCost>,
+        /// CR 118.9: a non-mana alternative cost paid instead of the card's mana
+        /// cost ("You may cast that card by paying an amount of {E} equal to its
+        /// mana value rather than paying its mana cost", Amped Raptor; The
+        /// Infamous Cruelclaw's discard; Bismuth Mindrender's life). `None` for
+        /// an offer that pays the printed cost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alternative_cost: Option<crate::types::ability::AbilityCost>,
         /// The exact frozen policy and delayed-trigger receipt for this offer.
         /// It is transferred unchanged to the temporary cast permission.
         cleanup: crate::types::ability::ResolutionCastCleanup,
@@ -51474,6 +51481,7 @@ mod tests {
                     delayed_trigger_receipts: vec![receipt.clone()],
                     indicated_action: None,
                 },
+                alternative_cost: None,
             },
         };
         (state, source, hit_card, constraint, receipt)
@@ -51756,6 +51764,7 @@ mod tests {
             cast_transformed: false,
             additional_cost: None,
             cleanup: cleanup.clone(),
+            alternative_cost: None,
         };
         let paid_value = serde_json::to_value(&paid).unwrap();
         assert!(
@@ -51776,6 +51785,7 @@ mod tests {
             cast_transformed: false,
             additional_cost: None,
             cleanup: cleanup.clone(),
+            alternative_cost: None,
         };
         let ridden_value = serde_json::to_value(&ridden_paid).unwrap();
         assert_eq!(

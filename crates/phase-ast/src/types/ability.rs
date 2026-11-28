@@ -5454,6 +5454,14 @@ pub enum CastingPermission {
         /// legitimate carrier. `None` for every grant with no printed rider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_cost_modifier: Option<CastCostModifier>,
+        /// CR 118.9 + CR 608.2g: a non-mana alternative cost paid in lieu of the
+        /// spell's mana cost by a cast made while the granting ability resolves
+        /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+        /// Mindrender's life). `cost` is then zero. Read through
+        /// `elected_cast_alternative_ability_cost`, like
+        /// `PlayFromExile.alt_ability_cost`. `None` for every other grant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alt_ability_cost: Option<AbilityCost>,
     },
     /// CR 400.7i: Play from exile until duration expires (impulse draw).
     /// Building block for "exile top N, choose one, you may play it this turn" patterns.

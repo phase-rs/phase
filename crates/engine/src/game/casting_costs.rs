@@ -11389,6 +11389,13 @@ pub(super) fn elected_cast_alternative_ability_cost(
                     granted_to,
                     ..
                 } if granted_to.is_none() || *granted_to == Some(player) => Some(cost.clone()),
+                // CR 118.9 + CR 608.2g: a cast made while the granting ability
+                // resolves, paying a non-mana alternative cost.
+                crate::types::ability::CastingPermission::ExileWithAltCost {
+                    alt_ability_cost: Some(cost),
+                    granted_to,
+                    ..
+                } if granted_to.is_none() || *granted_to == Some(player) => Some(cost.clone()),
                 crate::types::ability::CastingPermission::PlayFromExile {
                     alt_ability_cost: Some(cost),
                     granted_to,
@@ -17667,6 +17674,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             };
         }
         let waiting_for = handle_resolution_cast_success(
@@ -31528,6 +31536,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
 
             (state, hit, vec![miss_a, miss_b])
@@ -31657,6 +31666,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -31741,6 +31751,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -31792,6 +31803,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -31852,6 +31864,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -31870,6 +31883,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -31922,6 +31936,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             state.players[0].mana_pool.add(ManaUnit {
                 color: ManaType::Colorless,
@@ -31994,6 +32009,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32032,6 +32048,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -32105,6 +32122,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32123,6 +32141,7 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 

@@ -3419,6 +3419,7 @@ fn foretell_cast_does_not_inherit_sibling_alt_cost_or_spend_rider() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -4706,6 +4707,7 @@ fn exile_with_alt_cost_zero_uses_no_cost_path() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
     let prepared = prepare_spell_cast(&state, PlayerId(0), exiled).unwrap();
     assert!(matches!(prepared.mana_cost, ManaCost::NoCost));
@@ -21175,6 +21177,7 @@ fn graveyard_in_place_alt_cost_grant_is_consumed_after_one_cast() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -21702,6 +21705,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_counter: rider_on_consumed.clone(),
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             // P2: foreign-granted (to the opponent) so it never supports
             // PlayerId(0)'s cast — it is the non-consumed sibling carrying the
@@ -21721,6 +21725,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_counter: Some(CounterType::Finality),
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
 
@@ -21821,6 +21826,7 @@ fn exact_permission_does_not_inherit_sibling_etb_counter() {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -21920,6 +21926,7 @@ fn exact_permission_does_not_inherit_sibling_permanent_modification() {
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22151,6 +22158,7 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22224,6 +22232,7 @@ fn hand_alt_cost_permission_overrides_printed_mana_cost() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -22276,6 +22285,7 @@ fn beseech_style_permission() -> CastingPermission {
         enters_with_counter: None,
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -22319,6 +22329,7 @@ fn failing_mana_value_permission_does_not_override_unconstrained_permission() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -29470,6 +29481,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         },
         CastingPermission::PlayFromExile {
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
@@ -31411,6 +31423,7 @@ fn cast_only_from_zones_blocks_affected_opponent_from_exile() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
 
     assert!(is_blocked_by_cast_only_from_zones(
@@ -34731,6 +34744,7 @@ fn cast_with_keyword_convoke_uses_caster_not_stored_controller() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -48129,6 +48143,7 @@ fn normal_cost_grant(player: PlayerId, cost: ManaCost) -> crate::types::ability:
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -48454,6 +48469,7 @@ fn free_cast_grant(player: PlayerId) -> crate::types::ability::CastingPermission
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -49096,6 +49112,7 @@ fn resolution_offer_grant(
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -56672,6 +56689,7 @@ fn declining_a_paid_offer_withdraws_only_the_triggers_it_recorded() {
                 delayed_trigger_receipts: vec![second],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
     apply_as_current(
@@ -56772,6 +56790,7 @@ fn cancelling_an_accepted_paid_offer_withdraws_its_tail_receipt() {
                 ],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
 
@@ -57154,6 +57173,7 @@ fn graveyard_paid_offer_uses_exact_appended_permission_over_conflicting_sibling(
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
     resolve_graveyard_paid_grant_with_exile_rider(&mut state, spell);
@@ -58675,6 +58695,7 @@ fn exact_resolution_offer_does_not_inherit_sibling_cast_transformed() {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
@@ -58851,6 +58872,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
         obj.casting_permissions
             .push(CastingPermission::ExileWithAltCost {
@@ -58867,6 +58889,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);

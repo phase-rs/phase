@@ -16678,6 +16678,7 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             }];
             (state, id)
         };
@@ -17240,6 +17241,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         }
     }
 
@@ -17586,6 +17588,7 @@ mod tests {
                 cast_transformed: false,
                 additional_cost: None,
                 cleanup: offer_cleanup,
+                alternative_cost: None,
             },
         };
         let before = serde_json::to_value(&state).unwrap();

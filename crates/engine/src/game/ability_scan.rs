@@ -2964,12 +2964,16 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             enters_with_modifications,
             mana_spend_permission: _,
             cast_cost_modifier: _,
+            alt_ability_cost,
         } => {
             let mut acc = Axes {
                 history: HistoryReads::ALL,
                 ..Axes::NONE
             }
             .or(scan_pending_enters(enters_with_modifications, mode));
+            if let Some(cost) = alt_ability_cost {
+                acc = acc.or(scan_ability_cost(cost, mode));
+            }
             if let Some(constraint) = constraint {
                 acc = acc.or(scan_cast_permission_constraint(constraint, mode));
             }
