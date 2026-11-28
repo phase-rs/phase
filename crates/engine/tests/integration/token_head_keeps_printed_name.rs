@@ -5,9 +5,11 @@
 //! CR references (verified against docs/MagicCompRules.txt):
 //!   - CR 111.4: a spell or ability that creates a token sets both its name and
 //!     its subtype(s).
-//!   - CR 201.5c: a shortened name counts as the card's name only when it is
-//!     used to refer to that card; "Stangg Twin" and "Tamiyo's Notebook" refer
-//!     to the tokens.
+//!   - CR 201.5 / CR 201.5c: text refers to the object it's on by its name,
+//!     or by a shortened name used in that manner. "Stangg Twin" holds
+//!     Stangg's full name, and "Icingdeath, Frost Tongue" and "Tamiyo's
+//!     Notebook" hold shortened names, but each names its token, so none
+//!     refers to the creating card.
 //!   - CR 603.6a: an enters-the-battlefield ability triggers when its permanent
 //!     enters.
 //!   - CR 700.4 + CR 603.10a: "dies" means put into a graveyard from the
