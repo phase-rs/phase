@@ -6027,6 +6027,9 @@ pub(crate) fn apply_parent_chain_context(
     let child_settled_guards = std::mem::take(&mut child.context.settled_damage_guards);
     // CR 616.1 + CR 101.4: so does a parked batch's outstanding work.
     let child_parked_batch = std::mem::take(&mut child.context.parked_damage_batch);
+    // CR 701.14a + CR 608.2d: so does a Fight instruction's pair record; a child never inherits
+    // its parent's.
+    let child_fight_pairing = std::mem::take(&mut child.context.fight_pairing);
     // CR 616.1 + CR 608.2c: and a node's wait for its paused damage instruction's
     // delivery (`DamageInstructionResult::AwaitingDelivery` / `ContinuationPortion`).
     let child_damage_delivery_owner = child.context.damage_delivery_owner;
@@ -6050,6 +6053,7 @@ pub(crate) fn apply_parent_chain_context(
     child.context = parent.context.clone();
     child.context.settled_damage_guards = child_settled_guards;
     child.context.parked_damage_batch = child_parked_batch;
+    child.context.fight_pairing = child_fight_pairing;
     child.context.face_down_in_exile |= child_face_down_in_exile;
     child.context.discard_cause = child_discard_cause;
     // CR 608.2c: a phase action's resolved population is a one-hop input to

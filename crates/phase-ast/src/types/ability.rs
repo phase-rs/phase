@@ -23978,12 +23978,19 @@ pub enum Effect {
     /// (each source to its recipient) that paused for a player's answer: a rider's prompt or a
     /// CR 616.1 order choice in replacement, or a choice in delivery. It owns the rest of the
     /// batch: the `remaining` portions go through replacement first, then every `replaced`
-    /// portion is delivered, and the instruction's `EffectResolved` (`kind`) follows the last.
-    /// `awaiting` names the portion whose CR 616.1 order choice is pending: once answered, its
-    /// replaced event joins `replaced` instead of being dealt at once. Must not be emitted by
-    /// the parser.
+    /// portion is delivered, and the instruction's `EffectResolved` (`kind`, `occurrences` times)
+    /// follows the last. `awaiting` names the portion whose CR 616.1 order choice is pending:
+    /// once answered, its replaced event joins `replaced` instead of being dealt at once. Must
+    /// not be emitted by the parser.
     ResumeDamageBatch {
         kind: EffectKind,
+        /// CR 603.2c: how many occurrences the batch's one completion event contains ("it can
+        /// trigger repeatedly if one event contains multiple occurrences"): a paired fight's eligible
+        /// pairs (Ezuri's Predation: "Each of those tokens fights a different one of those
+        /// creatures."), fixed when the batch was staged and never recomputed. One for every other
+        /// batch, and then omitted from the wire.
+        #[serde(default = "one_occurrence", skip_serializing_if = "is_one_occurrence")]
+        occurrences: NonZeroU32,
         replaced: Vec<ReplacedDamagePortion>,
         remaining: Vec<RawDamagePortion>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30382,6 +30389,18 @@ fn default_one() -> u32 {
 /// output when unset so existing card-data stays byte-identical.
 fn is_one(n: &u32) -> bool {
     *n == 1
+}
+
+/// `serde` default for `Effect::ResumeDamageBatch::occurrences`: a batch whose wire omits the
+/// count completes once.
+fn one_occurrence() -> NonZeroU32 {
+    NonZeroU32::MIN
+}
+
+/// `serde` skip predicate for `Effect::ResumeDamageBatch::occurrences`: one occurrence is omitted,
+/// so every single-completion batch keeps its wire form byte-identical.
+fn is_one_occurrence(n: &NonZeroU32) -> bool {
+    *n == NonZeroU32::MIN
 }
 
 /// `serde` default for the `up_to` flag of `ForEachCategoryAction::ExileFromPool` —

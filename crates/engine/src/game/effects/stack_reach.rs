@@ -920,16 +920,19 @@ fn proposed_events(
             .collect(),
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
         // a creature that fights itself deals damage to itself.
-        Effect::Fight { .. } => super::fight::resolve_fight_fighters(board, bound)
+        // CR 701.14a: every pair the instruction fights (`fight::fight_pairs`).
+        Effect::Fight { .. } => super::fight::fight_pairs(board, bound)
             .ok()
-            .flatten()
-            .map(|(subject, fought)| {
-                vec![
+            .map(super::fight::FightPairs::into_pairs)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(subject, fought)| {
+                [
                     damage(subject, TargetRef::Object(fought)),
                     damage(fought, TargetRef::Object(subject)),
                 ]
             })
-            .unwrap_or_default(),
+            .collect(),
         Effect::Destroy {
             cant_regenerate, ..
         } => objects
@@ -1068,11 +1071,14 @@ fn node_acted_on(
     bound: &ResolvedAbility,
 ) -> Vec<TargetRef> {
     match &bound.effect {
-        Effect::Fight { .. } => super::fight::resolve_fight_fighters(state, bound)
+        // CR 701.14a: every pair the instruction fights (`fight::fight_pairs`).
+        Effect::Fight { .. } => super::fight::fight_pairs(state, bound)
             .ok()
-            .flatten()
-            .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
-            .unwrap_or_default(),
+            .map(super::fight::FightPairs::into_pairs)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(subject, fought)| [TargetRef::Object(subject), TargetRef::Object(fought)])
+            .collect(),
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
         Effect::Counter { .. } => super::counter::countered_targets(state, bound)
             .into_iter()

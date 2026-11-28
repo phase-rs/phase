@@ -2034,6 +2034,33 @@ pub enum DamageInstructionResult {
     ContinuationPortion,
 }
 
+/// CR 701.14a + CR 608.2c + CR 608.2d: the pairs one Fight instruction fights when it fights
+/// several pairs at once (Ezuri's Predation: "Each of those tokens fights a different one of
+/// those creatures."). Pins are incarnation-exact (CR 400.7). Node-local: it belongs to the
+/// Fight instruction it was stamped on (`effects::apply_parent_chain_context`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FightPairing {
+    /// CR 608.2c + CR 608.2h: "those creatures", fixed when the count was read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<ObjectIncarnationRef>,
+    /// CR 701.7a: "those tokens", every object the instruction actually created; `None`
+    /// until pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fighters: Option<Vec<ObjectIncarnationRef>>,
+    /// CR 608.2d: the controller's matching so far ("You choose which Beast is fighting
+    /// which creature an opponent controls.").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<FightPair>,
+}
+
+/// CR 701.14a: one fight of a [`FightPairing`]: `fighter` and `fought` deal damage equal to
+/// their power to each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FightPair {
+    pub fighter: ObjectIncarnationRef,
+    pub fought: ObjectIncarnationRef,
+}
+
 /// Casting-time facts that flow with a spell from casting through resolution.
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2060,6 +2087,14 @@ pub struct SpellContext {
     /// stack).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_damage_batch: Option<Box<ParkedDamageBatch>>,
+    /// CR 701.14a + CR 608.2d: the pair record of a Fight instruction that fights several pairs
+    /// as one simultaneous event ([`FightPairing`]). Node-local, like `parked_damage_batch`:
+    /// `apply_parent_chain_context` keeps a child's own record and never hands a parent's down,
+    /// and `deal_damage::keep_chain_identity` keeps it off damage-batch carriers. Never unioned
+    /// (`union_player_choice_records` lists only player choice records). Boxed so the common
+    /// empty case widens every `ResolvedAbility` by one pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fight_pairing: Option<Box<FightPairing>>,
     /// Typed SearchLibrary intent for a face-down Exile destination.
     /// This is carried in the existing resolution context so it survives
     /// ordinary ability-chain handoffs without widening every ability literal.

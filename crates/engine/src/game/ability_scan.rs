@@ -806,6 +806,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         | Effect::ResumeDamageBatch {
             kind: _,
+            occurrences: _,
             replaced: _,
             remaining: _,
             awaiting: _,

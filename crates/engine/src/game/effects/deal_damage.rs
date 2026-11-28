@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 
 use super::{
     current_damage_delivery_owner, damage_deliveries_since, damage_delivery_mark,
@@ -2262,7 +2263,7 @@ impl BatchPortion {
 /// Wild Hunt's Wolves). Every portion goes through replacement and prevention first ("as
 /// modified by replacement and prevention effects that interact with damage"), then every
 /// survivor is delivered and processed into its results, and the instruction's
-/// `EffectResolved` (`kind`) follows the last. When a player's answer is needed (a rider's
+/// `EffectResolved` (`completion`) follows the last. When a player's answer is needed (a rider's
 /// prompt or a CR 616.1 order choice in replacement, a choice in delivery) the rest of the batch
 /// is parked as one `Effect::ResumeDamageBatch` that resumes here, so the phases keep their
 /// order through every pause.
@@ -2272,7 +2273,7 @@ impl BatchPortion {
 fn run_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    kind: EffectKind,
+    completion: DamageBatchCompletion,
     replaced: Vec<(DamageContext, ProposedEvent)>,
     portions: Vec<BatchPortion>,
     parked: ParkedDamageBatch,
@@ -2284,7 +2285,9 @@ fn run_damage_batch(
     // CR 615.13: so does its prevention tally (opened in Phase B); a batch nested in this one
     // (a rider's damage) aggregates on its own, and the enclosing tally is restored.
     let enclosing_tally = state.combat_prevention_tally.take();
-    let result = run_damage_batch_phases(state, ability, kind, replaced, portions, parked, events);
+    let result = run_damage_batch_phases(
+        state, ability, completion, replaced, portions, parked, events,
+    );
     state.combat_prevention_tally = enclosing_tally;
     state.damage_event_losses = enclosing;
     result
@@ -2321,7 +2324,7 @@ pub(crate) fn tally_map_from_record_entries(
 fn run_damage_batch_phases(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    kind: EffectKind,
+    completion: DamageBatchCompletion,
     mut replaced: Vec<(DamageContext, ProposedEvent)>,
     portions: Vec<BatchPortion>,
     parked: ParkedDamageBatch,
@@ -2457,7 +2460,7 @@ fn run_damage_batch_phases(
                     return park_damage_batch(
                         state,
                         ability,
-                        kind,
+                        completion,
                         &replaced,
                         remaining,
                         None,
@@ -2494,7 +2497,7 @@ fn run_damage_batch_phases(
                 return park_damage_batch(
                     state,
                     ability,
-                    kind,
+                    completion,
                     &replaced,
                     remaining,
                     awaiting,
@@ -2541,7 +2544,7 @@ fn run_damage_batch_phases(
             return park_damage_batch(
                 state,
                 ability,
-                kind,
+                completion,
                 &replaced[index + 1..],
                 Vec::new(),
                 None,
@@ -2592,7 +2595,7 @@ fn run_damage_batch_phases(
             return park_damage_batch(
                 state,
                 ability,
-                kind,
+                completion,
                 &[],
                 Vec::new(),
                 None,
@@ -2630,7 +2633,7 @@ fn run_damage_batch_phases(
             return park_damage_batch(
                 state,
                 ability,
-                kind,
+                completion,
                 &[],
                 Vec::new(),
                 None,
@@ -2643,11 +2646,7 @@ fn run_damage_batch_phases(
             );
         }
     }
-    events.push(GameEvent::EffectResolved {
-        kind,
-        source_id: ability.source_id,
-        subject: None,
-    });
+    completion.emit(ability.source_id, events);
     Ok(DamageTail::Caller)
 }
 
@@ -2811,12 +2810,42 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .unwrap_or_default()
 }
 
+/// CR 603.2c + CR 120.4: what a two-phase batch's completion reports — the instruction's kind,
+/// once per occurrence its one event contains (a paired fight's eligible pairs, CR 701.14a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DamageBatchCompletion {
+    pub(crate) kind: EffectKind,
+    pub(crate) occurrences: NonZeroU32,
+}
+
+impl DamageBatchCompletion {
+    /// One occurrence: every batch but a paired fight.
+    pub(crate) const fn once(kind: EffectKind) -> Self {
+        Self {
+            kind,
+            occurrences: NonZeroU32::MIN,
+        }
+    }
+
+    /// CR 603.2c: the completion's occurrences, together in the one event list.
+    fn emit(self, source_id: ObjectId, events: &mut Vec<GameEvent>) {
+        events.extend(std::iter::repeat_n(
+            GameEvent::EffectResolved {
+                kind: self.kind,
+                source_id,
+                subject: None,
+            },
+            self.occurrences.get() as usize,
+        ));
+    }
+}
+
 /// CR 120.4b + CR 120.4c: run `portions` (each source's context, recipient and amount) as one
-/// two-phase damage batch that completes as `kind` (a fight's two directions, CR 701.14a).
+/// two-phase damage batch that completes as `completion` (a fight's pairs, CR 701.14a).
 pub(crate) fn run_object_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    kind: EffectKind,
+    completion: DamageBatchCompletion,
     portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
@@ -2831,7 +2860,7 @@ pub(crate) fn run_object_damage_batch(
     run_damage_batch(
         state,
         ability,
-        kind,
+        completion,
         Vec::new(),
         portions,
         ParkedDamageBatch::default(),
@@ -3040,7 +3069,7 @@ fn in_apnap_order(state: &GameState, mut portions: Vec<BatchPortion>) -> Vec<Bat
 pub(crate) fn park_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    kind: EffectKind,
+    completion: DamageBatchCompletion,
     replaced: &[(DamageContext, ProposedEvent)],
     remaining: Vec<RawDamagePortion>,
     awaiting: Option<RawDamagePortion>,
@@ -3069,7 +3098,8 @@ pub(crate) fn park_damage_batch(
         state,
         ResolvedAbility::new(
             Effect::ResumeDamageBatch {
-                kind,
+                kind: completion.kind,
+                occurrences: completion.occurrences,
                 replaced,
                 remaining,
                 awaiting,
@@ -3258,6 +3288,7 @@ pub(crate) fn resolve_resume_damage_batch(
 ) -> Result<DamageTail, EffectError> {
     let Effect::ResumeDamageBatch {
         kind,
+        occurrences,
         replaced,
         remaining,
         awaiting: _,
@@ -3297,7 +3328,12 @@ pub(crate) fn resolve_resume_damage_batch(
             amount: portion.amount,
         })
         .collect();
-    let kind = *kind;
+    // CR 603.2c: the occurrence count was fixed when the batch was staged; a resume never
+    // recomputes it.
+    let completion = DamageBatchCompletion {
+        kind: *kind,
+        occurrences: *occurrences,
+    };
     let parked = ability
         .context
         .parked_damage_batch
@@ -3305,7 +3341,9 @@ pub(crate) fn resolve_resume_damage_batch(
         .cloned()
         .unwrap_or_default();
     replacement::with_damage_batch(state, ability, |state| {
-        run_damage_batch(state, ability, kind, replaced, portions, parked, events)
+        run_damage_batch(
+            state, ability, completion, replaced, portions, parked, events,
+        )
     })
 }
 
@@ -3476,6 +3514,9 @@ fn keep_chain_identity(
     // CR 616.1 + CR 101.4: deferred choices and held riders belong to the batch that parks
     // them only.
     node.context.parked_damage_batch = None;
+    // CR 701.14a + CR 608.2c: a fight's pair record belongs to its Fight instruction, not to a
+    // batch carrier or a remaining portion.
+    node.context.fight_pairing = None;
     node
 }
 
@@ -4577,7 +4618,7 @@ fn resolve_each_target_power_damage(
     run_damage_batch(
         state,
         ability,
-        EffectKind::from(&ability.effect),
+        DamageBatchCompletion::once(EffectKind::from(&ability.effect)),
         Vec::new(),
         portions,
         ParkedDamageBatch::default(),
@@ -5594,7 +5635,7 @@ fn resolve_each_deals_equal_to_power_portions(
     run_damage_batch(
         state,
         ability,
-        EffectKind::from(&ability.effect),
+        DamageBatchCompletion::once(EffectKind::from(&ability.effect)),
         Vec::new(),
         portions,
         ParkedDamageBatch::default(),
@@ -5795,7 +5836,7 @@ fn resolve_each_source_deals_damage_portions(
     run_damage_batch(
         state,
         ability,
-        EffectKind::from(&ability.effect),
+        DamageBatchCompletion::once(EffectKind::from(&ability.effect)),
         Vec::new(),
         portions,
         ParkedDamageBatch::default(),
@@ -5941,6 +5982,7 @@ mod tests {
             let mut batch = ResolvedAbility::new(
                 Effect::ResumeDamageBatch {
                     kind: EffectKind::DamageAll,
+                    occurrences: NonZeroU32::MIN,
                     replaced: vec![],
                     remaining: vec![],
                     awaiting: Some(original.clone()),
@@ -6520,6 +6562,7 @@ mod tests {
         // the other waits with its own source id.
         let Effect::ResumeDamageBatch {
             kind,
+            occurrences,
             replaced,
             remaining,
             awaiting,
@@ -6528,6 +6571,8 @@ mod tests {
             panic!("expected the parked batch, got {:?}", cont.chain.effect);
         };
         assert_eq!(*kind, EffectKind::EachSourceDealsDamage);
+        // CR 603.2c + CR 120.4: a non-fight batch's one completion is one occurrence.
+        assert_eq!(occurrences.get(), 1);
         assert!(replaced.is_empty());
         assert!(remaining.is_empty());
         let deferred: Vec<ObjectId> = cont
@@ -12943,6 +12988,58 @@ mod tests {
         assert!(
             !crate::game::effects::optional_effect_is_infeasible(&empty_state, &stack_timed),
             "a stack-timed recipient is announced, not chosen here"
+        );
+    }
+
+    /// CR 603.2c: a parked batch's occurrence count has one wire form per value. One occurrence
+    /// (every batch but a paired fight) is omitted, so those carriers stay byte-identical to the
+    /// wire before the count existed and an absent key reads back as one; a paired fight's count
+    /// is written; zero is not a count and is refused.
+    #[test]
+    fn resume_damage_batch_occurrences_wire_is_canonical() {
+        let batch = |occurrences: NonZeroU32| Effect::ResumeDamageBatch {
+            kind: EffectKind::Fight,
+            occurrences,
+            replaced: vec![],
+            remaining: vec![RawDamagePortion {
+                source: ObjectId(7),
+                target: TargetRef::Object(ObjectId(8)),
+                amount: 2,
+            }],
+            awaiting: None,
+        };
+        let one = batch(NonZeroU32::MIN);
+        let one_wire = serde_json::to_value(&one).expect("a batch serializes");
+        assert!(
+            one_wire.get("occurrences").is_none(),
+            "one occurrence is omitted: {one_wire}"
+        );
+        assert_eq!(
+            serde_json::from_value::<Effect>(one_wire.clone()).expect("an absent count decodes"),
+            one,
+            "reach: an absent count round-trips as one"
+        );
+
+        let two = batch(NonZeroU32::new(2).unwrap());
+        let two_wire = serde_json::to_value(&two).expect("a paired batch serializes");
+        assert_eq!(two_wire["occurrences"], serde_json::Value::from(2));
+        assert_eq!(
+            serde_json::from_value::<Effect>(two_wire.clone()).expect("a count decodes"),
+            two
+        );
+
+        let mut explicit_one = two_wire.clone();
+        explicit_one["occurrences"] = serde_json::Value::from(1);
+        assert_eq!(
+            serde_json::from_value::<Effect>(explicit_one).expect("an explicit one decodes"),
+            one
+        );
+
+        let mut zero = two_wire;
+        zero["occurrences"] = serde_json::Value::from(0);
+        assert!(
+            serde_json::from_value::<Effect>(zero).is_err(),
+            "zero occurrences is refused"
         );
     }
 }

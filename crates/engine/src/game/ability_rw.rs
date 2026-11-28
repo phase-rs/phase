@@ -6871,6 +6871,7 @@ fn rw_effect(
         }
         | Effect::ResumeDamageBatch {
             kind: _,
+            occurrences: _,
             replaced: _,
             remaining: _,
             awaiting: _,

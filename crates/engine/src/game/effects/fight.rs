@@ -1,4 +1,8 @@
-use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
+use std::num::NonZeroU32;
+
+use crate::game::effects::deal_damage::{
+    run_object_damage_batch, DamageBatchCompletion, DamageContext, DamageTail,
+};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
@@ -64,11 +68,18 @@ fn refers_to_attached(filter: &TargetFilter) -> bool {
 ///   host and the sole object target is the fought creature.
 ///
 /// `Ok(None)` means the fight can't happen (a dual-target fight reduced to a
-/// lone surviving fighter) and must resolve with no damage.
+/// lone surviving fighter) and must resolve with no damage. It is also the
+/// answer for a paired instruction (one carrying a `FightPairing`), which names
+/// no single fought creature: its pairs come from [`fight_pairs`].
 pub(crate) fn resolve_fight_fighters(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Result<Option<(ObjectId, ObjectId)>, EffectError> {
+    // CR 701.14a + CR 608.2c: a paired instruction names no single fought creature; its pairs
+    // come from `fight_pairs`.
+    if ability.context.fight_pairing.is_some() {
+        return Ok(None);
+    }
     let object_targets: Vec<ObjectId> = ability
         .targets
         .iter()
@@ -143,6 +154,49 @@ pub(crate) fn resolve_fight_fighters(
     Ok(Some((source_id, target_id)))
 }
 
+/// CR 701.14a: the pairs one Fight instruction fights, by its shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FightPairs {
+    /// An unpaired instruction ("~ fights target creature", Prey Upon's "Target creature you
+    /// control fights target creature you don't control."): at most one pair, from
+    /// [`resolve_fight_fighters`].
+    Single(Option<(ObjectId, ObjectId)>),
+    /// A paired instruction's `FightPairing` pairs whose pins are both current (CR 400.7).
+    Paired(Vec<(ObjectId, ObjectId)>),
+}
+
+impl FightPairs {
+    /// Every pair, whatever the instruction's shape.
+    pub(crate) fn into_pairs(self) -> Vec<(ObjectId, ObjectId)> {
+        match self {
+            Self::Single(pair) => pair.into_iter().collect(),
+            Self::Paired(pairs) => pairs,
+        }
+    }
+}
+
+/// CR 701.14a + CR 608.2c: the single source of a Fight instruction's pairs. A paired
+/// instruction (one carrying a `FightPairing`, Ezuri's Predation: "Each of those tokens fights a
+/// different one of those creatures.") fights its recorded pairs; any other fights the one pair
+/// [`resolve_fight_fighters`] names, if any.
+pub(crate) fn fight_pairs(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<FightPairs, EffectError> {
+    match ability.context.fight_pairing.as_deref() {
+        Some(record) => Ok(FightPairs::Paired(
+            record
+                .pairs
+                .iter()
+                // CR 400.7: a pinned fighter that changed zones is a new object; its pair is gone.
+                .filter(|pair| pair.fighter.is_current(state) && pair.fought.is_current(state))
+                .map(|pair| (pair.fighter.object_id, pair.fought.object_id))
+                .collect(),
+        )),
+        None => Ok(FightPairs::Single(resolve_fight_fighters(state, ability)?)),
+    }
+}
+
 /// CR 701.14b + CR 702.26b: A creature can fight only while it is on the
 /// battlefield, still a creature, and phased in. A phased-out permanent is
 /// treated as though it does not exist (CR 702.26b), so a creature that phased
@@ -158,8 +212,8 @@ fn fight_eligible(state: &GameState, id: ObjectId) -> bool {
 
 /// CR 701.14a: Fight — each creature deals damage equal to its power to the other.
 ///
-/// CR 701.14a + CR 608.2f: both directions are one simultaneous damage event, so they
-/// resolve as one batch: a printed "while" guard on a prevention shield is read once and
+/// CR 701.14a + CR 608.2f: a fight's pairs, each in both directions, are one simultaneous damage
+/// event, so they resolve as one batch: a printed "while" guard on a prevention shield is read once and
 /// every portion meets that reading, even one a redirection brings to the guarded host
 /// (Undergrowth Champion behind two Nomads en-Kor, then Pit Fight between the Nomads).
 pub fn resolve(
@@ -170,8 +224,8 @@ pub fn resolve(
     resolve_fight_damage(state, ability, events).map(|_| ())
 }
 
-/// CR 701.14a + CR 608.2f + CR 608.2c: a fight's two directions as one damage batch, reporting
-/// who places its tail.
+/// CR 701.14a + CR 608.2f + CR 608.2c: a fight's pairs, each in both directions, as one damage
+/// batch, reporting who places its tail.
 pub(crate) fn resolve_fight_damage(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -188,46 +242,86 @@ fn resolve_fight(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    // CR 701.14a: Resolve the two fighters.
+    // CR 701.14a: Resolve the instruction's pairs (`fight_pairs`).
     // - "~ fights target creature" / "it fights target …": one chosen object target;
     //   the subject (~ / enchanted creature) is the other fighter.
     // - "Target creature you control fights another target creature": two chosen
     //   object targets are the fighters; the ability's source (e.g. Ulvenwald
     //   Tracker) is not a participant.
-    let (source_id, target_id) = match resolve_fight_fighters(state, ability)? {
-        Some(pair) => pair,
-        None => {
-            // CR 701.14a: Dual-target fight reduced to a lone fighter — no fight,
-            // no damage. Emit the parent Fight event so downstream "when a
-            // creature fights" triggers observe the (no-op) resolution.
-            events.push(GameEvent::EffectResolved {
-                kind: EffectKind::Fight,
-                source_id: ability.source_id,
-                subject: None,
-            });
-            return Ok(DamageTail::Caller);
+    // - A paired instruction (Ezuri's Predation): its recorded pairs.
+    let pairs = fight_pairs(state, ability)?;
+    // CR 701.14b + CR 702.26b: a pair with a fighter that left the battlefield, stopped
+    // being a creature or phased out doesn't fight; the others still do.
+    let eligible = |pairs: Vec<(ObjectId, ObjectId)>| -> Vec<(ObjectId, ObjectId)> {
+        pairs
+            .into_iter()
+            .filter(|&(a, b)| fight_eligible(state, a) && fight_eligible(state, b))
+            .collect()
+    };
+    let fought = match pairs {
+        FightPairs::Single(pair) => {
+            let fought = eligible(pair.into_iter().collect());
+            if fought.is_empty() {
+                // CR 701.14a: the unpaired instruction keeps its report of a fight that did
+                // not happen (a dual-target fight reduced to a lone fighter, or a fighter that
+                // is no longer eligible), so downstream "when a creature fights" triggers
+                // observe the (no-op) resolution as before.
+                events.push(GameEvent::EffectResolved {
+                    kind: EffectKind::Fight,
+                    source_id: ability.source_id,
+                    subject: None,
+                });
+                return Ok(DamageTail::Caller);
+            }
+            fought
         }
+        // CR 701.14b + CR 603.2c: a paired instruction reports one occurrence per pair that
+        // fought, and none when no pair fought (Foe-Razer Regent ruling: "won't fight and its
+        // last ability won't trigger").
+        FightPairs::Paired(pairs) => eligible(pairs),
+    };
+    let Some(occurrences) = NonZeroU32::new(u32::try_from(fought.len()).unwrap_or(u32::MAX)) else {
+        return Ok(DamageTail::Caller);
     };
 
-    // CR 701.14b: If either fighter left the battlefield or is no longer a creature, no damage.
-    if !fight_eligible(state, source_id) || !fight_eligible(state, target_id) {
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(DamageTail::Caller);
-    }
-
-    // CR 701.14a + CR 120.8: past the CR 701.14b checks both creatures fight,
-    // even one that deals no damage.
-    for id in [source_id, target_id] {
-        if let Some(obj) = state.objects.get(&id) {
-            let fighter = ObjectIncarnationRef::from_object(obj);
-            state.creatures_fought_this_turn.insert(fighter);
+    // CR 701.14a + CR 120.8: past the CR 701.14b checks both creatures of every pair that
+    // fights have fought, even one that deals no damage, whatever effect made them fight
+    // (Boxing Ring ruling: "a creature that fought due to any effect").
+    for &(a, b) in &fought {
+        for id in [a, b] {
+            if let Some(obj) = state.objects.get(&id) {
+                let fighter = ObjectIncarnationRef::from_object(obj);
+                state.creatures_fought_this_turn.insert(fighter);
+            }
         }
     }
 
+    // CR 701.14a + CR 608.2f + CR 608.2h: every pair's portions are staged from the board before
+    // any damage is dealt (ruling: "Each of the "fights" happens at the same time."; "The power
+    // of the creatures when the effect resolves is used").
+    let mut portions = Vec::new();
+    for &pair in &fought {
+        stage_fight_portions(state, pair, &mut portions)?;
+    }
+    run_object_damage_batch(
+        state,
+        ability,
+        DamageBatchCompletion {
+            kind: EffectKind::Fight,
+            occurrences,
+        },
+        portions,
+        events,
+    )
+}
+
+/// CR 701.14a: stage one pair's fight damage — each creature deals damage equal to its power to
+/// the other — reading both powers from the board as it is now.
+fn stage_fight_portions(
+    state: &GameState,
+    (source_id, target_id): (ObjectId, ObjectId),
+    portions: &mut Vec<(DamageContext, TargetRef, u32)>,
+) -> Result<(), EffectError> {
     // Read power and controller for both creatures before mutable damage phase.
     let (source_power, source_controller) = {
         let obj = state
@@ -247,30 +341,22 @@ fn resolve_fight(
     // CR 701.14a + CR 608.2f + CR 700.1: "Each of those creatures deals damage equal to its
     // power to the other creature": both directions are one simultaneous damage event, so the
     // batch owner applies every replacement to both before dealing either, and asks their
-    // CR 616.1 choices in APNAP order, and the fight completes once, after both. CR 701.14c: a
+    // CR 616.1 choices in APNAP order, and the instruction completes after all of it. CR 701.14c: a
     // creature fighting itself deals twice its power to itself as a single damage instance.
     // CR 701.14d + CR 120.2b: fight damage is not combat damage.
-    let portion = |state: &GameState, dealer: ObjectId, controller, recipient: ObjectId, amount| {
+    let portion = |dealer: ObjectId, controller, recipient: ObjectId, amount| {
         let ctx = DamageContext::from_source(state, dealer)
             .unwrap_or_else(|| DamageContext::fallback(dealer, controller));
         (ctx, TargetRef::Object(recipient), amount)
     };
-    let mut portions = Vec::new();
     if source_id == target_id {
         if source_power > 0 {
             let amount = (source_power as u32).saturating_mul(2);
-            portions.push(portion(
-                state,
-                source_id,
-                source_controller,
-                source_id,
-                amount,
-            ));
+            portions.push(portion(source_id, source_controller, source_id, amount));
         }
     } else {
         if source_power > 0 {
             portions.push(portion(
-                state,
                 source_id,
                 source_controller,
                 target_id,
@@ -279,7 +365,6 @@ fn resolve_fight(
         }
         if target_power > 0 {
             portions.push(portion(
-                state,
                 target_id,
                 target_controller,
                 source_id,
@@ -287,16 +372,17 @@ fn resolve_fight(
             ));
         }
     }
-    run_object_damage_batch(state, ability, EffectKind::Fight, portions, events)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityCondition, Comparator, Effect, ManaContribution, ManaProduction, QuantityExpr,
-        QuantityRef, TargetFilter,
+        AbilityCondition, Comparator, Effect, FightPair, FightPairing, ManaContribution,
+        ManaProduction, QuantityExpr, QuantityRef, TargetFilter,
     };
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -1026,5 +1112,526 @@ mod tests {
             })
             .collect();
         assert_eq!(damage_events, vec![6]);
+    }
+
+    // --- Paired fights (one Fight instruction, several pairs: CR 701.14a + CR 608.2f) ---
+    //
+    // No producer stamps a `FightPairing` yet, so these rows hand-build the paired Fight node
+    // that Ezuri's Predation's resolution will stamp ("Each of those tokens fights a different
+    // one of those creatures.") and drive it through `resolve_ability_chain`. The node is
+    // synthetic; its source is a real Ezuri's Predation object, and every card whose text is
+    // exercised is built from its verbatim Oracle text. Grizzly Bears are textless filler.
+
+    const EZURIS_PREDATION: &str = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
+    const FURNACE_OF_RATH: &str = "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.";
+    const LASHKNIFE_BARRIER: &str = "When this enchantment enters, draw a card.\nIf a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead.";
+    const NEYITH_OF_THE_DIRE_HUNT: &str = "Whenever one or more creatures you control fight or become blocked, draw a card.\nAt the beginning of combat on your turn, you may pay {2}{R/G}. If you do, double target creature's power until end of turn. That creature must be blocked this combat if able. ({R/G} can be paid with either {R} or {G}.)";
+    const FOE_RAZER_REGENT: &str = "Flying\nWhen this creature enters, you may have it fight target creature you don't control.\nWhenever a creature you control fights, put two +1/+1 counters on it at the beginning of the next end step.";
+
+    /// The four Grizzly Bears of a two-pair board: P0's `a` and `b` fight P1's `x` and `y`.
+    struct PairBoard {
+        predation: ObjectId,
+        a: ObjectId,
+        b: ObjectId,
+        x: ObjectId,
+        y: ObjectId,
+    }
+
+    fn pair_board(scenario: &mut GameScenario) -> PairBoard {
+        let predation = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ezuri's Predation", false, EZURIS_PREDATION)
+            .id();
+        let a = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let b = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let x = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let y = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        PairBoard {
+            predation,
+            a,
+            b,
+            x,
+            y,
+        }
+    }
+
+    /// A Fight instruction carrying a `FightPairing` of `pairs` (fighter, fought), each pin the
+    /// object's current incarnation.
+    fn paired_fight_node(
+        state: &GameState,
+        source: ObjectId,
+        pairs: &[(ObjectId, ObjectId)],
+    ) -> ResolvedAbility {
+        let pin = |id: ObjectId| ObjectIncarnationRef::from_object(&state.objects[&id]);
+        let mut node = ResolvedAbility::new(
+            Effect::Fight {
+                target: TargetFilter::Any,
+                subject: TargetFilter::Any,
+            },
+            vec![],
+            source,
+            P0,
+        );
+        node.context.fight_pairing = Some(Box::new(FightPairing {
+            members: pairs.iter().map(|&(_, fought)| pin(fought)).collect(),
+            fighters: Some(pairs.iter().map(|&(fighter, _)| pin(fighter)).collect()),
+            pairs: pairs
+                .iter()
+                .map(|&(fighter, fought)| FightPair {
+                    fighter: pin(fighter),
+                    fought: pin(fought),
+                })
+                .collect(),
+        }));
+        node
+    }
+
+    fn fight_completions(events: &[GameEvent], source: ObjectId) -> usize {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Fight,
+                        source_id,
+                        ..
+                    } if *source_id == source
+                )
+            })
+            .count()
+    }
+
+    fn dealt(events: &[GameEvent], source: ObjectId, recipient: ObjectId) -> bool {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::DamageDealt {
+                    source_id,
+                    target: TargetRef::Object(target),
+                    is_combat: false,
+                    ..
+                } if *source_id == source && *target == recipient
+            )
+        })
+    }
+
+    fn fought_this_turn(state: &GameState, id: ObjectId) -> bool {
+        state
+            .creatures_fought_this_turn
+            .iter()
+            .any(|fighter| fighter.object_id == id)
+    }
+
+    /// CR 120.4b + CR 616.1 + CR 101.4 + CR 603.2c + CR 608.2f: a paired fight is one damage
+    /// batch. Every pair's replacements are settled before any pair's damage is dealt, across
+    /// every pause, and the batch's one completion carries one occurrence per pair (ruling: "Each
+    /// of the "fights" happens at the same time."). Damage to P1's Bears meets both Furnace of
+    /// Rath and Lashknife Barrier, so each pair raises at least one CR 616.1 order choice.
+    #[test]
+    fn paired_fight_settles_every_replacement_before_any_damage_and_completes_once_per_pair() {
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::WaitingFor;
+
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        scenario.add_enchantment_from_oracle(P1, "Furnace of Rath", FURNACE_OF_RATH);
+        scenario.add_enchantment_from_oracle(P1, "Lashknife Barrier", LASHKNIFE_BARRIER);
+        let mut runner: GameRunner = scenario.build();
+        let PairBoard {
+            predation,
+            a,
+            b,
+            x,
+            y,
+        } = board;
+
+        let node = paired_fight_node(runner.state(), predation, &[(a, x), (b, y)]);
+        let mut all_events = Vec::new();
+        crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut all_events, 0)
+            .expect("the paired fight resolves");
+
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "reach: a replacement order choice was raised, got {:?}",
+            runner.state().waiting_for
+        );
+        let mut answers = 0;
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            // CR 120.4b: nothing is dealt while any pair's replacement is still to be chosen.
+            for id in [a, b, x, y] {
+                assert_eq!(
+                    runner.state().objects[&id].damage_marked,
+                    0,
+                    "no damage before the last answer (after {answers} answers)"
+                );
+            }
+            assert!(
+                !all_events
+                    .iter()
+                    .any(|event| matches!(event, GameEvent::DamageDealt { .. })),
+                "no DamageDealt before the last answer (after {answers} answers)"
+            );
+            // CR 603.2c: the parked batch carries the occurrence count fixed at staging, and
+            // never the pair record.
+            let carrier = runner
+                .state()
+                .active_ability_continuation()
+                .expect("the paired batch is parked");
+            match &carrier.chain.effect {
+                Effect::ResumeDamageBatch {
+                    kind, occurrences, ..
+                } => {
+                    assert_eq!(*kind, EffectKind::Fight);
+                    assert_eq!(occurrences.get(), 2, "one occurrence per pair");
+                }
+                other => panic!("expected the parked fight batch, got {other:?}"),
+            }
+            assert!(
+                carrier.chain.context.fight_pairing.is_none(),
+                "the pair record stays off the batch carrier"
+            );
+
+            let result = runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("the replacement order answer is accepted");
+            all_events.extend(result.events);
+            answers += 1;
+            assert!(answers <= 16, "the paired batch must not loop");
+        }
+        assert!(
+            answers >= 2,
+            "reach: each pair raised a choice, got {answers}"
+        );
+
+        // CR 701.14a: the last answer delivers all four directions.
+        for (source, recipient) in [(a, x), (x, a), (b, y), (y, b)] {
+            assert!(
+                dealt(&all_events, source, recipient),
+                "{source:?} must deal its fight damage to {recipient:?}"
+            );
+        }
+        // CR 603.2c: one completion, two occurrences, after the batch's last damage.
+        assert_eq!(fight_completions(&all_events, predation), 2);
+        let last_damage = all_events
+            .iter()
+            .rposition(|event| matches!(event, GameEvent::DamageDealt { .. }))
+            .expect("damage was dealt");
+        let first_completion = all_events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Fight,
+                        ..
+                    }
+                )
+            })
+            .expect("the fight completed");
+        assert!(
+            first_completion > last_damage,
+            "the completion follows the batch's last damage"
+        );
+        assert!(runner.state().active_ability_continuation().is_none());
+        assert!(runner.state().stack.is_empty());
+    }
+
+    /// CR 603.2c: the paired completion's occurrences meet the existing trigger grouping. A
+    /// "one or more" trigger fires once (Neyith ruling: "You draw just one card … no matter how
+    /// many creatures you control fought"); a per-creature trigger fires once per pair (Foe-Razer
+    /// Regent: "Whenever a creature you control fights").
+    #[test]
+    fn paired_fight_occurrences_meet_one_or_more_and_per_creature_fight_triggers() {
+        let trigger_counts = |paired: bool| -> (usize, usize) {
+            let mut scenario = GameScenario::new();
+            let neyith = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Neyith of the Dire Hunt",
+                    3,
+                    3,
+                    NEYITH_OF_THE_DIRE_HUNT,
+                )
+                .id();
+            let foe_razer = scenario
+                .add_creature(P0, "Foe-Razer Regent", 4, 5)
+                .from_oracle_text_with_keywords(&["Flying"], FOE_RAZER_REGENT)
+                .id();
+            let board = pair_board(&mut scenario);
+            let mut runner = scenario.build();
+            let node = if paired {
+                paired_fight_node(
+                    runner.state(),
+                    board.predation,
+                    &[(board.a, board.x), (board.b, board.y)],
+                )
+            } else {
+                // Prey Upon's shape: "Target creature you control fights target creature you
+                // don't control."
+                ResolvedAbility::new(
+                    Effect::Fight {
+                        target: TargetFilter::Any,
+                        subject: TargetFilter::Any,
+                    },
+                    vec![TargetRef::Object(board.a), TargetRef::Object(board.x)],
+                    board.predation,
+                    P0,
+                )
+            };
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut events, 0)
+                .expect("the fight resolves");
+            let pending =
+                crate::game::triggers::collect_pending_triggers(runner.state_mut(), &events);
+            let count = |source: ObjectId| {
+                pending
+                    .iter()
+                    .filter(|context| context.pending.source_id == source)
+                    .count()
+            };
+            (count(neyith), count(foe_razer))
+        };
+
+        assert_eq!(
+            trigger_counts(false),
+            (1, 1),
+            "reach: one unpaired fight meets both triggers once"
+        );
+        let (neyith, foe_razer) = trigger_counts(true);
+        assert_eq!(neyith, 1, "one or more creatures fought: one trigger");
+        assert_eq!(foe_razer, 2, "a creature you control fought in each pair");
+    }
+
+    /// CR 701.14b + CR 702.26b: a paired instruction fights each pair whose creatures can still
+    /// fight, and reports nothing when none can (Foe-Razer Regent ruling: "won't fight and its
+    /// last ability won't trigger").
+    #[test]
+    fn paired_fight_with_no_fighting_pair_deals_and_reports_nothing() {
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+
+        let assert_nothing = |state: &GameState, events: &[GameEvent], case: &str| {
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Fight,
+                        ..
+                    } | GameEvent::DamageDealt { .. }
+                )),
+                "{case}: no Fight occurrence and no damage"
+            );
+            assert!(state.creatures_fought_this_turn.is_empty(), "{case}");
+            assert!(state.active_ability_continuation().is_none(), "{case}");
+        };
+
+        // (i) A record with no pairs.
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let mut runner = scenario.build();
+        let node = paired_fight_node(runner.state(), board.predation, &[]);
+        let mut events = Vec::new();
+        crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut events, 0)
+            .expect("an empty paired fight resolves");
+        assert_nothing(runner.state(), &events, "no pairs");
+
+        // (ii) Two pairs whose fought creatures both phased out.
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let mut runner = scenario.build();
+        let node = paired_fight_node(
+            runner.state(),
+            board.predation,
+            &[(board.a, board.x), (board.b, board.y)],
+        );
+        for id in [board.x, board.y] {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .phase_status = PhaseStatus::PhasedOut {
+                cause: PhaseOutCause::Directly,
+            };
+        }
+        let mut events = Vec::new();
+        crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut events, 0)
+            .expect("an ineligible paired fight resolves");
+        assert_nothing(runner.state(), &events, "every fought creature phased out");
+
+        // (iii) Reach-guard: the same board with only `y` phased out fights the other pair.
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let mut runner = scenario.build();
+        let node = paired_fight_node(
+            runner.state(),
+            board.predation,
+            &[(board.a, board.x), (board.b, board.y)],
+        );
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&board.y)
+            .unwrap()
+            .phase_status = PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        };
+        let mut events = Vec::new();
+        crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut events, 0)
+            .expect("a partly eligible paired fight resolves");
+        assert_eq!(fight_completions(&events, board.predation), 1);
+        assert!(dealt(&events, board.a, board.x));
+        assert!(dealt(&events, board.x, board.a));
+        assert!(!dealt(&events, board.b, board.y));
+        assert!(!dealt(&events, board.y, board.b));
+        let state = runner.state();
+        assert!(fought_this_turn(state, board.a) && fought_this_turn(state, board.x));
+        assert!(
+            !fought_this_turn(state, board.b) && !fought_this_turn(state, board.y),
+            "the phased-out pair did not fight"
+        );
+    }
+
+    /// CR 400.7: a pair whose pinned creature changed zones is gone, even when the new object
+    /// is back on the battlefield under the same storage id; the other pairs still fight.
+    #[test]
+    fn paired_fight_drops_a_pair_whose_pin_is_no_longer_current() {
+        use crate::game::zones::move_to_zone;
+
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let mut runner = scenario.build();
+        let node = paired_fight_node(
+            runner.state(),
+            board.predation,
+            &[(board.a, board.x), (board.b, board.y)],
+        );
+        let mut moves = Vec::new();
+        move_to_zone(runner.state_mut(), board.y, Zone::Graveyard, &mut moves);
+        move_to_zone(runner.state_mut(), board.y, Zone::Battlefield, &mut moves);
+        let returned = &runner.state().objects[&board.y];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert!(
+            returned.card_types.core_types.contains(&CoreType::Creature),
+            "the returned object can fight, so only its pin keeps it out"
+        );
+
+        let mut events = Vec::new();
+        crate::game::effects::resolve_ability_chain(runner.state_mut(), &node, &mut events, 0)
+            .expect("the paired fight resolves");
+
+        let state = runner.state();
+        assert_eq!(state.objects[&board.y].damage_marked, 0);
+        assert_eq!(state.objects[&board.b].damage_marked, 0);
+        assert!(!fought_this_turn(state, board.y));
+        assert!(!fought_this_turn(state, board.b));
+        // Reach: the current pair fought.
+        assert_eq!(state.objects[&board.a].damage_marked, 2);
+        assert_eq!(state.objects[&board.x].damage_marked, 2);
+        assert_eq!(fight_completions(&events, board.predation), 1);
+    }
+
+    /// CR 701.14a + CR 608.2c: a paired instruction names no single fought creature, and its
+    /// pairs come from its record, not from its targets.
+    #[test]
+    fn a_paired_node_names_no_single_fought_creature() {
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let runner = scenario.build();
+        let state = runner.state();
+
+        let mut paired = paired_fight_node(state, board.predation, &[(board.a, board.x)]);
+        paired.targets = vec![TargetRef::Object(board.a), TargetRef::Object(board.x)];
+        assert_eq!(resolve_fight_fighters(state, &paired).unwrap(), None);
+        assert_eq!(
+            fight_pairs(state, &paired).unwrap(),
+            FightPairs::Paired(vec![(board.a, board.x)])
+        );
+
+        // Reach: the same node without its record is the unpaired dual-target fight.
+        let mut unpaired = paired.clone();
+        unpaired.context.fight_pairing = None;
+        assert_eq!(
+            resolve_fight_fighters(state, &unpaired).unwrap(),
+            Some((board.a, board.x))
+        );
+        assert_eq!(
+            fight_pairs(state, &unpaired).unwrap(),
+            FightPairs::Single(Some((board.a, board.x)))
+        );
+
+        // The record wins when it and the targets disagree.
+        let mut disagreeing = paired_fight_node(state, board.predation, &[(board.b, board.y)]);
+        disagreeing.targets = vec![TargetRef::Object(board.a), TargetRef::Object(board.x)];
+        assert_eq!(
+            fight_pairs(state, &disagreeing).unwrap(),
+            FightPairs::Paired(vec![(board.b, board.y)])
+        );
+    }
+
+    /// CR 701.14a + CR 608.2d: a Fight instruction's pair record is node-local. The chain
+    /// hand-off never gives a child its parent's record and never erases the child's own.
+    #[test]
+    fn a_fight_pairing_never_reaches_a_child_and_survives_the_hand_off() {
+        let mut scenario = GameScenario::new();
+        let board = pair_board(&mut scenario);
+        let mut runner = scenario.build();
+        let record_node = paired_fight_node(runner.state(), board.predation, &[(board.a, board.x)]);
+        let plain_fight = || {
+            ResolvedAbility::new(
+                Effect::Fight {
+                    target: TargetFilter::Any,
+                    subject: TargetFilter::Any,
+                },
+                vec![],
+                board.predation,
+                P0,
+            )
+        };
+
+        // (a) A parent with a record hands its context to a child without one.
+        let mut parent = record_node.clone();
+        parent.context.cast_from_zone = Some(Zone::Hand);
+        let mut child = plain_fight();
+        crate::game::effects::apply_parent_chain_context(
+            &mut child,
+            &parent,
+            None,
+            runner.state_mut(),
+        );
+        assert_eq!(
+            child.context.cast_from_zone,
+            Some(Zone::Hand),
+            "reach: the hand-off ran"
+        );
+        assert!(
+            child.context.fight_pairing.is_none(),
+            "a child never inherits its parent's pair record"
+        );
+
+        // (b) A child with its own record keeps it under a parent without one.
+        let mut parent = plain_fight();
+        parent.context.cast_from_zone = Some(Zone::Hand);
+        let mut child = record_node.clone();
+        crate::game::effects::apply_parent_chain_context(
+            &mut child,
+            &parent,
+            None,
+            runner.state_mut(),
+        );
+        assert_eq!(
+            child.context.cast_from_zone,
+            Some(Zone::Hand),
+            "reach: the hand-off ran"
+        );
+        assert_eq!(
+            child.context.fight_pairing, record_node.context.fight_pairing,
+            "the child keeps its own pair record"
+        );
     }
 }

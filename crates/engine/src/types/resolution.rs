@@ -6198,7 +6198,13 @@ impl ResolutionStack {
 /// payloads migrate the event shared set into key-less appended batches.
 /// Version 17 lets a draw frame hold `this_way_antecedent_ledger`, omitted when
 /// absent; earlier versions decode it as absent.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 17;
+/// Version 18 carries a paired Fight instruction's pair record (`SpellContext.fight_pairing`)
+/// and a parked damage batch's occurrence count (`Effect::ResumeDamageBatch.occurrences`),
+/// omitted when absent or one; earlier versions decode them as absent and one, which is what
+/// they meant. An earlier reader would silently drop both, resolving a paired fight as an
+/// unpaired one and completing a multi-pair batch as one occurrence, so it must refuse this
+/// wire.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 18;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7502,6 +7508,7 @@ impl ResolutionStateWire {
             | 14
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
             | 16
+            | 17
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -14052,20 +14059,20 @@ mod tests {
     }
 
     #[test]
-    fn the_current_wire_declares_17_and_v16_still_decodes() {
+    fn the_current_wire_declares_18_and_v17_still_decodes() {
         let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 17);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 18);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
         let mut legacy = wire.clone();
-        legacy["resolution_state_version"] = Value::from(16);
+        legacy["resolution_state_version"] = Value::from(17);
         serde_json::from_value::<ResolutionStateWire>(legacy)
-            .expect("a declared-16 payload still decodes");
+            .expect("a declared-17 payload still decodes");
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)
@@ -14078,11 +14085,19 @@ mod tests {
     }
 
     #[test]
-    fn decode_mode_for_version_admits_16_as_v4_and_refuses_the_next_version() {
-        assert!(matches!(
-            ResolutionStateWire::decode_mode_for_version(16, RESOLUTION_STATE_WIRE_VERSION),
-            Ok(GameStateDecodeMode::ResolutionWireV4)
-        ));
+    fn decode_mode_for_version_admits_16_and_17_as_v4_and_refuses_the_next_version() {
+        for version in [16, 17] {
+            assert!(
+                matches!(
+                    ResolutionStateWire::decode_mode_for_version(
+                        version,
+                        RESOLUTION_STATE_WIRE_VERSION
+                    ),
+                    Ok(GameStateDecodeMode::ResolutionWireV4)
+                ),
+                "version {version}"
+            );
+        }
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -14385,6 +14400,141 @@ mod tests {
         legacy["resolution_state_version"] = Value::from(PREVIOUS_READER_VERSION);
         serde_json::from_value::<ResolutionStateWire>(legacy)
             .expect("the current reader still accepts version 12");
+    }
+
+    /// CR 701.14a + CR 603.2c: a paired Fight instruction's pair record and a parked batch's
+    /// occurrence count are new persisted state. A version-17 reader would decode them as absent
+    /// and one, resolving a paired fight as an unpaired one and completing a multi-pair batch as
+    /// one occurrence, so the wire that carries them must be one that reader refuses.
+    #[test]
+    fn paired_fight_records_require_a_version_the_previous_reader_refuses() {
+        use crate::types::ability::{FightPair, FightPairing, RawDamagePortion};
+        use std::num::NonZeroU32;
+
+        const PREVIOUS_READER_VERSION: u64 = 17;
+        fn find_key<'a>(value: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
+            match value {
+                Value::Object(map) => {
+                    for (name, child) in map {
+                        if name == key {
+                            found.push(child);
+                        }
+                        find_key(child, key, found);
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        find_key(item, key, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let creature = |state: &mut GameState, owner: PlayerId| {
+            let id = crate::game::zones::create_object(
+                state,
+                CardId(state.next_object_id),
+                owner,
+                "Grizzly Bears".to_string(),
+                Zone::Battlefield,
+            );
+            ObjectIncarnationRef::from_object(&state.objects[&id])
+        };
+        let source = ObjectId(99);
+        let (a, b) = (
+            creature(&mut state, PlayerId(0)),
+            creature(&mut state, PlayerId(0)),
+        );
+        let (x, y) = (
+            creature(&mut state, PlayerId(1)),
+            creature(&mut state, PlayerId(1)),
+        );
+        let record = FightPairing {
+            members: vec![x, y],
+            fighters: Some(vec![a, b]),
+            pairs: vec![
+                FightPair {
+                    fighter: a,
+                    fought: x,
+                },
+                FightPair {
+                    fighter: b,
+                    fought: y,
+                },
+            ],
+        };
+        let mut fight = ResolvedAbility::new(
+            Effect::Fight {
+                target: TargetFilter::Any,
+                subject: TargetFilter::Any,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        fight.context.fight_pairing = Some(Box::new(record.clone()));
+        let batch = ResolvedAbility::new(
+            Effect::ResumeDamageBatch {
+                kind: EffectKind::Fight,
+                occurrences: NonZeroU32::new(2).unwrap(),
+                replaced: vec![],
+                remaining: vec![RawDamagePortion {
+                    source: b.object_id,
+                    target: TargetRef::Object(y.object_id),
+                    amount: 2,
+                }],
+                awaiting: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        state.park_ability_continuation(PendingContinuation::new(Box::new(fight), &state));
+        state.park_ability_continuation(PendingContinuation::new(Box::new(batch), &state));
+        let parked: Vec<ResolvedAbility> = state
+            .resolution_stack
+            .ability_continuations()
+            .map(|pending| (*pending.chain).clone())
+            .collect();
+
+        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(state))
+            .expect("wire serializes");
+        let version = wire["resolution_state_version"].as_u64().unwrap();
+        assert_eq!(version, RESOLUTION_STATE_WIRE_VERSION);
+        let error = ResolutionStateWire::decode_mode_for_version(version, PREVIOUS_READER_VERSION)
+            .expect_err("the previous reader must refuse before state decoding or dispatch");
+        assert!(
+            error.contains(&format!("unsupported resolution_state_version {version}")),
+            "{error}"
+        );
+        let mut pairings = Vec::new();
+        find_key(&wire, "fight_pairing", &mut pairings);
+        assert_eq!(
+            pairings,
+            vec![&serde_json::to_value(&record).unwrap()],
+            "the wire carries the pair record with both pairs"
+        );
+        let mut counts = Vec::new();
+        find_key(&wire, "occurrences", &mut counts);
+        assert_eq!(counts, vec![&Value::from(2)], "the wire carries the count");
+
+        // Reach: the current reader restores both continuations as they were parked, and a
+        // declared-17 copy still decodes.
+        let restored = serde_json::from_value::<ResolutionStateWire>(wire.clone())
+            .expect("the current reader decodes the wire")
+            .into_game_state();
+        let restored_parked: Vec<ResolvedAbility> = restored
+            .resolution_stack
+            .ability_continuations()
+            .map(|pending| (*pending.chain).clone())
+            .collect();
+        assert_eq!(restored_parked, parked);
+        let mut legacy = wire;
+        legacy["resolution_state_version"] = Value::from(PREVIOUS_READER_VERSION);
+        serde_json::from_value::<ResolutionStateWire>(legacy)
+            .expect("the current reader still accepts version 17");
     }
 
     #[test]
