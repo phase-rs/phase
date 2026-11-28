@@ -20,8 +20,8 @@
 //! (CR 121.3). The Narset rows below pin both sides.
 //!
 //! Every named card below (Tell Me What You See, Leyline of Sanctity, Narset,
-//! Parter of Veils) is the
-//! printed card, added from the curated card database through `add_real_card`;
+//! Parter of Veils, Spirit of the Labyrinth, Dress Down) is the printed card,
+//! added from the curated card database through `add_real_card`;
 //! the enchantment's printed {1}{B} is paid with basic lands.
 
 use engine::database::card_db::CardDatabase;
@@ -110,6 +110,16 @@ fn surveil_ledger(runner: &GameRunner, player: PlayerId) -> usize {
         .iter()
         .filter(|(actor, kind)| *actor == player && *kind == PlayerActionKind::Surveil)
         .count()
+}
+
+/// The controller of the battlefield permanent named `name`, if one is there.
+fn controller_of(runner: &GameRunner, name: &str) -> Option<PlayerId> {
+    runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.zone == Zone::Battlefield && object.name == name)
+        .map(|object| object.controller)
 }
 
 /// Cast Tell Me What You See, target `target` with its enters trigger, answer
@@ -454,26 +464,34 @@ fn empty_library_still_offers_the_causative_draw() {
 }
 
 /// Row C — CR 121.3a + CR 608.2d + CR 118.12: the offer is legal when it
-/// opens (Narset's limit still holds its one draw), but the drawer's allowance
-/// is gone by the time the offered opponent answers Accept. The choice is
-/// applied when it is answered (CR 608.2d) and an effect that leaves the
-/// drawer unable to draw forbids it (CR 121.3a), so the answer resolves as
-/// "doesn't": P0 draws nothing and the "If they don't" rider runs — P1 loses
-/// 4 life and P0 surveils 1.
+/// opens, but the drawer's allowance is gone by the time the offered opponent
+/// answers Accept. The choice is applied when it is answered (CR 608.2d) and
+/// an effect that leaves the drawer unable to draw forbids it (CR 121.3a), so
+/// the answer resolves as "doesn't": P0 draws nothing and the "If they don't"
+/// rider runs — P1 loses 4 life and P0 surveils 1.
 ///
-/// The exhausted allowance is injected at the open prompt because no printed
-/// card can add a draw restriction mid-offer: `Concede` is the only game action
-/// that bypasses a pending prompt (CR 104.3a), and a concession only removes
-/// objects (CR 800.4a). Nothing can enter the battlefield while the offer is
-/// open, so a restriction that was absent when the offer opened cannot appear.
+/// The allowance is lost through a real concession, not a state write. Spirit
+/// of the Labyrinth ("Each player can't draw more than one card each turn", P1)
+/// is under Dress Down ("Creatures lose all abilities", P2), so its limit is
+/// inactive when the offer opens. P2 then concedes (CR 104.3a): their
+/// permanents leave the game (CR 800.4a), Dress Down leaves with them, and
+/// Spirit's limit applies again (CR 613.1f) before P1 answers (CR 121.3a) with
+/// no object entering the battlefield.
 #[test]
 fn draw_allowance_lost_while_the_offer_is_open_resolves_as_declined() {
+    const P2: PlayerId = PlayerId(2);
     let Some(db) = shared_card_db() else {
         return;
     };
-    // Narset restricts P0 to one draw this turn; P0 has drawn none, so
-    // `narset_with_the_draw_unspent_draws_on_accept` proves the offer opens.
-    let (mut runner, card) = narset_scenario(true, 0, db);
+    let (mut runner, card) = scenario_with_battlefield(
+        3,
+        &[],
+        &[(P1, "Spirit of the Labyrinth"), (P2, "Dress Down")],
+        db,
+    );
+    // Setup state, like `narset_scenario`: P0 is one draw into the turn before
+    // the cast. The cast and the resolution add no draw of their own.
+    runner.state_mut().players[P0.0 as usize].cards_drawn_this_turn = 1;
     let p0_life = runner.life(P0);
     let p1_life = runner.life(P1);
     let p0_hand_after_cast = hand_len(&runner, P0) - 1;
@@ -489,15 +507,45 @@ fn draw_allowance_lost_while_the_offer_is_open_resolves_as_declined() {
                     .act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Player(P1)),
                     })
-                    .expect("choose the only opponent");
+                    .expect("choose P1, the announced opponent");
             }
             WaitingFor::OptionalEffectChoice { player, .. } => {
                 offered.push(player);
-                // CR 121.2b: the cap is exhausted while the offer is open.
-                runner.state_mut().players[P0.0 as usize].cards_drawn_this_turn = 1;
+                assert_eq!(
+                    offered.len(),
+                    1,
+                    "Tell Me What You See offers the draw once: {offered:?}"
+                );
+                // CR 115.1d: only the announced target is asked, and P0 is
+                // already one draw in, so this offer can exist only because
+                // Dress Down suppressed Spirit's limit when it was raised.
+                assert_eq!(player, P1);
+                assert_eq!(controller_of(&runner, "Spirit of the Labyrinth"), Some(P1));
+                assert_eq!(controller_of(&runner, "Dress Down"), Some(P2));
+                // CR 104.3a: P2 leaves the game while P1's choice is open;
+                // CR 800.4a removes P2's permanents, so Spirit's limit is live
+                // again before P1 answers (CR 613.1f).
+                runner
+                    .act(GameAction::Concede { player_id: P2 })
+                    .expect("P2 concedes while the offer is open");
+                assert!(
+                    matches!(
+                        &runner.state().waiting_for,
+                        WaitingFor::OptionalEffectChoice { player, .. } if *player == P1
+                    ),
+                    "CR 800.4a: P1's unanswered choice must survive P2's departure, got {:?}",
+                    runner.state().waiting_for
+                );
+                assert_eq!(controller_of(&runner, "Spirit of the Labyrinth"), Some(P1));
+                assert_eq!(
+                    controller_of(&runner, "Dress Down"),
+                    None,
+                    "CR 800.4a: Dress Down left the game with P2"
+                );
+                // CR 613.1f + CR 121.3a: the restored limit forbids the draw.
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept the now-impossible draw");
+                    .expect("accept the now-forbidden draw");
             }
             WaitingFor::SurveilChoice { player, cards } => {
                 surveil_actors.push(player);
@@ -525,7 +573,7 @@ fn draw_allowance_lost_while_the_offer_is_open_resolves_as_declined() {
     assert_eq!(
         offered,
         vec![P1],
-        "CR 118.12: the offer opened before the allowance was spent"
+        "CR 118.12: only the announced opponent was asked, before P2 conceded"
     );
     // CR 121.3a + CR 608.2d: the accept is answered as a decline.
     assert_eq!(
