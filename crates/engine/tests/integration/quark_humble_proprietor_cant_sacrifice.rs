@@ -684,6 +684,15 @@ fn forage_board(ordinary_food: bool) -> (GameRunner, ObjectId, ObjectId, Option<
     scenario.add_real_card(P0, "Gourmand's Talent", Zone::Battlefield, db);
     let corpseberry = scenario.add_real_card(P0, "Corpseberry Cultivator", Zone::Battlefield, db);
     let food = ordinary_food.then(|| {
+        // Synthetic: no printed card in the integration fixtures is a
+        // noncreature 0/0 Food artifact with no abilities. Nearest printed
+        // equivalents: Golden Egg (a noncreature Food artifact), Tough Cookie
+        // (a Food artifact creature), and Kenku Artificer (turns a
+        // noncreature artifact into a 0/0 Homunculus artifact creature). The
+        // fixture stays ability-free so only the Food subtype matters;
+        // `.as_artifact()` strips the Creature type that `add_creature` seeds,
+        // leaving a noncreature artifact with inert 0/0 stats. "Ordinary Food"
+        // is a fictional placeholder name.
         scenario
             .add_creature(P0, "Ordinary Food", 0, 0)
             .as_artifact()

@@ -385,6 +385,11 @@ fn descendants_fury_quark_barred_lone_damage_source_gets_no_offer() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Quark, Humble Proprietor", Zone::Battlefield, db);
     let fury = scenario.add_real_card(P0, "Descendants' Fury", Zone::Battlefield, db);
+    // Synthetic: no printed card in the integration fixtures creates a Treasure
+    // token that is also an artifact creature. This fixture stands in for a
+    // Treasure token animated by a real effect — nearest printed animators in
+    // the fixtures are Karn, Silver Golem, Sydri, Galvanic Genius, and Ensoul
+    // Artifact.
     let treasure = scenario
         .add_creature_from_oracle(
             P0,
@@ -463,6 +468,11 @@ fn descendants_fury_quark_barred_treasure_with_legal_second_attacker_still_offer
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Quark, Humble Proprietor", Zone::Battlefield, db);
     let fury = scenario.add_real_card(P0, "Descendants' Fury", Zone::Battlefield, db);
+    // Synthetic: no printed card in the integration fixtures creates a Treasure
+    // token that is also an artifact creature. This fixture stands in for a
+    // Treasure token animated by a real effect — nearest printed animators in
+    // the fixtures are Karn, Silver Golem, Sydri, Galvanic Genius, and Ensoul
+    // Artifact.
     let treasure = scenario
         .add_creature_from_oracle(
             P0,
@@ -609,6 +619,11 @@ fn foot_chopper_quark_barred_equipped_treasure_gets_no_sacrifice_offer() {
         .with_subtypes(vec!["Equipment"])
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id();
+    // Synthetic: no printed card in the integration fixtures creates a Treasure
+    // token that is also an artifact creature. This fixture stands in for a
+    // Treasure token animated by a real effect — nearest printed animators in
+    // the fixtures are Karn, Silver Golem, Sydri, Galvanic Genius, and Ensoul
+    // Artifact.
     let treasure = scenario
         .add_creature_from_oracle(
             P0,

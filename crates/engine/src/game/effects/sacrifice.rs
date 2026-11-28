@@ -462,17 +462,7 @@ pub(crate) fn optional_sacrifice_is_infeasible(
 /// pool-enumerability predicate, and fails open on the one referent that
 /// authority binds differently from `resolve` (an untargeted `ParentTarget`).
 pub(crate) fn sacrifice_filter_is_battlefield_population(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Any
-        | TargetFilter::SelfRef
-        | TargetFilter::Typed(_)
-        | TargetFilter::SpecificObject { .. } => true,
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
-            .iter()
-            .all(sacrifice_filter_is_battlefield_population),
-        TargetFilter::Not { filter } => sacrifice_filter_is_battlefield_population(filter),
-        _ => false,
-    }
+    sacrifice_filter_shape(filter).population
 }
 
 /// CR 608.2d + CR 701.21a: True when `filter` names an already-bound object — a
@@ -488,13 +478,133 @@ pub(crate) fn sacrifice_filter_is_battlefield_population(filter: &TargetFilter) 
 /// Every other referent filter names a bound object; `Any`/`SelfRef`/`Typed`
 /// are classes.
 pub(crate) fn sacrifice_filter_names_bound_object(filter: &TargetFilter) -> bool {
+    sacrifice_filter_shape(filter).referent
+}
+
+/// The two answers the sacrifice-shape predicates ask about one filter,
+/// computed in a single exhaustive match.
+///
+/// [`sacrifice_filter_is_battlefield_population`] asks the CR 608.2d
+/// pool-enumerability question; [`sacrifice_filter_names_bound_object`] asks
+/// the distinct referent-vs-class question. They are not complements:
+/// `SpecificObject` is both pool-enumerable (the candidate pool admits it by
+/// identity) and a named referent, while `Any`/`SelfRef`/`Typed` are classes
+/// only and every other filter is a referent only. `Or`/`And` combine their
+/// legs with each predicate's own rule (all-legs for population, any-legs for
+/// referents) and `Not` inherits its operand's answer, so the classifier
+/// recurses here rather than in either predicate. An empty `Or`/`And` keeps
+/// the vacuous answers the previous predicates produced (`true` population,
+/// `false` referent).
+///
+/// Exhaustive on purpose: a new `TargetFilter` variant must be classified here
+/// before either predicate compiles. No wildcard fallback over the known enum.
+#[derive(Clone, Copy)]
+struct SacrificeFilterShape {
+    /// Answer for [`sacrifice_filter_is_battlefield_population`].
+    population: bool,
+    /// Answer for [`sacrifice_filter_names_bound_object`].
+    referent: bool,
+}
+
+impl SacrificeFilterShape {
+    /// A class of battlefield permanents; not a bound referent.
+    const POPULATION_ONLY: Self = Self {
+        population: true,
+        referent: false,
+    };
+    /// A bound referent; not a pool-enumerable battlefield class.
+    const REFERENT_ONLY: Self = Self {
+        population: false,
+        referent: true,
+    };
+    /// Both axes: `SpecificObject` is admitted by identity AND names one object.
+    const BOTH: Self = Self {
+        population: true,
+        referent: true,
+    };
+}
+
+fn sacrifice_filter_shape(filter: &TargetFilter) -> SacrificeFilterShape {
     match filter {
-        TargetFilter::Any | TargetFilter::SelfRef | TargetFilter::Typed(_) => false,
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(sacrifice_filter_names_bound_object)
+        // A class of battlefield permanents.
+        TargetFilter::Any | TargetFilter::SelfRef | TargetFilter::Typed(_) => {
+            SacrificeFilterShape::POPULATION_ONLY
         }
-        TargetFilter::Not { filter } => sacrifice_filter_names_bound_object(filter),
-        _ => true,
+        // CR 608.2d: one already-bound object, admitted by identity from the
+        // candidate pool — the only filter that is BOTH on these axes.
+        TargetFilter::SpecificObject { .. } => SacrificeFilterShape::BOTH,
+        // All-legs for population, any-legs for referents. The two passes
+        // mirror each predicate's original recombination rule exactly; an
+        // empty `Or`/`And` stays vacuously `true` for population and `false`
+        // for referents.
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => SacrificeFilterShape {
+            population: filters
+                .iter()
+                .all(|leg| sacrifice_filter_shape(leg).population),
+            referent: filters
+                .iter()
+                .any(|leg| sacrifice_filter_shape(leg).referent),
+        },
+        // `Not` inherits its operand's answer on both axes (CR 608.2d).
+        TargetFilter::Not { filter } => sacrifice_filter_shape(filter),
+        // Every other filter is a bound referent — an event/context anaphor, a
+        // player reference, a tracked set, or a named object — never a class
+        // of battlefield permanents. Same answer the previous wildcards gave.
+        TargetFilter::None
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => SacrificeFilterShape::REFERENT_ONLY,
     }
 }
 
