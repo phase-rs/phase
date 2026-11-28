@@ -17,8 +17,8 @@ use crate::types::card_type::{
 use crate::types::mana::{ManaColor, ManaCost};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
-use nom::character::complete::{alpha1, anychar, char, line_ending, space1};
-use nom::combinator::{all_consuming, eof, map_res, opt, peek, recognize, value, verify};
+use nom::character::complete::{alpha1, anychar, char, line_ending, none_of, satisfy, space1};
+use nom::combinator::{all_consuming, eof, map_res, not, opt, peek, recognize, value, verify};
 use nom::multi::many_till;
 use nom::sequence::{preceded, terminated};
 
@@ -2195,7 +2195,7 @@ fn unmask_card_name_keyword_action(text: String, originals: &[String]) -> String
     result
 }
 
-/// Which flavour of literal-name span a `"… named <X>"` prefix opens.
+/// Which flavour of literal-name span a prefix opens.
 ///
 /// A **token**'s name is followed by the inline clauses
 /// that define the token in place ("… with \"…\"", "… that's attacking",
@@ -2209,6 +2209,15 @@ fn unmask_card_name_keyword_action(text: String, originals: &[String]) -> String
 enum NamedLiteralKind {
     CardFilter,
     Token,
+    /// CR 111.3 + CR 111.4: the head of a `create` / `creates` clause, between
+    /// the verb and the noun `token`. In a token-creating instruction it holds
+    /// the token's count, its status and the characteristics the effect sets,
+    /// its name included, so a card name there is the token's name, not a
+    /// self-reference (CR 201.5 / CR 201.5c). The same span also opens on
+    /// trigger and replacement conditions ("Whenever you create one or more
+    /// tokens", "it creates twice that many of those tokens"), whose heads
+    /// hold no self-reference either. Its span ends at that noun.
+    CreatedTokenHead,
 }
 
 /// Parse a token's late `with <keywords> named <name>` prefix.
@@ -2228,6 +2237,45 @@ fn parse_late_token_named_literal_prefix(
     .parse(input)?;
     let (input, _) = tag(" named ").parse(input)?;
     Ok((input, (start.len() - input.len(), NamedLiteralKind::Token)))
+}
+
+/// The noun `token` / `tokens` as a whole word, on the lowercase shadow.
+fn created_token_noun_word(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("token"),
+            opt(tag("s")),
+            not(satisfy(|c: char| c.is_alphanumeric())),
+        ),
+    )
+    .parse(input)
+}
+
+/// Parse the `create ` / `creates ` verb that opens a token-creating
+/// instruction's head, on the lowercase shadow.
+///
+/// CR 111.4 + CR 201.5 / CR 201.5c: what a token-creating instruction prints between the
+/// verb and the noun `token` is the token's count, its status and the
+/// characteristics the effect sets, its name included, so a shortened or full
+/// card name there is the token's name, not a reference to the creating card: Stangg's "create Stangg Twin, a legendary 3/4 …
+/// token", Li'l Giri Saves the Day's "create Li'l Giri, a legendary 1/1 …
+/// token" and Black Lotus Lounge's "create a Black Lotus artifact token".
+///
+/// Matches only when the head is non-empty and the noun is reached before a
+/// sentence end, a quote, a cost/loyalty colon or a line break, so the span
+/// never crosses into another clause. The returned length covers the verb
+/// only; the span after it ends at
+/// [`NamedLiteralKind::CreatedTokenHead`]'s boundary, the same noun.
+fn parse_created_token_head_prefix(input: &str) -> OracleResult<'_, (usize, NamedLiteralKind)> {
+    let (rest, verb) = recognize(alt((tag("creates "), tag("create ")))).parse(input)?;
+    let (rest, _) = not(created_token_noun_word).parse(rest)?;
+    let (rest, _) = peek(many_till(
+        none_of(".\":;\n"),
+        preceded(char(' '), created_token_noun_word),
+    ))
+    .parse(rest)?;
+    Ok((rest, (verb.len(), NamedLiteralKind::CreatedTokenHead)))
 }
 
 fn parse_card_named_literal_prefix(input: &str) -> OracleResult<'_, (usize, NamedLiteralKind)> {
@@ -2475,13 +2523,22 @@ fn parse_token_named_literal_boundary(input: &str) -> OracleResult<'_, ()> {
 
 fn parse_card_named_literal_boundary(input: &str, kind: NamedLiteralKind) -> OracleResult<'_, ()> {
     match kind {
-        NamedLiteralKind::Token => {
-            if let Ok(found) = parse_token_named_literal_boundary(input) {
-                return Ok(found);
-            }
+        // CR 111.4: a created token's head ends at the noun `token` and only
+        // there; none of the card-filter boundaries applies inside it.
+        NamedLiteralKind::CreatedTokenHead => {
+            preceded(char(' '), created_token_noun_word).parse(input)
         }
-        NamedLiteralKind::CardFilter => {}
+        NamedLiteralKind::Token => alt((
+            parse_token_named_literal_boundary,
+            parse_card_named_shared_literal_boundary,
+        ))
+        .parse(input),
+        NamedLiteralKind::CardFilter => parse_card_named_shared_literal_boundary(input),
     }
+}
+
+/// The boundaries that end both a card-filter name and a `token named` name.
+fn parse_card_named_shared_literal_boundary(input: &str) -> OracleResult<'_, ()> {
     alt((
         parse_card_named_list_boundary,
         parse_card_named_zone_boundary,
@@ -2500,8 +2557,19 @@ fn next_card_named_literal_prefix(lower: &str) -> Option<(usize, usize, NamedLit
                 .chars()
                 .next_back()
                 .is_none_or(|c| !c.is_alphanumeric());
+        // The created-token head is tried here, not inside
+        // `parse_card_named_literal_prefix`: `parse_card_named_list_boundary`
+        // reuses that function, and "… and create …" must not end a card-filter
+        // name.
         is_word_boundary
-            .then(|| parse_card_named_literal_prefix(&lower[idx..]).ok())
+            .then(|| {
+                alt((
+                    parse_card_named_literal_prefix,
+                    parse_created_token_head_prefix,
+                ))
+                .parse(&lower[idx..])
+                .ok()
+            })
             .flatten()
             .map(|(_, (prefix_len, kind))| (idx, prefix_len, kind))
     })
@@ -2527,9 +2595,17 @@ fn card_named_literal_span_len(lower: &str, kind: NamedLiteralKind) -> usize {
 /// CR 111.4: a spell or ability that creates a token sets its name. Token names
 /// are therefore masked the same way — the name a card gives the token is a
 /// literal name, never a reference back to the creating card, even when it
-/// embeds the creator's own name (Selenia, the
-/// Cursed Heart → "Selenia's Curse"; Volo, Itinerant Scholar → "Volo's
-/// Journal"). Their spans end at [`parse_token_named_literal_boundary`].
+/// embeds the creator's own name (Selenia, the Cursed Heart → "Selenia's
+/// Curse"). Their spans end at [`parse_token_named_literal_boundary`].
+///
+/// CR 111.3 + CR 111.4: the head of every token-creating instruction — the text
+/// between the create verb and the noun `token` — is masked too
+/// ([`NamedLiteralKind::CreatedTokenHead`]). Its preamble form names the token
+/// before its description (Volo, Itinerant Scholar → "Volo's Journal"; Stangg →
+/// "Stangg Twin"), and its descriptor form names it by the word before its
+/// types (Windmill Slam → "Windmill"). The head span ends at the noun, so a
+/// self-reference after it ("a copy of Living Laser") still normalizes; a
+/// `token named` name behind the noun is then masked as its own span.
 fn mask_card_named_literal_spans(text: &str) -> (String, Vec<String>) {
     let lower = text.to_ascii_lowercase();
     let mut masked = String::with_capacity(text.len());
@@ -3799,13 +3875,23 @@ mod tests {
 
     #[test]
     fn token_named_literal_prefix_classifies_plural_as_token() {
+        let input = "create two tokens named kobolds of kher keep";
+        // The created-token head opens first, at the verb, and ends at the noun.
         assert_eq!(
-            next_card_named_literal_prefix("create two tokens named kobolds of kher keep"),
-            Some((
-                "create two ".len(),
-                "tokens named ".len(),
-                NamedLiteralKind::Token
-            ))
+            next_card_named_literal_prefix(input),
+            Some((0, "create ".len(), NamedLiteralKind::CreatedTokenHead))
+        );
+        assert_eq!(
+            card_named_literal_span_len(
+                &input["create ".len()..],
+                NamedLiteralKind::CreatedTokenHead
+            ),
+            "two".len()
+        );
+        // Behind the head, the plural noun opens a token-name span.
+        assert_eq!(
+            next_card_named_literal_prefix(&input["create two".len()..]),
+            Some((" ".len(), "tokens named ".len(), NamedLiteralKind::Token))
         );
     }
 
@@ -3901,6 +3987,118 @@ mod tests {
                 "Ajani, Strength of the Pride",
             ),
             "[+1]: You gain life equal to the number of creatures you control plus the number of planeswalkers you control.\n[−2]: Create a 2/2 white Cat Soldier creature token named Ajani's Pridemate with \"Whenever you gain life, put a +1/+1 counter on ~.\"\n[0]: If you have at least 15 life more than your starting life total, exile ~ and each artifact and creature your opponents control."
+        );
+    }
+
+    #[test]
+    fn created_token_head_is_a_literal_span() {
+        // CR 111.3 + CR 111.4: the head of a token-creating instruction is the
+        // token's own name and characteristics, restored in its printed case,
+        // while the card's self-references outside the head still fold to `~`
+        // (CR 201.5 / CR 201.5c). Each normalizer strategy is covered: the
+        // full name (Stangg), the comma short name (Icingdeath, Tamiyo) and the
+        // first-word fallback (Li'l Giri, Black Lotus, Windmill).
+
+        // Full name: the head keeps "Stangg Twin"; the two later "Stangg"s are
+        // the card.
+        assert_eq!(
+            normalize_card_name_refs(
+                "When Stangg enters, create Stangg Twin, a legendary 3/4 red and green Human Warrior creature token. Exile that token when Stangg leaves the battlefield. Sacrifice Stangg when that token leaves the battlefield.",
+                "Stangg",
+            ),
+            "When ~ enters, create Stangg Twin, a legendary 3/4 red and green Human Warrior creature token. Exile that token when ~ leaves the battlefield. Sacrifice ~ when that token leaves the battlefield."
+        );
+
+        // A comma inside the token's name, and the full card name in the
+        // trigger condition: two authorities in one line.
+        assert_eq!(
+            normalize_card_name_refs(
+                "Flying, vigilance\nWhen Icingdeath, Frost Tyrant dies, create Icingdeath, Frost Tongue, a legendary white Equipment artifact token with \"Equipped creature gets +2/+0,\" \"Whenever equipped creature attacks, tap target creature defending player controls,\" and equip {2}.",
+                "Icingdeath, Frost Tyrant",
+            ),
+            "Flying, vigilance\nWhen ~ dies, create Icingdeath, Frost Tongue, a legendary white Equipment artifact token with \"Equipped creature gets +2/+0,\" \"Whenever equipped creature attacks, tap target creature defending player controls,\" and equip {2}."
+        );
+
+        // Tamiyo's only printed name occurrence is the head. The one `~` left
+        // is the reminder text's "this planeswalker", a genuine self-reference;
+        // "Tamiyo's Notebook" and every other line stay printed.
+        assert_eq!(
+            normalize_card_name_refs(
+                "Compleated ({G/U/P} can be paid with {G}, {U}, or 2 life. If life was paid, this planeswalker enters with two fewer loyalty counters.)\n[+1]: Tap up to one target artifact or creature. It doesn't untap during its controller's next untap step.\n[−X]: Exile target nonland permanent card with mana value X from your graveyard. Create a token that's a copy of that card.\n[−7]: Create Tamiyo's Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\"",
+                "Tamiyo, Compleated Sage",
+            ),
+            "Compleated ({G/U/P} can be paid with {G}, {U}, or 2 life. If life was paid, ~ enters with two fewer loyalty counters.)\n[+1]: Tap up to one target artifact or creature. It doesn't untap during its controller's next untap step.\n[−X]: Exile target nonland permanent card with mana value X from your graveyard. Create a token that's a copy of that card.\n[−7]: Create Tamiyo's Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\""
+        );
+
+        // First-word fallback, preamble form: "Li'l Giri" is the token's name.
+        assert_eq!(
+            normalize_card_name_refs(
+                "When you planeswalk to this plane, create Li'l Giri, a legendary 1/1 colorless Food Warrior artifact creature token.",
+                "Li'l Giri Saves the Day",
+            ),
+            "When you planeswalk to this plane, create Li'l Giri, a legendary 1/1 colorless Food Warrior artifact creature token."
+        );
+
+        // First-word fallback, descriptor form: the word before the types is
+        // the token's name (CR 111.4).
+        assert_eq!(
+            normalize_card_name_refs(
+                "When you planeswalk here and at the beginning of your upkeep, create a Black Lotus artifact token.\nWhenever Chaos ensues, each player draws a card for each artifact token they control.",
+                "Black Lotus Lounge",
+            ),
+            "When you planeswalk here and at the beginning of your upkeep, create a Black Lotus artifact token.\nWhenever Chaos ensues, each player draws a card for each artifact token they control."
+        );
+        assert_eq!(
+            normalize_card_name_refs(
+                "Create a 4/4 Windmill artifact creature token with defender. When you do, it deals damage equal to its power to any target.\nMiracle {0} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)",
+                "Windmill Slam",
+            ),
+            "Create a 4/4 Windmill artifact creature token with defender. When you do, it deals damage equal to its power to any target.\nMiracle {0} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)"
+        );
+    }
+
+    #[test]
+    fn created_token_head_stops_at_the_token_noun() {
+        // The head span ends at the first noun `token`, so a self-reference
+        // after it keeps normalizing (CR 201.5). Masking to the clause end
+        // would leave each card's name below literal.
+        assert_eq!(
+            normalize_card_name_refs(
+                "Haste\nWhenever Living Laser attacks, for each card you've discarded this turn, create a token that's a copy of Living Laser, except the token isn't legendary. The tokens enter tapped and attacking. Exile the tokens at the beginning of the next end step.",
+                "Living Laser",
+            ),
+            "Haste\nWhenever ~ attacks, for each card you've discarded this turn, create a token that's a copy of ~, except the token isn't legendary. The tokens enter tapped and attacking. Exile the tokens at the beginning of the next end step."
+        );
+        assert_eq!(
+            normalize_card_name_refs(
+                "Increment (Whenever you cast a spell, if the amount of mana you spent is greater than this creature's power or toughness, put a +1/+1 counter on this creature.)\nWhen this creature dies, if it had one or more counters on it, create a 0/0 green and blue Fractal creature token, then put this creature's counters on that token.",
+                "Ambitious Augmenter",
+            ),
+            "Increment (Whenever you cast a spell, if the amount of mana you spent is greater than ~'s power or toughness, put a +1/+1 counter on ~.)\nWhen ~ dies, if it had one or more counters on it, create a 0/0 green and blue Fractal creature token, then put ~'s counters on that token."
+        );
+        // Nested quoted creations: each head ends at its own noun, so every
+        // "this token" behind one still folds.
+        assert_eq!(
+            normalize_card_name_refs(
+                "When this creature dies, create a 3/3 blue Fish creature token with \"When this token dies, create a 6/6 blue Whale creature token with 'When this token dies, create a 9/9 blue Kraken creature token.'\"",
+                "Reef Worm",
+            ),
+            "When ~ dies, create a 3/3 blue Fish creature token with \"When ~ dies, create a 6/6 blue Whale creature token with 'When ~ dies, create a 9/9 blue Kraken creature token.'\""
+        );
+    }
+
+    #[test]
+    fn created_token_head_composes_with_subtype_heads() {
+        // A subtype word that is also the card name's first word stays the
+        // token's subtype in the head, and the card's own "this creature"
+        // still folds on its other lines. Kher Keep, Selenia and Crow Storm
+        // (above) cover the head followed by a `token named` span.
+        assert_eq!(
+            normalize_card_name_refs(
+                "Other Goblin creatures you control attack each combat if able.\nAt the beginning of combat on your turn, create a 1/1 red Goblin creature token with haste.\nWhenever this creature attacks, it gets +1/+0 until end of turn for each other attacking Goblin.",
+                "Goblin Rabblemaster",
+            ),
+            "Other Goblin creatures you control attack each combat if able.\nAt the beginning of combat on your turn, create a 1/1 red Goblin creature token with haste.\nWhenever ~ attacks, it gets +1/+0 until end of turn for each other attacking Goblin."
         );
     }
 

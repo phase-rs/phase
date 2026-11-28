@@ -27303,8 +27303,13 @@ fn enters_tapped_and_attacking_patches_token() {
         Effect::Token {
             tapped: true,
             enters_attacking: true,
+            name,
             ..
-        } => {} // expected
+        } => {
+            // CR 111.4: the head names the token; the comma short name "Stangg"
+            // inside it is the token's name, not a self-reference.
+            assert_eq!(name, "Stangg Twin");
+        }
         other => panic!(
             "expected Token with tapped + enters_attacking, got {:?}",
             other
