@@ -262,12 +262,17 @@ pub(crate) fn can_sacrifice_for_ability(
 /// that authority binds a live battlefield permanent under the sacrificer, the
 /// option is impossible exactly when the sacrifice bar refuses it (Foot
 /// Chopper under Quark, Humble Proprietor; Star Athlete's chosen permanent
-/// under Quark; Gorbag of Minas Morgul under Assault Suit). Every other
-/// resolution — no referent, a non-battlefield object, or a different
-/// controller than the sacrificer — keeps the historical fail-open behavior:
-/// the resolver's own guards own that shape
-/// (Ogre-Head Helm's attached-host referent resolves live and stays
-/// sacrificeable).
+/// under Quark). The gate never judges an object the resolver would not itself
+/// bind: a bare `ParentTarget` (no chosen targets) resolves in `resolve`
+/// through `affected_event_context_target`'s event-identity gate, which has no
+/// source fallback, so when that gate binds nothing the resolver sacrifices
+/// nothing and the option here fails open (Gorbag of Minas Morgul's
+/// combat-damage `Sacrifice { ParentTarget }` under Assault Suit is still
+/// offered; accepting it sacrifices nothing). Every other resolution — no
+/// referent, a non-battlefield object, or a different controller than the
+/// sacrificer — keeps the historical fail-open behavior: the resolver's own
+/// guards own that shape (Ogre-Head Helm's attached-host referent resolves
+/// live and stays sacrificeable).
 pub(crate) fn optional_sacrifice_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -293,6 +298,18 @@ pub(crate) fn optional_sacrifice_is_infeasible(
         return true;
     }
     if !sacrifice_filter_is_battlefield_population(&filter) {
+        // CR 608.2d + CR 608.2k: a bare `ParentTarget` (no chosen targets) is
+        // not what `resolved_targets` would bind in `resolve`. `resolve` reads
+        // it through `affected_event_context_target`'s event-identity gate,
+        // which has no source fallback, so an ability with empty `targets` that
+        // the event does not name sacrifices nothing (Gorbag of Minas Morgul's
+        // combat-damage `Sacrifice { ParentTarget }`). Fail open rather than
+        // judge an object — the trigger's own source — the resolver would never
+        // itself bind. The selected-targets path below still judges a chosen
+        // referent (Star Athlete).
+        if matches!(filter, TargetFilter::ParentTarget) && ability.targets.is_empty() {
+            return false;
+        }
         // CR 608.2d + CR 608.2k + CR 701.21a: a referent names an object this
         // resolution has already bound. `resolve` sacrifices it directly
         // rather than consulting the pool, so the option is impossible exactly
@@ -442,7 +459,8 @@ pub(crate) fn optional_sacrifice_is_infeasible(
 /// would suppress a sacrifice the resolver would perform (Ogre-Head Helm).
 /// The optional-offer gate judges those referents separately through
 /// [`crate::game::targeting::resolved_targets`] instead of widening this
-/// pool-enumerability predicate.
+/// pool-enumerability predicate, and fails open on the one referent that
+/// authority binds differently from `resolve` (an untargeted `ParentTarget`).
 pub(crate) fn sacrifice_filter_is_battlefield_population(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Any
@@ -3217,26 +3235,25 @@ mod tests {
         );
     }
 
-    /// Quark, Humble Proprietor — printed {2}{R}, Legendary Creature — Ferengi
-    /// Rogue, 1/2 (integration fixture `q.jsonl`). Full printed Oracle text:
-    /// "You can't sacrifice Treasure tokens.
-    /// At the beginning of each upkeep, create a Treasure token. (It's an
-    /// artifact with "{T}, Sacrifice this token: Add one mana of any color.")"
-    ///
-    /// Only the player-scoped static is modeled; these tests resolve a
-    /// constructed sacrifice against it, not Quark's own upkeep trigger.
-    fn quark_cant_sacrifice_treasure(state: &mut GameState) -> ObjectId {
-        let quark = create_object(
+    /// Synthetic fixture — not a real card. Models only the player-scoped
+    /// static prohibition "You can't sacrifice Treasure tokens." (CR 701.21a);
+    /// the creature body, subtypes and {2}{R} cost are arbitrary filler, and no
+    /// upkeep trigger is modeled because these tests resolve a constructed
+    /// sacrifice against the bar alone.
+    fn synthetic_treasure_barring_static(state: &mut GameState) -> ObjectId {
+        // Synthetic: not a real card; the prohibition is the only modeled
+        // characteristic.
+        let barrer = create_object(
             state,
             CardId(90),
             PlayerId(0),
-            "Quark, Humble Proprietor".to_string(),
+            "Synthetic Treasure Barrer".to_string(),
             Zone::Battlefield,
         );
         {
-            let obj = state.objects.get_mut(&quark).unwrap();
+            let obj = state.objects.get_mut(&barrer).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.card_types.subtypes = vec!["Ferengi".to_string(), "Rogue".to_string()];
+            obj.card_types.subtypes = vec!["Human".to_string()];
             obj.base_card_types = obj.card_types.clone();
             obj.power = Some(1);
             obj.toughness = Some(2);
@@ -3252,7 +3269,7 @@ mod tests {
                     ),
                 }));
         }
-        quark
+        barrer
     }
 
     fn artifact_permanent(
@@ -3334,7 +3351,7 @@ mod tests {
     #[test]
     fn optional_sacrifice_rider_does_not_fire_when_named_referent_is_barred() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let treasure = artifact_permanent(&mut state, 1, "Animated Treasure", true);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_rider_chain(treasure);
@@ -3358,7 +3375,7 @@ mod tests {
     #[test]
     fn optional_sacrifice_rider_fires_when_named_referent_is_not_barred() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let sol_ring = printed_sol_ring(&mut state, 1);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_rider_chain(sol_ring);
@@ -3414,7 +3431,7 @@ mod tests {
     #[test]
     fn optional_sacrifice_when_you_do_does_not_fire_when_named_referent_is_barred() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let treasure = artifact_permanent(&mut state, 1, "Animated Treasure", true);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_when_you_do_chain(treasure);
@@ -3442,7 +3459,7 @@ mod tests {
     #[test]
     fn optional_sacrifice_when_you_do_fires_when_named_referent_is_not_barred() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let sol_ring = printed_sol_ring(&mut state, 1);
         let life_before = state.players[0].life;
         let ability = optional_sacrifice_when_you_do_chain(sol_ring);
@@ -3579,13 +3596,14 @@ mod tests {
     }
 
     /// CR 701.21a + CR 608.2d: "you may sacrifice it" naming a Treasure token
-    /// Quark bars is an impossible option. The targeted path must leave the
-    /// token on the battlefield AND signal that nothing happened, so an "If you
-    /// do" rider cannot fire off an empty sacrifice.
+    /// barred by the synthetic prohibition is an impossible option. The
+    /// targeted path must leave the token on the battlefield AND signal that
+    /// nothing happened, so an "If you do" rider cannot fire off an empty
+    /// sacrifice.
     #[test]
     fn targeted_sacrifice_barred_referent_survives_and_fails_the_gate() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let treasure = artifact_permanent(&mut state, 1, "Treasure Token", true);
         let ability = make_sacrifice_ability(treasure);
         let mut events = Vec::new();
@@ -3606,14 +3624,14 @@ mod tests {
         );
     }
 
-    /// Control for the test above: the same Quark prohibition and board, but
-    /// the named referent is an unbarred artifact. It is sacrificed and the
+    /// Control for the test above: the same synthetic prohibition and board,
+    /// but the named referent is an unbarred artifact. It is sacrificed and the
     /// failure flag stays clear — the bar is per permanent, not a blanket
     /// suppression.
     #[test]
     fn targeted_sacrifice_unbarred_referent_is_sacrificed() {
         let mut state = GameState::new_two_player(42);
-        quark_cant_sacrifice_treasure(&mut state);
+        synthetic_treasure_barring_static(&mut state);
         let sol_ring = printed_sol_ring(&mut state, 1);
         let treasure = artifact_permanent(&mut state, 2, "Treasure Token", true);
         let ability = make_sacrifice_ability(sol_ring);
