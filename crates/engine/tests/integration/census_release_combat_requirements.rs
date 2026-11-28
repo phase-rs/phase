@@ -823,7 +823,7 @@ fn khenra_scrapper_declined_exert_leaves_it_unpumped_and_untaps() {
     );
     assert!(
         !runner.state().objects[&khenra].tapped,
-        "CR 508.1g: an unexerted creature untaps normally"
+        "CR 502.3: an unexerted creature untaps normally"
     );
 }
 
