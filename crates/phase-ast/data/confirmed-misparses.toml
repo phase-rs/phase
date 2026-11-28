@@ -1434,6 +1434,7 @@ face = [
   { key = "mind extraction", class = "missing_effect", clauses = ["and discards all cards of each of the sacrificed creature's colors."] },
   { key = "mind harness", class = "missing_effect", clauses = ["Enchant red or green creature"] },
   { key = "mind spiral", class = "target_wrong", clauses = ["If the gift was promised, tap target creature an opponent controls and put a stun counter on it."] },
+  { key = "mind swords", class = "wrong_count", clauses = ["Each player exiles two cards from their hand."] },
   { key = "mind warp", class = "wrong_count", clauses = ["Look at target player's hand and choose X cards from it.", "That player discards those cards."] },
   { key = "mind whip", class = "wrong_object", clauses = ["At the beginning of the upkeep of enchanted creature's controller, that player may pay {3}.", "If they don't, this Aura deals 2 damage to that player and you tap that creature."] },
   { key = "mindbreak trap", class = "condition_wrong", clauses = ["If an opponent cast three or more spells this turn, you may pay {0} rather than pay this spell's mana cost."] },

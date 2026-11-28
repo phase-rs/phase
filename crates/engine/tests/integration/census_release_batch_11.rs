@@ -1,26 +1,23 @@
 //! Runtime witnesses for the counted private-hand exile class released from
 //! `confirmed-misparses.toml` in batch 11: Aim for the Head, Vessel of
-//! Malignity, Witness the End, and (conditionally) Mind Swords. Perfect
-//! Intimidation is NOT released: "choose one or both" with a deferred-target
-//! hand mode trips the ability_utils.rs:1059 modal slot-map invariant (a
-//! pre-existing engine gap), so it keeps its `confirmed-misparses.toml` row and
-//! only a non-claiming single-mode parse+resolve witness. The class is "exile
-//! a fixed N cards from their/your hand": the
-//! hand's owner chooses, so the caster never picks from another player's hand
-//! (CR 402.3), and a hand holding fewer than N cards still exiles what exists
-//! (CR 609.3; Aim for the Head, Vessel of Malignity, and Witness the End
-//! rulings).
+//! Malignity, and Witness the End. Perfect Intimidation and Mind Swords are NOT
+//! released and keep their `confirmed-misparses.toml` rows. Perfect
+//! Intimidation's "choose one or both" with a deferred-target hand mode trips
+//! the ability_utils.rs:1059 modal slot-map invariant (a pre-existing engine
+//! gap), so only a non-claiming single-mode parse+resolve witness is kept here.
+//! Mind Swords is fenced because its per-seat fan-out delivers the first seat's
+//! exile before the second seat chooses, which the review read against CR
+//! 101.4's simultaneous-choice requirement; only its counted hand pick is
+//! guarded by the non-claiming parse test in `imperative.rs`. The released
+//! class is "exile a fixed N cards from their/your hand": the hand's owner
+//! chooses, so the caster never picks from another player's hand (CR 402.3),
+//! and a hand holding fewer than N cards still exiles what exists (CR 609.3;
+//! Aim for the Head, Vessel of Malignity, and Witness the End rulings).
 //!
 //! Every card is the printed card loaded through `add_real_card` and driven
 //! through public `GameRunner` actions in a three-player game where a card's
-//! chooser matters; Mind Swords uses a two-player game so its two prompts are
-//! the APNAP pair its ruling names. Each claimed card's negative controls are
-//! the other seats' untouched hands and lives.
-//!
-//! Preserved-class rows (Egon, God of Death; Young Necromancer) prove the
-//! clamp stayed inside the mandatory hand class: the counted GRAVEYARD exile
-//! keeps its all-or-nothing reading (Egon's ruling), and the optional graveyard
-//! exile keeps its own offer gate.
+//! chooser matters. Each claimed card's negative controls are the other seats'
+//! untouched hands and lives.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -194,77 +191,6 @@ fn vessel_of_malignity_lets_the_targeted_opponent_choose_from_their_hand() {
     );
 }
 
-// CR 101.4 + CR 402.3: Mind Swords' "each player exiles two cards from their
-// hand" asks the active player first (APNAP) and offers each seat only its own
-// cards. Both hands hold three, so the count itself discriminates the fix.
-#[test]
-fn mind_swords_has_each_seat_choose_its_own_two() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let swords = card(&mut scenario, P0, "Mind Swords", Zone::Hand);
-    let p0_cards = vec![
-        card(&mut scenario, P0, "Grizzly Bears", Zone::Hand),
-        card(&mut scenario, P0, "Savannah Lions", Zone::Hand),
-        card(&mut scenario, P0, "Walking Corpse", Zone::Hand),
-    ];
-    let p1_cards = vec![
-        card(&mut scenario, P1, "Grizzly Bears", Zone::Hand),
-        card(&mut scenario, P1, "Savannah Lions", Zone::Hand),
-        card(&mut scenario, P1, "Walking Corpse", Zone::Hand),
-    ];
-    fund(&mut scenario, P0);
-    let mut runner = scenario.build();
-
-    let outcome = runner.cast(swords).resolve();
-    assert!(
-        matches!(
-            outcome.final_waiting_for(),
-            WaitingFor::EffectZoneChoice { .. }
-        ),
-        "the spell must open its first seat's pick, got {:?}",
-        outcome.final_waiting_for()
-    );
-
-    let first = hand_pick(&runner);
-    assert_eq!(
-        (first.player, first.count, first.min_count),
-        (P0, 2, 2),
-        "the active player chooses first"
-    );
-    assert_eq!(
-        sorted(first.cards.clone()),
-        sorted(p0_cards.clone()),
-        "the first seat is offered only its own hand"
-    );
-    select(&mut runner, p0_cards[..2].to_vec());
-
-    // Reach-guard: the second seat's own prompt is reached, naming P1.
-    let second = hand_pick(&runner);
-    assert_eq!(
-        (second.player, second.count, second.min_count),
-        (P1, 2, 2),
-        "the other player chooses second"
-    );
-    assert_eq!(
-        sorted(second.cards.clone()),
-        sorted(p1_cards.clone()),
-        "the second seat is offered only its own hand"
-    );
-    select(&mut runner, p1_cards[..2].to_vec());
-
-    assert!(runner.state().stack.is_empty(), "Mind Swords resolved");
-    assert_eq!(hand(&runner, P0).len(), 1);
-    assert_eq!(hand(&runner, P1).len(), 1);
-    for id in &p0_cards[..2] {
-        assert_eq!(zone(&runner, *id), Zone::Exile);
-        assert_eq!(exiled_by(&runner, *id), Some(P0));
-    }
-    for id in &p1_cards[..2] {
-        assert_eq!(zone(&runner, *id), Zone::Exile);
-        assert_eq!(exiled_by(&runner, *id), Some(P1));
-    }
-}
-
 // CR 609.3: Aim for the Head's second mode takes the one card the opponent has
 // rather than exiling nothing. Reverted, the exact-two count fails on the short
 // hand.
@@ -416,112 +342,4 @@ fn witness_the_end_with_an_empty_hand_still_loses_two() {
     assert_eq!(life(&runner, P2), 18);
     assert_eq!(life(&runner, P0), 20);
     assert_eq!(life(&runner, P1), 20);
-}
-
-// CR 608.2d: Young Necromancer's optional "you may exile two cards from your
-// graveyard" keeps its offer gate; accepting it with one card exiles nothing.
-// The reflexive "When you do" rider is out of scope here (its ruling says it
-// should not trigger), so the own-graveyard card is asserted, not the rider.
-#[test]
-fn young_necromancer_keeps_a_lone_graveyard_card_when_its_may_is_accepted() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let young = card(&mut scenario, P0, "Young Necromancer", Zone::Hand);
-    let grave_card = card(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
-    fund(&mut scenario, P0);
-    let mut runner = scenario.build();
-
-    runner.cast(young).commit();
-    let mut offered = false;
-    for _ in 0..20 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    break;
-                }
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                runner
-                    .act(GameAction::OrderTriggers {
-                        order: (0..triggers.len()).collect(),
-                    })
-                    .expect("order the trigger");
-            }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                offered = true;
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accepting the may-exile is legal");
-            }
-            // Pre-existing rider gap, not this change: a reflexive target
-            // prompt is left unanswered so the class-level assertion stands.
-            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
-                break;
-            }
-            other => panic!("unexpected prompt while resolving Young Necromancer: {other:?}"),
-        }
-    }
-    assert!(
-        offered,
-        "reach-guard: the optional graveyard exile was offered"
-    );
-    assert_eq!(zone(&runner, grave_card), Zone::Graveyard);
-    assert_eq!(
-        exile_count(&runner),
-        0,
-        "a short graveyard pick exiles nothing"
-    );
-}
-
-// CR 609.3: Egon, God of Death's counted graveyard exile is all-or-nothing; the
-// "If you can't" rider then sacrifices Egon and draws a card (Egon's ruling).
-// A leaked hand clamp would exile the lone card and keep Egon.
-#[test]
-fn egon_sacrifices_itself_when_it_cannot_exile_two() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::Untap);
-    let egon = card(&mut scenario, P0, "Egon, God of Death", Zone::Battlefield);
-    let grave_card = card(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
-    scenario.with_library_top(P0, &["Egon Drawn", "Filler A", "Filler B"]);
-    let mut runner = scenario.build();
-
-    // CR 503.1: entering the upkeep fires the printed trigger; stop there, before
-    // the draw step could add another card.
-    runner.advance_to_phase(Phase::Upkeep);
-    for _ in 0..10 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    break;
-                }
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                runner
-                    .act(GameAction::OrderTriggers {
-                        order: (0..triggers.len()).collect(),
-                    })
-                    .expect("order the trigger");
-            }
-            other => panic!("unexpected prompt while resolving Egon: {other:?}"),
-        }
-    }
-
-    assert_eq!(
-        zone(&runner, egon),
-        Zone::Graveyard,
-        "the lone graveyard card cannot pay the counted exile, so Egon is sacrificed"
-    );
-    assert_eq!(
-        zone(&runner, grave_card),
-        Zone::Graveyard,
-        "a short mandatory graveyard pick exiles nothing"
-    );
-    let drawn = hand(&runner, P0);
-    assert!(
-        !drawn.is_empty(),
-        "Egon's controller draws a card (the drawn card is not asserted by count because \
-         the driver may have crossed the draw step)"
-    );
 }

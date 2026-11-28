@@ -33391,8 +33391,12 @@ mod tests {
         );
     }
 
-    /// The six faces of the counted hand-exile class, verbatim Oracle text,
-    /// must parse with their counted pick intact and no refusal gap.
+    /// The counted hand-exile faces, verbatim Oracle text, must parse with
+    /// their counted pick intact and no refusal gap. `whole_card` selects the
+    /// guard's reach; it does not by itself claim a release: Perfect
+    /// Intimidation parses whole-card while remaining fenced at runtime, and
+    /// Mind Swords keeps its `confirmed-misparses.toml` row and is guarded
+    /// only through its counted pick.
     #[test]
     fn release_cards_parse_without_unimplemented() {
         // Whole-card guard selector. Typed, so the loop never dispatches on a
@@ -33438,7 +33442,10 @@ mod tests {
                 "Mind Swords",
                 &["Sorcery"],
                 "If you control a Swamp, you may sacrifice a creature rather than pay this spell's mana cost.\nEach player exiles two cards from their hand.",
-                true,
+                // Fenced: Mind Swords keeps its `confirmed-misparses.toml` row
+                // (per-seat delivery vs CR 101.4), so only the counted hand
+                // pick and the conditional alternative cost are guarded.
+                false,
                 CardCheck::ConditionalAlternativeCost,
             ),
             (

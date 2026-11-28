@@ -450,10 +450,13 @@ pub(crate) fn resolve_enters_under_player(
 /// The printed hand class ("target opponent exiles two cards from their hand")
 /// lets its owner choose from however many cards the hand holds; a one-card
 /// hand still exiles that card (Aim for the Head, Vessel of Malignity, Witness
-/// the End rulings). The counted GRAVEYARD class stays all-or-nothing instead
-/// (Egon, God of Death: "If you can't, sacrifice Egon and draw a card"), so an
-/// optional pick, an `optional_for` fan-out, or a rider that reads the pick's
-/// own outcome all keep the unclamped cardinality ladder.
+/// the End rulings). This predicate is scoped to that mandatory, rider-free
+/// hand-origin exile only. A graveyard origin, an optional pick, an
+/// `optional_for` fan-out, and a rider that reads the pick's own outcome are
+/// outside this change's scope and keep their prior behavior unchanged; saying
+/// nothing about whether that behavior is right. (Egon, God of Death's counted
+/// graveyard exile is a resolution cost, CR 118.12 + CR 118.3, not evidence
+/// about ordinary graveyard-zone moves.)
 fn hand_pick_takes_what_exists(ability: &ResolvedAbility) -> bool {
     if !matches!(
         &ability.effect,
@@ -5139,50 +5142,27 @@ mod tests {
         assert!(!state.cost_payment_failed_flag);
     }
 
-    /// CR 609.3: the clamp is scoped to the mandatory hand class. A mandatory
-    /// graveyard pick stays all-or-nothing (Egon's ruling), an optional hand
-    /// pick keeps its own offer gate, and a hand pick with an "if you can't"
-    /// rider keeps its rider's reading. Each row isolates one conjunct.
+    /// CR 609.3 + CR 402.3: the clamp predicate is scoped to the mandatory,
+    /// rider-free hand-origin exile. A graveyard origin and the optional and
+    /// outcome-reading rider shapes are outside this change's scope, so each
+    /// row asserts only that [`hand_pick_takes_what_exists`] is false for it,
+    /// not what those shapes should do.
     #[test]
-    fn counted_exact_exile_outside_the_hand_class_keeps_its_ladder() {
-        // Mandatory graveyard, exact 3, two eligible: nothing is exiled.
-        let mut state = GameState::new_two_player(42);
-        for index in 0..2 {
-            create_object(
-                &mut state,
-                CardId(index + 1),
-                PlayerId(0),
-                format!("Graveyard Card {index}"),
-                Zone::Graveyard,
-            );
-        }
-        let graveyard = counted_zone_exile_ability(Zone::Graveyard, false);
-        resolve(&mut state, &graveyard, &mut Vec::new()).unwrap();
+    fn hand_pick_clamp_predicate_declines_graveyard_optional_and_rider_shapes() {
         assert!(
-            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
-            "a short mandatory graveyard pick exiles nothing"
+            hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, false)),
+            "the mandatory hand pick is the clamp's subject"
         );
-        assert!(state
-            .objects
-            .values()
-            .all(|object| object.zone != Zone::Exile));
-        assert!(!state.cost_payment_failed_flag);
-
-        // Optional hand, exact 3, one eligible: the offer gate owns the pick.
-        let mut state = GameState::new_two_player(42);
-        let only = hand_cards(&mut state, 1)[0];
-        let optional = counted_zone_exile_ability(Zone::Hand, true);
-        resolve(&mut state, &optional, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&only].zone, Zone::Hand);
         assert!(
-            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
-            "an optional pick keeps the unclamped ladder, got {:?}",
-            state.waiting_for
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Graveyard, false)),
+            "a graveyard origin is outside the hand class"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, true)),
+            "an optional hand pick keeps its own offer gate"
         );
 
         // Hand with an "if you can't" rider: the rider reads the outcome.
-        let mut state = GameState::new_two_player(42);
-        let only = hand_cards(&mut state, 1)[0];
         let mut ridered = counted_zone_exile_ability(Zone::Hand, false);
         let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
         rider.condition = Some(AbilityCondition::Not {
@@ -5192,12 +5172,9 @@ mod tests {
             }),
         });
         ridered.sub_ability = Some(Box::new(rider));
-        resolve(&mut state, &ridered, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&only].zone, Zone::Hand);
         assert!(
-            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
-            "a ridered pick keeps the unclamped ladder, got {:?}",
-            state.waiting_for
+            !hand_pick_takes_what_exists(&ridered),
+            "a rider that reads the pick's outcome keeps its own gate"
         );
     }
 
