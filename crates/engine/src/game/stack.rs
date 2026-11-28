@@ -1380,7 +1380,7 @@ fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbil
     }
 }
 
-fn top_pending_trigger_has_no_legal_required_targets(
+pub(super) fn top_pending_trigger_has_no_legal_required_targets(
     state: &mut GameState,
     pending_id: ObjectId,
 ) -> bool {

@@ -33399,7 +33399,10 @@ pub(crate) fn record_player_actions_performed(state: &mut GameState, new_events:
             // (`ability_utils::record_face_dilemma_after_stack_placement`);
             // overlapping nested chain windows may still see those events for the
             // resolution-local set, but must not append them to the Vec again.
-            if action.turn_history_recorded_by_chain_scan() {
+            if !matches!(
+                action,
+                PlayerActionKind::Draw | PlayerActionKind::FaceDilemma
+            ) {
                 record_player_action_this_turn(state, *player_id, *action);
             }
         }
@@ -46882,12 +46885,13 @@ mod tests {
     /// allowance. An empty library keeps the prompt (CR 121.3).
     #[test]
     fn causative_draw_choice_is_infeasible_only_past_the_draw_allowance() {
-        fn narset_limit(state: &mut GameState, max: u32) {
+        // Synthetic: not a printed card; Narset's printed limit is one card, covered by the integration rows.
+        fn synthetic_draw_limit(state: &mut GameState, max: u32) {
             let source = create_object(
                 state,
                 CardId(1),
                 PlayerId(1),
-                "Narset".to_string(),
+                "Synthetic draw-limit source".to_string(),
                 Zone::Battlefield,
             );
             state
@@ -46923,7 +46927,7 @@ mod tests {
         }
 
         let mut state = GameState::new_two_player(42);
-        narset_limit(&mut state, 1);
+        synthetic_draw_limit(&mut state, 1);
         state.players[0].cards_drawn_this_turn = 1;
         assert!(optional_effect_is_infeasible(&state, &causative_draw(1)));
         assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
@@ -46933,7 +46937,7 @@ mod tests {
         assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
 
         let mut roomy = GameState::new_two_player(42);
-        narset_limit(&mut roomy, 3);
+        synthetic_draw_limit(&mut roomy, 3);
         assert!(!optional_effect_is_infeasible(&roomy, &causative_draw(3)));
 
         let empty = GameState::new_two_player(42);

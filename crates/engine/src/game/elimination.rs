@@ -1193,6 +1193,14 @@ pub(crate) fn eliminate_players(
             );
         }
 
+        // CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06): the
+        // departure may have taken every legal target of a modal trigger that is
+        // still being put on the stack. Drop that half-built ability here, after
+        // every reconciler and before the dead-actor repoint below; the drain at
+        // the end of this function then places the dilemma observers queued at
+        // its mode choice (CR 603.3b).
+        drop_unanswerable_pending_trigger_target_prompt_after_departure(state);
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
                 let next = players::next_player(state, waiting_pid);
@@ -1594,6 +1602,56 @@ fn prune_pending_trigger_order(state: &mut GameState) {
 fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
     let deferred = std::mem::take(&mut state.deferred_triggers);
     state.deferred_triggers = super::triggers::retire_departed_controller_contexts(state, deferred);
+}
+
+/// CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06; the repo's
+/// pinned edition predates it): a targeted modal trigger still choosing its
+/// targets is being put on the stack, so a departure that removes every legal
+/// choice for a required slot leaves nothing to choose and the ability is
+/// simply removed from the stack. Its mode choice already faced its dilemma and
+/// its observers were matched and queued at that point (CR 603.2), so the
+/// surviving chooser's per-turn history keeps it — placement never records it
+/// (mirrors `abandon_pending_casts`). Releasing the construction cursors also
+/// unblocks `drain_or_clear_deferred_triggers_after_elimination`, which places
+/// those queued observers before the next priority (CR 603.3b).
+fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut GameState) {
+    let WaitingFor::TriggerTargetSelection { player, .. } = &state.waiting_for else {
+        return;
+    };
+    let player = *player;
+    let Some(entry_id) = state.pending_trigger_entry else {
+        return;
+    };
+    // CR 603.3d: only the topmost in-construction entry is the ability being
+    // put on the stack; the helper returns false if another path already took
+    // it or if a required slot still has a legal choice.
+    if !super::stack::top_pending_trigger_has_no_legal_required_targets(state, entry_id) {
+        return;
+    }
+    // CR 700.17 (edition effective 2026-11-06): the dilemma was faced at the
+    // mode choice (CR 603.2), so removing the half-built ability does not undo
+    // it.
+    let chooser = state
+        .pending_trigger
+        .as_ref()
+        .and_then(|trigger| trigger.ability.context.mode_chooser);
+    if let Some(chooser) = chooser {
+        super::ability_utils::record_face_dilemma_history(state, chooser);
+    }
+    super::engine::drop_mid_construction_pending_trigger(state);
+    // CR 117.3c: the batch this recipient was scheduled for has ceased with its
+    // tracked entry; clear it with the cursors so no stale carrier survives the
+    // departure (mirrors the dangling-cursor teardown in
+    // `remove_stack_objects_controlled_by_leaving_players`).
+    state.pending_trigger_construction_priority_recipient = None;
+    let next_player = if players::is_alive(state, player) {
+        player
+    } else {
+        players::next_player(state, player)
+    };
+    state.waiting_for = WaitingFor::Priority {
+        player: next_player,
+    };
 }
 
 /// CR 603.3b: If prune collapsed an ordering pass into `deferred_triggers`

@@ -20,6 +20,7 @@
 //! scenario builders.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -907,9 +908,8 @@ fn zero_modes_face_no_dilemma() {
 
 /// R18 — a modal spell cast during another ability's resolution (Chaos Wand's
 /// free cast) faces one dilemma, recorded once. Measured: this cast's events do
-/// not pass through the resolution's action scan, so the scan exclusion
-/// (`PlayerActionKind::turn_history_recorded_by_chain_scan`) is pinned by its
-/// own unit test in `phase-ast`; this row pins the end-to-end count.
+/// not pass through the resolution's action scan, so this row pins the
+/// end-to-end count.
 #[test]
 fn a_free_cast_during_resolution_records_one_dilemma() {
     let Some(db) = shared_card_db() else { return };
@@ -1285,6 +1285,150 @@ fn a_conceding_owner_of_a_dilemma_observer_cannot_miss_a_targeted_modal_trigger(
     assert_eq!(hand_len(&runner, P0), hand, "Seven drew exactly once");
     assert_eq!(dilemmas(&runner, P0), 1);
     assert!(runner.state().stack.is_empty());
+}
+
+/// F1 — CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06; the
+/// repo's pinned edition predates it): P0's Grenzo, Havoc Raiser trigger
+/// chooses its Goad mode — the dilemma — and is still choosing the target when
+/// P1, whose creatures are the only legal targets, concedes. Every legal choice
+/// is gone, so the half-built trigger is removed from the stack (CR 603.3d);
+/// the dilemma P0 faced stays in history, and Seven of Nine's observer, queued
+/// at the mode choice, still goes on the stack and draws exactly once. Play
+/// resumes instead of stranding the target prompt.
+#[test]
+fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    let seven = scenario.add_real_card(P0, "Seven of Nine", Zone::Battlefield, db);
+    let grenzo = scenario.add_real_card(P0, "Grenzo, Havoc Raiser", Zone::Battlefield, db);
+    let attacker = scenario.add_creature(P0, "Goblin Raider", 2, 2).id();
+    // Two legal Goad targets so the mode raises a real prompt (one auto-resolves).
+    let foe_bear = scenario.add_creature(P1, "Foe Bear", 2, 2).id();
+    let foe_wolf = scenario.add_creature(P1, "Foe Wolf", 3, 1).id();
+    scenario.with_library_top(P1, &["Top Card"]);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("declare attackers");
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                runner
+                    .act(GameAction::OrderTriggers { order: vec![0] })
+                    .or_else(|_| runner.act(GameAction::OrderTriggers { order: vec![] }))
+                    .expect("order triggers");
+            }
+            WaitingFor::AbilityModeChoice { .. } | WaitingFor::ModeChoice { .. } => {
+                runner
+                    .act(GameAction::SelectModes { indices: vec![0] })
+                    .expect("select Grenzo's Goad mode");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward combat damage");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    })
+                    .expect("no blocks");
+            }
+            other => panic!("unexpected prompt before the Goad target: {other:?}"),
+        }
+    }
+    let stack_sources = |runner: &GameRunner| -> Vec<ObjectId> {
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| entry.source_id)
+            .collect()
+    };
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P0, .. }
+        ),
+        "REACH: Grenzo's Goad mode asks P0 for its target: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(stack_sources(&runner), vec![grenzo]);
+    assert!(
+        runner
+            .state()
+            .deferred_triggers
+            .iter()
+            .any(|context| context.pending.source_id == seven),
+        "REACH: Seven's observer was matched at the mode choice and waits unplaced"
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        0,
+        "the history is written at placement, not at the mode choice"
+    );
+    let hand = hand_len(&runner, P0);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the target prompt is open");
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P2.0 as usize].is_eliminated);
+    for foe in [foe_bear, foe_wolf] {
+        assert_ne!(
+            runner.state().objects[&foe].zone,
+            Zone::Battlefield,
+            "CR 800.4a: the departed player's creatures left the game"
+        );
+    }
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the unanswerable target prompt must not survive: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "the half-built Grenzo entry's construction cursor is released"
+    );
+    assert!(runner.state().pending_trigger_entry.is_none());
+    assert!(
+        !stack_sources(&runner).contains(&grenzo),
+        "CR 603.3d: Grenzo's trigger was removed from the stack, got {:?}",
+        stack_sources(&runner)
+    );
+    assert!(
+        stack_sources(&runner).contains(&seven),
+        "the queued dilemma observer was placed before priority, got {:?}",
+        stack_sources(&runner)
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "the dilemma P0 faced at the mode choice is not undone"
+    );
+
+    drive(&mut runner, Plan::default());
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(hand_len(&runner, P0), hand + 1, "Seven drew exactly once");
+    assert_eq!(dilemmas(&runner, P0), 1);
 }
 
 /// R5d — CR 603.3c + CR 700.17 + ruling "An ability that triggers whenever a

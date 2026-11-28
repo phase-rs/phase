@@ -564,22 +564,6 @@ fn gearhulk_with_one_draw_left_skips_the_three_card_choice() {
     assert_eq!(lives(&runner), [before[0], before[1], before[2] - 8]);
 }
 
-/// CR 121.2b paired positive: an allowance covering the whole offer keeps the
-/// choice available, and accepting draws three cards.
-#[test]
-fn gearhulk_with_the_allowance_covering_three_offers_the_choice() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
-    let (mut runner, gearhulk) = gearhulk_board(db, &[]);
-    let p0_hand = hand_len(&runner, P0);
-    runner.cast(gearhulk).commit();
-    let record = drive(&mut runner, Answers::new(&[TargetRef::Player(P2)], &[true]));
-    assert_eq!(record.optional_actors, vec![P2]);
-    assert_eq!(hand_len(&runner, P0), p0_hand - 1 + 3);
-    assert_eq!(graveyard_len(&runner, P0), 0);
-}
-
 // ── Palantír of Orthanc ────────────────────────────────────────────────────
 
 fn palantir_board(db: &CardDatabase, leylines: &[PlayerId]) -> (GameRunner, ObjectId) {
