@@ -1348,12 +1348,18 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
 /// and a bare tracked-set play grant; resumed as is, an exhausted remainder
 /// would exile the card put into hand. Rewrite it to the current shape: choose
 /// one card from the remainder still in the library, exile it, and grant play
-/// only to a card that actually reached exile. Both places a saved chain can
-/// wait are covered: a stack entry not yet resolving (the spell or ability as
-/// cast) and a parked continuation. A save paused past the bottom step no
+/// only to a card that actually reached exile. Every place a saved chain can
+/// wait is covered: a cast still being announced or paid for (each live
+/// pending cast), a stack entry not yet resolving (the spell or ability as
+/// cast), and a parked continuation. A save paused past the bottom step no
 /// longer shows its predecessor and stays on the runtime library redirect in
 /// `resolve`.
 pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
+    for owner in state.live_pending_cast_owners() {
+        if let Some(pending) = state.pending_cast_at_mut(owner) {
+            migrate_look_and_split_exile_chain(&mut pending.ability);
+        }
+    }
     for entry in state.stack.iter_mut() {
         if let Some(ability) = entry.ability_mut() {
             migrate_look_and_split_exile_chain(ability);

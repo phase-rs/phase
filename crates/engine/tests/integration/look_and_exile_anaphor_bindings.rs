@@ -634,6 +634,114 @@ fn expressive_iteration_resumes_a_legacy_two_card_dig_choice() {
     iteration(2, IterationPath::LegacyDigRestore);
 }
 
+/// Rewrites every current remainder choice in a saved state to the shape the
+/// released writer produced; returns how many it rewrote.
+fn revert_saved_remainder_choices(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut rewritten = 0;
+            let is_choice = object
+                .get("sub_ability")
+                .and_then(|sub| sub.get("effect"))
+                .is_some_and(|effect| {
+                    effect["type"] == "ChooseFromZone" && effect["candidate_source"] == "Tracked"
+                });
+            if is_choice {
+                let mut exile = object["sub_ability"]["sub_ability"].take();
+                exile["effect"]["origin"] = serde_json::Value::Null;
+                exile["sub_ability"]["effect"]["target"] =
+                    serde_json::json!({ "type": "TrackedSet", "id": 0 });
+                object.insert("sub_ability".into(), exile);
+                rewritten += 1;
+            }
+            rewritten
+                + object
+                    .values_mut()
+                    .map(revert_saved_remainder_choices)
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => {
+            values.iter_mut().map(revert_saved_remainder_choices).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// CR 608.2c + CR 609.3: a two-card save from the released build taken at the
+/// manual mana-payment prompt, then restored, paid and resolved, puts one card
+/// into hand and one on the bottom and exiles nothing.
+#[test]
+fn expressive_iteration_resolves_a_legacy_two_card_cast_saved_during_payment() {
+    let mut board = scenario(2, 42);
+    let iteration = board
+        .add_spell_to_hand_from_oracle(P0, "Expressive Iteration", false, ITERATION)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Red],
+        })
+        .id();
+    let lands = [
+        board.add_basic_land(P0, engine::types::mana::ManaColor::Blue),
+        board.add_basic_land(P0, engine::types::mana::ManaColor::Red),
+    ];
+    let bottom = land(&mut board, P0, "Bottom land");
+    let hand = land(&mut board, P0, "Hand land");
+    let mut runner = board.build();
+    let card_id = runner.state().objects[&iteration].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: iteration,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("Expressive Iteration is castable");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+
+    let mut saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert!(
+        revert_saved_remainder_choices(&mut saved) > 0,
+        "the pending cast carries the remainder choice"
+    );
+    let restored: PersistedGameState = serde_json::from_value(saved).unwrap();
+    let mut runner =
+        GameRunner::from_state(restored.into_game_state().expect("restore legacy cast"));
+    for land in lands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: land,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the land taps for mana");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the payment finishes");
+    pass_until_prompt(&mut runner);
+    assert_dig(&runner, &[hand, bottom]);
+    select(&mut runner, vec![hand]);
+    assert_priority(&runner, 0);
+    assert_eq!(runner.state().objects[&hand].zone, Zone::Hand);
+    assert_eq!(runner.state().players[0].library.back(), Some(&bottom));
+    for card in [hand, bottom] {
+        assert!(runner.state().objects[&card].casting_permissions.is_empty());
+    }
+    assert!(
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|object| object.zone != Zone::Exile),
+        "the two-card ruling leaves no card exiled"
+    );
+}
+
 /// CR 608.2c + CR 609.3: the same two-card save taken while the spell is
 /// still on the stack resolves to hand and bottom with nothing exiled.
 #[test]
