@@ -3,11 +3,16 @@
 //! spell is cast, offers only cards of the printed type and zone, exiles
 //! exactly that many, and the spell's own X text reads the same announced X.
 //!
+//! Complement (CR 602.1a + CR 107.3a + CR 702.177a): an activated ability's
+//! pre-colon cost of the same printed shape announces no X, so the typed arm is
+//! fenced to a spell's additional cost and Winter, Cursed Rider's Exhaust
+//! activation stays legal at X=0.
+//!
 //! Oracle text is verbatim from MTGJSON `AtomicCards.json` (5.3.0+20261115).
 
 use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityTag, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -18,12 +23,37 @@ use engine::types::zones::{ExileCostSourceZone, Zone};
 const HAUNTING_MISERY: &str = "As an additional cost to cast this spell, exile X creature cards from your graveyard.\nHaunting Misery deals X damage to target player or planeswalker.";
 const CHILL_HAUNTING: &str = "As an additional cost to cast this spell, exile X creature cards from your graveyard.\nTarget creature gets -X/-X until end of turn.";
 const DEVASTATING_SUMMONS: &str = "As an additional cost to cast this spell, sacrifice X lands.\nCreate two X/X red Elemental creature tokens.";
+/// Winter, Cursed Rider (Aetherdrift, DFT 228; MTGJSON `AtomicCards.json`
+/// 5.3.0+20261115; Scryfall `02d46d0e-3161-45b5-a49e-5cd592c67ddd`). Printed
+/// mana cost {U}{B}, Legendary Creature — Human Warlock, 3/2.
+const WINTER: &str = "Ward—Pay 2 life.\nArtifacts you control have \"Ward—Pay 2 life.\"\nExhaust — {2}{U}{B}, {T}, Exile X artifact cards from your graveyard: Each other nonartifact creature gets -X/-X until end of turn. (Activate each exhaust ability only once.)";
 
 fn pool(kinds: &[ManaType]) -> Vec<ManaUnit> {
     kinds
         .iter()
         .map(|&kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
         .collect()
+}
+
+/// Add mana to P0's pool after the scenario is built (deterministic payment
+/// without modelling lands — the activation pays from the pool).
+fn add_mana(runner: &mut GameRunner, kinds: &[ManaType]) {
+    for unit in pool(kinds) {
+        runner.state_mut().players[usize::from(P0.0)]
+            .mana_pool
+            .add(unit);
+    }
+}
+
+/// Locate the permanent's Exhaust-tagged activated ability (CR 702.177a
+/// `AbilityTag::Exhaust`); Winter's Ward and static lines mean the Exhaust
+/// ability is not assumed to be at index 0.
+fn exhaust_ability_index(runner: &GameRunner, id: ObjectId) -> usize {
+    runner.state().objects[&id]
+        .abilities
+        .iter()
+        .position(|ability| ability.ability_tag == Some(AbilityTag::Exhaust))
+        .expect("Winter must carry an Exhaust-tagged activated ability")
 }
 
 fn mana_cost(shards: &[ManaCostShard], generic: u32) -> ManaCost {
@@ -313,4 +343,122 @@ fn devastating_summons_sacrifices_x_lands_and_creates_two_x_x_elementals() {
             object.card_types.subtypes
         );
     }
+}
+
+/// CR 602.1a + CR 107.3a + CR 702.177a: Winter's Exhaust cost is
+/// "{2}{U}{B}, {T}, Exile X artifact cards from your graveyard". An activated
+/// ability's pre-colon cost announces no X here — the typed arm in
+/// `oracle_cost.rs` is fenced to a spell's additional cost — so the exile leg
+/// is a 0-card cost: the activation is legal, no artifact leaves the graveyard,
+/// the {T} cost is paid, and the once-per-game Exhaust restriction still
+/// refuses a second activation.
+#[test]
+fn winter_cursed_rider_exhaust_activates_at_base_x_zero() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let winter = scenario
+        .add_creature_from_oracle(P0, "Winter, Cursed Rider", 3, 2, WINTER)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Warlock"])
+        .with_mana_cost(mana_cost(&[ManaCostShard::Blue, ManaCostShard::Black], 0))
+        .id();
+    // Synthetic graveyard artifact: only its printed type (Artifact) matters to
+    // the exile cost, and the harness helper sets no printed text.
+    let artifact = scenario
+        .add_artifact_to_graveyard(P0, "Synthetic Fodder Relic")
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Black,
+        ]),
+    );
+    let mut runner = scenario.build();
+    let idx = exhaust_ability_index(&runner, winter);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: winter,
+            ability_index: idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the base parse must make Winter's Exhaust activation legal");
+
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                count,
+                ..
+            } => {
+                assert_eq!(count, 0, "the activation's exile leg is a 0-card cost");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("a zero-card selection must pay a zero-card cost");
+            }
+            WaitingFor::Priority { .. } => break,
+            other @ (WaitingFor::ChooseXValue { .. } | WaitingFor::ManaPayment { .. }) => {
+                panic!("an activation must not announce X or prompt for mana here: {other:?}")
+            }
+            other => panic!("unexpected prompt during Winter's activation: {other:?}"),
+        }
+    }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "the activation must commit to the stack before it resolves"
+    );
+    runner.advance_until_stack_empty();
+
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        runner.state().objects[&winter].tapped,
+        "the {{T}} cost was paid"
+    );
+    assert_eq!(
+        runner.state().objects[&artifact].zone,
+        Zone::Graveyard,
+        "X=0 must exile no artifact card"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    // Untap and refill so the second attempt's only remaining barrier is the
+    // Exhaust once-per-game restriction, not the {T} or mana cost.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&winter)
+        .expect("Winter remains on the battlefield")
+        .tapped = false;
+    add_mana(
+        &mut runner,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Black,
+        ],
+    );
+    let second = runner.act(GameAction::ActivateAbility {
+        source_id: winter,
+        ability_index: idx,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            &second,
+            Err(EngineError::ActionNotAllowed(message)) if message.contains("OnlyOnce")
+        ),
+        "CR 702.177a: Winter's Exhaust ability can be activated only once — with the \
+         source untapped and the pool refilled, the refusal must be the OnlyOnce \
+         restriction, got {second:?}"
+    );
 }

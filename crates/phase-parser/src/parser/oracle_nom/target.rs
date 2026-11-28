@@ -625,21 +625,32 @@ pub fn parse_cost_self_reference(input: &str) -> OracleResult<'_, TargetFilter> 
 }
 
 /// Which grammar position a cost phrase was written in. The same words name
-/// different objects on the two channels, so the cost grammar takes the
+/// different objects on different channels, so the cost grammar takes the
 /// channel as an explicit parameter instead of guessing from the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CostChannel {
     /// A cost the source's own text imposes: the activation cost (everything
-    /// before the colon, CR 602.1a) and the source's additional, alternative
-    /// and keyword costs. A bare "it" leg appears in 21 printed source costs:
-    /// the 16 pre-colon lines (13 "… and sacrifice it", 2 "… and exile it",
+    /// before the colon, CR 602.1a), and the source's alternative and keyword
+    /// costs. A bare "it" leg appears in 21 printed source-side costs: the 16
+    /// pre-colon lines (13 "… and sacrifice it", 2 "… and exile it",
     /// Magosi, the Waterveil's "… and return it to its owner's hand"), each of
     /// which names the source first, and CR 113.7 makes that object the
     /// ability's source, so the following "it" names the source; and the five
     /// "behold <quality> and exile it" additional costs, whose "it" is the
     /// beheld card and which `parse_behold_cost` consumes whole before any leg
-    /// arm runs (see [`parse_cost_self_reference_for`]).
+    /// arm runs (see [`parse_cost_self_reference_for`]). The five behold lines
+    /// are also the source's additional cost: `parse_additional_cost_line`
+    /// reads them on [`Self::SpellAdditionalCost`], which shares this channel's
+    /// pronoun rule.
     SourceCost,
+    /// A cost the source's own text imposes as an *additional cost to cast a
+    /// spell* (CR 118.8): the body of an "As an additional cost to cast this
+    /// spell, …" line, read by `oracle_casting::parse_additional_cost_line`.
+    /// Differs from [`Self::SourceCost`] on exactly one axis: a variable
+    /// "Exile X <type> cards from your graveyard" leg is the announced-X marker
+    /// `EXILE_COST_X` (CR 107.3a + CR 601.2b), not the numeric fallback's 0.
+    /// Every pronoun rule is identical to `SourceCost`.
+    SpellAdditionalCost,
     /// An optional payment a resolving ability's own instruction offers
     /// (CR 118.12), including the reflexive form "you may <cost>. When you do,
     /// …" (CR 603.12). Callers:
@@ -663,29 +674,30 @@ pub(crate) enum CostChannel {
 
 /// [`parse_cost_self_reference`] plus the channel-dependent bare pronoun "it".
 ///
-/// On [`CostChannel::SourceCost`] a bare "it" → `SelfRef`: "Remove three quest
-/// counters from this enchantment and sacrifice **it**" (Ior Ruin Expedition)
-/// and "Remove X time counters from this artifact and exile **it**" (Hourglass
-/// of the Lost) name the source, then say "it". The class is named by
-/// predicate, not by count: a printed cost leg whose object phrase is the bare
-/// pronoun `it` — `\b(sacrifice|exile)\s+it\b` in the pre-colon cost clause.
+/// On [`CostChannel::SourceCost`] and its [`CostChannel::SpellAdditionalCost`]
+/// sibling a bare "it" → `SelfRef`: "Remove three quest counters from this
+/// enchantment and sacrifice **it**" (Ior Ruin Expedition) and "Remove X time
+/// counters from this artifact and exile **it**" (Hourglass of the Lost) name
+/// the source, then say "it". The class is named by predicate, not by count: a
+/// printed cost leg whose object phrase is the bare pronoun `it` —
+/// `\b(sacrifice|exile)\s+it\b` in the pre-colon cost clause.
 /// On [`CostChannel::ResolutionPayment`] the pronoun is not recognized, so the
 /// phrase falls through exactly as it did before the channel existed. The
-/// granter placeholder is tried first on both channels (CR 201.5a).
+/// granter placeholder is tried first on every channel (CR 201.5a).
 ///
 /// Out of scope — `behold <quality> and exile it` (Champion of the Clachan,
 /// Champion of the Path, Champion of the Weird, Champions of the Perfect,
 /// Champions of the Shoal): the pronoun there is the BEHELD card, and
 /// `oracle_casting::parse_additional_cost_line` passes the whole clause to
-/// `parse_single_cost`, whose `parse_behold_cost` arm consumes it as
-/// `BeholdCostAction::ExileChosen` before any leg arm runs, so this combinator
-/// never sees it.
+/// `parse_single_cost_in` on [`CostChannel::SpellAdditionalCost`], whose
+/// `parse_behold_cost` arm consumes it as `BeholdCostAction::ExileChosen`
+/// before any leg arm runs, so this combinator never sees it.
 pub(crate) fn parse_cost_self_reference_for(
     input: &str,
     channel: CostChannel,
 ) -> OracleResult<'_, TargetFilter> {
     match channel {
-        CostChannel::SourceCost => {
+        CostChannel::SourceCost | CostChannel::SpellAdditionalCost => {
             alt((parse_cost_self_reference, parse_it_self_reference)).parse(input)
         }
         CostChannel::ResolutionPayment => parse_cost_self_reference(input),
