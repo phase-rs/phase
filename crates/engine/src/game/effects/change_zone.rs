@@ -5079,7 +5079,7 @@ mod tests {
             .map(|index| {
                 create_object(
                     state,
-                    CardId(index as u32 + 1),
+                    CardId(index as u64 + 1),
                     PlayerId(0),
                     format!("Hand Card {index}"),
                     Zone::Hand,

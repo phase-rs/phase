@@ -33395,36 +33395,51 @@ mod tests {
     /// must parse with their counted pick intact and no refusal gap.
     #[test]
     fn release_cards_parse_without_unimplemented() {
-        const CARDS: [(&str, &[&str], &str, bool); 6] = [
+        // Whole-card guard selector. Typed, so the loop never dispatches on a
+        // card-name string literal.
+        enum CardCheck {
+            ModalSpellModes,
+            SorcerySpeedActivation,
+            DevoidKeyword,
+            ConditionalAlternativeCost,
+            EachOpponentScope,
+        }
+
+        const CARDS: [(&str, &[&str], &str, bool, CardCheck); 6] = [
             (
                 "Aim for the Head",
                 &["Sorcery"],
                 "Choose one —\n• Exile target Zombie.\n• Target opponent exiles two cards from their hand.",
                 true,
+                CardCheck::ModalSpellModes,
             ),
             (
                 "Perfect Intimidation",
                 &["Sorcery"],
                 "Choose one or both —\n• Target opponent exiles two cards from their hand.\n• Remove all counters from target creature.",
                 true,
+                CardCheck::ModalSpellModes,
             ),
             (
                 "Vessel of Malignity",
                 &["Enchantment"],
                 "{1}{B}, Sacrifice this enchantment: Target opponent exiles two cards from their hand. Activate only as a sorcery.",
                 true,
+                CardCheck::SorcerySpeedActivation,
             ),
             (
                 "Witness the End",
                 &["Sorcery"],
                 "Devoid (This card has no color.)\nTarget opponent exiles two cards from their hand and loses 2 life.",
                 true,
+                CardCheck::DevoidKeyword,
             ),
             (
                 "Mind Swords",
                 &["Sorcery"],
                 "If you control a Swamp, you may sacrifice a creature rather than pay this spell's mana cost.\nEach player exiles two cards from their hand.",
                 true,
+                CardCheck::ConditionalAlternativeCost,
             ),
             (
                 // Whole-card runtime is fenced (the loyalty abilities have no
@@ -33433,9 +33448,10 @@ mod tests {
                 &["Planeswalker"],
                 "[+2]: Target opponent exiles cards from the top of their library until they exile a nonland card. Until end of turn, you may cast that card without paying its mana cost.\n[+1]: Each opponent exiles two cards from their hand.\n[−4]: Nicol Bolas deals 7 damage to target opponent, creature an opponent controls, or planeswalker an opponent controls.\n[−12]: Exile each nonland permanent your opponents control.",
                 false,
+                CardCheck::EachOpponentScope,
             ),
         ];
-        for (name, types, oracle, whole_card) in CARDS {
+        for (name, types, oracle, whole_card, check) in CARDS {
             let types: Vec<String> = types.iter().map(|t| (*t).to_string()).collect();
             let parsed = crate::parser::oracle::parse_oracle_text(oracle, name, &[], &types, &[]);
             let roots: Vec<&AbilityDefinition> = parsed
@@ -33471,21 +33487,25 @@ mod tests {
                 }
             }
             // Whole-card guards: each face keeps the rest of its printed text.
-            match name {
-                "Aim for the Head" | "Perfect Intimidation" => {
-                    assert!(
-                        parsed.modal.is_some(),
-                        "{name}: 'choose one/both' must parse as a modal spell"
+            match check {
+                CardCheck::ModalSpellModes => {
+                    let modal = parsed.modal.as_ref().unwrap_or_else(|| {
+                        panic!("{name}: 'choose one/both' must parse as a modal spell")
+                    });
+                    assert_eq!(
+                        modal.mode_count, 2,
+                        "{name}: both printed modes must be announced, got {parsed:#?}"
                     );
-                    assert!(
-                        parsed
-                            .abilities
-                            .iter()
-                            .any(|ability| ability.mode_abilities.len() == 2),
+                    // Printed spell modes lower to one top-level ability each;
+                    // `mode_abilities` carries activated-modal and triggered-modal
+                    // payloads, not these parsed spell modes.
+                    assert_eq!(
+                        parsed.abilities.len(),
+                        2,
                         "{name}: both printed modes must be kept, got {parsed:#?}"
                     );
                 }
-                "Vessel of Malignity" => {
+                CardCheck::SorcerySpeedActivation => {
                     assert!(
                         parsed.abilities.iter().any(|ability| {
                             ability.kind == AbilityKind::Activated
@@ -33496,7 +33516,7 @@ mod tests {
                         "{name}: the activated ability keeps its sorcery-speed restriction"
                     );
                 }
-                "Witness the End" => {
+                CardCheck::DevoidKeyword => {
                     assert!(
                         parsed
                             .extracted_keywords
@@ -33504,7 +33524,7 @@ mod tests {
                         "{name}: Devoid must survive the keyword line"
                     );
                 }
-                "Mind Swords" => {
+                CardCheck::ConditionalAlternativeCost => {
                     assert!(
                         parsed.casting_options.iter().any(|option| option.kind
                             == crate::types::ability::SpellCastingOptionKind::AlternativeCost),
@@ -33512,7 +33532,7 @@ mod tests {
                         parsed.casting_options
                     );
                 }
-                "Nicol Bolas, God-Pharaoh" => {
+                CardCheck::EachOpponentScope => {
                     assert!(
                         parsed
                             .abilities
@@ -33521,7 +33541,6 @@ mod tests {
                         "Bolas's +1 keeps its each-opponent seat scope"
                     );
                 }
-                _ => {}
             }
         }
     }
