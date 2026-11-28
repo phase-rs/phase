@@ -114,9 +114,9 @@ fn haunting_misery_board() -> (GameScenario, ObjectId, Vec<ObjectId>, ObjectId, 
     (scenario, misery, paid, kept_creature, kept_spell)
 }
 
-/// CR 107.3a + CR 601.2h: X = 2 exiles exactly two creature cards; the other
-/// creature card and the non-creature card are not eligible and stay put, and
-/// the spell's own X is the same 2.
+/// CR 107.3a + CR 601.2h: X = 2 exiles exactly two creature cards; the third
+/// creature card is eligible but unchosen and the non-creature card is
+/// ineligible, so both stay in the graveyard, and the spell's own X is the same 2.
 #[test]
 fn haunting_misery_exiles_x_creature_cards_and_deals_x_damage() {
     let (scenario, misery, paid, kept_creature, kept_spell) = haunting_misery_board();
@@ -352,7 +352,7 @@ fn devastating_summons_sacrifices_x_lands_and_creates_two_x_x_elementals() {
 /// (`cost_needs_activation_x_announcement` has no exile arm) — the typed arm in
 /// `oracle_cost.rs` is fenced to a spell's additional cost — so the exile leg
 /// is a 0-card cost: the activation is legal, no artifact leaves the graveyard,
-/// the {T} cost is paid, and the once-per-game Exhaust restriction still
+/// the {T} cost is paid, and the once-on-the-same-permanent Exhaust restriction still
 /// refuses a second activation.
 #[test]
 fn winter_cursed_rider_exhaust_activates_at_base_x_zero() {
@@ -433,7 +433,7 @@ fn winter_cursed_rider_exhaust_activates_at_base_x_zero() {
     ));
 
     // Untap and refill so the second attempt's only remaining barrier is the
-    // Exhaust once-per-game restriction, not the {T} or mana cost.
+    // Exhaust restriction (once on the same permanent), not the {T} or mana cost.
     runner
         .state_mut()
         .objects

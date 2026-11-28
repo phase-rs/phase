@@ -4674,7 +4674,14 @@ mod tests {
 
     #[test]
     fn cost_exile_x_typed_non_graveyard_keeps_its_existing_parse() {
-        match parse_oracle_cost("Exile X artifacts you control") {
+        // Drives the same input through the channel that owns the typed
+        // X-exile gate (CR 107.3a + CR 601.2b), so a dropped graveyard
+        // predicate in that gate turns this input into the X/graveyard form
+        // and fails the assertions below.
+        match parse_single_cost_in(
+            "Exile X artifacts you control",
+            CostChannel::SpellAdditionalCost,
+        ) {
             AbilityCost::Exile {
                 count,
                 zone,
