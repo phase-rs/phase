@@ -6612,7 +6612,8 @@ fn exile_objects_castable_by_permission(
         let pool = exile_permission_pool(state, source);
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
-        // CR 607.2a: a pile filter reads the link store once for this pool, not per card.
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the
+        // link store once for this pool, not per card.
         let pile = super::filter::scan_linked_pile(state, source.filter, &ctx);
         let ctx = ctx.scoped_to(&pile);
         for &exiled_id in &pool {

@@ -745,7 +745,7 @@ fn filter_category_pool(
     member_filter: &TargetFilter,
 ) -> Vec<ObjectId> {
     let filter_ctx = FilterContext::from_ability(ability);
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = scan_linked_pile(state, member_filter, &filter_ctx);
     let filter_ctx = filter_ctx.scoped_to(&pile);
     pool.iter()
@@ -1627,7 +1627,7 @@ fn collect_player_zone_cards(
     filter: Option<&TargetFilter>,
 ) -> Vec<ObjectId> {
     let filter_ctx = FilterContext::from_ability(ability);
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = filter.and_then(|filter| scan_linked_pile(state, filter, &filter_ctx));
     let filter_ctx = filter_ctx.scoped_to(&pile);
     let mut zones = Vec::with_capacity(1 + additional_zones.len());
@@ -1868,7 +1868,7 @@ fn retain_matching_candidates(
         return cards;
     };
     let filter_ctx = FilterContext::from_ability(ability);
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = scan_linked_pile(state, filter, &filter_ctx);
     let filter_ctx = filter_ctx.scoped_to(&pile);
     cards
@@ -2035,7 +2035,7 @@ fn collect_direct_zone_cards(
     filter: Option<&TargetFilter>,
 ) -> Result<Vec<ObjectId>, EffectError> {
     let filter_ctx = FilterContext::from_ability(ability);
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = filter.and_then(|filter| scan_linked_pile(state, filter, &filter_ctx));
     let filter_ctx = filter_ctx.scoped_to(&pile);
     let mut zones = Vec::with_capacity(1 + additional_zones.len());

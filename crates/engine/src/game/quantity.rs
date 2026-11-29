@@ -4947,7 +4947,7 @@ fn filter_population_anchor_ids(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Option<Vec<ObjectId>> {
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
     let ids = match filter {
@@ -5053,7 +5053,7 @@ fn matching_object_ids_in_filter_universe(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
     if let TargetFilter::Not { filter: inner } = filter {
@@ -5138,7 +5138,7 @@ pub(crate) fn object_count_matching_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
     object_count_matching_candidate_ids(
@@ -5161,7 +5161,7 @@ pub(crate) fn object_count_matching_candidate_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
-    // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
     let mut seen = HashSet::new();
@@ -5600,7 +5600,7 @@ fn resolve_ref(
                 std::collections::HashSet::new();
             // CR 108.2 + CR 109.1: distinct qualities among the cards in the
             // zone when the filter names cards; generic queries see every object.
-            // CR 607.2a: a pile filter reads the link store once for this scan.
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
             let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
             let filter_ctx = filter_ctx.scoped_to(&pile);
             for id in zone_population_ids(state, zone, filter) {
@@ -6001,7 +6001,8 @@ fn resolve_ref(
                             .with_granting_object(ctx.granting_object),
                     }
                     .with_pre_entry_battlefield(filter_ctx.pre_entry_battlefield);
-                    // CR 607.2a: a pile filter reads the link store once per player's scan.
+                    // CR 607.2a: a pile filter's direct `ExiledBySource`
+                    // membership reads the link store once per player's scan.
                     let pile = crate::game::filter::scan_linked_pile(state, filter, &pctx);
                     let pctx = pctx.scoped_to(&pile);
                     usize_to_i32_saturating(
@@ -6029,7 +6030,7 @@ fn resolve_ref(
             let zone = filter
                 .extract_in_zone()
                 .unwrap_or(crate::types::zones::Zone::Battlefield);
-            // CR 607.2a: a pile filter reads the link store once for this scan.
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
             let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
             let filter_ctx = filter_ctx.scoped_to(&pile);
             crate::game::targeting::zone_object_ids(state, zone)

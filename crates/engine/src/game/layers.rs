@@ -10532,7 +10532,7 @@ fn apply_combat_assignment_rule_effects_filtered(
         let condition_controller = combat_effect_condition_controller(state, &effect);
         let ctx =
             FilterContext::from_source_with_controller(effect.source_id, condition_controller);
-        // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
         let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
         let scan_ctx = ctx.scoped_to(&pile);
         let affected_ids: Vec<ObjectId> = scan_ids
@@ -12887,7 +12887,7 @@ fn apply_continuous_effect_filtered(
             condition_uses_recipient
                 || evaluate_condition(state, condition, condition_controller, effect.source_id)
         });
-        // CR 607.2a: a pile filter reads the link store once for this scan, not per candidate.
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
         let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
         let scan_ctx = ctx.scoped_to(&pile);
         newly_affected_ids = scan_ids

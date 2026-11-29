@@ -708,8 +708,9 @@ fn find_legal_targets_with_context(
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
                 // exile; the CR 722.3c retained prepare copy is not one.
-                // CR 607.2a: a pile filter reads the link store once for the exile
-                // scan, not once per exile card.
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership
+                // reads the link store once for the exile scan, not once per exile
+                // card.
                 Zone::Exile => {
                     super::filter::with_scan_linked_pile(state, filter, target_ctx, |scan_ctx| {
                         add_zone_targets(
