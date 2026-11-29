@@ -4423,7 +4423,9 @@ pub(super) fn handle_resolution_choice(
                                 // do not commute, so at a limit this batched gain and the same
                                 // cycles performed one at a time can land on different stored
                                 // totals; both are approximations of a total the engine
-                                // cannot represent.
+                                // cannot represent. The per-cycle amount was measured from
+                                // stored totals, so a cycle measured at the limit also
+                                // under-reports the gained-this-turn count.
                                 // A deferral stays ignored — the firewall excludes life
                                 // replacements, so none can be pending here.
                                 if let Err(effects::life::LifeChangeError::Unrepresentable(

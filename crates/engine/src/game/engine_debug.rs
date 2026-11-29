@@ -4201,6 +4201,10 @@ mod tests {
                 "got {:?}",
                 runner.state().waiting_for
             );
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
 
             // The gained-this-turn counter saturates at u32::MAX.
@@ -4224,6 +4228,10 @@ mod tests {
                 runner.state().waiting_for,
                 WaitingFor::Priority { .. }
             ));
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
         }
 
@@ -4621,6 +4629,10 @@ mod tests {
                 "reach guard: eleven doublers apply (CR 616.1f repeats until none remain)"
             );
             assert_eq!(runner.state().players[1].life_lost_this_turn, 2_048_000_000);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
 
             let mut scenario = self::scenario();
@@ -4632,6 +4644,10 @@ mod tests {
             assert_eq!(life(&runner, P1), i32::MIN);
             assert_eq!(runner.state().players[1].life_lost_this_turn, 4_096_000_000);
             assert_eq!(life_changes(&events), vec![(P1, -i32::MAX, Some(i32::MIN))]);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
             assert!(
                 matches!(
@@ -5016,6 +5032,10 @@ mod tests {
             assert_eq!(runner.state().players[1].life_lost_this_turn, u32::MAX);
             assert_eq!(life_changes(&events), vec![(P1, -i32::MAX, Some(i32::MIN))]);
             assert_eq!(runner.state().replacement_quantity_overflow, None);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
             assert!(
                 matches!(
@@ -5102,6 +5122,10 @@ mod tests {
                     (expected_life, expected_lost),
                     "the substituted loss applies, stopping at the limit (start {start_life})"
                 );
+                assert!(
+                    runner.state().stack.is_empty(),
+                    "no life-gain trigger is queued"
+                );
                 assert_eq!(p1p1(&runner, mate), 0, "no gain occurred, so no trigger");
                 assert_eq!(
                     matches!(
@@ -5175,6 +5199,10 @@ mod tests {
                  Tainted Remedy replaces with a loss of 2 (18, MAX); got ({}, {})",
                 player.life,
                 player.life_lost_this_turn
+            );
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
             );
             assert_eq!(p1p1(&runner, mate), 0, "no gain occurred, so no trigger");
         }
