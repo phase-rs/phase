@@ -88,7 +88,12 @@ pub enum ManaActivationPurpose {
 impl ManaActivationPurpose {
     /// CR 601.2h: whether `id` is held from this activation's tap payments.
     pub(crate) fn excludes_held(self, state: &GameState, id: ObjectId) -> bool {
-        self == Self::Planning && super::restrictions::payment_tap_reserved(state, id)
+        self == Self::Planning
+            && (super::restrictions::payment_tap_reserved(state, id)
+                || state
+                    .waiting_for
+                    .pending_cast_ref()
+                    .is_some_and(|pending| pending.holds_replicate_tap_reservation(id)))
     }
 }
 
@@ -1528,6 +1533,20 @@ fn begin_mana_ability_activation(
             required_zone
         )));
     }
+    // CR 601.2g + CR 605.3a + CR 107.6 + CR 601.2h: a held creature may
+    // tap for mana and untap before payment. Keep it available on the
+    // battlefield for the commit-time recheck.
+    if cost_removes_self_from_battlefield(&ability_def.cost)
+        && state
+            .pending_cast
+            .as_deref()
+            .or_else(|| state.waiting_for.pending_cast_ref())
+            .is_some_and(|pending| pending.holds_replicate_tap_reservation(source_id))
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "This permanent is reserved for a spell cost".into(),
+        ));
+    }
     if mana_ability_activation_begun(state, source_id, ability_index, ability_def) {
         return Err(EngineError::ActionNotAllowed(
             "A mana ability can't be activated again until it has resolved (CR 605.3c)".to_string(),
@@ -2352,10 +2371,11 @@ pub fn handle_sacrifice_for_mana_ability(
 
 fn deferred_spell_sacrifice_reserved(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_ref().is_some_and(|pending| {
-        pending
-            .deferred_sacrificed_permanents
-            .iter()
-            .any(|selection| selection.selected_object() == Some(object_id))
+        pending.holds_replicate_tap_reservation(object_id)
+            || pending
+                .deferred_sacrificed_permanents
+                .iter()
+                .any(|selection| selection.selected_object() == Some(object_id))
     })
 }
 
@@ -4373,6 +4393,12 @@ fn finish_mana_ability_cost_payment(
         // activation began, before any cost; never `mana_ability_definition`'s
         // post-payment live fallback (a pending without its snapshot is `Unknown`).
         let activation_cost = BoundActivationCost::of_definition(pending.ability_snapshot.as_ref());
+        // CR 401.5: synchronous auto-taps and cursor children are part of
+        // their caller's cost procedure. A manual child can also have a
+        // parked parent in its resume, even on the very same source.
+        if !resolves_automatically && is_ultimate_root {
+            retire_mana_activation_look(state, pending.player, pending.source_id, &pending.resume);
+        }
         let activation_event = super::casting_targets::emit_ability_activated(
             state,
             pending.player,
@@ -4871,8 +4897,48 @@ pub(super) fn continue_mana_ability_activation(
         *state = before;
         events.truncate(events_before);
         super::play_trace::mana_ability_reversed(state, source_id, place);
-        resume_mana_ability_root(state, player, resume, events)
+        cancel_mana_ability_activation(state, player, source_id, resume, events)
     })
+}
+
+/// CR 401.5 + CR 733.1: retire the cancelled activation before resuming what
+/// it was paying for. An enclosing activation on the same source keeps its look.
+pub(super) fn cancel_mana_ability_activation(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    resume: ManaAbilityResume,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    retire_mana_activation_look(state, player, source_id, &resume);
+    resume_mana_ability_root(state, player, resume, events)
+}
+
+pub(super) fn retire_mana_activation_look(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    resume: &ManaAbilityResume,
+) {
+    let same_source_is_enclosing = matches!(
+        resume,
+        ManaAbilityResume::ManaAbilityManaPayment { pending_mana_ability }
+            if pending_mana_ability.suspended_chain().any(|outer| {
+                outer.player == player && outer.source_id == source_id
+            })
+    ) || (resume.resumes_pending_cast()
+        && state.pending_cast.as_deref().is_some_and(|outer| {
+            outer.activation_ability_index.is_some()
+                && outer.ability.controller == player
+                && outer.object_id == source_id
+        }));
+    if !same_source_is_enclosing {
+        super::visibility::retire_foreign_library_look(
+            state,
+            player,
+            crate::types::game_state::ForeignLibraryLookAction::Activate(source_id),
+        );
+    }
 }
 
 pub(crate) fn resume_mana_ability_root(
@@ -5832,8 +5898,13 @@ fn cost_sacrifices_reserved_source(
     source_id: ObjectId,
     cost: &Option<AbilityCost>,
 ) -> bool {
-    deferred_spell_sacrifice_reserved(state, source_id)
-        && cost.as_ref().is_some_and(ability_cost_sacrifices_source)
+    (deferred_spell_sacrifice_reserved(state, source_id)
+        && cost.as_ref().is_some_and(ability_cost_sacrifices_source))
+        || (state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| pending.holds_replicate_tap_reservation(source_id))
+            && cost_removes_self_from_battlefield(cost))
 }
 
 fn ability_cost_sacrifices_source(cost: &AbilityCost) -> bool {
@@ -8442,6 +8513,7 @@ mod tests {
             (
                 "Token granted ability",
                 Effect::Token {
+                    enters_blocking: None,
                     name: "Test".to_string(),
                     power: crate::types::ability::PtValue::Fixed(1),
                     toughness: crate::types::ability::PtValue::Fixed(1),
@@ -8463,6 +8535,7 @@ mod tests {
                         position: crate::types::ability::LibraryPosition::Top,
                     })],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             ),
         ];

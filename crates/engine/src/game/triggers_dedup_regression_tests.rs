@@ -3077,6 +3077,7 @@ fn optional_draw_effect() -> Effect {
 /// than `Effect::Draw`, so it independently exercises the context-ref guard.
 fn optional_create_token_effect() -> Effect {
     Effect::Token {
+        enters_blocking: None,
         name: "Sliver".into(),
         power: crate::types::ability::PtValue::Fixed(1),
         toughness: crate::types::ability::PtValue::Fixed(1),
@@ -3092,6 +3093,7 @@ fn optional_create_token_effect() -> Effect {
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     }
 }
 

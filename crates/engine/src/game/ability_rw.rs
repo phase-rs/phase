@@ -1700,6 +1700,7 @@ fn collect_type_tags(type_filters: &[TypeFilter], tags: &mut BTreeSet<String>) -
             TypeFilter::Planeswalker => tags.insert("planeswalker".into()),
             TypeFilter::Battle => tags.insert("battle".into()),
             TypeFilter::Kindred => tags.insert("kindred".into()),
+            TypeFilter::Scheme => tags.insert("scheme".into()),
             TypeFilter::Subtype(s) => tags.insert(s.to_lowercase()),
             // Broad / non-positive / disjunctive type constraints ⇒ unextractable.
             TypeFilter::Permanent | TypeFilter::Card | TypeFilter::Any => return Some(Census::Any),
@@ -2008,6 +2009,9 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
             quality: _,
         } => legacy_quantity_expr(quantity),
         TriggerCondition::DuringPlayersTurn { player } => legacy_player_filter(player),
+        TriggerCondition::SourceIsAttacking { player } => {
+            player.as_deref().is_some_and(legacy_player_filter)
+        }
         TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
             conditions.iter().any(legacy_trigger_condition)
         }
@@ -2035,7 +2039,6 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceIsHarnessed
-        | TriggerCondition::SourceIsAttacking
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
         | TriggerCondition::SourceIsFaceDown
@@ -2084,6 +2087,10 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         // `ControllerRef` analogues, so the monarch subject axis stays here.
         | TriggerCondition::IsMonarch { .. }
         | TriggerCondition::IsPoisoned { .. }
+        // CR 508.5: same current-family subject scopes as the monarch's, and
+        // the defending anchor resolves from the same trigger event at fire
+        // time and resolution — stable, never a legacy re-prompt.
+        | TriggerCondition::IsDefendingPlayer { .. }
         | TriggerCondition::HasBoon { .. }
         | TriggerCondition::IsInitiative
         | TriggerCondition::NoMonarch
@@ -2237,6 +2244,8 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         // CR 725.1: no `legacy_player_scope` classifier exists; see the
         // `legacy_trigger_condition` sibling arm for the same reasoning.
         | StaticCondition::IsMonarch { .. }
+        // CR 508.5: same current-family subject scopes as the monarch's.
+        | StaticCondition::IsDefendingPlayer { .. }
         | StaticCondition::HasBoon { .. }
         // CR 122.1f: no `legacy_player_scope` classifier exists — same
         // reasoning as the monarch arm above.
@@ -2278,6 +2287,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
 }
@@ -2656,7 +2666,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => legacy_controller_ref(controller),
-        FilterProp::Attacking { defender: c }
+        FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
@@ -2974,7 +2984,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => member_bound_controller_ref(controller),
-        FilterProp::Attacking { defender: c }
+        FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
@@ -3809,6 +3819,7 @@ fn legacy_effect(x: &Effect) -> bool {
             attach_to,
             enter_with_counters,
             static_abilities,
+            additional_members,
             ..
         } => {
             legacy_quantity_expr(count)
@@ -3820,6 +3831,7 @@ fn legacy_effect(x: &Effect) -> bool {
                     .iter()
                     .any(|(_, q)| legacy_quantity_expr(q))
                 || static_abilities.iter().any(legacy_static_definition)
+                || additional_members.iter().any(|member| legacy_effect(member.effect()))
         }
         Effect::CopyTokenOf {
             target,
@@ -3980,6 +3992,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::TakeTheInitiative
         | Effect::Planeswalk
         | Effect::AbandonScheme
+        | Effect::SetSchemeInMotion { .. }
         | Effect::OpenAttractions { .. }
         | Effect::RollToVisitAttractions
         | Effect::AssembleContraptionsFromRollDifference
@@ -5101,6 +5114,10 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // module has no read/write walker for (delayed-trigger conditions are
         // not walked either).
         | Duration::UntilEvent { .. }
+        // CR 611.2a + CR 500.7: a turn identity, not player scope or
+        // condition — reads the global `current_extra_turn`, neither
+        // member-bound nor event-live.
+        | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
         | Duration::UntilEndOfNextTurnOf { player, .. }
@@ -6103,13 +6120,15 @@ fn rw_effect(
             keywords: _,
             tapped: _,
             count,
-            owner: _,
-            attach_to: _,
+            owner,
+            attach_to,
             enters_attacking: _,
             attack_destination,
+            enters_blocking,
             supertypes: _,
             static_abilities: _,
             enter_with_counters,
+            additional_members,
         } => {
             let mut p = RwProfile::empty();
             p.writes_external.set(StateKind::SetMembership);
@@ -6126,9 +6145,23 @@ fn rw_effect(
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_quantity_expr(count));
+            p.merge(rw_target_filter(owner));
+            if let Some(host) = attach_to {
+                p.merge(rw_target_filter(host));
+            }
             p.merge(rw_pt_value(power));
             p.merge(rw_pt_value(toughness));
             p.merge(rw_token_attack_destination(attack_destination));
+            // CR 509.1h: the blocking rider assigns a blocker in combat — a
+            // turn-structure write on the resolved attacker, like
+            // `BecomeBlocked`.
+            if let Some(blocking) = enters_blocking {
+                p.merge(ext_write(StateKind::TurnStructure));
+                flag_legacy_write_target(&mut p, blocking);
+            }
+            for member in additional_members {
+                p.merge(rw_effect(member.effect(), chain_root, pscope, chain_move_owner).0);
+            }
             (p, Some(WriteScope::Created))
         }
         Effect::CopyTokenOf {
@@ -6707,6 +6740,13 @@ fn rw_effect(
         | Effect::AbandonScheme
         | Effect::VentureIntoDungeon
         | Effect::SolveCase => (ext_write(StateKind::Other), None),
+        // CR 701.32b + CR 608.2h: re-firing reads the triggering event's
+        // scheme (identity plus the live face-down/command-zone check) and
+        // mutates no profiled state itself — the emitted event's downstream
+        // triggers carry their own profiles. `reads_event_live` (no KindSet)
+        // orders it against same-event writers of that scheme instead of
+        // auto-ordering.
+        Effect::SetSchemeInMotion { target: _ } => (reads_event_live(), None),
         // CR 725.1 + CR 725.3: the designation write, plus the chosen-target
         // write axis — "target opponent becomes the monarch" writes to a player
         // named by a CR 115.1 target slot, exactly like `Effect::ExtraTurn`.
@@ -7670,6 +7710,14 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         // member/event binding; the read profile is entirely determined by the
         // subject scope, classified through the shared `PlayerScope` walker.
         TriggerCondition::IsMonarch { player } => rw_player_scope(player),
+        // CR 508.5: the defending-player identity resolves two scopes — the
+        // subject and the defending anchor — both profiled through the
+        // shared `PlayerScope` walker.
+        TriggerCondition::IsDefendingPlayer { player } => {
+            let mut profile = rw_player_scope(player);
+            profile.merge(rw_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE));
+            profile
+        }
         // Digital-only Alchemy (no CR entry): "if you have a boon" reads the
         // holder's installed boons; like the monarch designation the read
         // profile is entirely determined by the subject scope.
@@ -7741,10 +7789,18 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
             reads_player_of(StateKind::JournalCast)
         }
         TriggerCondition::DuringPlayersTurn { player } => rw_player_filter(player),
+        TriggerCondition::SourceIsAttacking { player } => {
+            let mut profile = frozen_source_read();
+            if let Some(player) = player {
+                profile.merge(reads_event_live());
+                profile.bind_per_member();
+                profile.merge(rw_player_filter(player));
+            }
+            profile
+        }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceIsHarnessed
-        | TriggerCondition::SourceIsAttacking
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
         | TriggerCondition::SourceIsFaceDown
@@ -7831,6 +7887,13 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         // CR 725.1: see the `rw_trigger_condition` sibling — the read profile is
         // entirely determined by the monarch subject scope.
         StaticCondition::IsMonarch { player } => rw_player_scope(player),
+        // CR 508.5: see the `TriggerCondition::IsDefendingPlayer` arm — the
+        // subject and the defending anchor both profile.
+        StaticCondition::IsDefendingPlayer { player } => {
+            let mut profile = rw_player_scope(player);
+            profile.merge(rw_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE));
+            profile
+        }
         StaticCondition::HasBoon { player } => rw_player_scope(player),
         // CR 122.1f: the poison predicate reads the scoped player's poison
         // total (the sibling-mutable `PlayerLife` row), exactly like the
@@ -8958,6 +9021,7 @@ mod tests {
     }
     fn token(types: &[&str], count: QuantityExpr) -> Effect {
         Effect::Token {
+            enters_blocking: None,
             name: "t".into(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -8973,6 +9037,7 @@ mod tests {
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         }
     }
     /// The destination a token instruction names is a player-reference read:

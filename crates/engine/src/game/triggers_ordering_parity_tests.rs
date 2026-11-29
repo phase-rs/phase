@@ -1311,6 +1311,7 @@ fn put_counter_all(count: QuantityExpr) -> Effect {
 }
 fn token_power_src() -> Effect {
     Effect::Token {
+        enters_blocking: None,
         name: "Elemental".into(),
         power: crate::types::ability::PtValue::Fixed(1),
         toughness: crate::types::ability::PtValue::Fixed(1),
@@ -1326,6 +1327,7 @@ fn token_power_src() -> Effect {
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     }
 }
 fn return_all_creatures_gy_to_bf() -> Effect {

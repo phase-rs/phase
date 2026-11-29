@@ -3866,6 +3866,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::Indestructible
         | StaticMode::CantBeDestroyed
         | StaticMode::CantBeRegenerated
+        | StaticMode::CantSetSchemeInMotion
         | StaticMode::FlashBack
         | StaticMode::Shroud
         | StaticMode::Hexproof
@@ -3886,7 +3887,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CantCrew
         | StaticMode::CantPhaseIn
         | StaticMode::CrewContribution { .. }
-        | StaticMode::MayLookAtTopOfLibrary
+        | StaticMode::MayLookAtTopOfLibrary { .. }
         | StaticMode::MayLookAtFaceDown
         | StaticMode::CantBeTurnedFaceUp
         | StaticMode::MayChooseNotToUntap
@@ -7976,6 +7977,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::Indestructible
         | StaticMode::CantBeDestroyed
         | StaticMode::CantBeRegenerated
+        | StaticMode::CantSetSchemeInMotion
         | StaticMode::FlashBack
         | StaticMode::Shroud
         | StaticMode::Hexproof
@@ -7996,7 +7998,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::CantCrew
         | StaticMode::CantPhaseIn
         | StaticMode::CrewContribution { .. }
-        | StaticMode::MayLookAtTopOfLibrary
+        | StaticMode::MayLookAtTopOfLibrary { .. }
         | StaticMode::MayLookAtFaceDown
         | StaticMode::CantBeTurnedFaceUp
         | StaticMode::MayChooseNotToUntap
@@ -8528,7 +8530,7 @@ fn fire_time_conditions_read_projected_resource_scoped(
     // `synthesize_granted_keyword_triggers` / `KeywordTriggerInstaller` and — for
     // off-zone grants, and in any state where layer 6 has not (re)installed them —
     // never land on `obj.trigger_definitions`, so loop (i) cannot reach them. A
-    // granted Dethrone (CR 702.105a) carries a fire-time intervening-if reading the
+    // granted Dethrone (CR 702.105a) carries an event-time qualifier reading the
     // defending player's `LifeTotal` (CR 119, a projected axis this pass zeroes); a
     // dormant such condition would arm mid-extrapolation and break the replay.
     // Reuse the collection path's synthesis authority (single authority, no

@@ -1630,6 +1630,7 @@ fn apply_action_boundary_core(
     // The reducer fills a fresh `ActionResult`, so its events begin at index 0.
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, 0);
+    super::visibility::begin_foreign_library_look_boundary(state, semantic_owner, &action);
     let mut result = match if payment_transaction::owns_action(state, &action) {
         // All staged-payment actions enter through this admission point. The
         // authenticated actor is recorded for deterministic replay; the
@@ -1733,6 +1734,7 @@ fn apply_action_boundary_core(
         let reversal = result.waiting_for.clone();
         *state = boundary_snapshot.as_ref().clone();
         state.waiting_for = reversal;
+        super::visibility::finish_foreign_library_look_boundary(state, &result);
         return Ok(RawActionApplication {
             result,
             journal_start,
@@ -1943,6 +1945,7 @@ fn apply_action_boundary_core(
         token_clause_at_start,
         &result.events,
     );
+    super::visibility::finish_foreign_library_look_boundary(state, &result);
     // Do not carry the core's window into finalization: that pass owns its own
     // scope over convergence, auto-pass, and re-convergence.
     state.ingress_life_window = None;
@@ -2167,6 +2170,27 @@ fn reconcile_parked_unless_payment_after_departure(
 ) -> Result<bool, EngineError> {
     if departure.is_none() {
         return Ok(false);
+    }
+    if let WaitingFor::UnlessBlightChoice {
+        player,
+        counters,
+        creatures,
+        ..
+    } = &mut result.waiting_for
+    {
+        let eligible = effects::blight::eligible_blight_creatures(state, *player, *counters);
+        if eligible.is_empty() {
+            *result = engine_payment_choices::handle_unless_blight_choice(
+                state,
+                result.waiting_for.clone(),
+                None,
+                &mut result.events,
+            )?;
+        } else {
+            *creatures = eligible;
+        }
+        state.waiting_for = result.waiting_for.clone();
+        return Ok(true);
     }
     match parked_unless_payment_repair(state, &result.waiting_for) {
         Some(ParkedPaymentRepair::StalePrompt) => {
@@ -2680,6 +2704,9 @@ pub(crate) fn finalize_persisted_restore(
     recovered_terminal_rest: bool,
 ) -> Result<(), PersistedRestoreError> {
     finalize_rules_state(state);
+    super::casting_costs::restore_conspire_payment_origin(state);
+    super::casting_costs::validate_restored_replicate_payment(state)
+        .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     restore_engine_derived_retarget_prompts(state)?;
     let recovered_terminal_rest =
         recovered_terminal_rest || recover_terminal_resolution_rest_on_restore(state)?;
@@ -3125,6 +3152,7 @@ fn finish_action_boundary_with_lifecycle(
         carry_answer_receipts(&boundary_snapshot, state);
     }
     result.waiting_for = state.waiting_for.clone();
+    super::visibility::finish_foreign_library_look_boundary(state, &result);
     if matches!(mode, PublicFinalizeMode::Immediate) {
         finalize_display_state(state);
     }
@@ -6528,10 +6556,11 @@ fn submit_ordinary_phyrexian_choices(
                 Some(spell_object),
                 Some(&activation_ctx),
             );
-            let permissions = super::static_abilities::build_cost_permission_context(
+            let permissions = super::static_abilities::build_cost_permission_context_for_payment(
                 state,
                 player,
                 mana_spend_permission,
+                Some(&activation_ctx),
             );
             mana_payment::compute_phyrexian_shards(
                 &player_pool,
@@ -7801,6 +7830,7 @@ fn seed_representative_fodder(
         owner,
         count: 1,
         copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(profile.clone()),
             display: crate::game::game_object::DisplayIdentity {
                 display_source: crate::game::game_object::DisplaySource::Token,
@@ -9008,6 +9038,7 @@ pub(super) fn apply_for_seat_with_mode(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CostMoveDrainBoundary {
     ReplacementDelivered { action_event_start: usize },
+    ReplacementAbandoned { action_event_start: usize },
     ReplacementPrevented { action_event_start: usize },
     PriorityBoundary,
 }
@@ -9028,7 +9059,8 @@ pub(crate) fn drain_pending_cost_move_resume(
         return Ok(None);
     }
     let eligible = match boundary {
-        CostMoveDrainBoundary::ReplacementDelivered { .. } => matches!(
+        CostMoveDrainBoundary::ReplacementDelivered { .. }
+        | CostMoveDrainBoundary::ReplacementAbandoned { .. } => matches!(
             state.pending_cost_move_resume,
             Some(
                 PendingCostMoveResume::Cast { .. }
@@ -9116,6 +9148,7 @@ pub(crate) fn drain_pending_cost_move_resume(
 
     let action_event_start = match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { action_event_start }
+        | CostMoveDrainBoundary::ReplacementAbandoned { action_event_start }
         | CostMoveDrainBoundary::ReplacementPrevented { action_event_start } => {
             Some(action_event_start)
         }
@@ -9737,11 +9770,14 @@ fn drain_pending_deferred_life_cost_resume(
                         "Deferred life payment is missing its cast or activation root".to_string(),
                     )
                 })?;
+                let pay_life = if super::casting::pending_suspend(&pending, player).is_some() {
+                    super::life_costs::pay_life_as_cost
+                } else {
+                    super::life_costs::pay_life_as_cast_or_activation_cost
+                };
                 let mut remaining = remaining_life_payments.into_iter();
                 while let Some(amount) = remaining.next() {
-                    match super::life_costs::pay_life_as_cast_or_activation_cost(
-                        state, player, amount, events,
-                    ) {
+                    match pay_life(state, player, amount, events) {
                         super::life_costs::PayLifeCostResult::Paid { .. } => {}
                         super::life_costs::PayLifeCostResult::PaidWithDeferredSubstitution {
                             ..
@@ -13389,6 +13425,19 @@ fn apply_non_priority_pass_action(
             let resolution_permission = casting::current_resolution_cast_permission_index(
                 state, *player, *object_id, *card_id,
             );
+            if resolution_permission.is_none()
+                && casting::library_spell_face_choice(state, *object_id)
+                && !casting::library_spell_face_is_castable(
+                    state,
+                    *player,
+                    *object_id,
+                    casting::ModalCardFace::from_back_face(back_face),
+                )
+            {
+                return Err(EngineError::InvalidAction(
+                    "That face cannot be cast from the library now".to_string(),
+                ));
+            }
             // Validate the exact indexed paid-cleanup root before changing the
             // visible face or its election flags. A forged receipt must leave
             // the prompt, object, permissions, triggers, journal, and events
@@ -14933,6 +14982,28 @@ fn apply_non_priority_pass_action(
             )?
         }
         // CR 118.12: Player decided whether to pay an "unless pays" cost.
+        (
+            waiting_for @ WaitingFor::UnlessBlightChoice { .. },
+            GameAction::SelectCards { cards },
+        ) => {
+            return engine_payment_choices::handle_unless_blight_choice(
+                state,
+                waiting_for.clone(),
+                Some(&cards),
+                &mut events,
+            );
+        }
+        (
+            waiting_for @ WaitingFor::UnlessBlightChoice { .. },
+            GameAction::PayUnlessCost { pay: false },
+        ) => {
+            return engine_payment_choices::handle_unless_blight_choice(
+                state,
+                waiting_for.clone(),
+                None,
+                &mut events,
+            );
+        }
         (waiting_for @ WaitingFor::UnlessPayment { .. }, GameAction::PayUnlessCost { pay }) => {
             return engine_payment_choices::handle_unless_payment(
                 state,
@@ -15042,9 +15113,10 @@ fn apply_non_priority_pass_action(
                 ..
             },
             GameAction::CancelCast,
-        ) => mana_abilities::resume_mana_ability_root(
+        ) => mana_abilities::cancel_mana_ability_activation(
             state,
             pending_mana_ability.player,
+            pending_mana_ability.source_id,
             pending_mana_ability.resume.clone(),
             &mut events,
         )?,
@@ -15100,7 +15172,7 @@ fn apply_non_priority_pass_action(
             wf
         }
         (WaitingFor::ManaPayment { player, .. }, GameAction::CancelCast) => {
-            // CR 601.2i: Cancelling at mana payment rolls back the cast — pop
+            // CR 601.2 + CR 733.1: Cancelling at mana payment rolls back the cast — pop
             // the stack entry placed at announcement and return the object to
             // its origin zone via `cancel_pending_cast`.
             ensure_assist_cancellation_is_allowed(state)?;
@@ -15156,7 +15228,7 @@ fn apply_non_priority_pass_action(
             waiting_for
         }
         (WaitingFor::ChooseXValue { player, .. }, GameAction::CancelCast) => {
-            // CR 601.2f + CR 601.2i: Caster may back out before committing to an
+            // CR 601.2f + CR 733.1: Caster may back out before committing to an
             // X value. Pop the stack entry placed at announcement and restore.
             ensure_assist_cancellation_is_allowed(state)?;
             let player = *player;
@@ -15205,6 +15277,22 @@ fn apply_non_priority_pass_action(
                 // Payment restrictions ("Spend only [colors] mana on X") are carried as payment-allocation
                 // metadata in SpellMeta and enforced during mana payment.
                 let mut trial = pending.as_ref().clone();
+                if let Some(crate::types::ability::AdditionalCost::Required(cost)) =
+                    &trial.additional_cost_flow
+                {
+                    if casting_costs::bounded_blight_cost_max(state, player, trial.object_id, cost)
+                        .is_some_and(|max| {
+                            value > max
+                                || !casting_costs::bounded_blight_x_can_be_paid(
+                                    state, player, cost, value,
+                                )
+                        })
+                    {
+                        return Err(EngineError::InvalidAction(format!(
+                            "X={value} cannot pay the Blight cost"
+                        )));
+                    }
+                }
                 trial.ability.set_chosen_x_recursive(value);
                 trial.cost.concretize_x(value);
                 if trial.activation_ability_index.is_some()
@@ -15594,7 +15682,7 @@ fn apply_non_priority_pass_action(
                 )?,
             }
         }
-        // CR 601.2i: CancelCast during Phyrexian payment rolls back the cast —
+        // CR 601.2 + CR 733.1: CancelCast during Phyrexian payment rolls back the cast —
         // mirrors the ManaPayment CancelCast path.
         (WaitingFor::PhyrexianPayment { player, .. }, GameAction::CancelCast) => {
             ensure_assist_cancellation_is_allowed(state)?;
@@ -16441,6 +16529,7 @@ fn apply_non_priority_pass_action(
                 source_id: _,
                 legal_targets,
                 pending_ability,
+                chosen_hosts,
             },
             GameAction::ChooseTarget { target },
         ) => {
@@ -16455,64 +16544,26 @@ fn apply_non_priority_pass_action(
                     ));
                 }
             };
-            // Fail-closed liveness backstop: the choice was offered moments
-            // ago against incarnation-current battlefield objects, and
-            // nothing resolves during a prompt — but a stale answer must
-            // never bind a departed host.
-            let host = match &chosen {
-                TargetRef::Object(id) => {
-                    let live = state
-                        .objects
-                        .get(id)
-                        .is_some_and(|obj| obj.zone == Zone::Battlefield);
-                    if !live {
-                        return Err(EngineError::InvalidAction(
-                            "ChooseTokenHost: chosen host is no longer legal".to_string(),
-                        ));
-                    }
-                    super::game_object::AttachTarget::Object(*id)
-                }
-                TargetRef::Player(id) => super::game_object::AttachTarget::Player(*id),
-            };
-            // CR 400.7 (F2): the stamped incarnation pin must still be
-            // current. At the sandbox/debug boundary an offered object can
-            // leave and return during the prompt with the same stored
-            // ObjectId and a new incarnation — a new object that must not
-            // receive the Role. The pin lives in the pending ability's
-            // stamped batch (the single stamp authority); absence of a pin
-            // means a non-boon prompt, which skips this check.
-            if let TargetRef::Object(id) = &chosen {
-                let stale = pending_ability
-                    .context
-                    .boon_trigger_batch_objects
-                    .iter()
-                    .find(|pin| pin.object_id == *id)
-                    .is_some_and(|pin| !pin.is_current(state));
-                if stale {
-                    return Err(EngineError::InvalidAction(
-                        "ChooseTokenHost: chosen host is no longer the stamped object".to_string(),
-                    ));
-                }
+            let mut chosen_hosts = chosen_hosts.clone();
+            if chosen_hosts.is_empty() {
+                chosen_hosts.resize(
+                    super::effects::token::legacy_token_host_member(pending_ability),
+                    None,
+                );
             }
-            // CR 303.4c + CR 608.2d: re-verify projected attach legality at
-            // accept time — a protection grant could have landed between the
-            // offer snapshot and this answer (only prompt answers interleave,
-            // but the check is cheap and load-bearing against tag forgery).
-            if !super::effects::token::boon_host_passes_projected_legality(
+            // CR 608.2d: Revalidate against the current member's host pool,
+            // including the stamped incarnation for a boon.
+            if !super::effects::token::token_host_choice_is_legal(
                 state,
                 pending_ability,
+                chosen_hosts.len(),
                 &chosen,
             ) {
                 return Err(EngineError::InvalidAction(
-                    "ChooseTokenHost: chosen host cannot be enchanted".to_string(),
+                    "ChooseTokenHost: chosen host is no longer legal".to_string(),
                 ));
             }
-            // Digital-only Alchemy (no CR entry): resume the paused token
-            // creation with the choice bound. The pause pass mutated nothing
-            // (it returned before proposing), so re-entry applies exactly
-            // once; the override skips the pause branch, so a resumed
-            // resolution never prompts twice.
-            //
+            chosen_hosts.push(Some(chosen));
             // CR 616.1: clear the answered host prompt BEFORE re-entering the
             // token resolver, so anything non-Priority afterwards is a pause
             // the resumed creation opened itself (replacement ordering on
@@ -16524,11 +16575,11 @@ fn apply_non_priority_pass_action(
             state.waiting_for = WaitingFor::Priority {
                 player: active_player,
             };
-            super::effects::token::resolve_with_host_override(
+            super::effects::token::resolve_with_token_hosts(
                 state,
                 &pending,
                 &mut events,
-                Some(host),
+                chosen_hosts,
             )
             .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
             if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
@@ -16542,7 +16593,7 @@ fn apply_non_priority_pass_action(
             WaitingFor::EquipTarget {
                 player,
                 equipment_id,
-                valid_targets,
+                ..
             },
             GameAction::Equip {
                 equipment_id: eq_id,
@@ -16554,22 +16605,16 @@ fn apply_non_priority_pass_action(
                     "Equipment ID mismatch".to_string(),
                 ));
             }
-            if !valid_targets.contains(&target_id) {
+            let p = *player;
+            // A saved offer or an intervening concession can name a target
+            // that is now illegal. Bind both objects only on a legal pick.
+            if !equip_activation_targets(state, p, eq_id)?.contains(&target_id) {
                 return Err(EngineError::InvalidAction(
                     "Invalid equip target".to_string(),
                 ));
             }
-            let p = *player;
-            push_keyword_action(
-                state,
-                p,
-                eq_id,
-                KeywordAction::Equip {
-                    equipment_id: eq_id,
-                    target_creature_id: target_id,
-                },
-                &mut events,
-            )
+            let action = KeywordAction::equip(&state.objects[&eq_id], &state.objects[&target_id]);
+            push_keyword_action(state, p, eq_id, action, &mut events)
         }
         // CR 602.2b + CR 601.2c/601.2h: no cost is paid until the equip
         // announcement, so backing out before target selection is complete
@@ -18790,6 +18835,13 @@ pub(crate) fn validate_retarget_submission(
                 .unwrap_or(false)
         })
     };
+    if !crate::game::ability_utils::changed_target_runs_satisfy_shared_qualities(
+        state, &mutated, &derived, &changed,
+    ) {
+        return Err(EngineError::InvalidAction(
+            "Retarget: targets do not satisfy the declaration's shared quality".into(),
+        ));
+    }
     crate::game::ability_utils::unchanged_targets_stay_legal(
         state,
         pre,
@@ -19227,7 +19279,7 @@ fn record_exile_play_permission(
 /// CR 116.2a) — not a spell cast — so CR 601.2a does not apply here; CR 401.5
 /// governs top-of-library visibility during the special action. Receives the
 /// pre-captured `(src_id, frequency)` that was resolved BEFORE the zone change
-/// — `top_of_library_permission_source` reads `library.front()`, which no
+/// — `top_of_library_grant_for_object` reads `library.front()`, which no
 /// longer points to the played land after the land is delivered to the
 /// battlefield. `Unlimited` permissions (Future Sight, Bolas's Citadel) do not
 /// spend a slot.
@@ -19674,33 +19726,19 @@ fn handle_play_land(
     // Bolas's Citadel, Magus of the Future, The Fourth Doctor).
     //
     // IMPORTANT: capture (src_id, frequency) HERE — before the zone change.
-    // `top_of_library_permission_source` reads `library.front()`, which will
+    // `top_of_library_grant_for_object` reads `library.front()`, which will
     // point to the next card once the land is delivered to the battlefield.
     // Recording in the post-delivery epilogue would always see the wrong top
     // card and silently skip the once-per-turn slot, allowing a OncePerTurn
     // permission to be reused indefinitely. CR 305.1 + CR 116.2a + CR 401.5:
     // land play is a special action, not a spell cast (CR 601.2a does not apply).
-    let library_permission_src: Option<(ObjectId, crate::types::statics::CastFrequency)> =
-        super::casting::top_of_library_permission_source(
-            state,
-            player,
-            Some(crate::types::ability::CardPlayMode::Play),
-        )
-        .and_then(|(top_id, src_id, frequency, _)| {
-            if top_id != object_id {
-                return None;
-            }
-            // CR 305.1: only land cards qualify for the Play-permission path.
-            let obj = state.objects.get(&top_id)?;
-            if !obj
-                .card_types
-                .core_types
-                .contains(&crate::types::card_type::CoreType::Land)
-            {
-                return None;
-            }
-            Some((src_id, frequency))
-        });
+    let library_permission_src = super::casting::top_of_library_grant_for_object(
+        state,
+        player,
+        object_id,
+        crate::types::ability::CardPlayMode::Play,
+    )
+    .map(|grant| (grant.source, grant.frequency));
     let in_library_with_permission = library_permission_src.is_some();
     // CR 116.2a: a land is put onto the battlefield "from the zone it was in", so
     // the play authority is elected by ZONE ELIGIBILITY, not by the exile zone
@@ -20410,12 +20448,12 @@ fn mana_unit_eligible_for_cost(
     })
 }
 
-fn handle_equip_activation(
-    state: &mut GameState,
+/// Legal choices for this player's equip announcement on the current board.
+fn equip_activation_targets(
+    state: &GameState,
     player: PlayerId,
     equipment_id: ObjectId,
-    events: &mut Vec<GameEvent>,
-) -> Result<WaitingFor, EngineError> {
+) -> Result<Vec<ObjectId>, EngineError> {
     // Validate sorcery-speed timing: main phase, empty stack, active player
     match state.phase {
         Phase::PreCombatMain | Phase::PostCombatMain => {}
@@ -20442,9 +20480,9 @@ fn handle_equip_activation(
         .ok_or_else(|| EngineError::InvalidAction("Equipment not found".to_string()))?;
 
     // Validate it's an equipment on the battlefield controlled by player
-    if obj.zone != Zone::Battlefield {
+    if !obj.is_phased_in_permanent() {
         return Err(EngineError::InvalidAction(
-            "Equipment is not on the battlefield".to_string(),
+            "Equipment is not a phased-in permanent".to_string(),
         ));
     }
     if obj.controller != player {
@@ -20463,25 +20501,53 @@ fn handle_equip_activation(
         ));
     }
 
-    // Find valid targets: creatures controlled by the equipping player on battlefield
-    let valid_targets: Vec<ObjectId> = state
-        .battlefield
-        .iter()
-        .copied()
-        .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .map(|o| {
-                    o.controller == player
-                        && o.card_types
-                            .core_types
-                            .contains(&crate::types::card_type::CoreType::Creature)
-                })
-                .unwrap_or(false)
-        })
-        .collect();
+    // CR 702.6a + CR 115.2 + CR 601.2c: equip targets "creature you control";
+    // the targeting authority also excludes a creature the Equipment's ability
+    // can't target (shroud, CR 702.18a; protection, CR 702.16b) or one that
+    // phased out (CR 702.26b). The resolution recheck
+    // (`stack::resolve_keyword_action`) reads the same authority with the same
+    // filter (CR 608.2b).
+    Ok(super::targeting::find_legal_targets(
+        state,
+        &TargetFilter::equip_target(),
+        player,
+        equipment_id,
+    )
+    .into_iter()
+    .filter_map(|target| match target {
+        TargetRef::Object(id) => Some(id),
+        TargetRef::Player(_) => None,
+    })
+    .collect())
+}
 
+/// A concession can change the available targets while the controller is
+/// choosing. Keep the pending offer current without picking on their behalf;
+/// even an empty offer can be canceled before anything has been paid.
+pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
+    if let WaitingFor::EquipTarget {
+        player,
+        equipment_id,
+        ..
+    } = state.waiting_for
+    {
+        let valid_targets =
+            equip_activation_targets(state, player, equipment_id).unwrap_or_default();
+        state.waiting_for = WaitingFor::EquipTarget {
+            player,
+            equipment_id,
+            valid_targets,
+        };
+    }
+}
+
+fn handle_equip_activation(
+    state: &mut GameState,
+    player: PlayerId,
+    equipment_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let valid_targets = equip_activation_targets(state, player, equipment_id)?;
     if valid_targets.is_empty() {
         return Err(EngineError::ActionNotAllowed(
             "No valid creatures to equip".to_string(),
@@ -20492,14 +20558,14 @@ fn handle_equip_activation(
     // + priority window; we skip only the target-selection UI.
     if valid_targets.len() == 1 {
         let target_id = valid_targets[0];
+        // CR 601.2c + CR 400.7: the target is pinned as it is chosen.
+        let action =
+            KeywordAction::equip(&state.objects[&equipment_id], &state.objects[&target_id]);
         return Ok(push_keyword_action(
             state,
             player,
             equipment_id,
-            KeywordAction::Equip {
-                equipment_id,
-                target_creature_id: target_id,
-            },
+            action,
             events,
         ));
     }
@@ -24868,6 +24934,7 @@ mod stage2_injector_tests {
             let mut a = shape_b(
                 src,
                 Effect::Token {
+                    enters_blocking: None,
                     name: "Cursed Role".to_string(),
                     power: PtValue::Fixed(1),
                     toughness: PtValue::Fixed(1),
@@ -24884,6 +24951,7 @@ mod stage2_injector_tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             );
             a.repeat_for = Some(QuantityExpr::Ref {
@@ -27924,6 +27992,7 @@ mod cost_move_drain_priority_boundary_tests {
                 trigger_event: None,
                 effect_description: None,
                 remaining: Vec::new(),
+                blight: None,
                 unpaid_suffix: None,
             });
         let mut events = Vec::new();

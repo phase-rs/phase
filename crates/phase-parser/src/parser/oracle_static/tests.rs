@@ -22,7 +22,9 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::keywords::{Keyword, ProtectionColorSet, ProtectionTarget, WardCost};
 use crate::types::mana::{ManaColor, ManaCost};
-use crate::types::statics::{AdditionalCostTaxAction, CrewAction, CrewContributionKind};
+use crate::types::statics::{
+    AdditionalCostTaxAction, CostModifyMode, CrewAction, CrewContributionKind,
+};
 use crate::types::zones::Zone;
 
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
@@ -12751,9 +12753,12 @@ fn static_as_long_as_equipped_creature_is_attacking_grants_first_strike_to_host(
     );
 
     let attacking_gate = StaticCondition::RecipientMatchesFilter {
-        filter: TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }]),
-        ),
+        filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
+        ])),
     };
 
     // Supported static: first strike on the host, gated on the host attacking.
@@ -12808,9 +12813,12 @@ fn static_as_long_as_enchanted_creature_is_attacking_gate_binds_to_host() {
     assert_eq!(
         defs[0].condition,
         Some(StaticCondition::RecipientMatchesFilter {
-            filter: TargetFilter::Typed(
-                TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }])
-            ),
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }
+            ])),
         }),
     );
 }
@@ -12989,9 +12997,12 @@ fn static_as_long_as_attacking_bare_must_be_blocked_models_requirement() {
     assert_eq!(
         defs[1].condition,
         Some(StaticCondition::RecipientMatchesFilter {
-            filter: TargetFilter::Typed(
-                TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }])
-            ),
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }
+            ])),
         }),
     );
     // No Unimplemented residual for a fully-modeled requirement.
@@ -13014,9 +13025,12 @@ fn static_as_long_as_attacking_pure_must_be_blocked_models_requirement() {
     assert_eq!(
         defs[0].condition,
         Some(StaticCondition::RecipientMatchesFilter {
-            filter: TargetFilter::Typed(
-                TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }])
-            ),
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }
+            ])),
         }),
     );
 }
@@ -13579,7 +13593,12 @@ fn static_max_untap_static_orb_conditional() {
 #[test]
 fn static_you_may_look_at_top_card_of_library() {
     let def = parse_static_line("You may look at the top card of your library any time.").unwrap();
-    assert_eq!(def.mode, StaticMode::MayLookAtTopOfLibrary);
+    assert_eq!(
+        def.mode,
+        StaticMode::MayLookAtTopOfLibrary {
+            library: crate::types::ability::ControllerRef::You
+        }
+    );
     assert_eq!(
         def.affected,
         Some(TargetFilter::Typed(
@@ -14725,7 +14744,10 @@ fn static_attacking_creatures_you_control_have_double_strike() {
         Some(TargetFilter::Typed(
             TypedFilter::creature()
                 .controller(ControllerRef::You)
-                .properties(vec![FilterProp::Attacking { defender: None }]),
+                .properties(vec![FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }]),
         ))
     );
     assert!(def
@@ -14743,6 +14765,7 @@ fn static_creatures_attacking_your_opponents_have_double_strike() {
         def.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::Opponent)
             }]
         ),))
@@ -14767,6 +14790,7 @@ fn static_creatures_attacking_enchanted_player_have_trample() {
         def.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::EnchantedPlayer)
             }]
         ),))
@@ -14789,6 +14813,7 @@ fn static_creatures_attacking_opponents_and_planeswalkers_get_pump() {
         def.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::Opponent)
             }]
         ),))
@@ -14806,6 +14831,7 @@ fn static_creatures_attacking_you_get_pump() {
         def.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::You)
             }]
         ),))
@@ -14829,6 +14855,7 @@ fn static_creatures_attacking_last_chosen_player_scope() {
         menace.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::SourceChosenPlayer)
             }]
         ),))
@@ -14844,6 +14871,7 @@ fn static_creatures_attacking_last_chosen_player_scope() {
         pump.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::SourceChosenPlayer)
             }]
         ),))
@@ -14858,6 +14886,7 @@ fn static_creatures_attacking_last_chosen_player_scope() {
         short.affected,
         Some(TargetFilter::Typed(TypedFilter::creature().properties(
             vec![FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::SourceChosenPlayer)
             }]
         ),))
@@ -14887,6 +14916,7 @@ fn triarch_stalker_choose_opponent_persists_for_last_chosen_player_static() {
         parsed.statics.iter().any(|s| matches!(
             &s.affected,
             Some(TargetFilter::Typed(tf)) if tf.properties.contains(&FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::SourceChosenPlayer),
             })
         )),
@@ -15074,6 +15104,7 @@ fn granted_static_reader_persists_last_chosen_player() {
         parsed.statics.iter().any(|s| matches!(
             &s.affected,
             Some(TargetFilter::Typed(tf)) if tf.properties.contains(&FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::SourceChosenPlayer),
             })
         )),
@@ -15896,7 +15927,9 @@ fn static_grant_replicate_hatchery_sliver() {
     assert_eq!(
         def.mode,
         StaticMode::CastWithKeyword {
-            keyword: Keyword::Replicate(ManaCost::SelfManaCost),
+            keyword: Keyword::Replicate(crate::types::keywords::ReplicateCost::Mana(
+                ManaCost::SelfManaCost
+            )),
         }
     );
     let Some(TargetFilter::Typed(tf)) = &def.affected else {
@@ -20245,9 +20278,10 @@ fn static_unblocked_attacking_ninjas_you_control_have_lifelink() {
         assert!(tf.properties.contains(&FilterProp::BlockStatus {
             status: AttackerBlockStatus::Unblocked
         }));
-        assert!(tf
-            .properties
-            .contains(&FilterProp::Attacking { defender: None }));
+        assert!(tf.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None
+        }));
     } else {
         panic!(
             "Expected Typed filter with Ninja subtype, got {:?}",
@@ -20268,9 +20302,10 @@ fn static_attacking_ninjas_you_control_have_deathtouch() {
     if let Some(TargetFilter::Typed(tf)) = &def.affected {
         assert_eq!(tf.get_subtype(), Some("Ninja"));
         assert_eq!(tf.controller, Some(ControllerRef::You));
-        assert!(tf
-            .properties
-            .contains(&FilterProp::Attacking { defender: None }));
+        assert!(tf.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None
+        }));
         assert!(!tf.properties.contains(&FilterProp::BlockStatus {
             status: AttackerBlockStatus::Unblocked
         }));
@@ -33216,6 +33251,7 @@ fn top_of_library_cast_permission_realmwalker() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Cast);
             assert_eq!(frequency, CastFrequency::Unlimited);
@@ -33254,6 +33290,7 @@ fn top_of_library_cast_permission_future_sight_compound() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(frequency, CastFrequency::Unlimited);
@@ -33281,6 +33318,7 @@ fn top_of_library_object_form_unconditional() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(frequency, CastFrequency::Unlimited);
@@ -33417,7 +33455,12 @@ fn top_of_library_object_form_does_not_shadow_neighbours() {
     let look = parse_static_line("You may look at the top card of your library any time.")
         .expect("look-at line must still parse");
     assert!(
-        matches!(look.mode, StaticMode::MayLookAtTopOfLibrary),
+        matches!(
+            look.mode,
+            StaticMode::MayLookAtTopOfLibrary {
+                library: crate::types::ability::ControllerRef::You
+            }
+        ),
         "expected MayLookAtTopOfLibrary, got {look:?}"
     );
 
@@ -33544,6 +33587,7 @@ fn top_of_library_cast_permission_crystal_skull_historic_disjunctive() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(frequency, CastFrequency::Unlimited);
@@ -33593,6 +33637,7 @@ fn top_of_library_cast_permission_locked_hothouse_mixed_disjunctive() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(frequency, CastFrequency::Unlimited);
@@ -33684,6 +33729,7 @@ fn top_of_library_cast_permission_bolas_alt_cost() {
             play_mode,
             frequency: CastFrequency::Unlimited,
             alt_cost: Some(crate::types::ability::AbilityCost::PayLife { amount }),
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(
@@ -33765,6 +33811,7 @@ fn top_of_library_cast_permission_once_per_turn_disjunctive() {
             play_mode,
             frequency,
             ref alt_cost,
+            ..
         } => {
             assert_eq!(play_mode, CardPlayMode::Play);
             assert_eq!(frequency, CastFrequency::OncePerTurn);
@@ -33819,7 +33866,7 @@ fn the_fourth_doctor_full_card_parse() {
         parsed
             .statics
             .iter()
-            .any(|s| matches!(s.mode, StaticMode::MayLookAtTopOfLibrary)),
+            .any(|s| matches!(s.mode, StaticMode::MayLookAtTopOfLibrary { .. })),
         "expected MayLookAtTopOfLibrary static, got {:?}",
         parsed.statics
     );
@@ -33835,6 +33882,7 @@ fn the_fourth_doctor_full_card_parse() {
             play_mode,
             frequency,
             alt_cost,
+            ..
         } => {
             assert_eq!(*play_mode, CardPlayMode::Play);
             assert_eq!(*frequency, CastFrequency::OncePerTurn);
@@ -37034,6 +37082,7 @@ fn assemble_the_players_once_per_turn_top_of_library() {
             play_mode,
             frequency,
             alt_cost,
+            ..
         } => {
             assert_eq!(*play_mode, CardPlayMode::Cast);
             assert_eq!(*frequency, CastFrequency::OncePerTurn);
@@ -37123,11 +37172,15 @@ fn johann_apprentice_sorcerer_once_per_turn_top_of_library() {
 fn top_of_library_frequency_display_roundtrip() {
     use std::str::FromStr;
     let unlimited = StaticMode::TopOfLibraryCastPermission {
+        library: crate::types::ability::ControllerRef::You,
+        mana_spend_permission: None,
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::Unlimited,
         alt_cost: None,
     };
     let once = StaticMode::TopOfLibraryCastPermission {
+        library: crate::types::ability::ControllerRef::You,
+        mana_spend_permission: None,
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::OncePerTurn,
         alt_cost: None,
@@ -42061,7 +42114,7 @@ fn bello_verbatim_line_retains_each_compound_subject_owner() {
 
 /// V5 — HOSTILE / lying-green: an unenforceable recursed static (Elvish
 /// Refueler's remainder parses to `Continuous` with ZERO modifications) is
-/// REFUSED by `is_enforceable_continuous_static`, so the card stays an honest
+/// REFUSED by `can_compose_leading_turn_scope`, so the card stays an honest
 /// `Effect::Unimplemented` rather than becoming a silent no-op that reports as
 /// supported.
 ///
@@ -42174,7 +42227,7 @@ fn during_your_turn_composes_with_remainder_condition() {
     // assumed).
     //
     // The always-true `StaticCondition::Unrecognized` shape is NOT what this
-    // assertion guards: `is_enforceable_continuous_static` now refuses it
+    // assertion guards: `can_compose_leading_turn_scope` now refuses it
     // upstream via `contains_unrecognized`, so such a line never reaches a
     // composed `And` at all — see
     // `during_your_turn_unrecognized_condition_remainder_stays_unsupported`,
@@ -44792,7 +44845,10 @@ fn type_phrase_keeps_post_negation_status_and_plural_shared_color_reference() {
         TargetFilter::Typed(
             TypedFilter::new(TypeFilter::Creature)
                 .with_type(TypeFilter::Non(Box::new(TypeFilter::Artifact)))
-                .properties(vec![FilterProp::Attacking { defender: None }])
+                .properties(vec![FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }])
         )
     );
     let (filter, rest) = crate::parser::oracle_target::parse_target(
@@ -45407,6 +45463,146 @@ fn burden_of_proof_otherwise_branch_cannot_block_detectives() {
         "no clause may be swallowed; warnings = {:?}",
         parsed.parse_warnings
     );
+}
+
+fn outside_your_hand() -> FilterProp {
+    // CR 109.5 + CR 400.3: not (in hand AND owned by the controller), via
+    // De Morgan — AnyOf[Not(InZone(Hand)), Not(Owned(You))].
+    FilterProp::AnyOf {
+        props: vec![
+            FilterProp::Not {
+                prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
+            },
+            FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::You,
+                }),
+            },
+        ],
+    }
+}
+
+/// CR 109.5 + CR 400.3: "other than your hand" excludes only the static
+/// controller's hand, not every hand. Pin Savvy Trader's {1} and Sage of the
+/// Beyond's {2}.
+#[test]
+fn cost_mod_cast_origin_not_hand_is_the_negation_of_your_hand_origin() {
+    for (line, amount) in [
+        (
+            "Spells you cast from anywhere other than your hand cost {1} less to cast.",
+            1,
+        ),
+        (
+            "Spells you cast from anywhere other than your hand cost {2} less to cast.",
+            2,
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap_or_else(|| panic!("{line} should parse"));
+        let StaticMode::ModifyCost {
+            mode,
+            amount: parsed_amount,
+            spell_filter,
+            ..
+        } = def.mode
+        else {
+            panic!("expected ModifyCost for {line}");
+        };
+        assert_eq!(mode, CostModifyMode::Reduce, "{line}");
+        assert_eq!(parsed_amount, ManaCost::generic(amount), "{line}");
+        let Some(TargetFilter::Typed(tf)) = spell_filter else {
+            panic!("{line}: expected a Typed origin filter, got {spell_filter:?}");
+        };
+        assert_eq!(tf.properties, vec![outside_your_hand()], "{line}");
+    }
+}
+
+/// The exclusion composes with a type restriction instead of replacing it, and
+/// the positive-zone form keeps its own reading (printed: Gravebreaker Lamia,
+/// "Spells you cast from your graveyard cost {1} less to cast.").
+///
+/// The typed subject line is parser-shape-only: no printed card types the subject
+/// of this clause. Nearest printed card: Savvy Trader.
+#[test]
+fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
+    let def = parse_static_line(
+        "Creature spells you cast from anywhere other than your hand cost {1} less to cast.",
+    )
+    .expect("cost reduction should parse");
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost");
+    };
+    let Some(TargetFilter::Typed(tf)) = spell_filter else {
+        panic!("expected a Typed filter, got {spell_filter:?}");
+    };
+    assert_eq!(tf.type_filters, vec![TypeFilter::Creature]);
+    assert!(tf.properties.contains(&outside_your_hand()));
+
+    let def = parse_static_line("Spells you cast from your graveyard cost {1} less to cast.")
+        .expect("cost reduction should parse");
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost");
+    };
+    let Some(TargetFilter::Typed(tf)) = spell_filter else {
+        panic!("expected a Typed filter, got {spell_filter:?}");
+    };
+    assert_eq!(
+        tf.properties,
+        vec![FilterProp::InZone {
+            zone: Zone::Graveyard
+        }]
+    );
+}
+
+/// An origin exclusion other than the "your hand" form is not modelled: the
+/// whole line declines instead of reducing every spell (CR 601.2f). It can also
+/// appear as the second "from" clause, which the cast-origin authority does not
+/// consume and the fail-closed scan must catch.
+///
+/// Declined lines are parser-shape-only: no printed card carries them.
+/// Nearest printed card: Savvy Trader.
+#[test]
+fn cost_mod_unmodelled_origin_exclusion_declines() {
+    for line in [
+        "Spells you cast from anywhere other than your graveyard cost {1} less to cast.",
+        "Spells you cast from exile or from anywhere other than your hand cost {1} less to cast.",
+        "Spells you cast from anywhere other than their hand cost {1} less to cast.",
+        "Spells you cast from anywhere other than a hand cost {1} less to cast.",
+        "Spells you cast from anywhere other than the hand cost {1} less to cast.",
+        "Spells you cast from anywhere other than hand cost {1} less to cast.",
+    ] {
+        assert_eq!(parse_static_line(line), None, "{line}");
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            line,
+            "Savvy Trader",
+            &[],
+            &["Creature".to_owned()],
+            &[],
+        );
+        assert!(parsed.statics.is_empty(), "{line}: {:?}", parsed.statics);
+        assert!(
+            parsed
+                .abilities
+                .iter()
+                .any(|ability| matches!(*ability.effect, Effect::Unimplemented { .. })),
+            "{line}: expected an unimplemented line, got {:?}",
+            parsed.abilities
+        );
+    }
+
+    // Positive guard in the same test: the printed Savvy Trader line still parses
+    // with the hand exclusion, so the declines above are the fail-closed scan
+    // firing and not a broken input.
+    let def = parse_static_line(
+        "Spells you cast from anywhere other than your hand cost {1} less to cast.",
+    )
+    .expect("the printed Savvy Trader line parses");
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost");
+    };
+    let Some(TargetFilter::Typed(tf)) = spell_filter else {
+        panic!("expected a Typed filter, got {spell_filter:?}");
+    };
+    assert_eq!(tf.properties, vec![outside_your_hand()]);
 }
 
 /// SHAPE: the quoted static keeps the entire definition on the resolving effect.

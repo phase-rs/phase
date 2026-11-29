@@ -226,8 +226,29 @@ pub fn add_counter_with_replacement(
     cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> bool {
+    !matches!(
+        place_counter_addition(state, actor, object_id, counter_type, count, cause, events),
+        CounterAdditionOutcome::Paused
+    )
+}
+
+pub(crate) enum CounterAdditionOutcome {
+    Settled,
+    Prevented,
+    Paused,
+}
+
+pub(crate) fn place_counter_addition(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    cause: CounterCause,
+    events: &mut Vec<GameEvent>,
+) -> CounterAdditionOutcome {
     if count == 0 {
-        return true;
+        return CounterAdditionOutcome::Settled;
     }
     // CR 614.1c + CR 122.6a: an entrant whose entry has been decided but has not
     // yet committed is in `liminal_entries` and in no zone at all, so there is no
@@ -242,7 +263,7 @@ pub fn add_counter_with_replacement(
     // BEFORE it inserts the object and re-enters this function for those counters,
     // so the second pass takes the ordinary live-object path below.
     if state.schedule_entry_counters(object_id, counter_type.clone(), count) {
-        return true;
+        return CounterAdditionOutcome::Settled;
     }
     let proposed = ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
@@ -271,13 +292,13 @@ pub fn add_counter_with_replacement(
             {
                 apply_counter_addition(state, actor, object_id, counter_type, count, events);
             }
-            true
+            CounterAdditionOutcome::Settled
         }
-        ReplacementResult::Prevented => true,
+        ReplacementResult::Prevented => CounterAdditionOutcome::Prevented,
         ReplacementResult::NeedsChoice(player) => {
             state.waiting_for =
                 crate::game::replacement::replacement_choice_waiting_for(player, state);
-            false
+            CounterAdditionOutcome::Paused
         }
     }
 }
@@ -1114,6 +1135,7 @@ fn apply_pending_counter_post_action(
             name,
             enters_attacking,
             attack_destination,
+            blocking_attacker,
             source_id,
             controller,
         } => {
@@ -1144,6 +1166,7 @@ fn apply_pending_counter_post_action(
             // because `push_committed_token_entry_events` gates `TokenCreated` on the authority's
             // `None` verdict, so it never disagrees with the existence-guarded
             // `record_token_created` ledger write immediately above it.
+            super::token::place_token_blocking(state, object_id, blocking_attacker, events);
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1198,6 +1221,7 @@ fn apply_pending_counter_post_action(
             name,
             enters_attacking,
             attack_destination,
+            blocking_attacker,
             source_id,
             controller,
             remaining_modifications,
@@ -1208,6 +1232,7 @@ fn apply_pending_counter_post_action(
             name,
             enters_attacking,
             attack_destination,
+            blocking_attacker,
             source_id,
             controller,
             remaining_modifications,
@@ -9849,6 +9874,7 @@ mod tests {
             );
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                    blocking_attacker: None,
                     object_id,
                     name: "Saproling".to_string(),
                     source_id,
@@ -9864,6 +9890,7 @@ mod tests {
                 };
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    blocking_attacker: None,
                     object_id,
                     name: "Saproling".to_string(),
                     enters_attacking: false,
@@ -9884,6 +9911,7 @@ mod tests {
                 // without needing an `, except` body.
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        blocking_attacker: None,
                         object_id,
                         name: "Saproling".to_string(),
                         enters_attacking: false,
@@ -10199,6 +10227,7 @@ mod tests {
             );
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    blocking_attacker: None,
                     object_id,
                     name: "Copy Token".to_string(),
                     enters_attacking: false,
@@ -10208,6 +10237,7 @@ mod tests {
                 },
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        blocking_attacker: None,
                         object_id,
                         name: "Copy Token".to_string(),
                         enters_attacking: false,
