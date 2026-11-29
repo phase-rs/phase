@@ -2,8 +2,8 @@ use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
     AbilityCost, CastPermissionConstraint, CastingPermission, Duration, Effect, EffectError,
-    EffectKind, QuantityExpr, ResolvedAbility, SpellStackToGraveyardReplacement, TargetFilter,
-    TargetRef,
+    EffectKind, QuantityExpr, ResolutionCastWindow, ResolvedAbility,
+    SpellStackToGraveyardReplacement, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{BatchCompletion, GameState, WaitingFor};
@@ -76,7 +76,7 @@ pub(crate) fn looked_at_controller_library_cards(
 ///   2. the combat-damage source filter (CR 510.2) — yields `SpecificObject`
 ///      or `Or` for a bare `TrackedSet`, and `And { [source_filter, filter] }`
 ///      for the `TrackedSetFiltered` shape all 51 of these cards actually use.
-///      The `let … else` below rejects every one of those, so a combat-damage
+///      The `match` below rejects every one of those, so a combat-damage
 ///      anaphor casts nothing rather than something arbitrary;
 ///   3. the latest non-empty published set — a tracked-set shape;
 ///   4. no set at all: the sentinel `TrackedSetId(0)` is returned unchanged. It
@@ -92,15 +92,92 @@ fn tracked_set_cast_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
+    window_bounds: Option<ResolutionCastWindow>,
 ) -> Vec<ObjectId> {
-    let bound = crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
-    let (TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }) = bound
-    else {
-        return Vec::new();
+    // CR 712.11c: bind membership and producer provenance before looking at
+    // spell characteristics. The cast window tests the chosen face instead.
+    let membership_filter = match target_filter {
+        TargetFilter::TrackedSetFiltered { id, caused_by, .. } if window_bounds.is_some() => {
+            TargetFilter::TrackedSetFiltered {
+                id: *id,
+                filter: Box::new(TargetFilter::Any),
+                caused_by: *caused_by,
+            }
+        }
+        filter => filter.clone(),
     };
-    let Some(members) = state.tracked_object_sets.get(&id) else {
-        return Vec::new();
+    let bound = crate::game::targeting::resolve_tracked_set_sentinel(state, membership_filter);
+    let (id, caused_by) = match &bound {
+        TargetFilter::TrackedSet { id } => (*id, None),
+        TargetFilter::TrackedSetFiltered { id, caused_by, .. } => (*id, caused_by.as_ref()),
+        // Every other shape names no tracked set: nothing to cast.
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(..)
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => return Vec::new(),
     };
+    if !state.tracked_object_sets.contains_key(&id) {
+        return Vec::new();
+    }
+    // CR 730.3c: the members, then the components this cast reader finds (D2, D7, D4).
+    let members =
+        crate::game::merge::tracked_set_found_objects(state, id, Some(ability), caused_by);
     let mut seen = HashSet::new();
     let deduped: Vec<ObjectId> = members
         .iter()
@@ -130,17 +207,39 @@ fn tracked_set_cast_candidates(
 ///
 /// Return the live source-linked exile members of the active resolution's
 /// tracked set, preserving publication order and exact current membership.
+///
+/// CR 607.2a: restricted to the linked-exile ledger, which never records a
+/// merged component (`ZoneMoveRequest::merged_component`), so a found component
+/// could not pass.
 fn resolution_window_linked_batch_candidates(
     state: &GameState,
     source_id: ObjectId,
 ) -> Option<Vec<ObjectId>> {
-    let members = state
-        .chain_tracked_set_id
-        .and_then(|id| state.tracked_object_sets.get(&id))?;
+    let set_id = state.chain_tracked_set_id?;
+    let members = state.tracked_object_sets.get(&set_id)?;
     let linked = crate::game::players::linked_exile_cards_for_source(state, source_id);
+    let linked_ids: HashSet<ObjectId> = linked.iter().map(|link| link.exiled_id).collect();
+    // CR 608.2c: a current-resolution batch can be extended by a later
+    // instruction that publishes a different population into the same chain
+    // set. The action stamp identifies the cards exiled by this resolution;
+    // cleanup cards (for example, Portent of Calamity's revealed cards put
+    // into a graveyard) are not part of that cast window even though they share
+    // the chain set. An unannotated mixed set remains ambiguous and must fall
+    // through to the durable source-linked binding below.
+    let batch = if members.iter().all(|id| linked_ids.contains(id)) {
+        members.clone()
+    } else {
+        let causes = state.tracked_set_member_causes.get(&set_id)?;
+        let exiled_members: Vec<ObjectId> = members
+            .iter()
+            .copied()
+            .filter(|id| causes.get(id) == Some(&ThisWayCause::Exiled) && linked_ids.contains(id))
+            .collect();
+        exiled_members
+    };
     let mut seen = HashSet::new();
     Some(
-        members
+        batch
             .iter()
             .copied()
             .filter(|id| {
@@ -504,6 +603,7 @@ fn open_private_zone_cast_selection(
     // live, so the resume's finalize-time re-evaluation is correct.
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
     state.waiting_for = WaitingFor::EffectZoneChoice {
+        performed_by: None,
         player: ability.controller,
         cards: eligible,
         count: 1,
@@ -522,14 +622,17 @@ fn open_private_zone_cast_selection(
         face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         // CR 708.2a: cast-from-zone selection is not a face-down entry.
         face_down_profile: None,
+        with_entry_effect: None,
         enter_with_counters: vec![],
         conditional_enter_with_counters: vec![],
         count_param: 0,
         library_position: None,
+        library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
         mass_library_order: None,
         is_cost_payment: false,
         enters_modified_if: None,
         duration: None,
+        privacy_zones: None,
     };
     Ok(())
 }
@@ -638,6 +741,7 @@ fn open_linked_exile_cast_selection(
     }
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
     state.waiting_for = WaitingFor::EffectZoneChoice {
+        performed_by: None,
         player: ability.controller,
         cards: pool,
         count: 1,
@@ -656,14 +760,17 @@ fn open_linked_exile_cast_selection(
         face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         // CR 708.2a: cast-from-zone selection is not a face-down entry.
         face_down_profile: None,
+        with_entry_effect: None,
         enter_with_counters: vec![],
         conditional_enter_with_counters: vec![],
         count_param: 0,
         library_position: None,
+        library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
         mass_library_order: None,
         is_cost_payment: false,
         enters_modified_if: None,
         duration: None,
+        privacy_zones: None,
     };
     Ok(())
 }
@@ -731,6 +838,9 @@ pub fn resolve(
     // so a Bolt with a real mana cost was rejected and stayed in the
     // graveyard (issue #4943; the lingering route already froze it).
     let constraint = freeze_cast_permission_constraint(state, ability, constraint);
+    let window_bounds = driver
+        .window_bounds()
+        .filter(|_| without_paying && alt_ability_cost.is_none());
 
     // Collect target object IDs. CR 115.1: a tracked-set filter is a linked
     // reference whose members the chain published, so it binds INTRINSICALLY
@@ -739,7 +849,7 @@ pub fn resolve(
     // target list and keeps the announcement-time targets.
     let mut target_ids: Vec<_> = match target_filter {
         TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. } => {
-            tracked_set_cast_candidates(state, ability, target_filter)
+            tracked_set_cast_candidates(state, ability, target_filter, window_bounds)
         }
         // CR 400.7 + CR 603.7c: a delayed cast-from-zone whose pinned referent
         // became a new object casts nothing. This `_` arm is THE single read
@@ -832,10 +942,33 @@ pub fn resolve(
         // seam and can span several player-scope publishes or follow a later
         // producer barrier, so it remains the stronger exact authority.
         if !exact_bound_batch {
-            if let Some(active_batch) =
-                resolution_window_linked_batch_candidates(state, ability.source_id)
-            {
-                target_ids = active_batch;
+            match resolution_window_linked_batch_candidates(state, ability.source_id) {
+                Some(active_batch) => {
+                    // CR 608.2c: an active producer owns even an empty batch;
+                    // do not reopen an earlier linked-exile ledger in that case.
+                    target_ids = active_batch;
+                }
+                None if matches!(
+                    driver,
+                    crate::types::ability::CastFromZoneDriver::ResolutionWindow {
+                        bounds: crate::types::ability::ResolutionCastWindow {
+                            pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                            ..
+                        }
+                    }
+                ) && target_ids.is_empty() =>
+                {
+                    // CR 607.2a + CR 608.2g: a source-anchored plural anaphor can
+                    // open a one-card resolution window over the source's durable
+                    // linked-exile ledger (Evercoat Ursine). Use that ledger only
+                    // when no current-resolution batch was published.
+                    if let ExiledBySourceBinding::LinkedExile(ids) =
+                        exiled_by_source_fallback_binding(state, ability, target_filter)
+                    {
+                        target_ids = ids;
+                    }
+                }
+                None => {}
             }
         }
     }
@@ -913,17 +1046,38 @@ pub fn resolve(
             // The residual applies to the spell that will be cast, not its
             // unchosen front.  Projecting through this same policy admits a
             // back-only member while keeping a front-only or zero-face sibling
-            // observable to the gate.
+            // observable to the gate. CR 701.18b: a Play grant also admits a
+            // member it may play as a land (Kayla's Music Box: "play cards you
+            // own exiled with ~"), so the policy carries the instruction's mode
+            // and the land leg keeps an exiled land the residual accepts. A
+            // modal card's land back is admitted only where the downstream
+            // grant keeps this frozen face policy (the resolution window, which
+            // re-judges every face at election). A lingering permission cannot
+            // confine itself to the land back, so admitting it there would
+            // authorize the card's spell front too (CR 601.3: The Omenkeel's
+            // land-only grant and Bala Ged Recovery); such routes admit only a
+            // land card as it is.
             let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
                 freeze_resolution_cast_filter(state, ability, own_filter, None),
                 ability.source_id,
                 ability.controller,
                 freeze_cast_permission_constraint(state, ability, constraint.clone()),
-            );
+            )
+            .with_play_mode(mode);
+            let land_admission = match driver {
+                crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. } => {
+                    crate::game::casting::resolution_land_card_admission
+                }
+                crate::types::ability::CastFromZoneDriver::LingeringPermission
+                | crate::types::ability::CastFromZoneDriver::DuringResolution => {
+                    crate::game::casting::resolution_land_front_card_admission
+                }
+            };
             target_ids.retain(|id| {
                 crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
                     .count()
                     != 0
+                    || land_admission(state, *id, &face_policy)
             });
         }
     }
@@ -985,18 +1139,17 @@ pub fn resolve(
     // `LastRevealed` selection fallbacks and the "No targets resolved" exit,
     // which emits `EffectKind::CastFromZone`) stays the single authority for
     // that case.
-    if let Some(bounds) = driver.window_bounds() {
-        if without_paying && alt_ability_cost.is_none() && !target_ids.is_empty() {
-            return open_resolution_cast_window(
-                state,
-                ability,
-                target_filter,
-                constraint.as_ref(),
-                bounds,
-                target_ids,
-                events,
-            );
-        }
+    if let Some(bounds) = window_bounds.filter(|_| !target_ids.is_empty()) {
+        return open_resolution_cast_window(
+            state,
+            ability,
+            target_filter,
+            constraint.as_ref(),
+            bounds,
+            mode,
+            target_ids,
+            events,
+        );
     }
 
     // CR 310.12b + CR 608.2c: "exile it, then you may cast it transformed" —
@@ -1540,11 +1693,12 @@ pub(crate) enum ResolutionPlayRoute {
     /// CR 712.12: a land//land modal DFC (front face and back face both lands),
     /// whose land face the player may choose, bound in any zone the lingering
     /// grant serves (exiled Hideaway card in place; library-revealed Djinn-class
-    /// card delivered to exile by `grant_lingering_permissions`). No
-    /// resolution-owned prompt can elect a land face yet, so it keeps the
-    /// pre-existing lingering grant, whose PlayLand authority admits it (its front
-    /// face is a Land) and opens `ModalFaceChoice` (follow-up: resolution-owned
-    /// land//land election). A spell//land MDFC is not this route: it takes
+    /// card delivered to exile by `grant_lingering_permissions`). The single-card
+    /// route keeps the pre-existing lingering grant, whose PlayLand authority
+    /// admits it (its front face is a Land) and opens `ModalFaceChoice`. The
+    /// resolution-owned election (`casting::initiate_resolution_election`) can
+    /// now elect either land face — the free-cast window uses it — so moving
+    /// this route onto it is a follow-up. A spell//land MDFC is not this route: it takes
     /// [`ResolutionPlayRoute::ElectFace`]. Never returned for the Graveyard: base
     /// takes the immediate graveyard route there (`immediate_graveyard_free_cast`)
     /// and never lingers.
@@ -1728,6 +1882,7 @@ fn resolve_cast_slot_group(
     };
     window.sub_ability = None;
     window.targets = pool.into_iter().map(TargetRef::Object).collect();
+    window.declared_player_target_slots.clear();
     super::free_cast_from_zones::resolve_with_face_policy(
         state,
         &window,
@@ -1776,12 +1931,22 @@ const RESOLUTION_WINDOW_ORIGIN_ZONES: [Zone; 4] =
 /// context is gone and a dynamic `X` would re-resolve to 0. Evaluation goes
 /// through `cast_permission_constraint_allows_cast`, the same authority the
 /// lingering-permission path uses, so the two never diverge.
+///
+/// CR 701.18b: a `Play` instruction ("play lands and cast spells from among …"
+/// — Gix, Yawgmoth Praetor) stamps a Play policy, so the window also offers the
+/// batch's lands, played as the ability resolves (CR 305.2a, under CR 305.2b /
+/// CR 305.3). A window carrying a per-cast rider (graveyard redirect,
+/// gains-modifications) keeps a Cast policy: a land play re-offers the window
+/// through a parked `CastFromZone` (`resume_free_cast_window_after_land_play`)
+/// that cannot carry those riders, and no printed Play window has one.
+#[allow(clippy::too_many_arguments)]
 fn open_resolution_cast_window(
     state: &mut GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
     constraint: Option<&CastPermissionConstraint>,
     bounds: crate::types::ability::ResolutionCastWindow,
+    mode: crate::types::ability::CardPlayMode,
     pool: Vec<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
@@ -1799,18 +1964,32 @@ fn open_resolution_cast_window(
         target_filter
             .without_exile_anaphor()
             .unwrap_or(TargetFilter::Any)
-    } else if matches!(target_filter, TargetFilter::ParentTarget) {
-        TargetFilter::Any
     } else {
-        target_filter.clone()
+        match target_filter {
+            TargetFilter::ParentTarget | TargetFilter::TrackedSet { .. } => TargetFilter::Any,
+            TargetFilter::TrackedSetFiltered { filter, .. } => filter.as_ref().clone(),
+            filter => filter.clone(),
+        }
     };
     let window_filter = freeze_resolution_cast_filter(state, ability, window_filter, None);
+    let graveyard_replacement = cast_from_zone_graveyard_destination(ability);
+    // CR 608.2c + CR 611.2a: snapshot the gains-modifications rider from the
+    // ability before the clone's effect is replaced; every cast of the batch
+    // window receives it through the per-cast request and the re-offer
+    // carrier.
+    let enters_with_modifications = cast_from_zone_enters_with_modifications(ability);
+    let play_mode = if graveyard_replacement.is_none() && enters_with_modifications.is_empty() {
+        mode
+    } else {
+        crate::types::ability::CardPlayMode::Cast
+    };
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
         window_filter.clone(),
         ability.source_id,
         ability.controller,
         frozen,
-    );
+    )
+    .with_play_mode(play_mode);
     let mut pool: Vec<ObjectId> = pool
         .into_iter()
         .filter(|id| {
@@ -1818,9 +1997,21 @@ fn open_resolution_cast_window(
                 .objects
                 .get(id)
                 .is_some_and(|obj| RESOLUTION_WINDOW_ORIGIN_ZONES.contains(&obj.zone))
-                && crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
+                && (crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
                     .count()
                     != 0
+                    || crate::game::casting::resolution_land_front_admission(
+                        state,
+                        ability.controller,
+                        *id,
+                        &face_policy,
+                    )
+                    || crate::game::casting::resolution_land_face_admission(
+                        state,
+                        ability.controller,
+                        *id,
+                        &face_policy,
+                    ))
         })
         .collect();
     // CR 607.2a: `publish`-style forwarding can repeat an id; a duplicated pool
@@ -2136,6 +2327,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::LastCreated
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TriggeringSpellController
@@ -2585,12 +2777,13 @@ fn cast_resolution_request_during_resolution(
         }
         // CR 712.12 + CR 305.2a: the land face is the only legal face of a
         // Play election, so it is played as the instruction resolves.
-        crate::game::casting::ResolutionElectionInitiation::PlayLandFace(cleanup) => {
+        crate::game::casting::ResolutionElectionInitiation::PlayLandFace { cleanup, face } => {
             let commit = crate::game::engine_resolution_choices::play_resolution_land_face(
                 state,
                 ability.controller,
                 card,
                 *cleanup,
+                face,
                 events,
             )
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
@@ -5865,6 +6058,8 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 origin: None,
                 destination: Zone::Exile,
                 target: TargetFilter::ParentTarget,
@@ -5904,6 +6099,8 @@ mod tests {
 
     fn parent_target_move(destination: Zone) -> Effect {
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: None,
             destination,
             target: TargetFilter::ParentTarget,
@@ -6226,6 +6423,8 @@ mod tests {
         let mut grant = paid_during_resolution_grant(source, target);
         let mut destination_rider = ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 origin: None,
                 destination: Zone::Exile,
                 target: TargetFilter::ParentTarget,
@@ -6346,6 +6545,8 @@ mod tests {
         let mut grant = paid_during_resolution_grant(source, ObjectId(9212));
         let mut destination_rider = ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 origin: None,
                 destination: Zone::Exile,
                 target: TargetFilter::ParentTarget,

@@ -829,3 +829,201 @@ fn a_kicked_rite_of_replication_batch_completes_through_each_accepted_offer() {
         );
     }
 }
+
+/// Callidus Assassin {4}{U}{B} Creature — Human Shapeshifter Assassin 3/3 —
+/// verbatim Oracle text.
+const CALLIDUS_ASSASSIN: &str = "Flash\nPolymorphine — You may have this creature enter tapped as a copy of any creature on the battlefield, except it has \"When this creature enters, destroy up to one other target creature with the same name as this creature.\"";
+
+/// An uncopied Callidus Assassin with two +1/+1 counters, an opponent's
+/// Grizzly Bears, and Dominion Saboteur in hand.
+fn callidus_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let callidus = scenario
+        .add_creature_from_oracle(P1, "Callidus Assassin", 3, 3, CALLIDUS_ASSASSIN)
+        .id();
+    scenario.with_counter(callidus, CounterType::Plus1Plus1, 2);
+    let bears = scenario
+        .add_creature_from_oracle(P1, "Grizzly Bears", 2, 2, "")
+        .id();
+    let saboteur = scenario
+        .add_creature_to_hand_from_oracle(P0, "Dominion Saboteur", 3, 3, DOMINION_SABOTEUR)
+        .id();
+    (scenario.build(), saboteur, callidus, bears)
+}
+
+/// CR 614.1c + CR 616.1f + CR 707.9e: Dominion Saboteur copies an uncopied
+/// Callidus Assassin and so acquires its composed "enter tapped as a copy"
+/// replacement. Accepting it applies the whole replacement — the tap modifier
+/// and the copy with its granted trigger — and the later copy retires the
+/// Saboteur exception's copied counters.
+#[test]
+fn copying_an_uncopied_callidus_offers_its_tapped_copy_replacement_too() {
+    let (mut runner, saboteur, callidus, bears) = callidus_board();
+
+    cast_to_copy_offer(&mut runner, saboteur);
+    accept_copy_of(&mut runner, callidus);
+    assert_acquired_copy_offer(&runner, saboteur);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("apply the replacement acquired from Callidus Assassin");
+    choose_copy_source(&mut runner, bears);
+    runner.advance_until_stack_empty();
+
+    let entered = &runner.state().objects[&saboteur];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        entered.name, "Grizzly Bears",
+        "the winning copy is the Bears"
+    );
+    assert!(
+        entered.tapped,
+        "CR 614.1c: the acquired replacement's tap modifier applies with its copy"
+    );
+    assert!(
+        entered.counters.is_empty(),
+        "CR 707.9e: the later copy retires Saboteur's copied counters; got {:?}",
+        entered.counters
+    );
+    // CR 707.9b: the copy's exception grants the entry trigger. Its only legal
+    // target is the copied Bears, the other creature with the copy's name.
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("target the other Grizzly Bears");
+    }
+    assert_settled(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "the granted entry trigger destroyed the other creature with the same name"
+    );
+    assert_eq!(runner.state().objects[&saboteur].zone, Zone::Battlefield);
+}
+
+/// CR 616.1e + CR 707.9e: declining the replacement acquired from Callidus
+/// Assassin leaves the first copy standing, untapped, with Saboteur's copied
+/// counters.
+#[test]
+fn declining_the_callidus_replacement_keeps_the_untapped_first_copy() {
+    let (mut runner, saboteur, callidus, _) = callidus_board();
+
+    cast_to_copy_offer(&mut runner, saboteur);
+    accept_copy_of(&mut runner, callidus);
+    assert_acquired_copy_offer(&runner, saboteur);
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("decline the replacement acquired from Callidus Assassin");
+    assert_settled(&mut runner);
+
+    let entered = &runner.state().objects[&saboteur];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(entered.name, "Callidus Assassin");
+    assert!(
+        !entered.tapped,
+        "the declined replacement's tap modifier does not apply"
+    );
+    assert_eq!(
+        entered.counters.get(&CounterType::Plus1Plus1).copied(),
+        Some(2),
+        "the surviving first copy keeps Saboteur's copied counters"
+    );
+    assert_eq!(entered.counters.len(), 1);
+}
+
+/// Mystic Reflection {1}{U} Instant — verbatim Oracle text.
+const MYSTIC_REFLECTION: &str = "Choose target nonlegendary creature. The next time one or more creatures or planeswalkers enter this turn, they enter as copies of the chosen creature.\nForetell {U} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)";
+
+/// Mystic Reflection naming an uncopied Dominion Saboteur, a Golden Egg with
+/// three charge counters, and Grizzly Bears in hand.
+fn reflection_board() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let saboteur = scenario
+        .add_creature_from_oracle(P1, "Dominion Saboteur", 3, 3, DOMINION_SABOTEUR)
+        .id();
+    let egg = add_golden_egg(&mut scenario, P1);
+    scenario.with_counter(egg, CounterType::Generic("charge".to_string()), 3);
+    let reflection = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let bears = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .id();
+    (scenario.build(), reflection, bears, saboteur, egg)
+}
+
+/// Casts Mystic Reflection on the uncopied Saboteur, then Grizzly Bears.
+fn cast_bears_under_reflection(
+    runner: &mut GameRunner,
+    reflection: ObjectId,
+    bears: ObjectId,
+    saboteur: ObjectId,
+) {
+    runner.cast(reflection).target_object(saboteur).resolve();
+    let card_id = runner.state().objects[&bears].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bears,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Grizzly Bears");
+    runner.advance_until_stack_empty();
+}
+
+/// CR 614.12 + CR 616.1f, the known gap kept honest: Mystic Reflection makes
+/// the entering Bears a copy of an uncopied Dominion Saboteur, so the entrant
+/// has Saboteur's optional copy replacement, which is owed its opportunity to
+/// apply to the same entry. Reflection's precomputed copy installs inline at
+/// delivery, where that offer cannot be raised, so the entry completes as the
+/// Saboteur copy and the omission is recorded as runtime-unsupported rather
+/// than passing silently.
+#[test]
+fn a_reflection_copy_of_an_uncopied_saboteur_records_the_unoffered_replacement() {
+    let (mut runner, reflection, bears, saboteur, _) = reflection_board();
+
+    cast_bears_under_reflection(&mut runner, reflection, bears, saboteur);
+    assert_settled(&mut runner);
+
+    let entered = &runner.state().objects[&bears];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(entered.name, "Dominion Saboteur");
+    assert!(entered.counters.is_empty(), "got {:?}", entered.counters);
+    assert!(
+        !runner.state().unimplemented_oracle_ids.is_empty(),
+        "the unoffered acquired copy replacement must be recorded as unsupported"
+    );
+}
+
+/// The fence's negative half: Mystic Reflection naming a creature with no
+/// optional copy replacement gives the entrant nothing to offer, so the entry
+/// records no gap.
+#[test]
+fn a_reflection_copy_of_a_plain_creature_records_no_gap() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dreadmaw = scenario
+        .add_creature_from_oracle(P1, "Colossal Dreadmaw", 6, 6, "Trample")
+        .id();
+    let reflection = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let bears = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .id();
+    let mut runner = scenario.build();
+
+    cast_bears_under_reflection(&mut runner, reflection, bears, dreadmaw);
+    assert_settled(&mut runner);
+
+    assert_eq!(runner.state().objects[&bears].name, "Colossal Dreadmaw");
+    assert!(
+        runner.state().unimplemented_oracle_ids.is_empty(),
+        "got {:?}",
+        runner.state().unimplemented_oracle_ids
+    );
+}
