@@ -12,15 +12,21 @@
 //! assertion (declining used to be impossible because the host slot was
 //! mandatory, which made the driver fail its required-slot check), and the
 //! positive row is the reach guard proving the host slot still accepts a target.
+//!
+//! Not claimed: Ratatwotwo's ETB host selection is parser-lifted here, but its
+//! attacks-or-blocks trigger is Unknown and Chef Role abilities are unsupported.
 
 use engine::game::game_object::AttachTarget;
-use engine::game::scenario::{GameScenario, Outcome, P0, P1};
-use engine::types::ability::AbilityKind;
+use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
+use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::{AbilityKind, TargetRef};
+use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 // Verbatim Oracle text (reminder text included) from
@@ -35,7 +41,6 @@ const LIVING_LECTERN_ORACLE: &str = "{1}, Sacrifice this creature: Draw a card. 
 const SHATTER_THE_OATH_ORACLE: &str = "Destroy target creature or enchantment. Create a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
 const TWISTED_FEALTY_ORACLE: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.\nCreate a Wicked Role token attached to up to one target creature. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
 const WITCHS_MARK_ORACLE: &str = "You may discard a card. If you do, draw two cards.\nCreate a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
-const RATATWOTWO_ORACLE: &str = "When Ratatwotwo enters the battlefield, create a Chef Role token attached to up to one other target creature you control. (Enchanted creature gets +1/+1 and has \"Whenever this creature attacks, create a Food token.\")\nWhenever a creature you control enchanted by a Chef Role attacks or blocks, it gets +X/+X until end of turn, where X is Ratatwotwo's power.";
 
 fn floating_mana(n: usize) -> Vec<ManaUnit> {
     (0..n)
@@ -54,9 +59,8 @@ fn assert_resolved(outcome: &Outcome) {
 
 /// Every Role token in the game, in EVERY zone on purpose: the failure mode is
 /// a token created and then swept, which a battlefield-only query cannot see.
-fn role_tokens(outcome: &Outcome) -> Vec<ObjectId> {
-    outcome
-        .state()
+fn role_tokens(state: &GameState) -> Vec<ObjectId> {
+    state
         .objects
         .iter()
         .filter(|(_, object)| {
@@ -67,22 +71,22 @@ fn role_tokens(outcome: &Outcome) -> Vec<ObjectId> {
 }
 
 /// No Role anywhere, and no created-token row for later anaphors to read.
-fn assert_no_role(outcome: &Outcome, context: &str) {
+fn assert_no_role(state: &GameState, context: &str) {
     assert!(
-        role_tokens(outcome).is_empty(),
+        role_tokens(state).is_empty(),
         "{context}: a declined optional host creates no Role token in any zone"
     );
     assert!(
-        outcome.state().last_created_token_ids.is_empty(),
+        state.last_created_token_ids.is_empty(),
         "{context}: no created-token row may be left behind, got {:?}",
-        outcome.state().last_created_token_ids
+        state.last_created_token_ids
     );
 }
 
-fn assert_one_role_attached_to(outcome: &Outcome, host: ObjectId, context: &str) {
-    let roles = role_tokens(outcome);
+fn assert_one_role_attached_to(state: &GameState, host: ObjectId, context: &str) {
+    let roles = role_tokens(state);
     assert_eq!(roles.len(), 1, "{context}: exactly one Role token");
-    let role = &outcome.state().objects[&roles[0]];
+    let role = &state.objects[&roles[0]];
     assert_eq!(role.zone, Zone::Battlefield, "{context}");
     assert_eq!(
         role.attached_to,
@@ -93,9 +97,8 @@ fn assert_one_role_attached_to(outcome: &Outcome, host: ObjectId, context: &str)
 
 /// Every Food token in EVERY zone: a replacement's output is observable even if
 /// a later effect moves it, so the declined row's zero is not zone-luck.
-fn food_tokens(outcome: &Outcome) -> usize {
-    outcome
-        .state()
+fn food_tokens(state: &GameState) -> usize {
+    state
         .objects
         .values()
         .filter(|object| object.is_token && object.card_types.subtypes.iter().any(|s| s == "Food"))
@@ -138,7 +141,7 @@ fn cut_in_declined_host_deals_damage_and_creates_no_role() {
         Zone::Graveyard,
         "4 damage destroys the 2/2"
     );
-    assert_no_role(&outcome, "Cut In");
+    assert_no_role(outcome.state(), "Cut In");
 }
 
 #[test]
@@ -146,7 +149,7 @@ fn cut_in_chosen_host_creates_one_role_attached_to_it() {
     let (outcome, victim, host) = cut_in_cast(true);
     assert_resolved(&outcome);
     assert_eq!(outcome.zone_of(victim), Zone::Graveyard);
-    assert_one_role_attached_to(&outcome, host, "Cut In");
+    assert_one_role_attached_to(outcome.state(), host, "Cut In");
 }
 
 // ---------------------------------------------------------------------------
@@ -190,9 +193,9 @@ fn cut_in_declined_host_with_peregrin_took_creates_no_role_and_no_food() {
         Zone::Graveyard,
         "4 damage destroys the 2/2"
     );
-    assert_no_role(&outcome, "Cut In + Peregrin Took");
+    assert_no_role(outcome.state(), "Cut In + Peregrin Took");
     assert_eq!(
-        food_tokens(&outcome),
+        food_tokens(outcome.state()),
         0,
         "CR 614.7: the replacement has no creation event to append to"
     );
@@ -213,9 +216,9 @@ fn cut_in_chosen_host_with_peregrin_took_creates_one_role_and_one_food() {
     let (outcome, victim, host) = peregrin_cut_in_cast(true);
     assert_resolved(&outcome);
     assert_eq!(outcome.zone_of(victim), Zone::Graveyard);
-    assert_one_role_attached_to(&outcome, host, "Cut In + Peregrin Took");
+    assert_one_role_attached_to(outcome.state(), host, "Cut In + Peregrin Took");
     assert_eq!(
-        food_tokens(&outcome),
+        food_tokens(outcome.state()),
         1,
         "reach guard: Peregrin's replacement applies on this board"
     );
@@ -247,7 +250,7 @@ fn eriettes_whisper_declined_host_still_discards_and_creates_no_role() {
     // Reach guard: the opponent discarded two cards.
     outcome.assert_hand_drawn(P1, -2);
     outcome.assert_zone(&[first, second], Zone::Graveyard);
-    assert_no_role(&outcome, "Eriette's Whisper");
+    assert_no_role(outcome.state(), "Eriette's Whisper");
 }
 
 #[test]
@@ -265,7 +268,7 @@ fn shatter_the_oath_declined_host_still_destroys_and_creates_no_role() {
     let outcome = runner.cast(spell).target_object(victim).resolve();
     assert_resolved(&outcome);
     assert_eq!(outcome.zone_of(victim), Zone::Graveyard);
-    assert_no_role(&outcome, "Shatter the Oath");
+    assert_no_role(outcome.state(), "Shatter the Oath");
 }
 
 #[test]
@@ -280,12 +283,17 @@ fn twisted_fealty_declined_host_still_steals_and_creates_no_role() {
         .id();
     scenario.with_mana_pool(P0, floating_mana(3));
     let mut runner = scenario.build();
+    // Start tapped so the untap instruction is observable.
+    runner.state_mut().objects.get_mut(&theirs).unwrap().tapped = true;
     let outcome = runner.cast(spell).target_object(theirs).resolve();
     assert_resolved(&outcome);
     // Reach guard: control changed and the creature untapped.
     assert_eq!(outcome.state().objects[&theirs].controller, P0);
-    assert!(!outcome.state().objects[&theirs].tapped);
-    assert_no_role(&outcome, "Twisted Fealty");
+    assert!(
+        !outcome.state().objects[&theirs].tapped,
+        "Twisted Fealty untaps the stolen creature"
+    );
+    assert_no_role(outcome.state(), "Twisted Fealty");
 }
 
 #[test]
@@ -300,10 +308,16 @@ fn twisted_fealty_chosen_host_creates_one_role_attached_to_it() {
         .id();
     scenario.with_mana_pool(P0, floating_mana(3));
     let mut runner = scenario.build();
+    // Start tapped so the untap instruction is observable on this row too.
+    runner.state_mut().objects.get_mut(&theirs).unwrap().tapped = true;
     let outcome = runner.cast(spell).target_objects(&[theirs, host]).resolve();
     assert_resolved(&outcome);
     assert_eq!(outcome.state().objects[&theirs].controller, P0);
-    assert_one_role_attached_to(&outcome, host, "Twisted Fealty");
+    assert!(
+        !outcome.state().objects[&theirs].tapped,
+        "Twisted Fealty untaps the stolen creature"
+    );
+    assert_one_role_attached_to(outcome.state(), host, "Twisted Fealty");
 }
 
 fn living_lectern_activate(choose_host: bool) -> (Outcome, ObjectId) {
@@ -336,7 +350,7 @@ fn living_lectern_declined_host_still_draws_and_creates_no_role() {
     assert_resolved(&outcome);
     // Reach guard: the sacrificed source's first instruction drew a card.
     outcome.assert_hand_drawn(P0, 1);
-    assert_no_role(&outcome, "Living Lectern");
+    assert_no_role(outcome.state(), "Living Lectern");
 }
 
 #[test]
@@ -344,7 +358,7 @@ fn living_lectern_chosen_host_creates_one_role_attached_to_it() {
     let (outcome, host) = living_lectern_activate(true);
     assert_resolved(&outcome);
     outcome.assert_hand_drawn(P0, 1);
-    assert_one_role_attached_to(&outcome, host, "Living Lectern");
+    assert_one_role_attached_to(outcome.state(), host, "Living Lectern");
 }
 
 // ---------------------------------------------------------------------------
@@ -353,6 +367,104 @@ fn living_lectern_chosen_host_creates_one_role_attached_to_it() {
 // witness `witchs_mark_declined_still_creates_the_role_on_the_declared_creature`.
 // ---------------------------------------------------------------------------
 
+/// Open the raw cast pipeline instead of the fluent `SpellCast` driver: the
+/// driver answers the announcement-time `TargetSelection` for an optional slot
+/// with `None`, so a `.resolve()` row could never observe the host being offered.
+fn begin_cast(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast begins and stops at its announcement-time target prompt");
+}
+
+/// CR 601.2c: the "up to one target creature you control" host is announced as
+/// the spell is cast. The slot must be optional and the legal creature must be
+/// a candidate — otherwise the row is testing an empty candidate pool, not a
+/// declined optional target.
+fn assert_cast_prompt_offers_optional_host(runner: &GameRunner, host: ObjectId, context: &str) {
+    let (target_slots, selection) = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection {
+            target_slots,
+            selection,
+            ..
+        } => (target_slots, selection),
+        other => panic!(
+            "{context}: expected the announcement-time TargetSelection prompt, got {other:?}"
+        ),
+    };
+    let slot = target_slots
+        .get(selection.current_slot)
+        .unwrap_or_else(|| panic!("{context}: no slot at {}", selection.current_slot));
+    assert!(
+        slot.optional,
+        "{context}: the announced host slot must be optional"
+    );
+    assert!(
+        slot.legal_targets.contains(&TargetRef::Object(host)),
+        "{context}: the legal host must be a candidate, got {:?}",
+        slot.legal_targets
+    );
+}
+
+fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .expect("player must exist")
+        .hand
+        .len()
+}
+
+fn assert_at_priority(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty(), "the spell fully resolved");
+}
+
+/// Accept the optional discard and finish Witch's Mark, collecting every event
+/// the resolution emits.
+fn resolve_witchs_mark(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..64 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+                continue;
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                GameAction::PassPriority
+            }
+            // CR 608.2d: "You may discard a card" — accept.
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            // CR 701.9b: discard the offered card.
+            WaitingFor::DiscardChoice { count, cards, .. } => GameAction::SelectCards {
+                cards: cards.into_iter().take(count).collect(),
+            },
+            other => panic!("Witch's Mark resolution reached an unexpected {other:?}"),
+        };
+        events.extend(
+            runner
+                .act(action)
+                .expect("the resolution action is accepted")
+                .events,
+        );
+    }
+    panic!("Witch's Mark resolution did not settle at a priority window");
+}
+
 #[test]
 fn witchs_mark_accepted_discard_with_declined_host_draws_two_and_creates_no_role() {
     let mut scenario = GameScenario::new();
@@ -360,7 +472,7 @@ fn witchs_mark_accepted_discard_with_declined_host_draws_two_and_creates_no_role
     let discard = scenario.add_card_to_hand(P0, "Discard Fodder");
     // A legal host under the caster's control, so the decline is a declined
     // optional target rather than an empty candidate pool.
-    scenario.add_creature(P0, "Host", 2, 2);
+    let host = scenario.add_creature(P0, "Host", 2, 2).id();
     scenario.with_library_top(P0, &["L1", "L2"]);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Witch's Mark", false, WITCHS_MARK_ORACLE)
@@ -368,18 +480,25 @@ fn witchs_mark_accepted_discard_with_declined_host_draws_two_and_creates_no_role
         .id();
     scenario.with_mana_pool(P0, floating_mana(2));
     let mut runner = scenario.build();
-    let outcome = runner
-        .cast(spell)
-        .accept_optional()
-        .discard(&[discard])
-        .resolve();
-    assert_resolved(&outcome);
+
+    begin_cast(&mut runner, spell);
+    assert_cast_prompt_offers_optional_host(&runner, host, "Witch's Mark (declined)");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("the optional host slot accepts a decline");
+
+    let hand_at_commit = hand_size(&runner, P0);
+    let events = resolve_witchs_mark(&mut runner);
+
     // Reach guard: discard one, draw two => net +1 card in hand.
-    outcome.assert_hand_drawn(P0, 1);
-    outcome.assert_zone(&[discard], Zone::Graveyard);
     assert_eq!(
-        outcome
-            .events()
+        hand_size(&runner, P0) as i64 - hand_at_commit as i64,
+        1,
+        "discard one, draw two: net +1 card in hand"
+    );
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(
+        events
             .iter()
             .filter(|event| {
                 matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == P0)
@@ -388,16 +507,18 @@ fn witchs_mark_accepted_discard_with_declined_host_draws_two_and_creates_no_role
         2,
         "the accepted discard draws two separate cards"
     );
-    assert_no_role(&outcome, "Witch's Mark");
+    assert_at_priority(&runner);
+    assert_no_role(runner.state(), "Witch's Mark");
 }
 
-/// The reach guard for the row above: the same board with the optional host
-/// declared proves the slot was offered and legal.
+/// The reach guard for the row above: the same board, with the offered host
+/// selected through the same announcement-time prompt, proves the slot was both
+/// offered and legal before the Role is created and attached.
 #[test]
 fn witchs_mark_accepted_discard_with_chosen_host_creates_one_role_attached_to_it() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let discard = scenario.add_card_to_hand(P0, "Discard Fodder");
+    scenario.add_card_to_hand(P0, "Discard Fodder");
     let host = scenario.add_creature(P0, "Host", 2, 2).id();
     scenario.with_library_top(P0, &["L1", "L2"]);
     let spell = scenario
@@ -406,54 +527,23 @@ fn witchs_mark_accepted_discard_with_chosen_host_creates_one_role_attached_to_it
         .id();
     scenario.with_mana_pool(P0, floating_mana(2));
     let mut runner = scenario.build();
-    let outcome = runner
-        .cast(spell)
-        .target_object(host)
-        .accept_optional()
-        .discard(&[discard])
-        .resolve();
-    assert_resolved(&outcome);
-    outcome.assert_hand_drawn(P0, 1);
-    assert_one_role_attached_to(&outcome, host, "Witch's Mark");
-}
 
-// ---------------------------------------------------------------------------
-// Trigger carrier: Ratatwotwo's enters trigger creates a Chef Role attached to
-// "up to one other target creature you control".
-// ---------------------------------------------------------------------------
+    begin_cast(&mut runner, spell);
+    assert_cast_prompt_offers_optional_host(&runner, host, "Witch's Mark (chosen)");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(host)),
+        })
+        .expect("the optional host slot accepts the legal host");
 
-fn ratatwotwo_cast(choose_host: bool) -> (Outcome, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let host = scenario.add_creature(P0, "Host", 2, 2).id();
-    let ratatwotwo = scenario
-        .add_creature_to_hand_from_oracle(P0, "Ratatwotwo", 2, 2, RATATWOTWO_ORACLE)
-        .with_mana_cost(ManaCost::generic(4))
-        .id();
-    scenario.with_mana_pool(P0, floating_mana(4));
-    let mut runner = scenario.build();
-    let cast = runner.cast(ratatwotwo);
-    let cast = if choose_host {
-        cast.target_object(host)
-    } else {
-        cast
-    };
-    (cast.resolve(), ratatwotwo, host)
-}
+    let hand_at_commit = hand_size(&runner, P0);
+    resolve_witchs_mark(&mut runner);
 
-#[test]
-fn ratatwotwo_declined_trigger_host_creates_no_role() {
-    let (outcome, ratatwotwo, _host) = ratatwotwo_cast(false);
-    assert_resolved(&outcome);
-    // Reach guard: the creature spell resolved, so its enters trigger ran.
-    assert_eq!(outcome.zone_of(ratatwotwo), Zone::Battlefield);
-    assert_no_role(&outcome, "Ratatwotwo");
-}
-
-#[test]
-fn ratatwotwo_chosen_trigger_host_creates_one_role_attached_to_it() {
-    let (outcome, ratatwotwo, host) = ratatwotwo_cast(true);
-    assert_resolved(&outcome);
-    assert_eq!(outcome.zone_of(ratatwotwo), Zone::Battlefield);
-    assert_one_role_attached_to(&outcome, host, "Ratatwotwo");
+    assert_eq!(
+        hand_size(&runner, P0) as i64 - hand_at_commit as i64,
+        1,
+        "discard one, draw two: net +1 card in hand"
+    );
+    assert_at_priority(&runner);
+    assert_one_role_attached_to(runner.state(), host, "Witch's Mark");
 }
