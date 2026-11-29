@@ -1826,9 +1826,10 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     Apostrophe::WordPossessive => {}
                     // CR 201.5 + CR 201.5c: `~` is the normalized name of the
                     // object the text is on, so `~'s` is that object's
-                    // possessive, not quoted text (real quoted abilities use
-                    // double quotes). It opens no quote span; it only holds
-                    // bare-and splitting for the rest of the chunk.
+                    // possessive, not quoted text (an opening quote follows a
+                    // space or an anchor, never `~`). It opens no quote span;
+                    // it only holds bare-and splitting for the rest of the
+                    // chunk.
                     Apostrophe::SelfReferencePossessive => {
                         self_possessive_holds_bare_and = true;
                     }

@@ -35,9 +35,11 @@
 //!   Thraben, Ornithopter, Hill Giant, Savannah Lions, Rumbling Baloth,
 //!   Grizzly Bears and basic lands.
 //!
-//! The cards whose parse this change moves are absent from the committed
-//! integration fixture, so they are built at test time from their pinned
-//! MTGJSON records (`PINNED_ATOMIC`) and parsed by the current parser.
+//! Rampant Rejuvenator, Sisay, Yasova Dragonclaw, Key to the Archive, Bayou
+//! and three of Key to the Archive's spellbook entries are built at test time
+//! from their pinned MTGJSON records (`PINNED_ATOMIC`) and parsed by the
+//! current parser, so the tests read the parser under test rather than the
+//! committed fixture's exported copies of the same cards.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -845,8 +847,8 @@ fn key_to_the_archive_drafts_then_discards() {
     assert_settled(&runner);
 }
 
-/// Pinned MTGJSON AtomicCards (5.3.0+20261021) records for the cards the
-/// committed integration fixture does not carry.
+/// Pinned MTGJSON AtomicCards (5.3.0+20261021) records, parsed at test time
+/// by the current parser (see the module doc).
 const PINNED_ATOMIC: &str = r#"[
 {"name":"Rampant Rejuvenator","type":"Creature — Plant Hydra","types":["Creature"],"subtypes":["Plant","Hydra"],"supertypes":[],"layout":"normal","text":"This creature enters with two +1/+1 counters on it.\nWhen this creature dies, search your library for up to X basic land cards, where X is this creature's power, put them onto the battlefield, then shuffle.","manaCost":"{3}{G}","manaValue":4.0,"power":"0","toughness":"0","colors":["G"],"colorIdentity":["G"],"identifiers":{"scryfallOracleId":"b5f5d6e3-e72e-40a5-a5c7-410617b6f933"},"legalities":{}},
 {"name":"Bayou","type":"Land — Swamp Forest","types":["Land"],"subtypes":["Swamp","Forest"],"supertypes":[],"layout":"normal","text":"({T}: Add {B} or {G}.)","manaValue":0.0,"colors":[],"colorIdentity":["B","G"],"identifiers":{"scryfallOracleId":"b76d1ae6-ad1d-4bac-b4c3-2e03e0e84d9b"},"legalities":{}},
