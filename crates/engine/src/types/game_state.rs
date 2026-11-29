@@ -2710,10 +2710,14 @@ pub struct OpenInstruction {
 /// an instruction lead, and so are watched by the departure window.
 /// `Unwatched` is the fail-closed answer for a `ListSlot` node that cannot
 /// prove which instruction it continues (a pause separated it from its
-/// sibling): its departures stay unstamped, which is upstream-main behaviour.
+/// sibling, or its sibling was itself `Unwatched`): its departures stay
+/// unstamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstructionWatch {
     Watched,
+    /// A saved instruction boundary can still identify departures and
+    /// removals, but its pre-placement metadata cannot split additions.
+    WatchedWithoutPlacementLead,
     Unwatched,
 }
 
@@ -2724,10 +2728,16 @@ pub enum InstructionWatch {
 pub struct ClosedInstruction {
     /// Scope-stack depth the node ran at (its siblings run at the same depth).
     pub depth: usize,
-    /// The node's effect kind: a list slot continues only a slot of its verb.
+    /// The node's effect kind: a list slot continues only a slot of its verb
+    /// (`zones::list_slot_verb`).
     pub kind: crate::types::ability::EffectKind,
     /// Buffer index at which the instruction began.
     pub start: usize,
+    /// CR 608.2c: whether the closed scope proved the instruction it belongs
+    /// to. A list slot continuing this sibling inherits it, so a slot after an
+    /// `Unwatched` slot stays `Unwatched`: the sibling could not prove where the
+    /// list began, so neither can the slot.
+    pub watch: InstructionWatch,
     /// Buffer length when the node's scope closed. A sibling that opens at a
     /// different length did not directly follow it in the same buffer.
     pub end: usize,
@@ -10902,6 +10912,9 @@ pub enum BatchCompletion {
     PutOnTopComplete {
         source_id: ObjectId,
         removed_exile_links: Vec<ObjectId>,
+        /// The looked-at pile and the cards this bottom step took from it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        looked_at_bottom_selection: Option<(TrackedSetId, Vec<ObjectId>)>,
     },
     /// CR 614.1 + CR 616.1: A PutOnTopOrBottom object's Library delivery has settled, so
     /// its chained resolution tail may run exactly once.
@@ -12206,6 +12219,10 @@ pub struct PendingCounterAdditionQueue {
 /// simultaneous life-total assignment that paused on a replacement choice. The
 /// current gain/loss event is owned by `pending_replacement`; this record holds
 /// only the tail plus the completion work that runs after the full assignment.
+/// `remaining` stores each difference saturated to `i32`. An unparked assignment
+/// is exact; the one board this narrows is a set, exchange or redistribution
+/// whose difference is above `i32::MAX` in magnitude for a receiver that follows
+/// one parked on a replacement-ordering choice (CR 616.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingLifeTotalAssignment {
     pub completion_player: PlayerId,
@@ -12831,7 +12848,7 @@ pub struct PendingCast {
     /// resource (damage, counters, life) among the chosen targets via DistributeAmong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribute: Option<DistributionUnit>,
-    /// CR 601.2a + CR 601.2i: Zone the spell was in before announcement. The spell
+    /// CR 601.2a + CR 733.1: Zone the spell was in before announcement. The spell
     /// moves to the stack at announcement time; if the cast is aborted at any step
     /// (modal/target/cost), the object is returned to this zone and all choices
     /// are reversed. Defaults to `Zone::Hand` — the common case — so legacy
@@ -12938,7 +12955,7 @@ pub struct PendingCast {
     /// stays in the pool and is consumed by the normal finalize spend.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_pool_units: Vec<ManaPipId>,
-    /// CR 601.2i + CR 722.3c: Optional source permanent to re-mark as
+    /// CR 601.2 + CR 733.1 + CR 722.3c: Optional source permanent to re-mark as
     /// prepared if this cast is cancelled and rolled back. Used by the
     /// prepared-copy special action to restore pre-cast state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22331,6 +22348,8 @@ pub enum PersistedRestoreError {
     /// during it, so the order the rule requires cannot be rebuilt.
     #[error("RESTORE_INCOMPATIBLE_TRIGGER_PLACEMENT: This saved game was paused while triggered abilities were being put on the stack, and it was made by an earlier version of the game that did not record which of them belong to that step. Their order cannot be rebuilt as the rules require, so it cannot be continued.")]
     LegacyTriggerPlacementNotRestorable,
+    #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
+    LegacyEscapeEntryNotRestorable,
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks
@@ -22596,6 +22615,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
             crate::game::combat::migrate_restored_entering_block_history(&mut state);
         }
@@ -22607,6 +22627,9 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
+                &mut checkpoint.state,
+            );
             if repair_legacy_history {
                 crate::game::combat::migrate_restored_entering_block_history(&mut checkpoint.state);
             }
@@ -22684,6 +22707,9 @@ impl PersistedGameState {
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         state.restore_legacy_battlefield_entry_token_status()?;
+        if crate::game::replacement::has_ambiguous_legacy_escape_entry(&state) {
+            return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
+        }
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -22694,6 +22720,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
+            if crate::game::replacement::has_ambiguous_legacy_escape_entry(&checkpoint.state) {
+                return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
+            }
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -23038,6 +23067,26 @@ impl CastOpponentChoicePurpose {
     }
 }
 
+/// CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks for a
+/// destination; the purpose decides how the answer is consumed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum AttackTargetChoicePurpose {
+    /// CR 508.4: a permanent entering the battlefield attacking. Default, so
+    /// prompts saved without the field read back unchanged.
+    #[default]
+    EnterAttacking,
+    /// CR 508.7: an attacking creature whose attacked player or permanent is
+    /// reselected; the creature stays attacking.
+    Reselect,
+}
+
+impl AttackTargetChoicePurpose {
+    fn is_enter_attacking(&self) -> bool {
+        matches!(self, Self::EnterAttacking)
+    }
+}
+
 /// CR 608.2f: what a [`WaitingFor::MemberOrderChoice`] prompt orders. A
 /// member-driven loop pauses for player input either because it puts a copy of
 /// each member spell on the stack, or because each member's instruction itself
@@ -23103,12 +23152,18 @@ pub enum WaitingFor {
         context: MeldSelection,
         valid_targets: Vec<AttackTarget>,
     },
-    /// CR 508.4: choose a defending player, planeswalker, or battle for a
-    /// creature that entered the battlefield attacking during resolution.
+    /// CR 508.4 / CR 508.7: choose a defending player, planeswalker, or battle
+    /// for a creature that entered the battlefield attacking during resolution,
+    /// or that is having its attacked player or permanent reselected (`purpose`).
     EntryAttackTargetChoice {
         player: PlayerId,
         object_id: ObjectId,
         valid_targets: Vec<AttackTarget>,
+        #[serde(
+            default,
+            skip_serializing_if = "AttackTargetChoicePurpose::is_enter_attacking"
+        )]
+        purpose: AttackTargetChoicePurpose,
     },
     /// CR 103.5 + 103.5b: London mulligan — each un-kept player decides
     /// simultaneously. The `pending` list holds every player who has not yet
@@ -26475,6 +26530,8 @@ pub enum PayableResource {
     },
     /// CR 107.1c + CR 122.1: Choose how many counters to remove.
     Counters,
+    /// CR 107.3a: Announce X for the written tap cost of a mana ability.
+    TapCountX,
     /// CR 119.4: Pay any amount of life — N is deducted as life loss via
     /// life_costs::pay_life_as_cost (life-loss replacement pipeline + CantLoseLife).
     Life,
@@ -27299,7 +27356,7 @@ impl WaitingFor {
             )
     }
 
-    /// CR 601.2i + CR 602.2b: Whether the current prompt permits withdrawing
+    /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
     /// the pending spell-cast or a pre-cost keyword-activation announcement.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
@@ -30172,9 +30229,10 @@ declare_game_state! {
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
-    /// the replacement-choice handler resuming a `Reject` record). Any such
-    /// settlement inside it that is unrepresentable is recorded here and the
-    /// ingress caller rejects. Transient — never serialized.
+    /// the replacement-choice handler resuming a `Reject` record). A
+    /// player-counter or energy settlement inside it that is unrepresentable is
+    /// recorded here and the ingress caller rejects; a life change saturates
+    /// instead. Transient — never serialized.
     #[serde(skip)]
     pub(crate) ingress_life_window: Option<IngressLifeWindow>,
     /// CR 603.6a: the ledger rows of the battlefield entries in an entry cohort that included an
@@ -30185,11 +30243,12 @@ declare_game_state! {
     /// lifetime guard. Transient — never serialized, cleared per action.
     #[serde(skip)]
     pub(crate) released_entry_rows: Vec<usize>,
-    /// A replacement's computed life, player-counter or energy quantity
-    /// overflowed while the current event was being replaced (see
-    /// `ReplacementQuantityOverflow`). Recorded by the life and player/energy
-    /// counter appliers, taken by that event's settle step inside one
-    /// synchronous action. Transient — never serialized.
+    /// A replacement's computed player-counter or energy quantity overflowed
+    /// while the current event was being replaced (see
+    /// `ReplacementQuantityOverflow`). Recorded by the player/energy counter
+    /// applier, taken by that event's settle step inside one synchronous
+    /// action; a life applier saturates instead and records nothing.
+    /// Transient — never serialized.
     #[serde(skip)]
     pub(crate) replacement_quantity_overflow: Option<ReplacementQuantityOverflow>,
     /// CR 601.2g + CR 605.3b: the row policy of the automatic mana payment that
@@ -30313,7 +30372,7 @@ declare_game_state! {
     pub has_pending_cast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) foreign_library_look_snapshot: Option<Box<ForeignLibraryLookSnapshot>>,
-    /// CR 601.2i: display-only authority for whether the current pending cast
+    /// CR 733.1: display-only authority for whether the current pending cast
     /// may be withdrawn. Separate from `has_pending_cast` so choice prompts
     /// can expose an in-flight cast without encouraging an illegal cancel.
     #[serde(skip_deserializing, default)]
@@ -31944,10 +32003,22 @@ declare_game_state! {
     /// CR 608.2c: the effect node whose instruction scope closed last, read by
     /// the next `InstructionJoin::ListSlot` sibling to continue that
     /// instruction (`zones::within_instruction`). Execution-local like
-    /// `instruction_scopes`; a value left over from an earlier action can only
-    /// be reused at the exact buffer length it closed at.
+    /// `instruction_scopes`. Cleared at the start of every player action
+    /// (`clear_player_action_transients`), so a value from an earlier action is
+    /// never reused.
     #[serde(skip)]
     pub(crate) last_closed_instruction: Option<ClosedInstruction>,
+
+    /// CR 608.2c: how many iterations of a counted repeat ("for each …", one
+    /// ballot of "for each <choice> vote", one reward of "for each flip you
+    /// won") are running right now. While it is non-zero, counter placements
+    /// carry no instruction lead (`zones::open_placement_lead`), so a quantity
+    /// expansion of one instruction stays one event. Execution-local:
+    /// `effects::within_counted_repeat_iteration` raises and restores it on
+    /// every return, so it is 0 between actions. Never serialized and excluded
+    /// from equality and hashing, like `instruction_scopes`.
+    #[serde(skip)]
+    pub(crate) repeat_iteration_depth: u32,
 
     /// CR 730.3e (second clause): routing override for the card components of a
     /// TOKEN merged permanent leaving the battlefield under a card-scoped
@@ -33109,10 +33180,14 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) announcement_event_scope: AnnouncementEventScope,
 
-    /// CR 701.54: Per-player ring level (0-3, 4 levels total).
+    /// CR 701.54: Per-player Ring emblem tier (0 before the first temptation, capped at 4).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub ring_level: HashMap<PlayerId, u8>,
+    /// CR 701.54d: Per-player count of completed Ring temptations.
+    #[serde(default)]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub ring_tempt_count: HashMap<PlayerId, u32>,
     /// CR 701.54: Per-player ring-bearer (the creature the Ring is on).
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
@@ -35547,6 +35622,96 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
+/// A historical activated tap selection never announced an exact tap count.
+/// It cannot be resumed by trusting X from some other leg of its proposal.
+fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+
+    fn has_legacy_tap_count(cost: &Value) -> bool {
+        crate::types::ability::is_legacy_tap_count_x(cost)
+            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
+                && cost["costs"]
+                    .as_array()
+                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
+    }
+
+    fn visit(value: &Value, path: &str, owns_tap_rider: bool) -> Result<(), String> {
+        match value {
+            Value::Object(fields) => {
+                if value["type"] == "PayCost" && value["data"]["kind"]["type"] == "TapCreatures" {
+                    let data = &value["data"];
+                    let resume = data["resume"]["type"].as_str();
+                    match data["kind"]["mode"].as_str() {
+                        Some("VariableX") if resume == Some("TeamTapPayment") => {}
+                        Some("VariableX")
+                            if owns_tap_rider
+                                && resume == Some("Resolution")
+                                && data["min_count"].as_u64() == Some(0)
+                                && data["choices"].as_array().is_some_and(|choices| {
+                                    data["count"].as_u64() == Some(choices.len() as u64)
+                                }) => {}
+                        Some("VariableX") => {
+                            return Err(format!(
+                                "{path}: tap X prompt has no compatible payment authority"
+                            ));
+                        }
+                        None if !data["kind"]["mode"].is_object() => {
+                            return Err(format!(
+                                "{path}: tap prompt has no selection `mode` (pre-mode wire shape)"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+
+                if has_legacy_tap_count(&value["activation_cost"])
+                    || (fields.contains_key("ability_snapshot")
+                        && fields.contains_key("source_id")
+                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
+                {
+                    return Err(format!(
+                        "{path}: legacy tap X activation did not lock an exact count"
+                    ));
+                }
+
+                let resolution = value
+                    .get("resolution_frames")
+                    .unwrap_or(&value["resolution_stack"]);
+                let has_local_tap_rider = resolution["frames"].as_array().is_some_and(|frames| {
+                    frames
+                        .iter()
+                        .filter(|frame| {
+                            frame["type"] == "AbilityContinuation"
+                                && frame["data"]["pending"]["x_announcement"] == "TappedCount"
+                        })
+                        .count()
+                        == 1
+                });
+                for (key, child) in fields {
+                    if child.is_array() || child.is_object() {
+                        visit(
+                            child,
+                            &format!("{path}.{key}"),
+                            key == "waiting_for" && has_local_tap_rider,
+                        )?;
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    if child.is_array() || child.is_object() {
+                        visit(child, &format!("{path}[{index}]"), false)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    visit(value, "$", false)
+}
+
 impl GameStateDecode {
     pub(crate) fn decode_persisted_resolution_state(
         mut value: serde_json::Value,
@@ -35558,6 +35723,7 @@ impl GameStateDecode {
         // Collected before any part of the value is split off or consumed:
         // `ResolutionStateWire` removes `resolution_frames` before the state
         // materializes, and a frame can carry a state-arena handle.
+        validate_serialized_tap_x_payments(&value)?;
         let state_handles = collect_serialized_state_handles(&value);
         crate::types::resolution::reject_wire_projection_marker(&value)?;
         match mode {
@@ -35739,9 +35905,37 @@ impl GameStateDecode {
     }
 
     pub(crate) fn materialize_prepared(value: serde_json::Value) -> Result<GameState, String> {
+        let legacy = value.get("ring_tempt_count").is_none();
         let raw = serde_json::from_value::<RawGameStateFields>(value)
             .map_err(|error| error.to_string())?;
-        Ok(GameState::from(raw))
+        let mut state = GameState::from(raw);
+        if legacy {
+            // CR 701.54c + CR 701.54d: old saves stored only the emblem tier.
+            // It advances before the bearer choice completes, and it stops at
+            // the cap, so it gives the completed count only below the cap.
+            let pending_player =
+                if let WaitingFor::ChooseRingBearer { player, .. } = &state.waiting_for {
+                    Some(*player)
+                } else {
+                    None
+                };
+            let mut completed_counts = HashMap::new();
+            for (&player, &level) in &state.ring_level {
+                if level >= crate::game::effects::ring::RING_LEVEL_CAP {
+                    return Err(format!(
+                        "save predates the Ring temptation count and has Ring level {level} \
+                         for player {}; the number of completed temptations is unknown",
+                        player.0
+                    ));
+                }
+                let completed = level.saturating_sub(u8::from(pending_player == Some(player)));
+                if completed > 0 {
+                    completed_counts.insert(player, u32::from(completed));
+                }
+            }
+            state.ring_tempt_count = completed_counts;
+        }
+        Ok(state)
     }
 }
 
@@ -35751,6 +35945,7 @@ impl<'de> Deserialize<'de> for GameState {
         D: serde::Deserializer<'de>,
     {
         let value = serde_json::Value::deserialize(deserializer)?;
+        validate_serialized_tap_x_payments(&value).map_err(serde::de::Error::custom)?;
         GameStateDecode::decode(value, GameStateDecodeMode::DirectCurrentRaw)
             .map_err(serde::de::Error::custom)
     }
@@ -37194,8 +37389,9 @@ pub struct PendingReplacement {
     /// boundary methods below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_boundary: Option<Box<ProposedEvent>>,
-    /// Whether an engine-unrepresentable final player-resource edit (life,
-    /// player counter, energy) on resume rejects the
+    /// Whether an engine-unrepresentable player-counter or energy settlement on
+    /// resume (including one a resumed life event's substitute or continuation
+    /// reaches; a life change saturates instead) rejects the
     /// public action and restores its entry state (`Reject`), or uses the
     /// compatibility skip when no ingress window owns it (`IgnoreImpossible`).
     /// Older payloads omit this field and retain that compatibility policy.
@@ -37260,10 +37456,12 @@ pub(crate) struct DamageBatchLedger {
     pub(crate) split_portions: Vec<crate::types::ability::SplitDamagePortion>,
 }
 
-/// Who owns a player-resource change (life, player counter, energy) whose final
-/// result the engine cannot represent (final amount beyond an `i32` delta, life
-/// total overflow, per-turn gained/lost counter overflow, or counter/energy
-/// total overflow).
+/// Who owns a player-counter or energy change (on its own or nested under a
+/// life change) whose final result the engine cannot represent (an amount
+/// beyond an `i32` delta, a total past `u32::MAX`, or a replacement quantity
+/// that overflowed while the event was replaced). A life change is never
+/// unrepresentable: its total and per-turn gained/lost counters saturate at
+/// their limits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnrepresentablePolicy {
     /// Action ingress: return the typed error so the caller rejects the
@@ -37272,7 +37470,7 @@ pub enum UnrepresentablePolicy {
     /// Compatibility fallback for ordinary resolution outside a public action
     /// boundary and for older serialized payloads. This is an engine numeric
     /// capacity limit, not a rules outcome: the change cannot be recorded, so it
-    /// is logged once and skipped without a life mutation. An open ingress
+    /// is logged once and skipped without a mutation. An open ingress
     /// window instead records failure so the public boundary rejects the action
     /// and restores its entry state.
     #[default]
@@ -37287,30 +37485,31 @@ impl UnrepresentablePolicy {
 }
 
 /// State of the transient action-ingress window (see
-/// `GameState::ingress_life_window`): the first player whose player-resource
-/// (life, player counter, energy) settlement inside the window proved
-/// unrepresentable, if any.
+/// `GameState::ingress_life_window`): the first player whose player-counter or
+/// energy settlement inside the window, on its own or nested under a life
+/// change, proved unrepresentable, if any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IngressLifeWindow {
     pub(crate) failed_player: Option<PlayerId>,
 }
 
-/// A replacement's computed life, player-counter or energy quantity overflowed
-/// the engine's numeric range, so the modified event cannot be represented. This
+/// A replacement's computed player-counter or energy quantity overflowed the
+/// engine's numeric range, so the modified event cannot be represented. This
 /// is an engine capacity limit, NOT a CR 101.3 impossibility: the applier
 /// records the overflowing replacement's source (diagnostic) and that event's
 /// settle step takes the record and routes it through the existing
 /// unrepresentable-player-resource-change authority. A public action boundary
 /// rejects and restores; the ordinary fallback outside one skips the change for
-/// compatibility (never clamping, and never inventing a CR 119.3 amount).
+/// compatibility (never clamping). A life replacement quantity is never
+/// recorded: it saturates at `u32::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplacementQuantityOverflow {
     pub(crate) source: ObjectId,
 }
 
 impl GameState {
-    /// Record that a replacement's computed life, player-counter or energy
-    /// quantity overflowed. The first writer wins: the loop stops at the first
+    /// Record that a replacement's computed player-counter or energy quantity
+    /// overflowed. The first writer wins: the loop stops at the first
     /// overflow, so a later record can only be the same event.
     pub(crate) fn record_replacement_quantity_overflow(&mut self, source: ObjectId) {
         if self.replacement_quantity_overflow.is_none() {
@@ -41001,39 +41200,46 @@ impl GameState {
 
     /// Applies one final player-resource edit without replacements, quantity
     /// evaluation, or an implicit player selection.
+    ///
+    /// The life arm adjusts the total the change applies to (the player's own
+    /// life, or in a shared-life format the team's exact shared total, summed
+    /// over `players::life_change_fields` once per change) and stops it at the
+    /// `i32` limit the change moves toward (`arithmetic::saturating_life_total`).
+    /// It stores the result across the team's fields, the acting player's own
+    /// field first (`players::spread_life_change`), and adds the rules amount to
+    /// the acting player's per-turn gained or lost counter, saturating at
+    /// `u32::MAX`, so a life change never fails here. Energy and player counters
+    /// keep the checked edit.
     pub fn apply_resolved_player_edit(
         &mut self,
         command: &ResolvedPlayerEditCommand,
     ) -> Result<(), ResolvedPlayerEditReplayInvariantError> {
-        let player = self
+        let index = self
             .players
-            .iter_mut()
-            .find(|candidate| candidate.id == command.player)
+            .iter()
+            .position(|candidate| candidate.id == command.player)
             .ok_or(ResolvedPlayerEditReplayInvariantError::UnknownPlayer(
                 command.player,
             ))?;
+        let player = &mut self.players[index];
 
         match &command.edit {
             ResolvedPlayerEdit::Life { delta } => {
                 let amount = nonzero_delta_magnitude(*delta)?;
-                let life = player
-                    .life
-                    .checked_add(*delta)
-                    .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                if *delta > 0 {
-                    let gained = player
-                        .life_gained_this_turn
-                        .checked_add(amount)
-                        .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                    player.life = life;
-                    player.life_gained_this_turn = gained;
+                // CR 119.3 + CR 810.9: the change adjusts the total it applies to, a shared team
+                // total in a shared-life format, and that total stops at the `i32` limit it moves
+                // toward.
+                let fields = crate::game::players::life_change_fields(self, command.player);
+                let current = crate::game::players::life_fields_total(self, &fields);
+                let total =
+                    crate::game::arithmetic::saturating_life_total(current, i64::from(*delta));
+                crate::game::players::spread_life_change(self, &fields, total - current);
+                let player = &mut self.players[index];
+                if delta.is_positive() {
+                    player.life_gained_this_turn =
+                        player.life_gained_this_turn.saturating_add(amount);
                 } else {
-                    let lost = player
-                        .life_lost_this_turn
-                        .checked_add(amount)
-                        .ok_or(ResolvedPlayerEditReplayInvariantError::ResourceOverflow)?;
-                    player.life = life;
-                    player.life_lost_this_turn = lost;
+                    player.life_lost_this_turn = player.life_lost_this_turn.saturating_add(amount);
                 }
             }
             ResolvedPlayerEdit::Energy { delta } => {
@@ -42306,6 +42512,7 @@ impl GameState {
             resolving_created_token_seats: None,
             instruction_scopes: Vec::new(),
             last_closed_instruction: None,
+            repeat_iteration_depth: 0,
             merged_card_component_route: None,
             leaving_game_departure: None,
             resolution_coin_flip: None,
@@ -42433,6 +42640,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
+            ring_tempt_count: HashMap::new(),
             ring_bearer: HashMap::new(),
             dungeon_progress: HashMap::new(),
             planar_deck: im::Vector::new(),
@@ -44057,6 +44265,11 @@ impl GameState {
         self.ingress_life_window = None;
         self.released_entry_rows.clear();
         self.replacement_quantity_overflow = None;
+        // CR 608.2c + CR 616.1: a list slot continues only the sibling that closed
+        // directly before it in this action's buffer. A sibling closed in an earlier
+        // action (a replacement-order choice or any other prompt between the slots)
+        // cannot be proven, so the slot fails closed (`zones::list_slot_start`).
+        self.last_closed_instruction = None;
     }
 
     /// The policy a player-resource event (life, player counter, energy) parked
@@ -45614,6 +45827,12 @@ impl GameState {
                 .attacking_incarnations_this_combat
                 .iter()
                 .chain(combat.attacked_permanents.values())
+                .chain(
+                    combat
+                        .removed_attacker_defenders
+                        .iter()
+                        .map(|record| &record.attacker),
+                )
             {
                 present
                     .entry(reference.object_id)
@@ -45977,6 +46196,9 @@ impl GameState {
             );
             for reference in combat.attacked_permanents.values_mut() {
                 rank_incarnation(reference);
+            }
+            for record in combat.removed_attacker_defenders.iter_mut() {
+                rank_incarnation(&mut record.attacker);
             }
         }
         self.crew_activated_this_turn = rank_hash_set(
@@ -46453,6 +46675,7 @@ impl GameState {
             // empty between actions and excluded from equality:
             instruction_scopes: _,
             last_closed_instruction: _,
+            repeat_iteration_depth: _,
             merged_card_component_route: _,
             leaving_game_departure: _,
             resolution_coin_flip: _,
@@ -46539,6 +46762,7 @@ impl GameState {
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
+            ring_tempt_count: _,
             ring_bearer: _,
             dungeon_progress: _,
             planar_deck: _,
@@ -46618,6 +46842,7 @@ impl GameState {
                 attacking_incarnations_this_combat: _,
                 attacked_permanents: _,
                 creature_blocked_attackers_this_combat: _,
+                removed_attacker_defenders: _,
                 // NOT THIS CLASS — stable ids only:
                 attackers: _,
                 attacked_permanent_kinds: _,
@@ -48116,6 +48341,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolving_created_token_seats: _,
         instruction_scopes: _,
         last_closed_instruction: _,
+        repeat_iteration_depth: _,
         merged_card_component_route: _,
         leaving_game_departure: _,
         resolution_coin_flip: _,
@@ -48237,6 +48463,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
+        ring_tempt_count: _,
         ring_bearer: _,
         dungeon_progress: _,
         planar_deck: _,
@@ -48784,6 +49011,7 @@ impl PartialEq for GameState {
             && self.spells_cast_this_game == other.spells_cast_this_game
             && self.spells_cast_this_game_by_player == other.spells_cast_this_game_by_player
             && self.cycles_completed_this_game_by_player == other.cycles_completed_this_game_by_player
+            && self.ring_tempt_count == other.ring_tempt_count
             && self.spells_cast_this_turn_by_player == other.spells_cast_this_turn_by_player
             && self.lands_played_this_turn_by_player == other.lands_played_this_turn_by_player
             && self.players_who_searched_library_this_turn
@@ -62600,6 +62828,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     enum CarrierKind {
         Attacking,
         AttackedPermanent,
+        /// CR 508.5 (last clause) + CR 506.4: the removed-attacker defender record.
+        RemovedAttackerDefender,
         CrewActivated,
         CrewResolved,
         CrewHistory,
@@ -62880,6 +63110,17 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ..CombatState::default()
                 });
             }
+            CarrierKind::RemovedAttackerDefender => {
+                state.combat = Some(CombatState {
+                    removed_attacker_defenders: vec![
+                        crate::game::combat::RemovedAttackerDefender {
+                            attacker: reference,
+                            defending_player: PlayerId(1),
+                        },
+                    ],
+                    ..CombatState::default()
+                });
+            }
             CarrierKind::CrewActivated => {
                 state.crew_activated_this_turn = HashSet::from([reference]);
             }
@@ -63112,6 +63353,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 carrier_naming(CarrierKind::AttackedPermanent, incarnation, incarnation)
             },
             merge: |carrier, live| carrier_naming(CarrierKind::AttackedPermanent, live, carrier),
+        },
+        CarrierCase {
+            name: "removed_attacker_defenders",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::RemovedAttackerDefender,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::RemovedAttackerDefender, live, carrier)
+            },
         },
         CarrierCase {
             name: "crew_activated_this_turn",
@@ -69914,6 +70168,50 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(back, prompt);
     }
 
+    fn entry_attack_target_prompt(purpose: AttackTargetChoicePurpose) -> WaitingFor {
+        WaitingFor::EntryAttackTargetChoice {
+            player: PlayerId(1),
+            object_id: ObjectId(7),
+            valid_targets: vec![
+                AttackTarget::Player(PlayerId(1)),
+                AttackTarget::Player(PlayerId(2)),
+            ],
+            purpose,
+        }
+    }
+
+    /// CR 508.4: an entering-attacking prompt serializes exactly as before the
+    /// `purpose` field existed (no `purpose` key), and that legacy shape reads
+    /// back as `EnterAttacking`.
+    #[test]
+    fn reselect_purpose_entry_attack_prompt_wire_shape_unchanged() {
+        let json = serde_json::to_value(entry_attack_target_prompt(
+            AttackTargetChoicePurpose::EnterAttacking,
+        ))
+        .expect("serialize entry prompt");
+        assert_eq!(json["type"], "EntryAttackTargetChoice");
+        assert!(json["data"].get("purpose").is_none(), "legacy shape");
+        let back: WaitingFor = serde_json::from_value(json).expect("legacy frame deserializes");
+        let WaitingFor::EntryAttackTargetChoice { purpose, .. } = back else {
+            panic!("round-trip changed the variant: {back:?}");
+        };
+        assert_eq!(purpose, AttackTargetChoicePurpose::EnterAttacking);
+    }
+
+    /// CR 508.7: a reselection prompt carries its purpose on the wire and
+    /// round-trips.
+    #[test]
+    fn reselect_purpose_entry_attack_prompt_round_trips() {
+        let prompt = entry_attack_target_prompt(AttackTargetChoicePurpose::Reselect);
+        let json = serde_json::to_value(&prompt).expect("serialize reselect prompt");
+        assert_eq!(
+            json["data"]["purpose"],
+            serde_json::json!({"type": "Reselect"})
+        );
+        let back: WaitingFor = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, prompt);
+    }
+
     /// CR 113.2c + CR 601.2b: the elected keyword instance round-trips on a
     /// casting option and on a pending cast; payloads without it load `None`.
     #[test]
@@ -74560,6 +74858,41 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             })
         );
         assert_eq!(state.take_replacement_quantity_overflow(), None);
+    }
+
+    /// CR 608.2c: the list-slot sibling lives only inside one action: it is never
+    /// serialized, and the per-action reset clears it, so a slot after a pause
+    /// can never continue a sibling closed in an earlier action.
+    #[test]
+    fn last_closed_instruction_is_cleared_per_action() {
+        let mut state = GameState::new_two_player(7);
+        let closed = ClosedInstruction {
+            depth: 0,
+            kind: crate::types::ability::EffectKind::PutCounter,
+            start: 0,
+            watch: InstructionWatch::Watched,
+            end: 3,
+        };
+        state.last_closed_instruction = Some(closed);
+        assert_eq!(
+            state.last_closed_instruction,
+            Some(closed),
+            "reach guard: the sibling was planted"
+        );
+
+        let serialized = serde_json::to_string(&state).expect("state must serialize");
+        let deserialized: GameState =
+            serde_json::from_str(&serialized).expect("state must deserialize");
+        assert_eq!(
+            deserialized.last_closed_instruction, None,
+            "last_closed_instruction must be skipped by serde"
+        );
+
+        state.clear_player_action_transients();
+        assert_eq!(
+            state.last_closed_instruction, None,
+            "the per-action reset must clear the list-slot sibling"
+        );
     }
 
     fn pending_life_gain_replacement(policy: UnrepresentablePolicy) -> PendingReplacement {

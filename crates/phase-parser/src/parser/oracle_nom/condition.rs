@@ -30,6 +30,7 @@ use crate::parser::oracle_target::{
     parse_zone_suffix, parse_zone_word, peek_zone_boundary, superlative_property_filter_prop,
 };
 use crate::parser::oracle_util::parse_subtype;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
@@ -588,7 +589,7 @@ fn parse_source_controlled_or_your_commander(input: &str) -> OracleResult<'_, St
 fn parse_remaining_state_presence_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         parse_opponent_poison_conditions,
-        parse_defending_player_more_life_than_another_opponent,
+        parse_attack_player_more_life_than_another_opponent,
         parse_defending_player_comparison_conditions,
         parse_that_player_controls_more_comparison,
         parse_no_opponent_comparison_conditions,
@@ -2072,9 +2073,9 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
 /// player"/"that opponent" is the anaphoric event-scoped player; this
 /// combinator cannot see the owning trigger, so it emits the generic
 /// [`PlayerScope::ScopedPlayer`] anchor, which an attack trigger rebinds to
-/// [`PlayerScope::DefendingPlayer`] when its clause supplies a more specific
-/// antecedent (CR 508.5 — see
-/// `oracle_trigger::rebind_attack_anaphor_to_defending_player`).
+/// [`PlayerScope::DefendingPlayer`] (`AsDeclared` reading) when its clause supplies a more specific
+/// antecedent (CR 508.7a — see
+/// `oracle_trigger::rebind_attack_anaphor_to_attacked_player`).
 ///
 /// Mirrors `parse_that_player_has_conditions` in this module, which already
 /// maps the same two anaphors to [`PlayerScope::ScopedPlayer`].
@@ -2134,7 +2135,12 @@ fn parse_player_poisoned_condition(input: &str) -> OracleResult<'_, StaticCondit
             PlayerScope::ScopedPlayer,
             alt((tag("that player "), tag("that opponent "))),
         ),
-        value(PlayerScope::DefendingPlayer, tag("defending player ")),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("defending player "),
+        ),
     ))
     .parse(input)?;
     let (rest, _) = alt((tag("are poisoned"), tag("is poisoned"))).parse(rest)?;
@@ -2685,6 +2691,34 @@ fn parse_combat_state_predicate(input: &str) -> OracleResult<'_, StaticCondition
     Ok((rest, result))
 }
 
+/// CR 301.5a / CR 303.4: one attachment-state predicate of the source, with the
+/// copula already consumed ("equipped" / "enchanted").
+fn parse_source_attachment_state(input: &str) -> OracleResult<'_, StaticCondition> {
+    alt((
+        value(StaticCondition::SourceIsEquipped, tag("equipped")),
+        value(StaticCondition::SourceIsEnchanted, tag("enchanted")),
+    ))
+    .parse(input)
+}
+
+/// CR 301.5a + CR 303.4: "<subject> is enchanted or equipped" / "<subject> is
+/// equipped and enchanted" — two attachment states sharing one subject and one
+/// copula. Statics use it (Novice Knight's "as long as this creature is
+/// enchanted or equipped"); trigger gates deliberately do not hoist it
+/// (`oracle_trigger::try_extract_intervening` fails the trigger closed, since
+/// the trigger collector would check attachment state after the resolution
+/// instead of at the event — CR 603.4). The bare right-hand predicate has no
+/// subject of its own, so `parse_condition_connective` cannot recurse into it;
+/// the connector axis is the shared `parse_condition_connector`.
+fn parse_source_attachment_state_list(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = parse_source_subject(input)?;
+    let (rest, _) = tag("is ").parse(rest)?;
+    let (rest, first) = parse_source_attachment_state(rest)?;
+    let (rest, connective) = parse_condition_connector(rest)?;
+    let (rest, second) = parse_source_attachment_state(rest)?;
+    Ok((rest, connective.build(vec![first, second])))
+}
+
 /// CR 301.5a: Parse "<subject> is equipped" → SourceIsEquipped.
 fn parse_source_is_equipped(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_source_subject(input)?;
@@ -2877,8 +2911,7 @@ fn parse_source_hasnt_dealt_damage(input: &str) -> OracleResult<'_, StaticCondit
 fn parse_contraction_source_state_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_pronoun_copula_contraction_prefix(input)?;
     alt((
-        value(StaticCondition::SourceIsEquipped, tag("equipped")),
-        value(StaticCondition::SourceIsEnchanted, tag("enchanted")),
+        parse_source_attachment_state,
         value(StaticCondition::SourceIsTapped, tag("tapped")),
         value(StaticCondition::SourceIsMonstrous, tag("monstrous")),
         value(StaticCondition::SourceIsAttacking, tag("attacking")),
@@ -2926,6 +2959,9 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // "is attacking" / "is blocking" / "is blocked" / "is attacking or blocking"
         // and their negations ("isn't attacking", etc.).
         parse_combat_state_predicate,
+        // CR 301.5a + CR 303.4: "~ is enchanted or equipped" — must precede the
+        // single-state arms, which would stop after the first predicate.
+        parse_source_attachment_state_list,
         // CR 301.5a: "~ is equipped" / "this creature is equipped" / etc.
         parse_source_is_equipped,
         // CR 701.37: "~ is monstrous" / "this creature is monstrous" / etc.
@@ -5174,7 +5210,7 @@ fn typed_slot_type_axis_matches(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::Owner
         | TargetFilter::AllPlayers => false,
@@ -6031,7 +6067,9 @@ fn parse_control_scope_prefix(input: &str) -> OracleResult<'_, ControllerRef> {
         // Ayesha Tanaka, Armorer, "…can't be blocked as long as defending
         // player controls three or more artifacts".
         value(
-            ControllerRef::DefendingPlayer,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             tag("defending player controls "),
         ),
     ))
@@ -7952,6 +7990,27 @@ fn parse_youve_player_action_history_condition(input: &str) -> OracleResult<'_, 
     .parse(input)
 }
 
+/// CR 701.54d: Compare completed temptations this game.
+fn parse_ring_tempt_history_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, (threshold, comparator)) = delimited(
+        tag("the ring has tempted you "),
+        parse_numeric_threshold_suffix,
+        tag(" times this game"),
+    )
+    .parse(input)?;
+    let value = i32::try_from(threshold).map_err(|_| oracle_err(input))?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::RingTemptCount,
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed { value },
+        },
+    ))
+}
+
 /// Parse event-state conditions: "a creature died this turn", "you attacked this turn",
 /// "an opponent lost life this turn", "no spells were cast last turn", etc.
 ///
@@ -7963,6 +8022,7 @@ fn parse_event_state_conditions(input: &str) -> OracleResult<'_, StaticCondition
         parse_you_didnt_this_turn,
         parse_zone_history_condition,
         parse_life_history_condition,
+        parse_ring_tempt_history_condition,
         parse_discard_history_condition,
         parse_combat_history_condition,
         parse_no_attacked_this_turn,
@@ -10496,20 +10556,48 @@ fn parse_spell_history_origin_props(input: &str) -> Option<(Vec<FilterProp>, usi
     })
 }
 
-fn parse_cast_origin_anywhere_other_than_suffix(input: &str) -> Option<(Vec<FilterProp>, usize)> {
+pub(crate) fn parse_cast_origin_anywhere_other_than_suffix(
+    input: &str,
+) -> Option<(Vec<FilterProp>, usize)> {
+    let (_, zone, consumed) = parse_cast_origin_exclusion_parts(input)?;
+    // Spell history records the origin zone, not its owner.
+    // CR 601.2a + CR 400.11: Negating a zone match also admits casts from
+    // outside the game, which is not a zone.
+    Some((
+        vec![FilterProp::Not {
+            prop: Box::new(FilterProp::InZone { zone }),
+        }],
+        consumed,
+    ))
+}
+
+pub(crate) fn parse_cast_origin_exclusion_of_your_zone(input: &str) -> Option<(Zone, usize)> {
+    let (possessive, zone, consumed) = parse_cast_origin_exclusion_parts(input)?;
+    (possessive == Some(ControllerRef::You)).then_some((zone, consumed))
+}
+
+fn parse_cast_origin_exclusion_parts(input: &str) -> Option<(Option<ControllerRef>, Zone, usize)> {
     let trimmed = input.trim_start();
     let leading_ws = input.len() - trimmed.len();
     let (rest, _) = tag::<_, _, OracleError<'_>>("from anywhere other than ")
         .parse(trimmed)
         .ok()?;
-    let (rest, _) = opt(alt((
-        value((), tag::<_, _, OracleError<'_>>("your ")),
-        value((), tag("their ")),
-        value((), tag("his ")),
-        value((), tag("her ")),
-        value((), tag("its ")),
-        value((), tag("a ")),
-        value((), tag("the ")),
+    let (rest, possessive) = opt(alt((
+        value(
+            Some(ControllerRef::You),
+            tag::<_, _, OracleError<'_>>("your "),
+        ),
+        value(
+            None,
+            alt((
+                tag("their "),
+                tag("his "),
+                tag("her "),
+                tag("its "),
+                tag("a "),
+                tag("the "),
+            )),
+        ),
     )))
     .parse(rest)
     .ok()?;
@@ -10517,16 +10605,7 @@ fn parse_cast_origin_anywhere_other_than_suffix(input: &str) -> Option<(Vec<Filt
     let (rest, _) = peek_zone_boundary(rest).ok()?;
 
     let consumed = leading_ws + trimmed.len() - rest.len();
-    // CR 601.2a + CR 707.13 + CR 400.11: "from anywhere other than <zone>" is the
-    // NEGATION of "from <zone>", not a positive list of the remaining zones — a spell
-    // cast from outside the game (Garth One-Eye's copy) is from no zone, so it is
-    // not from <zone> and must satisfy the clause.
-    Some((
-        vec![FilterProp::Not {
-            prop: Box::new(FilterProp::InZone { zone }),
-        }],
-        consumed,
-    ))
+    Some((possessive.flatten(), zone, consumed))
 }
 
 fn parse_spell_history_base_filter(type_text: &str) -> Option<TargetFilter> {
@@ -11798,21 +11877,35 @@ fn parse_that_player_controls_more_comparison(input: &str) -> OracleResult<'_, S
 /// comparing the defending player's permanents to the trigger controller's.
 /// The object-count machinery already handles `ControllerRef::You`; this arm
 /// adds the combat-context controller axis for the LHS.
-/// CR 508.5 + CR 603.4: "that opponent has more life than another of your
-/// opponents" — defending player's life exceeds the lowest life total among
-/// the source controller's opponents (Breena, the Demagogue).
-fn parse_defending_player_more_life_than_another_opponent(
+/// CR 508.7a + CR 603.4: "that opponent has more life than another of your
+/// opponents" — the attacked player's life exceeds the lowest life total among
+/// the source controller's opponents (Breena, the Demagogue). "That opponent"
+/// is the player the attack declared (CR 508.7a: a reselection does not change
+/// it); the literal "defending player" is the live CR 508.5 defending player.
+fn parse_attack_player_more_life_than_another_opponent(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = alt((tag("that opponent "), tag("defending player "))).parse(input)?;
+    let (rest, player) = alt((
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            tag("that opponent "),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("defending player "),
+        ),
+    ))
+    .parse(input)?;
     let (rest, _) = tag("has more life than another of your opponents").parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeTotal {
-                    player: PlayerScope::DefendingPlayer,
-                },
+                qty: QuantityRef::LifeTotal { player },
             },
             comparator: Comparator::GT,
             rhs: QuantityExpr::Ref {
@@ -11834,7 +11927,9 @@ fn parse_defending_player_comparison_conditions(input: &str) -> OracleResult<'_,
     let (filter, _) = parse_type_phrase_folding(type_text.trim());
     let defending_filter = match filter {
         TargetFilter::Typed(tf) => {
-            TargetFilter::Typed(tf.controller(ControllerRef::DefendingPlayer))
+            TargetFilter::Typed(tf.controller(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }))
         }
         other => other,
     };
@@ -11862,13 +11957,28 @@ fn parse_defending_player_comparison_conditions(input: &str) -> OracleResult<'_,
 /// Parse "no opponent has more life than that/defending player".
 ///
 /// This is the negated form of the cross-player life comparison used on attack
-/// triggers such as Guild Artisan. The referenced player is the defending
-/// player from the attack event, so the condition composes as:
-/// max(opponent life) <= defending-player life.
+/// triggers such as Guild Artisan, so the condition composes as:
+/// max(opponent life) <= referenced-player life. CR 508.7a: "that player" is
+/// the player the attack declared (a reselection does not change it); CR 508.5:
+/// the literal "defending player" is the live defending player.
 fn parse_no_opponent_comparison_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("no opponent ").parse(input)?;
     let (rest, _) = tag("has more life than ").parse(rest)?;
-    let (rest, _) = alt((tag("that player"), tag("defending player"))).parse(rest)?;
+    let (rest, player) = alt((
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            tag("that player"),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("defending player"),
+        ),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
@@ -11881,9 +11991,7 @@ fn parse_no_opponent_comparison_conditions(input: &str) -> OracleResult<'_, Stat
             },
             comparator: Comparator::LE,
             rhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeTotal {
-                    player: PlayerScope::DefendingPlayer,
-                },
+                qty: QuantityRef::LifeTotal { player },
             },
         },
     ))
@@ -14422,7 +14530,9 @@ mod tests {
         assert_eq!(tf.type_filters, vec![TypeFilter::Artifact]);
         assert_eq!(
             tf.controller,
-            Some(ControllerRef::DefendingPlayer),
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             "the count must be scoped to the defending player, not the source's \
              controller"
         );
@@ -14460,7 +14570,12 @@ mod tests {
         assert_eq!(quality, SharedQuality::CreatureType);
         assert_eq!(aggregate, AggregateFunction::Max);
         assert_eq!(tf.type_filters, vec![TypeFilter::Creature]);
-        assert_eq!(tf.controller, Some(ControllerRef::DefendingPlayer));
+        assert_eq!(
+            tf.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            })
+        );
     }
 
     /// CR 205.3m + CR 603.4 + CR 601.2f: "you control <threshold> creatures
@@ -15541,6 +15656,38 @@ mod tests {
     #[test]
     fn test_parse_condition_failure() {
         assert!(parse_condition("when something happens").is_err());
+    }
+
+    // Parser-shape-only possessive variations; nearest printed cost static: Savvy Trader.
+    #[test]
+    fn cast_origin_exclusion_keeps_the_history_zone_contract() {
+        let your_hand = "from anywhere other than your hand";
+        let their_hand = "from anywhere other than their hand";
+        let your_graveyard = "from anywhere other than your graveyard";
+        for origin in [your_hand, their_hand] {
+            assert_eq!(
+                parse_cast_origin_anywhere_other_than_suffix(origin),
+                Some((
+                    vec![FilterProp::Not {
+                        prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
+                    }],
+                    origin.len(),
+                ))
+            );
+        }
+        assert_eq!(
+            parse_cast_origin_exclusion_of_your_zone(your_hand),
+            Some((Zone::Hand, your_hand.len()))
+        );
+        assert_eq!(
+            parse_cast_origin_exclusion_of_your_zone(your_graveyard),
+            Some((Zone::Graveyard, your_graveyard.len()))
+        );
+        assert_eq!(parse_cast_origin_exclusion_of_your_zone(their_hand), None);
+        assert_eq!(
+            parse_cast_origin_exclusion_of_your_zone("from anywhere other than a hand"),
+            None
+        );
     }
 
     #[test]
@@ -21262,7 +21409,12 @@ mod tests {
                 let TargetFilter::Typed(lhs) = lhs else {
                     panic!("expected typed lhs filter");
                 };
-                assert_eq!(lhs.controller, Some(ControllerRef::DefendingPlayer));
+                assert_eq!(
+                    lhs.controller,
+                    Some(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    })
+                );
                 let TargetFilter::Typed(rhs) = rhs else {
                     panic!("expected typed rhs filter");
                 };
@@ -21723,7 +21875,10 @@ mod tests {
                     QuantityExpr::Ref {
                         qty:
                             QuantityRef::LifeTotal {
-                                player: PlayerScope::DefendingPlayer,
+                                player:
+                                    PlayerScope::DefendingPlayer {
+                                        reading: AttackRelationReading::AsDeclared,
+                                    },
                             },
                     },
                 comparator: Comparator::GT,
@@ -21738,12 +21893,14 @@ mod tests {
                             },
                     },
             } => {}
-            other => panic!("expected defending life GT min opponent life, got {other:?}"),
+            other => panic!("expected attacked-player life GT min opponent life, got {other:?}"),
         }
     }
 
     #[test]
     fn test_no_opponent_has_more_life_than_that_player() {
+        // Guild Artisan's clause: "that player" is the player the attack
+        // declared (CR 508.7a).
         let (rest, c) =
             parse_inner_condition("no opponent has more life than that player").unwrap();
         assert_eq!(rest, "");
@@ -21764,12 +21921,15 @@ mod tests {
                     QuantityExpr::Ref {
                         qty:
                             QuantityRef::LifeTotal {
-                                player: PlayerScope::DefendingPlayer,
+                                player:
+                                    PlayerScope::DefendingPlayer {
+                                        reading: AttackRelationReading::AsDeclared,
+                                    },
                             },
                     },
             } => {}
             other => {
-                panic!("expected OpponentLifeTotal LE DefendingPlayerLifeTotal, got {other:?}")
+                panic!("expected OpponentLifeTotal LE AttackedPlayerLifeTotal, got {other:?}")
             }
         }
     }
@@ -28194,7 +28354,7 @@ mod tests {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }
@@ -29505,6 +29665,61 @@ mod intervening_if_state_condition_tests {
             ObjectReferentNoun::Creature,
             &TargetFilter::Typed(TypedFilter::creature())
         ));
+    }
+
+    /// CR 301.5a + CR 303.4: two attachment states sharing one subject and
+    /// copula fold to one connective over the typed source predicates
+    /// ("it's enchanted or equipped", used by statics such as Novice Knight;
+    /// trigger gates deliberately do not hoist this shape, CR 603.4); the
+    /// single-state and the "enchanted by N Auras" forms keep their own arms.
+    #[test]
+    fn source_attachment_state_list_composes_one_connective() {
+        let (rest, c) = parse_inner_condition("this creature is enchanted or equipped").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            c,
+            StaticCondition::Or {
+                conditions: vec![
+                    StaticCondition::SourceIsEnchanted,
+                    StaticCondition::SourceIsEquipped,
+                ],
+            }
+        );
+        let (rest, c) = parse_inner_condition("~ is equipped and enchanted").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            c,
+            StaticCondition::And {
+                conditions: vec![
+                    StaticCondition::SourceIsEquipped,
+                    StaticCondition::SourceIsEnchanted,
+                ],
+            }
+        );
+        // No-regression: the single-state arm and the Aura-count arm still win.
+        let (rest, c) = parse_inner_condition("~ is equipped").unwrap();
+        assert_eq!((rest, c), ("", StaticCondition::SourceIsEquipped));
+        assert!(matches!(
+            parse_inner_condition("this creature is enchanted by exactly two auras"),
+            Ok(("", StaticCondition::QuantityComparison { .. }))
+        ));
+    }
+
+    /// Sandstalker Moloch ("a blue and/or black spell") and Sarevok, Deathbringer
+    /// ("no permanents left the battlefield this turn") are deliberately not parsed
+    /// here: their resolution is not yet correct (the shared dig path, ticket 359;
+    /// a typeless permanent leaving), so both gates stay unparsed and the trigger
+    /// fails closed rather than resolving wrongly.
+    #[test]
+    fn unclaimed_history_gates_stay_unparsed() {
+        assert!(
+            parse_inner_condition("an opponent cast a blue and/or black spell this turn")
+                .map_or(true, |(rest, _)| !rest.is_empty())
+        );
+        assert!(
+            parse_inner_condition("no permanents left the battlefield this turn")
+                .map_or(true, |(rest, _)| !rest.is_empty())
+        );
     }
 }
 

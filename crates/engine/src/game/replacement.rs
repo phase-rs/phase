@@ -30,14 +30,14 @@ use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
 use crate::types::events::GameEvent;
 use crate::types::game_state::DamageBatchLedger;
 use crate::types::game_state::{
-    CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry, LiminalEntryKind,
-    NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences, PayableResource,
-    PendingCombatLegChoice, PendingCombatLegProgress, PendingCostMoveResume, PendingReplacement,
-    PendingTokenSubstitute, PostReplacementDrain, ReplacementAutoChoiceId,
+    CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
+    LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
+    PayableResource, PendingCombatLegChoice, PendingCombatLegProgress, PendingCostMoveResume,
+    PendingReplacement, PendingTokenSubstitute, PostReplacementDrain, ReplacementAutoChoiceId,
     ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
     ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
     ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
-    TokenSubstituteChoice, WaitingFor,
+    StackEntryKind, TokenSubstituteChoice, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
 use crate::types::keywords::{
@@ -55,7 +55,7 @@ use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
 
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
-use super::arithmetic::u32_to_i32_saturating;
+use super::arithmetic::{i64_to_i32_saturating, i64_to_u32_saturating, u32_to_i32_saturating};
 use super::game_object::GameObject;
 
 // CR 122.1c shield-counter effects are intrinsic to counters, not stored
@@ -2177,7 +2177,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 | TargetFilter::PostReplacementDamageSource
                 | TargetFilter::PostReplacementDamageTarget
                 | TargetFilter::PostReplacementDamageTargetOwner
-                | TargetFilter::DefendingPlayer
+                | TargetFilter::DefendingPlayer { .. }
                 | TargetFilter::HasChosenName
                 | TargetFilter::ChosenDamageSource { .. }
                 | TargetFilter::Named { .. }
@@ -5950,29 +5950,47 @@ fn proliferate_applier(
     })
 }
 
-/// Why a replacement quantity expression has no `i32` value.
+/// Why a replacement quantity expression has no value in its `QuantityRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventQuantityError {
     /// The expression is not statically resolvable from the event amount
     /// (a `QuantityExpr::Ref` other than `EventContextAmount`).
     NotStatic,
-    /// A step of the computation does not fit an `i32`. This is an engine
-    /// numeric-capacity limit, so it is reported, never clamped or wrapped.
+    /// A step of a `QuantityRange::CheckedI32` computation does not fit an
+    /// `i32`. This is an engine numeric-capacity limit, so it is reported,
+    /// never clamped or wrapped.
     Overflow,
 }
 
-/// The replacement's computed quantity overflowed (unit error of the checked
-/// life-gain entry; see `gain_life_replacement_amount`).
+/// The numeric range a replacement quantity is evaluated in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EventQuantityOverflow;
+enum QuantityRange {
+    /// Every step must fit an `i32`; a step that does not is reported.
+    CheckedI32,
+    /// Steps saturate in `i64`. Life amounts only: CR 119.3 sets no maximum.
+    SaturatingI64,
+}
+
+impl QuantityRange {
+    /// One computed step, admitted to this range. The only producer of
+    /// `EventQuantityError::Overflow`.
+    fn fit(self, value: i64) -> Result<i64, EventQuantityError> {
+        match self {
+            Self::CheckedI32 => i32::try_from(value)
+                .map(i64::from)
+                .map_err(|_| EventQuantityError::Overflow),
+            Self::SaturatingI64 => Ok(value),
+        }
+    }
+}
 
 /// Lenient entry for the non-life count replacements (draw, scry, coin flip,
 /// dice, proliferate, mill): an overflow there falls back to the unchanged
 /// count, which is exactly what each caller already does for a
 /// not-statically-resolvable expression. There is no action-ingress rejection
 /// contract for a non-life count, and a count that large cannot arise from the
-/// ingress cap. The life appliers use `try_resolve_event_replacement_quantity`
-/// so an overflow is reported instead.
+/// ingress cap. The life appliers use `life_replacement_amount`, which
+/// saturates instead.
 fn resolve_event_replacement_quantity(expr: &QuantityExpr, event_count: u32) -> Option<i32> {
     try_resolve_event_replacement_quantity(expr, event_count).ok()
 }
@@ -5982,53 +6000,78 @@ fn try_resolve_event_replacement_quantity(
     expr: &QuantityExpr,
     event_count: u32,
 ) -> Result<i32, EventQuantityError> {
-    use EventQuantityError::{NotStatic, Overflow};
+    // `CheckedI32` admits only `i32` values, so the narrowing is exact.
+    evaluate_event_replacement_quantity(expr, event_count, QuantityRange::CheckedI32)
+        .map(i64_to_i32_saturating)
+}
+
+/// CR 119.3 + CR 614.1a: the life amount a replacement substitutes for the
+/// replaced amount; `None` when the expression is not statically resolvable.
+/// A negative result floors at 0 (no gain or loss), as it always has; a result
+/// past `u32::MAX` stops there, and the life total then saturates.
+fn life_replacement_amount(expr: &QuantityExpr, count: u32) -> Option<u32> {
+    match evaluate_event_replacement_quantity(expr, count, QuantityRange::SaturatingI64) {
+        Ok(value) => Some(i64_to_u32_saturating(value)),
+        Err(EventQuantityError::NotStatic) => None,
+        Err(EventQuantityError::Overflow) => {
+            unreachable!("a saturating replacement quantity never overflows (QuantityRange::fit)")
+        }
+    }
+}
+
+/// Evaluates a replacement quantity expression over the event amount in
+/// `range`. Every step is computed in `i64` and admitted through
+/// `QuantityRange::fit`, so `CheckedI32` reports exactly the steps an `i32`
+/// computation cannot hold and `SaturatingI64` saturates instead.
+fn evaluate_event_replacement_quantity(
+    expr: &QuantityExpr,
+    event_count: u32,
+    range: QuantityRange,
+) -> Result<i64, EventQuantityError> {
+    let eval =
+        |inner: &QuantityExpr| evaluate_event_replacement_quantity(inner, event_count, range);
     match expr {
         QuantityExpr::Ref {
             qty: crate::types::ability::QuantityRef::EventContextAmount,
-        } => i32::try_from(event_count).map_err(|_| Overflow),
-        QuantityExpr::Fixed { value } => Ok(*value),
+        } => range.fit(i64::from(event_count)),
+        QuantityExpr::Fixed { value } => Ok(i64::from(*value)),
         QuantityExpr::DivideRounded {
             inner,
             divisor,
             rounding,
         } => {
-            let value = try_resolve_event_replacement_quantity(inner, event_count)?;
+            let value = eval(inner)?;
             // A divisor above i32::MAX is not an overflow of the quotient.
-            let divisor = i32::try_from((*divisor).max(1)).map_err(|_| NotStatic)?;
+            let divisor = i64::from(
+                i32::try_from((*divisor).max(1)).map_err(|_| EventQuantityError::NotStatic)?,
+            );
             Ok(match rounding {
                 crate::types::ability::RoundingMode::Up => {
                     // divisor >= 1, so `divisor - 1` cannot overflow.
-                    value.checked_add(divisor - 1).ok_or(Overflow)? / divisor
+                    range.fit(value.saturating_add(divisor - 1))? / divisor
                 }
                 crate::types::ability::RoundingMode::Down => value / divisor,
             })
         }
         QuantityExpr::Offset { inner, offset } => {
-            try_resolve_event_replacement_quantity(inner, event_count)?
-                .checked_add(*offset)
-                .ok_or(Overflow)
+            range.fit(eval(inner)?.saturating_add(i64::from(*offset)))
         }
-        QuantityExpr::ClampMin { inner, minimum } => {
-            Ok(try_resolve_event_replacement_quantity(inner, event_count)?.max(*minimum))
+        QuantityExpr::ClampMin { inner, minimum } => Ok(eval(inner)?.max(i64::from(*minimum))),
+        QuantityExpr::Multiply { factor, inner } => {
+            range.fit(i64::from(*factor).saturating_mul(eval(inner)?))
         }
-        QuantityExpr::Multiply { factor, inner } => (*factor)
-            .checked_mul(try_resolve_event_replacement_quantity(inner, event_count)?)
-            .ok_or(Overflow),
         QuantityExpr::Sum { exprs } => {
-            let mut total = 0i32;
+            let mut total = 0i64;
             for inner in exprs {
-                total = total
-                    .checked_add(try_resolve_event_replacement_quantity(inner, event_count)?)
-                    .ok_or(Overflow)?;
+                total = range.fit(total.saturating_add(eval(inner)?))?;
             }
             Ok(total)
         }
         // CR 107.1: the maximum of the computed operand values; empty → 0.
         QuantityExpr::Max { exprs } => {
-            let mut best: Option<i32> = None;
+            let mut best: Option<i64> = None;
             for inner in exprs {
-                let value = try_resolve_event_replacement_quantity(inner, event_count)?;
+                let value = eval(inner)?;
                 best = Some(best.map_or(value, |b| b.max(value)));
             }
             Ok(best.unwrap_or(0))
@@ -6037,25 +6080,24 @@ fn try_resolve_event_replacement_quantity(
         // `UpTo` transparently as its upper bound — the replacement-effect
         // pipeline does not honor "may pick fewer" semantics (the choice
         // already happened at effect resolution before the replacement fires).
-        QuantityExpr::UpTo { max } => try_resolve_event_replacement_quantity(max, event_count),
+        QuantityExpr::UpTo { max } => eval(max),
         // CR 107.3: `base ^ exponent`. Negative exponents clamp to 0 per
-        // CR 107.1b; `checked_pow` reports an overflow instead of saturating.
+        // CR 107.1b. Under `CheckedI32` a power past `i32` is reported.
         QuantityExpr::Power { base, exponent } => {
-            let exp = try_resolve_event_replacement_quantity(exponent, event_count)?.max(0) as u32;
-            base.checked_pow(exp).ok_or(Overflow)
+            let exp = i64_to_u32_saturating(eval(exponent)?);
+            range.fit(i64::from(*base).saturating_pow(exp))
         }
         // "The difference between A and B" being unsigned is an Oracle
         // templating convention with no dedicated CR number — resolves to the
         // absolute value of the gap. (CR 107.1b is distinct: it clamps a
         // negative result to zero, not the operand-order-independent magnitude
-        // taken here.) The unsigned gap is computed without overflow; only a
-        // gap above i32::MAX is unrepresentable.
+        // taken here.) The unsigned gap is computed without overflow; under
+        // `CheckedI32` only a gap above i32::MAX is unrepresentable.
         QuantityExpr::Difference { left, right } => {
-            let l = try_resolve_event_replacement_quantity(left, event_count)?;
-            let r = try_resolve_event_replacement_quantity(right, event_count)?;
-            i32::try_from(l.abs_diff(r)).map_err(|_| Overflow)
+            let gap = eval(left)?.abs_diff(eval(right)?);
+            range.fit(i64::try_from(gap).unwrap_or(i64::MAX))
         }
-        QuantityExpr::Ref { .. } => Err(NotStatic),
+        QuantityExpr::Ref { .. } => Err(EventQuantityError::NotStatic),
     }
 }
 
@@ -6066,8 +6108,10 @@ enum ScaledQuantity {
     Scaled(u32),
     /// CR 614.6 + CR 614.7: the modified event never happens.
     Prevented,
-    /// Engine numeric capacity: a `Times` / `Plus` result past `u32`. Recorded
-    /// for the settle step instead of clamped; not a CR 101.3 impossibility.
+    /// Engine numeric capacity: a `Times` / `Plus` result past `u32`. The
+    /// player-counter and energy applier records it for the settle step instead
+    /// of clamping it; a life applier lands it on `u32::MAX`. Not a CR 101.3
+    /// impossibility.
     Unrepresentable,
 }
 
@@ -6089,8 +6133,9 @@ fn scale_event_quantity(amount: u32, modification: &QuantityModification) -> Sca
     }
 }
 
-/// A replacement's computed life, player-counter or energy quantity exceeds the
-/// engine's numeric range. Record it for the settle step of the same event: an
+/// A replacement's computed player-counter or energy quantity exceeds the
+/// engine's numeric range (a life quantity saturates instead). Record it for
+/// the settle step of the same event: an
 /// open public-action ingress window rejects and restores that action, while
 /// legacy or outside-boundary resolution uses its compatibility skip. Leave the
 /// event unchanged because the pipeline stops at the loop head, so that value
@@ -6135,9 +6180,7 @@ fn gain_life_applier(
             applied,
         } = event
         {
-            // Engine numeric capacity: a `Times` / `Plus` result past `u32`
-            // is recorded for the settle step instead of clamped.
-            // `Minus` floors at zero, which is not an overflow.
+            // `Minus` floors at zero.
             let new_amount = match scale_event_quantity(amount, &modification) {
                 ScaledQuantity::Scaled(new_amount) => new_amount,
                 // CR 614.6 + CR 614.7: No life-gain replacement uses Prevent
@@ -6145,17 +6188,10 @@ fn gain_life_applier(
                 // but the variant composes here for symmetry — fully suppress
                 // the gain event.
                 ScaledQuantity::Prevented => return ApplyResult::Prevented,
-                ScaledQuantity::Unrepresentable => {
-                    return record_quantity_overflow(
-                        state,
-                        rid,
-                        ProposedEvent::LifeGain {
-                            player_id,
-                            amount,
-                            applied,
-                        },
-                    );
-                }
+                // CR 119.3: the rules set no maximum; a `Times` / `Plus` life
+                // amount past `u32` stops at `u32::MAX` and the life total
+                // saturates.
+                ScaledQuantity::Unrepresentable => u32::MAX,
             };
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
@@ -6174,23 +6210,18 @@ fn gain_life_applier(
     // `Offset { inner: EventContextAmount, offset: 1 }` for "you gain that
     // much life plus 1 instead". CR 614.1a: the replacement substitutes a
     // new event (the replaced amount), not an additive delta.
-    match gain_life_replacement_amount(state, rid, &event) {
-        Ok(Some(new_amount)) => {
-            if let ProposedEvent::LifeGain {
-                player_id, applied, ..
-            } = event
-            {
-                return ApplyResult::Modified(ProposedEvent::LifeGain {
-                    player_id,
-                    amount: new_amount,
-                    applied,
-                });
-            }
-            return ApplyResult::Modified(event);
+    if let Some(new_amount) = gain_life_replacement_amount(state, rid, &event) {
+        if let ProposedEvent::LifeGain {
+            player_id, applied, ..
+        } = event
+        {
+            return ApplyResult::Modified(ProposedEvent::LifeGain {
+                player_id,
+                amount: new_amount,
+                applied,
+            });
         }
-        // The computed quantity exceeds the engine's numeric capacity.
-        Err(EventQuantityOverflow) => return record_quantity_overflow(state, rid, event),
-        Ok(None) => {}
+        return ApplyResult::Modified(event);
     }
 
     // Branch 3: Cross-event-type substitution — "If you would gain life,
@@ -6258,39 +6289,33 @@ fn lose_life_execute_substitutes_event_type(state: &GameState, rid: ReplacementI
     )
 }
 
+/// The life amount a parsed `Effect::GainLife` substitute names for the
+/// replaced gain (`life_replacement_amount`); `None` when the replacement has
+/// no such substitute or its expression is not statically resolvable.
 fn gain_life_replacement_amount(
     state: &GameState,
     rid: ReplacementId,
     event: &ProposedEvent,
-) -> Result<Option<u32>, EventQuantityOverflow> {
+) -> Option<u32> {
     let ProposedEvent::LifeGain { amount, .. } = event else {
-        return Ok(None);
+        return None;
     };
 
-    let Some(execute) = state
+    let execute = state
         .objects
         .get(&rid.source)
         .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
-        .and_then(|def| def.execute.as_deref())
-    else {
-        return Ok(None);
-    };
+        .and_then(|def| def.execute.as_deref())?;
 
     if execute.sub_ability.is_some() {
-        return Ok(None);
+        return None;
     }
 
     match &*execute.effect {
-        Effect::GainLife { amount: qty, .. } => {
-            match try_resolve_event_replacement_quantity(qty, *amount) {
-                // A negative result floors at 0 = no gain, which the settle
-                // step already treats as no change.
-                Ok(resolved) => Ok(Some(resolved.max(0) as u32)),
-                Err(EventQuantityError::NotStatic) => Ok(None),
-                Err(EventQuantityError::Overflow) => Err(EventQuantityOverflow),
-            }
-        }
-        _ => Ok(None),
+        // A negative result floors at 0 = no gain, which the settle step
+        // already treats as no change.
+        Effect::GainLife { amount: qty, .. } => life_replacement_amount(qty, *amount),
+        _ => None,
     }
 }
 
@@ -6335,23 +6360,14 @@ fn lose_life_applier(
         else {
             return ApplyResult::Modified(event);
         };
-        // Engine numeric capacity: a `Times` / `Plus` result past `u32` is
-        // recorded for the settle step instead of clamped. `Minus`
-        // floors at zero, which is not an overflow.
+        // `Minus` floors at zero.
         let new_amount = match scale_event_quantity(amount, &modification) {
             ScaledQuantity::Scaled(new_amount) => new_amount,
             ScaledQuantity::Prevented => return ApplyResult::Prevented,
-            ScaledQuantity::Unrepresentable => {
-                return record_quantity_overflow(
-                    state,
-                    rid,
-                    ProposedEvent::LifeLoss {
-                        player_id,
-                        amount,
-                        applied,
-                    },
-                );
-            }
+            // CR 119.3: the rules set no maximum; a `Times` / `Plus` life
+            // amount past `u32` stops at `u32::MAX` and the life total
+            // saturates.
+            ScaledQuantity::Unrepresentable => u32::MAX,
         };
         return ApplyResult::Modified(ProposedEvent::LifeLoss {
             player_id,
@@ -6376,21 +6392,12 @@ fn lose_life_applier(
             },
         ) = (&event, &*execute.effect)
         {
-            match try_resolve_event_replacement_quantity(replacement_amount, *amount) {
-                Ok(resolved) => {
-                    return ApplyResult::Modified(ProposedEvent::LifeLoss {
-                        player_id: *player_id,
-                        amount: resolved.max(0) as u32,
-                        applied: applied.clone(),
-                    });
-                }
-                // The computed quantity exceeds the engine's numeric capacity.
-                // Return explicitly so this arm never depends on the later
-                // fall-through checks.
-                Err(EventQuantityError::Overflow) => {
-                    return record_quantity_overflow(state, rid, event);
-                }
-                Err(EventQuantityError::NotStatic) => {}
+            if let Some(new_amount) = life_replacement_amount(replacement_amount, *amount) {
+                return ApplyResult::Modified(ProposedEvent::LifeLoss {
+                    player_id: *player_id,
+                    amount: new_amount,
+                    applied: applied.clone(),
+                });
             }
         }
     }
@@ -8937,7 +8944,7 @@ fn replacement_active_player_matches(
         // CR 120.1 + CR 109.4: the damage recipient's controller.
         Some(ControllerRef::EventTargetController) => false,
         Some(ControllerRef::ParentTargetOwner) => false,
-        Some(ControllerRef::DefendingPlayer) => false,
+        Some(ControllerRef::DefendingPlayer { .. }) => false,
         Some(ControllerRef::SourceChosenPlayer) => false,
         Some(ControllerRef::ChosenPlayer { .. }) => false,
         Some(ControllerRef::TriggeringPlayer) => false,
@@ -8950,6 +8957,141 @@ fn replacement_active_player_matches(
     }
 }
 
+/// CR 400.7d + CR 702.138b: read the paid variant of the exact spell
+/// resolving into this permanent. The copy finisher consults the same entry
+/// after the move, when the arrival record ties it to the resolving Stack pin.
+fn entry_was_cast_with_escape(state: &GameState, event: &ProposedEvent) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        to: Zone::Battlefield,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let (Some(entry), Some(stack_pin), Some(entrant)) = (
+        state.resolving_stack_entry.as_ref(),
+        state.resolving_stack_object,
+        state.objects.get(object_id),
+    ) else {
+        return false;
+    };
+    if entry.id != *object_id
+        || stack_pin.object_id != *object_id
+        || entrant.zone != *from
+        || entrant.cast_origin_zone() != Some(Zone::Graveyard)
+        || !matches!(
+            &entry.kind,
+            StackEntryKind::Spell {
+                casting_variant: CastingVariant::Escape,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+
+    let current = ObjectIncarnationRef::from_object(entrant);
+    match from {
+        Zone::Stack => stack_pin == current,
+        Zone::Battlefield => state
+            .incarnation_entry_record(current)
+            .is_some_and(|arrival| {
+                arrival.from_zone == Some(Zone::Stack)
+                    && arrival.trigger_source_context().is_some_and(|departure| {
+                        departure.identity.reference == stack_pin
+                            && departure.identity.expected_zone == Zone::Stack
+                    })
+                    && arrival.recorded_zone_change_successor() == Some(current)
+            }),
+        _ => false,
+    }
+}
+
+/// CR 614.1c: the fixed counter modifier of a mandatory self-entry replacement.
+fn fixed_self_entry_counter_body(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityDefinition, &CounterType)> {
+    if definition.event != ReplacementEvent::Moved
+        || definition.destination_zone != Some(Zone::Battlefield)
+        || definition.valid_card != Some(TargetFilter::SelfRef)
+        || !matches!(definition.mode, ReplacementMode::Mandatory)
+        || definition.runtime_execute.is_some()
+    {
+        return None;
+    }
+
+    let body = definition.execute.as_deref()?;
+    let Effect::PutCounter {
+        counter_type,
+        count: QuantityExpr::Fixed { .. },
+        target: TargetFilter::SelfRef,
+    } = body.effect.as_ref()
+    else {
+        return None;
+    };
+
+    (body.sub_ability.is_none() && body.else_ability.is_none()).then_some((body, counter_type))
+}
+
+/// CR 616.1 + CR 702.138c: an older pending entry can still list the ordinary
+/// counter replacement or already include its counters. Its ordinal still
+/// identifies the ordinary replacement, but that effect cannot apply here.
+pub(crate) fn has_ambiguous_legacy_escape_entry(state: &GameState) -> bool {
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return false;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to: Zone::Battlefield,
+        ..
+    } = &pending.proposed
+    else {
+        return false;
+    };
+    if !entry_was_cast_with_escape(state, &pending.proposed) {
+        return false;
+    }
+
+    state.objects[object_id]
+        .replacement_definitions
+        .iter_all()
+        .as_slice()
+        .windows(2)
+        .enumerate()
+        .any(|(index, pair)| {
+            let [ordinary, escape] = pair else {
+                return false;
+            };
+            let id = ReplacementId {
+                source: *object_id,
+                index: index as u64,
+            };
+            if ordinary.condition.is_some()
+                || escape.condition != Some(ReplacementCondition::CastViaEscape)
+                || !(pending.proposed.already_applied(&id)
+                    || pending.candidates.contains(&id)
+                    || pending.ordering_peers.contains(&id))
+            {
+                return false;
+            }
+
+            match (
+                fixed_self_entry_counter_body(ordinary),
+                fixed_self_entry_counter_body(escape),
+            ) {
+                (Some((ordinary, ordinary_counter)), Some((escape, escape_counter))) => {
+                    ordinary.condition.is_none()
+                        && escape.condition.is_none()
+                        && ordinary_counter == escape_counter
+                }
+                _ => false,
+            }
+        })
+}
+
 fn evaluate_replacement_condition(
     condition: &ReplacementCondition,
     controller: PlayerId,
@@ -8959,6 +9101,19 @@ fn evaluate_replacement_condition(
     event: &ProposedEvent,
 ) -> bool {
     match condition {
+        ReplacementCondition::Not { condition } => {
+            // Preserve the bare legacy enters-tapped fallback without letting
+            // an unsupported predicate authorize a negated replacement.
+            condition.first_unrecognized().is_none()
+                && !evaluate_replacement_condition(
+                    condition,
+                    controller,
+                    source_id,
+                    state,
+                    affected_object_id,
+                    event,
+                )
+        }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
             evaluate_replacement_condition(
                 condition,
@@ -9078,7 +9233,7 @@ fn evaluate_replacement_condition(
                 // CR 120.1 + CR 109.4: the damage recipient's controller.
                 Some(ControllerRef::EventTargetController) => false,
                 Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer) => false,
+                Some(ControllerRef::DefendingPlayer { .. }) => false,
                 // CR 613.1: "the chosen player" is undefined at replacement-check
                 // time here. Fail closed.
                 Some(ControllerRef::SourceChosenPlayer) => false,
@@ -9138,7 +9293,7 @@ fn evaluate_replacement_condition(
                 // CR 120.1 + CR 109.4: the damage recipient's controller.
                 Some(ControllerRef::EventTargetController) => false,
                 Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer) => false,
+                Some(ControllerRef::DefendingPlayer { .. }) => false,
                 // CR 613.1: "the chosen player" is undefined at replacement-check
                 // time here. Fail closed.
                 Some(ControllerRef::SourceChosenPlayer) => false,
@@ -9184,12 +9339,8 @@ fn evaluate_replacement_condition(
             super::layers::evaluate_condition(state, condition, controller, source_id)
         }
         ReplacementCondition::HasMaxSpeed => super::speed::has_max_speed(state, controller),
-        // CR 702.138c: "escapes with" — applies only when the source was cast via escape.
-        // Check cast_from_zone on the entering permanent as a proxy for escape.
-        ReplacementCondition::CastViaEscape => state
-            .objects
-            .get(&source_id)
-            .is_some_and(|o| o.cast_from_zone == Some(Zone::Graveyard)),
+        // CR 702.138b–c: check whether the entering permanent escaped.
+        ReplacementCondition::CastViaEscape => entry_was_cast_with_escape(state, event),
         // CR 702.188a: applies only when the source permanent's spell was cast
         // using the named alternative cost. Mirrors
         // `TriggerCondition::CastVariantPaid` (triggers.rs).
@@ -9198,8 +9349,8 @@ fn evaluate_replacement_condition(
             .get(&source_id)
             .is_some_and(|o| o.cast_variant_paid == Some((*variant, state.turn_number))),
         // CR 603.4: "if you cast it from [zone]" — applies only when the source
-        // permanent was cast from the gated zone. Equivalent to CastViaEscape
-        // for arbitrary zones (Hand for Myojin, Exile for foretell-style, etc.).
+        // permanent was cast from the gated zone (Hand for Myojin, Exile
+        // for foretell-style, etc.).
         ReplacementCondition::CastFromZone { zone } => state
             .objects
             .get(&source_id)
@@ -9338,7 +9489,7 @@ fn evaluate_replacement_condition(
                 | ControllerRef::ParentTargetController
                 | ControllerRef::EventTargetController
                 | ControllerRef::ParentTargetOwner
-                | ControllerRef::DefendingPlayer
+                | ControllerRef::DefendingPlayer { .. }
                 | ControllerRef::SourceChosenPlayer
                 | ControllerRef::ChosenPlayer { .. }
                 | ControllerRef::TriggeringPlayer
@@ -9622,7 +9773,7 @@ fn apply_state_level_gates(
                 // check does not have. Fails closed like the parent-target refs.
                 | crate::types::ability::ControllerRef::EventTargetController
                 | crate::types::ability::ControllerRef::ParentTargetOwner
-                | crate::types::ability::ControllerRef::DefendingPlayer
+                | crate::types::ability::ControllerRef::DefendingPlayer { .. }
                 | crate::types::ability::ControllerRef::SourceChosenPlayer
                 | crate::types::ability::ControllerRef::ChosenPlayer { .. }
                 | crate::types::ability::ControllerRef::TriggeringPlayer
@@ -10271,7 +10422,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                 // refs.
                 | crate::types::ability::ControllerRef::EventTargetController
                 | crate::types::ability::ControllerRef::ParentTargetOwner
-                | crate::types::ability::ControllerRef::DefendingPlayer
+                | crate::types::ability::ControllerRef::DefendingPlayer { .. }
                 | crate::types::ability::ControllerRef::SourceChosenPlayer
                 | crate::types::ability::ControllerRef::ChosenPlayer { .. }
                 | crate::types::ability::ControllerRef::TriggeringPlayer
@@ -18394,8 +18545,9 @@ fn pipeline_loop(
     count_replacement_work(|work| work.pipeline_entries += 1);
 
     loop {
-        // Engine numeric capacity: an applier recorded that the modified life,
-        // player-counter or energy event is unrepresentable. Stop this pipeline
+        // Engine numeric capacity: an applier recorded that the modified
+        // player-counter or energy event is unrepresentable (a life applier
+        // saturates instead and never records). Stop this pipeline
         // before applying further replacements or asking another ordering
         // prompt; that event's settle step takes the record and the public action owner rejects and restores.
         // Outside a public boundary, the existing compatibility policy logs and
@@ -21615,6 +21767,64 @@ mod tests {
         state
     }
 
+    /// The parsed replacements of the printed card `name`, from the card data
+    /// (`shared_card_db`). Reach guard: the card is there and has one.
+    fn printed_replacements(name: &str) -> &'static [ReplacementDefinition] {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("reach guard: {name} is in the card data"));
+        assert!(
+            !face.replacements.is_empty(),
+            "reach guard: {name} has a parsed replacement"
+        );
+        &face.replacements
+    }
+
+    /// Puts one P0 battlefield object named `name` into `state`, carrying the
+    /// printed card's parsed replacements (`printed_replacements`) on its live and
+    /// base definitions, as `engine_debug.rs`'s `add_bloodletters` builds a
+    /// Bloodletter of Aclazotz. Returns its id.
+    fn add_printed_replacement_source(state: &mut GameState, name: &str) -> ObjectId {
+        let replacements = printed_replacements(name);
+        let card_id = CardId(state.next_object_id);
+        let id = crate::game::zones::create_object(
+            state,
+            card_id,
+            PlayerId(0),
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&id).unwrap();
+        object.replacement_definitions = replacements.to_vec().into();
+        object.base_replacement_definitions = std::sync::Arc::new(replacements.to_vec());
+        id
+    }
+
+    /// Reach guard: Bloodletter of Aclazotz's one replacement in the card data,
+    /// "If an opponent would lose life during your turn, they lose twice that much
+    /// life instead.", is a `LoseLife` `Times { 2 }` for an opponent's loss during
+    /// its controller's turn.
+    fn assert_bloodletter_parse() {
+        let [bloodletter] = printed_replacements("Bloodletter of Aclazotz") else {
+            panic!("reach guard: Bloodletter of Aclazotz has one replacement");
+        };
+        assert!(
+            bloodletter.event == ReplacementEvent::LoseLife
+                && bloodletter.quantity_modification
+                    == Some(QuantityModification::Times { factor: 2 })
+                && bloodletter.valid_player == Some(ReplacementPlayerScope::Opponent)
+                && matches!(
+                    bloodletter.condition,
+                    Some(ReplacementCondition::OnlyIfQuantity {
+                        active_player_req: Some(ControllerRef::You),
+                        ..
+                    })
+                ),
+            "Bloodletter of Aclazotz parses to an opponent's doubled loss during your turn: \
+             {bloodletter:?}"
+        );
+    }
+
     fn reset_indexed_replacement_consults() {
         INDEXED_OBJECT_REPLACEMENT_CANDIDATE_CONSULTS.with(|consults| consults.set(0));
     }
@@ -24512,7 +24722,21 @@ mod tests {
         u32,
         Option<crate::types::game_state::ReplacementQuantityOverflow>,
     ) {
-        let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, defs);
+        replace_life_amount_in(
+            test_state_with_object(ObjectId(10), Zone::Battlefield, defs),
+            event,
+        )
+    }
+
+    /// Runs `event` through `replace_event` on `state`; returns the resulting
+    /// amount and the overflow record.
+    fn replace_life_amount_in(
+        mut state: GameState,
+        event: ProposedEvent,
+    ) -> (
+        u32,
+        Option<crate::types::game_state::ReplacementQuantityOverflow>,
+    ) {
         let mut events = Vec::new();
         let result = replace_event(&mut state, event, &mut events);
         let (ReplacementResult::Execute(ProposedEvent::LifeGain { amount, .. })
@@ -24677,11 +24901,21 @@ mod tests {
         );
     }
 
-    /// A `Times` / `Plus` or computed gain beyond engine numeric capacity is
-    /// recorded for the settle step and the event is left unchanged (never
-    /// clamped to `u32::MAX` or wrapped through `i32`).
+    /// Engine limit, not a rule: a `Times` / `Plus` or computed life gain past `u32` lands on
+    /// `u32::MAX` and records nothing (a player-counter or energy count still
+    /// records: `add_counter_applier_player_and_energy_overflow_is_recorded_not_clamped`).
+    /// Results within `u32` are exact.
+    ///
+    /// The Branch 2 rows run Boon Reflection ("If you would gain life, you gain twice that much
+    /// life instead.") from the card data, on an object named for it; `times` and `plus` are
+    /// that doubling and Angel of Vitality's plus 1 ("If you would gain life, you gain that much
+    /// life plus 1 instead.") in Branch 1's `Times` / `Plus` form, which no printed card parses to
+    /// (both cards parse to Branch 2), and the test needs that form to pin Branch 1's saturation.
+    /// The `Half` / `Minus` siblings and `not_static` are synthetic: no printed card halves a life
+    /// gain, subtracts from one, or gains an amount read from the board. The nearest printed cards
+    /// are Boon Reflection and Angel of Vitality.
     #[test]
-    fn gain_life_applier_overflow_sets_the_carrier_and_leaves_the_event_unchanged() {
+    fn gain_life_applier_saturates_past_u32_and_records_nothing() {
         let times = || life_qmod_def(ReplacementEvent::GainLife, QuantityModification::DOUBLE);
         let plus = || {
             life_qmod_def(
@@ -24689,27 +24923,39 @@ mod tests {
                 QuantityModification::Plus { value: 1 },
             )
         };
-        let branch2 = || {
-            ReplacementDefinition::new(ReplacementEvent::GainLife).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::GainLife {
-                    amount: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(event_amount_expr()),
-                    },
-                    player: TargetFilter::Controller,
-                },
-            ))
+        // Reach guard: Boon Reflection's one replacement in the card data is
+        // Branch 2's parsed `GainLife { Multiply { 2, EventContextAmount } }`.
+        let [boon_reflection] = printed_replacements("Boon Reflection") else {
+            panic!("reach guard: Boon Reflection has one replacement");
         };
-        let src = ObjectId(10);
+        assert!(
+            boon_reflection.event == ReplacementEvent::GainLife
+                && boon_reflection
+                    .execute
+                    .as_deref()
+                    .is_some_and(|ability| matches!(
+                        &*ability.effect,
+                        Effect::GainLife {
+                            amount: QuantityExpr::Multiply { factor: 2, inner },
+                            ..
+                        } if **inner == event_amount_expr()
+                    )),
+            "Boon Reflection parses to Branch 2's doubled gain: {boon_reflection:?}"
+        );
+        // P0 controls Boon Reflection and `life_gain_event` is P0's, so "you" holds.
+        let boon_reflection_state = || {
+            let mut state = GameState::new_two_player(42);
+            add_printed_replacement_source(&mut state, "Boon Reflection");
+            state
+        };
 
         // Branch 1, Times: 2^31 x 2 does not fit a u32.
         assert_eq!(
             replace_life_amount(vec![times()], life_gain_event(2_147_483_648)),
-            (2_147_483_648, overflow_from(src))
+            (u32::MAX, None)
         );
-        // A u32 above i32::MAX is representable in the applier; the settle
-        // step, not the applier, decides.
+        // A u32 above i32::MAX is exact in the applier; the settle step applies
+        // it and the life total saturates.
         assert_eq!(
             replace_life_amount(vec![times()], life_gain_event(2_000_000_000)),
             (4_000_000_000, None)
@@ -24717,26 +24963,27 @@ mod tests {
         // Branch 1, Plus.
         assert_eq!(
             replace_life_amount(vec![plus()], life_gain_event(u32::MAX)),
-            (u32::MAX, overflow_from(src))
+            (u32::MAX, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_gain_event(u32::MAX - 1)),
             (u32::MAX, None)
         );
-        // Branch 2 (parsed `Multiply { 2, EventContextAmount }`): 2.4e9 > i32::MAX.
+        // Branch 2 (Boon Reflection's `Multiply { 2, EventContextAmount }`):
+        // 2.4e9 > i32::MAX.
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(1_200_000_000)),
-            (1_200_000_000, overflow_from(src))
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(1_200_000_000)),
+            (2_400_000_000, None)
         );
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(1_000_000_000)),
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(1_000_000_000)),
             (2_000_000_000, None)
         );
         // Branch 2 on an event amount that is itself above i32::MAX: the old
         // `as i32` wrapped it into a silent 0 gain.
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(3_000_000_000)),
-            (3_000_000_000, overflow_from(src))
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(3_000_000_000)),
+            (u32::MAX, None)
         );
         // Siblings: `Half` and `Minus` never record.
         for modification in [
@@ -24769,9 +25016,26 @@ mod tests {
     }
 
     /// Loss twin of the gain row, including Branch 3 (`LoseLife { Multiply }`).
+    ///
+    /// The `times` rows run Bloodletter of Aclazotz ("If an opponent would lose life during your
+    /// turn, they lose twice that much life instead.") from the card data, on an object named for
+    /// it, during its controller's turn against an opponent's loss; on the opponent's turn it does
+    /// not apply. `branch3` is the same doubling in Branch 3's `LoseLife` execute form, which no
+    /// printed card parses to (Bloodletter parses to a `Times { 2 }` quantity modification, and
+    /// the parser does not yet read the replacement of Selenia, the Cursed Heart's Curse token),
+    /// and the test needs it to pin that branch's saturation. `plus` is synthetic: no printed card
+    /// adds to a life loss. The nearest printed card is Bloodletter of Aclazotz.
     #[test]
-    fn lose_life_applier_overflow_sets_the_carrier_and_leaves_the_event_unchanged() {
-        let times = || life_qmod_def(ReplacementEvent::LoseLife, QuantityModification::DOUBLE);
+    fn lose_life_applier_saturates_past_u32_and_records_nothing() {
+        assert_bloodletter_parse();
+        // P0 controls Bloodletter and `life_loss_event` is P1's, so "an
+        // opponent" holds; `active` decides "during your turn".
+        let bloodletter_state = |active: PlayerId| {
+            let mut state = GameState::new_two_player(42);
+            state.active_player = active;
+            add_printed_replacement_source(&mut state, "Bloodletter of Aclazotz");
+            state
+        };
         let plus = || {
             life_qmod_def(
                 ReplacementEvent::LoseLife,
@@ -24794,19 +25058,34 @@ mod tests {
             repl.valid_player = Some(ReplacementPlayerScope::AnyPlayer);
             repl
         };
-        let src = ObjectId(10);
 
+        // The `times` rows, on P0's turn: 2^31 x 2 does not fit a u32.
         assert_eq!(
-            replace_life_amount(vec![times()], life_loss_event(2_147_483_648)),
-            (2_147_483_648, overflow_from(src))
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(0)),
+                life_loss_event(2_147_483_648)
+            ),
+            (u32::MAX, None)
         );
         assert_eq!(
-            replace_life_amount(vec![times()], life_loss_event(2_000_000_000)),
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(0)),
+                life_loss_event(2_000_000_000)
+            ),
             (4_000_000_000, None)
+        );
+        // On P1's turn Bloodletter does not apply; the rows above are its reach
+        // guard.
+        assert_eq!(
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(1)),
+                life_loss_event(2_000_000_000)
+            ),
+            (2_000_000_000, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_loss_event(u32::MAX)),
-            (u32::MAX, overflow_from(src))
+            (u32::MAX, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_loss_event(u32::MAX - 1)),
@@ -24814,11 +25093,15 @@ mod tests {
         );
         assert_eq!(
             replace_life_amount(vec![branch3()], life_loss_event(1_200_000_000)),
-            (1_200_000_000, overflow_from(src))
+            (2_400_000_000, None)
         );
         assert_eq!(
             replace_life_amount(vec![branch3()], life_loss_event(1_000_000_000)),
             (2_000_000_000, None)
+        );
+        assert_eq!(
+            replace_life_amount(vec![branch3()], life_loss_event(3_000_000_000)),
+            (u32::MAX, None)
         );
     }
 
@@ -24826,7 +25109,6 @@ mod tests {
     /// wrapping; representable boundaries and non-static refs are unchanged.
     #[test]
     fn try_resolve_event_replacement_quantity_reports_overflow_per_arm() {
-        use crate::types::ability::RoundingMode;
         let fixed = |value: i32| QuantityExpr::Fixed { value };
         let event = Box::new(event_amount_expr());
         let overflow = Err(EventQuantityError::Overflow);
@@ -24842,11 +25124,11 @@ mod tests {
             offset: 1,
         };
         assert_eq!(
-            try_resolve_event_replacement_quantity(&offset, i32::MAX as u32),
+            try_resolve_event_replacement_quantity(&offset, i32::MAX.unsigned_abs()),
             overflow
         );
         assert_eq!(
-            try_resolve_event_replacement_quantity(&offset, i32::MAX as u32 - 1),
+            try_resolve_event_replacement_quantity(&offset, i32::MAX.unsigned_abs() - 1),
             Ok(i32::MAX)
         );
         // Multiply.
@@ -24867,7 +25149,7 @@ mod tests {
             exprs: vec![event_amount_expr(), fixed(1)],
         };
         assert_eq!(
-            try_resolve_event_replacement_quantity(&sum, i32::MAX as u32),
+            try_resolve_event_replacement_quantity(&sum, i32::MAX.unsigned_abs()),
             overflow
         );
         // DivideRounded Up: `value + divisor - 1` overflowed in the base.
@@ -24948,8 +25230,155 @@ mod tests {
         );
     }
 
+    /// CR 119.3 + CR 614.1a: the life evaluator computes every arm in `i64`,
+    /// saturating, and lands the result in `u32` (a negative result floors at
+    /// 0). Each row past `i32` is paired with the checked non-life evaluator's
+    /// `Overflow` on the same expression, so the two ranges differ only there.
+    #[test]
+    fn life_replacement_amount_saturates_per_arm() {
+        let fixed = |value: i32| QuantityExpr::Fixed { value };
+        let event = || Box::new(event_amount_expr());
+        let overflow = Err(EventQuantityError::Overflow);
+        // (name, expression, event amount, life result, checked result)
+        type Row = (
+            &'static str,
+            QuantityExpr,
+            u32,
+            Option<u32>,
+            Result<i32, EventQuantityError>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "event amount past i32",
+                event_amount_expr(),
+                3_000_000_000,
+                Some(3_000_000_000),
+                overflow,
+            ),
+            (
+                "offset +1 on i32::MAX",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: 1,
+                },
+                i32::MAX.unsigned_abs(),
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "offset +1 on u32::MAX",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: 1,
+                },
+                u32::MAX,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "offset -5 on 3 floors at 0",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: -5,
+                },
+                3,
+                Some(0),
+                Ok(-2),
+            ),
+            (
+                "multiply 2 on 1.1e9",
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event(),
+                },
+                1_100_000_000,
+                Some(2_200_000_000),
+                overflow,
+            ),
+            (
+                "multiply 2 on u32::MAX",
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event(),
+                },
+                u32::MAX,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "sum past i32",
+                QuantityExpr::Sum {
+                    exprs: vec![event_amount_expr(), fixed(1)],
+                },
+                i32::MAX.unsigned_abs(),
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "divide i32::MAX by 2 rounding up",
+                QuantityExpr::DivideRounded {
+                    inner: Box::new(fixed(i32::MAX)),
+                    divisor: 2,
+                    rounding: RoundingMode::Up,
+                },
+                0,
+                Some(1_073_741_824),
+                overflow,
+            ),
+            (
+                "2^31",
+                QuantityExpr::Power {
+                    base: 2,
+                    exponent: Box::new(fixed(31)),
+                },
+                0,
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "2^40",
+                QuantityExpr::Power {
+                    base: 2,
+                    exponent: Box::new(fixed(40)),
+                },
+                0,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "difference of i32::MIN and 1",
+                QuantityExpr::Difference {
+                    left: Box::new(fixed(i32::MIN)),
+                    right: Box::new(fixed(1)),
+                },
+                0,
+                Some(2_147_483_649),
+                overflow,
+            ),
+            (
+                "not statically resolvable",
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Any,
+                    },
+                },
+                0,
+                None,
+                Err(EventQuantityError::NotStatic),
+            ),
+        ];
+        for (name, expr, count, life, checked) in rows {
+            assert_eq!(life_replacement_amount(&expr, count), life, "life: {name}");
+            assert_eq!(
+                try_resolve_event_replacement_quantity(&expr, count),
+                checked,
+                "checked: {name}"
+            );
+        }
+    }
+
     /// Non-life count replacements keep the lenient fallback: an overflowing
-    /// mill count stays unchanged (no ingress contract for a non-life count).
+    /// mill count stays unchanged (a mill count has no ingress contract).
     #[test]
     fn mill_applier_overflow_falls_back_to_the_unchanged_count() {
         let repl =
@@ -24993,46 +25422,101 @@ mod tests {
         assert_eq!(state.replacement_quantity_overflow, None);
     }
 
-    /// The engine-capacity guard stops the loop at the replacement whose result
-    /// is unrepresentable. One source carries three `Times { 30000 }` loss
-    /// multipliers (commuting, so no ordering prompt and the pipeline applies
-    /// them in turn); the first takes 100,000 to 3,000,000,000 (fits a `u32`),
-    /// the second overflows and is the last one applied (it is marked applied
-    /// before its applier runs), and the third never applies. A bare 3-def
-    /// source keeps the row to at most three pipeline passes, and the
-    /// pipeline's own depth bound (`MAX_REPLACEMENT_DEPTH`) caps it regardless.
+    /// Fourteen Bloodletter of Aclazotz ("If an opponent would lose life during
+    /// your turn, they lose twice that much life instead."), each from the card
+    /// data on its own P0 object named for it, apply on P0's turn to P1's loss
+    /// of 1,000,000 (their `Times { 2 }` quantity modifications commute, so no
+    /// ordering prompt): doubled twelve times it is 4,096,000,000, the
+    /// thirteenth doubling passes `u32` and lands on `u32::MAX`, and the
+    /// fourteenth applies there; every replacement applies and nothing is
+    /// recorded (CR 119.3 + CR 616.1f).
     #[test]
-    fn lose_life_times_overflow_stops_the_loop_at_the_overflowing_replacement() {
-        let defs: Vec<_> = (0..3)
-            .map(|_| {
-                life_qmod_def(
-                    ReplacementEvent::LoseLife,
-                    QuantityModification::Times { factor: 30_000 },
-                )
-            })
-            .collect();
-        let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, defs);
+    fn lose_life_times_saturates_and_applies_every_replacement() {
+        assert_bloodletter_parse();
+        let mut state = GameState::new_two_player(42);
+        state.active_player = PlayerId(0);
+        for _ in 0..14 {
+            add_printed_replacement_source(&mut state, "Bloodletter of Aclazotz");
+        }
         let mut events = Vec::new();
-        let result = replace_event(&mut state, life_loss_event(100_000), &mut events);
+        let result = replace_event(&mut state, life_loss_event(1_000_000), &mut events);
         let ReplacementResult::Execute(ProposedEvent::LifeLoss {
             amount, applied, ..
         }) = result
         else {
-            panic!("expected Execute of the unchanged LifeLoss, got {result:?}");
+            panic!("expected Execute of the LifeLoss, got {result:?}");
         };
-        assert_eq!(
-            amount, 3_000_000_000,
-            "the event as left by the one representable application"
-        );
-        assert_eq!(
-            applied.len(),
-            2,
-            "the overflowing second is marked applied, the third never is"
-        );
-        assert_eq!(
-            state.replacement_quantity_overflow,
-            overflow_from(ObjectId(10))
-        );
+        assert_eq!(amount, u32::MAX, "the loss saturates at `u32::MAX`");
+        assert_eq!(applied.len(), 14, "every replacement applies");
+        assert_eq!(state.replacement_quantity_overflow, None);
+    }
+
+    /// CR 122.1 + CR 107.14: the engine-capacity guard stops the loop at the
+    /// replacement whose player-counter or energy count is unrepresentable.
+    /// Fourteen Innkeeper's Talents at level 3 ("If you would put one or more
+    /// counters on a permanent or player, put twice that many of each of those
+    /// kinds of counters on that permanent or player instead."; the Talent is
+    /// not legendary), each from the card data on its own P0 object named for
+    /// it, double P0's 1,000,000 (their `Times { 2 }` quantity modifications
+    /// commute, so no ordering prompt and the pipeline applies them in turn):
+    /// twelve take it to 4,096,000,000 (fits a `u32`), the thirteenth overflows
+    /// and is the last one applied (it is marked applied before its applier
+    /// runs), and the fourteenth never applies, so the loop stops at the
+    /// overflow, not at the depth limit.
+    #[test]
+    fn player_and_energy_times_overflow_stops_the_loop_at_the_overflowing_replacement() {
+        for event in [
+            energy_counter_event(1_000_000),
+            player_counter_event(1_000_000),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            let talents: Vec<ObjectId> = (0..14)
+                .map(|_| {
+                    let talent = add_printed_replacement_source(&mut state, "Innkeeper's Talent");
+                    state.objects.get_mut(&talent).unwrap().class_level = Some(3);
+                    talent
+                })
+                .collect();
+            let mut events = Vec::new();
+            let result = replace_event(&mut state, event, &mut events);
+            let ReplacementResult::Execute(ProposedEvent::AddCounter { count, applied, .. }) =
+                result
+            else {
+                panic!("expected Execute of the unchanged AddCounter, got {result:?}");
+            };
+            assert_eq!(
+                count, 4_096_000_000,
+                "the event as left by the twelve representable applications"
+            );
+            assert_eq!(
+                applied.len(),
+                13,
+                "the overflowing thirteenth is marked applied, the fourteenth never is"
+            );
+            let applied_sources: HashSet<ObjectId> = applied
+                .iter()
+                .filter_map(|key| match key {
+                    AppliedReplacementKey::Object { source, .. } => Some(*source),
+                    _ => None,
+                })
+                .collect();
+            let overflow = state
+                .replacement_quantity_overflow
+                .as_ref()
+                .map(|overflow| overflow.source);
+            assert!(
+                overflow.is_some_and(|source| applied_sources.contains(&source)),
+                "the overflow names an applied Talent: {overflow:?}"
+            );
+            assert_eq!(
+                talents
+                    .iter()
+                    .filter(|talent| !applied_sources.contains(talent))
+                    .count(),
+                1,
+                "exactly one Talent never applies"
+            );
+        }
     }
 
     #[test]
@@ -29401,6 +29885,32 @@ mod tests {
             None,
             &dummy_begin_turn_event(),
         ));
+    }
+
+    #[test]
+    fn negated_replacement_condition_fails_closed_for_unsupported_predicates() {
+        let state = test_state_with_object(ObjectId(10), Zone::Battlefield, Vec::new());
+        let event = dummy_begin_turn_event();
+        let applies = |condition: &ReplacementCondition| {
+            evaluate_replacement_condition(
+                condition,
+                PlayerId(0),
+                ObjectId(10),
+                &state,
+                None,
+                &event,
+            )
+        };
+        let unknown = ReplacementCondition::Unrecognized {
+            text: "unsupported".into(),
+        };
+        assert!(applies(&unknown));
+        let double_negation = ReplacementCondition::Not {
+            condition: Box::new(ReplacementCondition::Not {
+                condition: Box::new(unknown),
+            }),
+        };
+        assert!(!applies(&double_negation));
     }
 
     #[test]

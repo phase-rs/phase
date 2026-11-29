@@ -8,6 +8,7 @@ use nom::multi::{many0, many_till};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AggregateFunction, AttachmentKind, AttachmentReferent, AttackDefenderMatch, BlockPairDirection,
     CardTypeSetSource, ChoiceType, CombatHistoryScope, CombatRelation, CombatRelationSubject,
@@ -506,7 +507,12 @@ pub fn parse_event_context_ref(text: &str) -> Option<(TargetFilter, &str)> {
             // CR 508.5 / CR 508.5a: "defending player" — the player (or the
             // protector of the battle / controller of the planeswalker) that the
             // attacking creature is attacking.
-            value(TargetFilter::DefendingPlayer, tag("defending player")),
+            value(
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+                tag("defending player"),
+            ),
         ))
         .parse(input)
     })
@@ -1277,6 +1283,7 @@ pub fn parse_target_with_syntax<'a>(
                 TargetFilter::AmassedArmy,
                 alt((tag("the amassed army"), tag("the army you amassed"))),
             ),
+            parse_assimilated_with_source_reference,
             value(
                 TargetFilter::TriggeringSource,
                 (
@@ -1790,6 +1797,30 @@ pub fn parse_target_with_syntax<'a>(
             &text[lower.len() - rest.len()..],
             syntax,
         );
+    }
+
+    // CR 608.2c + CR 701.20a: "the other cards [they/you/that player] revealed
+    // this way" (Gift of Perfection) is the definite form of "all other cards
+    // revealed this way": the revealed set minus the card already singled out.
+    // It yields the same `Card + Another` filter and leaves the same
+    // " revealed this way" suffix for the caller's tracked-set wrap, so the
+    // reveal-pool choose rewrite (`rewrite_revealed_sweep_other_as_pick_exclusion`)
+    // turns "other" into the pick exclusion. Matched before TRACKED_SET_PHRASES,
+    // whose bare "the other" prefix would otherwise bind the whole set.
+    if let Some((filter, rest)) = nom_on_lower(text, &lower, |input| {
+        value(
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Another])),
+            terminated(
+                (
+                    tag::<_, _, OracleError<'_>>("the other cards"),
+                    opt(alt((tag(" they"), tag(" you"), tag(" that player")))),
+                ),
+                peek(tag(" revealed this way")),
+            ),
+        )
+        .parse(input)
+    }) {
+        return (filter, rest, syntax);
     }
 
     // CR 603.7: Anaphoric tracked-set pronouns
@@ -4624,11 +4655,14 @@ fn parse_type_phrase_folding_unbound<'a>(
     // CR 605.1 + CR 113.1 + CR 113.3: "<type> with a mana ability" (Raggadragga
     // clause 2: "a creature you control with a mana ability attacks"),
     // "<type> with mana abilities" (Power Sink: "tap all lands with mana
-    // abilities they control"), and "<type> with no abilities" — the
-    // ability-category object predicates. The bare predicate combinators live
-    // in oracle_nom/filter.rs; this arm supplies the "with " lead + offset
-    // handling, mirroring parse_counter_suffix. The predicates have disjoint
-    // heads ("a ..."/"mana ..." vs "no ..."), so alt order is immaterial.
+    // abilities they control"), "<type> with no abilities", and "<type> with
+    // abilities" → Not(HasNoAbilities) (Jasmine Boreal of the Seven's blocker
+    // filter: "creatures with abilities") — the ability-category object
+    // predicates. The bare predicate combinators live in oracle_nom/filter.rs;
+    // this arm supplies the "with " lead + offset handling, mirroring
+    // parse_counter_suffix. The predicates have disjoint heads
+    // ("a ..."/"mana ..." vs "no ..." vs "abilities"), so alt order is
+    // immaterial.
     {
         let after_ws = lower[pos..].trim_start();
         let ws = lower[pos..].len() - after_ws.len();
@@ -4636,6 +4670,7 @@ fn parse_type_phrase_folding_unbound<'a>(
             if let Ok((rest, prop)) = alt((
                 nom_filter::parse_mana_ability,
                 nom_filter::parse_no_abilities,
+                nom_filter::parse_has_abilities,
             ))
             .parse(with_rest)
             {
@@ -7426,7 +7461,7 @@ fn admits_past_direct_controller(controller: &ControllerRef) -> bool {
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
@@ -8216,7 +8251,7 @@ fn parse_attacking_alone_suffix_status(input: &str) -> OracleResult<'_, FilterPr
 /// object-filter position ("other creatures you control attacking that player",
 /// "target creature that's attacking that player"). Lowers to
 /// `ControllerRef::DefendingPlayer` and resolves at runtime through
-/// `combat::defending_player_cr508_5`.
+/// `combat::attack_defender_cr508`.
 ///
 /// # Which rule supplies the referent depends on the enclosing trigger
 ///
@@ -8294,6 +8329,10 @@ fn parse_attacking_alone_suffix_status(input: &str) -> OracleResult<'_, FilterPr
 /// occurs only in the positions enumerated above (Kaalia of the Vast,
 /// Mardu Siegebreaker, ...), never as an object-filter suffix, so accepting it
 /// here would add zero coverage.
+///
+/// The `DefendingPlayer` is the context-free "that player" placeholder; an
+/// attack-declaration head rebinds it to `DefendingPlayer { reading: AsDeclared }`
+/// (`oracle_effect::rebind_attack_anaphor_placeholders_to_attacked_player`).
 fn parse_attacking_defender_anaphor(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = (tag("attacking"), space1, tag("that player")).parse(input)?;
     let (_, _) = parse_attacking_status_clause_boundary(rest)?;
@@ -8301,7 +8340,9 @@ fn parse_attacking_defender_anaphor(input: &str) -> OracleResult<'_, FilterProp>
         rest,
         FilterProp::Attacking {
             scope: Default::default(),
-            defender: Some(ControllerRef::DefendingPlayer),
+            defender: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
         },
     ))
 }
@@ -10217,6 +10258,33 @@ pub(crate) fn parse_target_disjunction(input: &str) -> (TargetFilter, &str) {
     (filter, rest)
 }
 
+/// CR 607.1: "the <noun> assimilated with ~" (The Best of Both Worlds: "the
+/// Borg assimilated with this Saga") names the permanent a linked ability of
+/// the same object assimilated — that ability's `assimilate` records it on the
+/// source (`Effect::RememberCard`), and this reads the record back through the
+/// remembered-object reader `ChosenCard`. The reader matches the recorded
+/// incarnation only (CR 400.7: an object that left the battlefield is a new
+/// object), and `InZone { Battlefield }` scopes it to the permanent.
+fn parse_assimilated_with_source_reference(input: &str) -> OracleResult<'_, TargetFilter> {
+    value(
+        TargetFilter::And {
+            filters: vec![
+                TargetFilter::ChosenCard,
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }])),
+            ],
+        },
+        (
+            tag("the "),
+            nom_target::parse_type_filter_word,
+            tag(" assimilated with "),
+            super::oracle_nom::duration::parse_self_reference_subject,
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 608.2k: "the sacrificed/exiled <noun>" — an untargeted reference to the
 /// object referred to by this ability's cost. "sacrificed" is bound without
 /// checking the ability's cost (see `parse_cost_paid_participle_object`).
@@ -11719,7 +11787,7 @@ fn narrow_population_for_exclusion(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -12966,7 +13034,9 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
         value(ZoneQual::Owner(ControllerRef::ScopedPlayer), tag("their ")),
         // CR 508.5a: "defending player's" binds one specific defending player.
         value(
-            ZoneQual::Owner(ControllerRef::DefendingPlayer),
+            ZoneQual::Owner(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             tag("defending player's "),
         ),
         value(
@@ -16372,6 +16442,65 @@ mod tests {
     }
 
     #[test]
+    fn has_abilities_suffix_plural() {
+        // CR 113.1 + CR 113.3: "creatures with abilities" → Creature type +
+        // Not(HasNoAbilities) property, fully consumed (Jasmine Boreal of the
+        // Seven's blocker filter).
+        let (f, rest) = parse_type_phrase_folding("creatures with abilities");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert!(
+            tf.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Not { prop } if matches!(prop.as_ref(), FilterProp::HasNoAbilities)
+            )),
+            "expected Not(HasNoAbilities), got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn no_abilities_suffix_plural_is_not_negated() {
+        // Adjacent-suffix guard: "creatures with no abilities" still lowers to
+        // the bare HasNoAbilities predicate, never Not(HasNoAbilities).
+        let (f, rest) = parse_type_phrase_folding("creatures with no abilities");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::HasNoAbilities));
+        assert!(
+            !tf.properties
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::Not { .. })),
+            "no-abilities suffix must not be negated, got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn mana_ability_suffix_is_not_has_abilities() {
+        // Adjacent-suffix guard: "creature with a mana ability" still folds to
+        // HasManaAbility, not Not(HasNoAbilities).
+        let (f, rest) = parse_type_phrase_folding("creatures with a mana ability");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::HasManaAbility));
+        assert!(
+            !tf.properties
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::Not { .. })),
+            "mana-ability suffix must not gain Not(HasNoAbilities), got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
     fn mana_ability_suffix_folds_with_empty_rest() {
         // CR 605.1: Raggadragga clause-2 subject shape — "creature you control
         // with a mana ability" folds to Typed(Creature, You, [HasManaAbility])
@@ -18873,7 +19002,12 @@ mod tests {
     #[test]
     fn parse_event_context_defending_player() {
         let (filter, rem) = parse_event_context_ref("defending player").unwrap();
-        assert_eq!(filter, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            filter,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(rem, "");
     }
 
@@ -18881,7 +19015,12 @@ mod tests {
     fn parse_event_context_defending_player_prefix() {
         let (filter, rem) =
             parse_event_context_ref("defending player reveals the top card").unwrap();
-        assert_eq!(filter, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            filter,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(rem, " reveals the top card");
     }
 
@@ -20007,7 +20146,12 @@ mod tests {
         let ctx = ParseContext::default();
         let (ctrl, len) = parse_controller_suffix("defending player controls", &ctx)
             .expect("defending player controls should resolve a controller scope");
-        assert_eq!(ctrl, ControllerRef::DefendingPlayer);
+        assert_eq!(
+            ctrl,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(len, "defending player controls".len());
 
         // Leading whitespace is included in the consumed length (the type-phrase
@@ -20015,7 +20159,12 @@ mod tests {
         // space).
         let (ctrl_ws, len_ws) = parse_controller_suffix(" defending player controls", &ctx)
             .expect("leading-space variant should resolve");
-        assert_eq!(ctrl_ws, ControllerRef::DefendingPlayer);
+        assert_eq!(
+            ctrl_ws,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(len_ws, " defending player controls".len());
     }
 
@@ -20131,7 +20280,11 @@ mod tests {
         let (f, rest) = parse_target("target creature defending player controls");
         assert_eq!(
             f,
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::DefendingPlayer))
+            TargetFilter::Typed(TypedFilter::creature().controller(
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }
+            ))
         );
         assert_eq!(rest.trim(), "");
     }
@@ -20150,7 +20303,9 @@ mod tests {
                     match leg {
                         TargetFilter::Typed(tf) => assert_eq!(
                             tf.controller,
-                            Some(ControllerRef::DefendingPlayer),
+                            Some(ControllerRef::DefendingPlayer {
+                                reading: AttackRelationReading::Current
+                            }),
                             "leg {i} must inherit the defending-player scope"
                         ),
                         other => panic!("leg {i} expected Typed, got {other:?}"),
@@ -27873,7 +28028,9 @@ mod exile_graveyard_source_shape {
             // CR 508.5a: one specific defending player owns the named graveyard.
             (
                 "from defending player's graveyard",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
             ),
         ] {
             let (public, ctrl, count) = parse_zone_suffix(phrase).unwrap();
@@ -27920,7 +28077,9 @@ mod exile_graveyard_source_shape {
     #[test]
     fn defending_player_zone_qualifier_binds_the_defending_owner() {
         let owner = FilterProp::Owned {
-            controller: ControllerRef::DefendingPlayer,
+            controller: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
         };
         for (phrase, zone) in [
             ("from defending player's graveyard", Zone::Graveyard),

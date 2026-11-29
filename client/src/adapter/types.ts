@@ -1242,6 +1242,14 @@ export type SpecialAction =
   | "Foretell"
   | "Suspend";
 
+// Mirrors `crate::types::mana::SpellProperty` (CR 106.6): a static property of
+// the spell a restricted mana may be spent on. Plain externally-tagged payload.
+export type SpellProperty =
+  | "Commander"
+  | "NotOwnedByCaster"
+  | "NoAbilities"
+  | "WithoutXInManaCost";
+
 export type ManaRestriction =
   // "Spend this mana only to cast spells."
   | "OnlyForSpell"
@@ -1291,6 +1299,10 @@ export type ManaRestriction =
   | { CannotCastSpellFromZone: Zone }
   // "Spend this mana only to cast a face-down spell."
   | "OnlyForFaceDownSpell"
+  // "Spend this mana only to cast your commander" / "spells you don't own" /
+  // "creature spells with no abilities" / "a spell that's one or more colors
+  // without {X} in its mana cost" (CR 106.6).
+  | { OnlyForSpellProperty: SpellProperty }
   // "Spend this mana only to activate abilities."
   | "OnlyForActivation"
   // "Spend this mana only on costs that include {X}."
@@ -2805,6 +2817,14 @@ export type CastOpponentChoicePurpose =
   | { type: "Gift" }
   | { type: "EffectCost"; cost: SerializedAbilityCost };
 
+/**
+ * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * engine-provided purpose; absent = EnterAttacking (serde default).
+ */
+export type AttackTargetChoicePurpose =
+  | { type: "EnterAttacking" }
+  | { type: "Reselect" };
+
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
   | { type: "Pay"; data: { index: number } };
@@ -3113,7 +3133,7 @@ export type WaitingFor =
   | { type: "ResolveAllReady"; data: { epoch: number } }
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
-  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[] } }
+  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";
@@ -3972,6 +3992,7 @@ export type PayableResource =
     }
   | { type: "Counters" }
   | { type: "Speed" }
+  | { type: "TapCountX" }
   // CR 732.2a: not a resource payment — the finite count an accepted
   // object-growth loop shortcut collapses into (display-only; the engine mints).
   | { type: "LoopCollapse"; data: { axis: LoopCollapseAxis } };
@@ -5176,6 +5197,7 @@ export interface GameState {
   city_blessing?: PlayerId[];
   enduring_story?: PlayerId[];
   ring_level?: Record<string, number>;
+  ring_tempt_count?: Record<string, number>;
   ring_bearer?: Record<string, ObjectId | null>;
   commander_damage?: CommanderDamageEntry[];
   exile_links?: Array<{ exiled_id: ObjectId; source_id: ObjectId; kind?: ExileLinkKind }>;

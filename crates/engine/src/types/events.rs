@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
 use crate::types::ability::AttachmentReferent;
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind,
@@ -720,7 +722,7 @@ impl EventObjectSnapshot {
             | TargetFilter::PlayerWhoChoseLabel { .. }
             | TargetFilter::PlayerMatching { .. }
             | TargetFilter::Neighbor { .. }
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::SourceChosenPlayer
             | TargetFilter::OriginalController
             | TargetFilter::TriggeringPlayer
@@ -1255,6 +1257,10 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        /// CR 119.3: the life gained (positive) or lost (negative). The rules
+        /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
+        /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
+        /// counters carry the whole amount.
         amount: i32,
         /// CR 119.1 + CR 119.3: the player's own life total once this change has
         /// been applied. Emitted so a presentation layer animating a run of life
@@ -1580,6 +1586,15 @@ pub enum GameEvent {
         // actor. Defaults to `PlayerId(0)` on pre-field serialized fixtures.
         #[serde(default)]
         actor: PlayerId,
+        /// CR 608.2c + CR 603.2c: how many events of the instruction that put the
+        /// counters precede this one, so two placements of one resolution that came
+        /// from different instructions are two events ("Whenever you put one or more
+        /// counters on a creature" triggers once for each) while placements of one
+        /// instruction are one simultaneous event. `None` when no watched instruction
+        /// was open at the emit site, or the placement was made inside a counted
+        /// repeat; such placements are indistinguishable and group together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_lead: Option<InstructionLead>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2525,6 +2540,40 @@ mod tests {
     }
 
     #[test]
+    fn counter_added_instruction_lead_round_trips_and_defaults_for_legacy_events() {
+        let mut event = GameEvent::CounterAdded {
+            object_id: ObjectId(7),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            actor: PlayerId(1),
+            instruction_lead: Some(InstructionLead(0)),
+        };
+        let mut json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["data"]["instruction_lead"], 0);
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(json.clone()).unwrap(),
+            event
+        );
+
+        json["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("instruction_lead");
+        let GameEvent::CounterAdded {
+            instruction_lead, ..
+        } = &mut event
+        else {
+            unreachable!();
+        };
+        *instruction_lead = None;
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(json.clone()).unwrap(),
+            event
+        );
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
+    }
+
+    #[test]
     fn spell_cast_facts_preserve_zero_and_accept_legacy_events() {
         let event = GameEvent::SpellCast {
             card_id: CardId(1),
@@ -3057,7 +3106,9 @@ mod attacked_referent_snapshot_tests {
             EventObjectFilterSupport::Unsupported
         ));
         assert!(matches!(
-            EventObjectSnapshot::classify_filter_shape(&TargetFilter::DefendingPlayer),
+            EventObjectSnapshot::classify_filter_shape(&TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             EventObjectFilterSupport::PermanentDomainFalse
         ));
     }

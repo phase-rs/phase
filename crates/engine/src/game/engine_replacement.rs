@@ -1069,8 +1069,8 @@ fn handle_replacement_choice_body(
 ) -> Result<WaitingFor, EngineError> {
     let action_event_start = events.len();
     // A record stamped for rejection came from an action-ingress player-resource
-    // change. Resume it inside an ingress window so every life, player-counter
-    // and energy settlement the handler reaches (a substitute's drain,
+    // change. Resume it inside an ingress window so every player-counter and
+    // energy settlement the handler reaches (a substitute's drain,
     // post-replacement continuations, nested parks) is held to the same rule;
     // the window closes before the combat lifelink batch resumes.
     let parked_for_rejection = state.pending_replacement.as_ref().is_some_and(|pending| {
@@ -8194,7 +8194,7 @@ fn ability_definition_uses_post_replacement_event_target(ability: &AbilityDefini
             | TargetFilter::PostReplacementSourceController
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }

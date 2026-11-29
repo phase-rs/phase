@@ -43,6 +43,7 @@ use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
 };
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
     AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
@@ -468,7 +469,7 @@ fn target_filter_is_player_scoped(filter: &TargetFilter) -> bool {
         TargetFilter::Player
             | TargetFilter::Controller
             | TargetFilter::AllPlayers
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::ScopedPlayer
             | TargetFilter::TriggeringPlayer
             | TargetFilter::OriginalController
@@ -926,12 +927,17 @@ pub(super) fn normalize_linked_exile_cast_bottom_cleanup(effect: &mut Effect) {
 }
 
 /// CR 608.2c + CR 701.13a: Head-aware companion to
-/// [`is_linked_exile_cast_bottom_cleanup`] for the Jodah, the Unifier class —
-/// `ExileFromTopUntil { NextMatches }` → optional `CastFromZone { ParentTarget }`
-/// → `PutAtLibraryPosition { Bottom, TrackedSet }`.
+/// [`is_linked_exile_cast_bottom_cleanup`] for the exile-until "the rest" class —
+/// `ExileFromTopUntil { NextMatches }` → a step acting on the hit through
+/// `ParentTarget` → `PutAtLibraryPosition { Bottom, TrackedSet }`. The hit step
+/// is any instruction about "that card": Jodah, the Unifier's optional
+/// `CastFromZone`, or The Borg Queen's assimilate move onto the battlefield.
+/// CR 608.2c: "the rest" is the exiled pile minus the hit whatever the earlier
+/// instruction did with the hit, so what that instruction is does not matter —
+/// only that it names the hit.
 ///
 /// The plain linked-exile gate cannot fire here: neither the `ParentTarget`
-/// cast nor the parser-default `TrackedSet` cleanup references
+/// step nor the parser-default `TrackedSet` cleanup references
 /// `ExiledBySource`, so `is_linked_exile_cast_bottom_cleanup` returns false and
 /// the "put the rest on the bottom" step is left addressing the wrong pool (a
 /// tracked set nothing publishes) — the whole exiled pile is then stranded.
@@ -942,9 +948,9 @@ pub(super) fn normalize_linked_exile_cast_bottom_cleanup(effect: &mut Effect) {
 /// class ("look at the top N, put the rest on the bottom") legitimately keeps
 /// the parser-default library-only `TrackedSet` — its rest-cards never left the
 /// library — and is excluded because its head is not `ExileFromTopUntil`.
-pub(super) fn is_exile_until_cast_bottom_cleanup(
+pub(super) fn is_exile_until_hit_bottom_cleanup(
     head_effect: &Effect,
-    cast_effect: &Effect,
+    hit_step_effect: &Effect,
     cleanup_effect: &Effect,
 ) -> bool {
     if !matches!(
@@ -956,12 +962,10 @@ pub(super) fn is_exile_until_cast_bottom_cleanup(
     ) {
         return false;
     }
-    let Effect::CastFromZone { target, .. } = cast_effect else {
-        return false;
-    };
-    // The cast anaphors the hit via `ParentTarget`; a cast that already reads
-    // `ExiledBySource` is the plain Chaos Wand / Etali shape handled elsewhere.
-    if !matches!(target, TargetFilter::ParentTarget) {
+    // The hit step anaphors the hit via `ParentTarget`; a cast that already
+    // reads `ExiledBySource` is the plain Chaos Wand / Etali shape handled
+    // elsewhere.
+    if hit_step_effect.target_filter() != Some(&TargetFilter::ParentTarget) {
         return false;
     }
     matches!(
@@ -982,7 +986,7 @@ pub(super) fn is_exile_until_cast_bottom_cleanup(
 /// swept to the bottom. `DistinctFrom { ParentTarget }` fails open when the
 /// cleanup carries no object targets (the no-hit / library-exhausted case),
 /// which is exactly right — with no hit, all exiled cards go to the bottom.
-pub(super) fn normalize_exile_until_cast_bottom_cleanup(effect: &mut Effect) {
+pub(super) fn normalize_exile_until_hit_bottom_cleanup(effect: &mut Effect) {
     if let Effect::PutAtLibraryPosition {
         ref mut target,
         ref mut count,
@@ -1007,6 +1011,45 @@ pub(super) fn normalize_exile_until_cast_bottom_cleanup(effect: &mut Effect) {
             *count = QuantityExpr::Fixed { value: 0 };
         }
     }
+}
+
+/// CR 608.2c: an anaphor in the instruction after a mass zone move
+/// ("Exile the Borg assimilated with this Saga, then return it to the
+/// battlefield" — The Best of Both Worlds, whose exile moves every recorded
+/// Borg) names every object that move affected, so a one-object move of the
+/// chain's tracked-set sentinel becomes the set-wide move of that set.
+pub(super) fn widen_sentinel_move_after_mass_move(prior: &Effect, next: &mut Effect) {
+    if !matches!(prior, Effect::ChangeZoneAll { .. }) {
+        return;
+    }
+    let Effect::ChangeZone {
+        origin,
+        destination,
+        target,
+        enters_under,
+        enter_tapped,
+        enter_with_counters,
+        ..
+    } = next
+    else {
+        return;
+    };
+    if !matches!(
+        target,
+        TargetFilter::TrackedSet {
+            id: crate::types::identifiers::TrackedSetId(0)
+        }
+    ) {
+        return;
+    }
+    *next = super::imperative::return_all_to_zone_effect(
+        *origin,
+        *destination,
+        target.clone(),
+        enters_under.take(),
+        *enter_tapped,
+        std::mem::take(enter_with_counters),
+    );
 }
 
 /// CR 614.1a + CR 608.2n: Fold a "if that spell would be put into a graveyard,
@@ -2236,6 +2279,7 @@ pub(super) fn append_remember_card_to_standalone_exiled_choice(def: &mut Ability
             target: TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             },
+            retention: crate::types::ability::RememberRetention::Replace,
         },
     )));
 }
@@ -2266,6 +2310,7 @@ pub(super) fn ensure_remember_card_after_object_choice(def: &mut AbilityDefiniti
             target: TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             },
+            retention: crate::types::ability::RememberRetention::Replace,
         },
     );
     remember.sub_ability = Some(old_sub);
@@ -2584,6 +2629,7 @@ fn object_scope_reads_chain_target(scope: ObjectScope) -> bool {
         | ObjectScope::OtherRevealedCard
         | ObjectScope::OwnedLinkedExileCard
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         | ObjectScope::GrantingObject
         | ObjectScope::SpecificObject { .. } => false,
     }
@@ -3081,33 +3127,64 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
 /// gated on an object entering this way. Shared by the fold below and the
 /// chain-ladder rider dispatch, so the two cannot disagree about which riders
 /// have a producer.
-pub(super) fn entry_rider_folds_into(prior: &Effect, cond: &AbilityCondition) -> bool {
-    matches!(
-        prior,
+fn battlefield_entry_counter_slot(
+    effect: &mut Effect,
+) -> Option<&mut Vec<(TargetFilter, CounterType, QuantityExpr)>> {
+    match effect {
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            conditional_enter_with_counters,
+            ..
+        } => Some(conditional_enter_with_counters),
+        Effect::CreateDelayedTrigger { effect, .. } => match effect.effect.as_mut() {
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                conditional_enter_with_counters,
+                ..
+            } => Some(conditional_enter_with_counters),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn effect_moves_to_battlefield(effect: &Effect) -> bool {
+    match effect {
         Effect::ChangeZone {
             destination: Zone::Battlefield,
             ..
-        }
-    ) && matches!(
-        cond,
-        AbilityCondition::ZoneChangedThisWay {
-            destination: None | Some(Zone::Battlefield),
-            ..
-        }
-    )
+        } => true,
+        Effect::CreateDelayedTrigger { effect, .. } => matches!(
+            effect.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn entry_rider_folds_into(prior: &Effect, cond: &AbilityCondition) -> bool {
+    effect_moves_to_battlefield(prior)
+        && matches!(
+            cond,
+            AbilityCondition::ZoneChangedThisWay {
+                destination: None | Some(Zone::Battlefield),
+                ..
+            }
+        )
 }
 
 pub(super) fn fold_enters_this_way_counter_rider(def: &mut AbilityDefinition) {
-    let parent_moves_to_battlefield = matches!(
-        *def.effect,
-        Effect::ChangeZone {
-            destination: Zone::Battlefield,
-            ..
-        } | Effect::Dig {
-            destination: Some(Zone::Battlefield),
-            ..
-        }
-    );
+    let parent_moves_to_battlefield = effect_moves_to_battlefield(&def.effect)
+        || matches!(
+            *def.effect,
+            Effect::Dig {
+                destination: Some(Zone::Battlefield),
+                ..
+            }
+        );
     if !parent_moves_to_battlefield {
         if let Some(sub) = def.sub_ability.as_mut() {
             fold_enters_this_way_counter_rider(sub);
@@ -3118,7 +3195,7 @@ pub(super) fn fold_enters_this_way_counter_rider(def: &mut AbilityDefinition) {
         return;
     }
 
-    let Some(mut sub) = def.sub_ability.take() else {
+    let Some(mut rider) = def.sub_ability.take() else {
         return;
     };
 
@@ -3127,40 +3204,53 @@ pub(super) fn fold_enters_this_way_counter_rider(def: &mut AbilityDefinition) {
     // Only the shared producer/condition shape folds (`entry_rider_folds_into`);
     // a `Dig` parent, other named destinations and non-this-way conditions
     // remain standalone riders.
-    let filter = match sub.condition.as_ref() {
-        Some(condition @ AbilityCondition::ZoneChangedThisWay { filter, .. })
-            if entry_rider_folds_into(&def.effect, condition) =>
-        {
-            filter.clone()
-        }
-        _ => {
-            def.sub_ability = Some(sub);
-            fold_enters_this_way_counter_rider(def.sub_ability.as_mut().unwrap());
-            return;
-        }
-    };
-
-    if let Effect::PutCounter {
-        counter_type,
-        count,
-        target: TargetFilter::ParentTarget,
-    } = &*sub.effect
-    {
-        if let Effect::ChangeZone {
-            conditional_enter_with_counters,
-            ..
-        } = &mut *def.effect
-        {
-            conditional_enter_with_counters.push((filter, counter_type.clone(), count.clone()));
-            def.sub_ability = sub.sub_ability.take();
-            if let Some(nested) = def.sub_ability.as_mut() {
-                fold_enters_this_way_counter_rider(nested);
+    let mut entries = Vec::new();
+    loop {
+        let Some(condition @ AbilityCondition::ZoneChangedThisWay { filter, .. }) =
+            rider.condition.as_ref()
+        else {
+            if entries.is_empty() {
+                def.sub_ability = Some(rider);
+                fold_enters_this_way_counter_rider(def.sub_ability.as_mut().unwrap());
+                return;
             }
-            return;
+            def.sub_ability = Some(rider);
+            break;
+        };
+        let Effect::PutCounter {
+            counter_type,
+            count,
+            target: TargetFilter::ParentTarget,
+        } = &*rider.effect
+        else {
+            if entries.is_empty() {
+                def.sub_ability = Some(rider);
+                fold_enters_this_way_counter_rider(def.sub_ability.as_mut().unwrap());
+                return;
+            }
+            def.sub_ability = Some(rider);
+            break;
+        };
+        if !entry_rider_folds_into(&def.effect, condition) {
+            if entries.is_empty() {
+                def.sub_ability = Some(rider);
+                fold_enters_this_way_counter_rider(def.sub_ability.as_mut().unwrap());
+                return;
+            }
+            def.sub_ability = Some(rider);
+            break;
         }
+        entries.push((filter.clone(), counter_type.clone(), count.clone()));
+        let Some(next) = rider.sub_ability.take() else {
+            break;
+        };
+        rider = next;
     }
 
-    def.sub_ability = Some(sub);
+    if let Some(slot) = battlefield_entry_counter_slot(&mut def.effect) {
+        entries.reverse();
+        slot.extend(entries);
+    }
     if let Some(sub) = def.sub_ability.as_mut() {
         fold_enters_this_way_counter_rider(sub);
     }
@@ -3606,6 +3696,7 @@ impl ReflexiveGateParent {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -4186,7 +4277,7 @@ pub(super) fn rewrite_counter_instead_target_from_antecedent(
 /// Match an `Unimplemented` effect whose description is
 /// "create <N> of those tokens" (optionally with a trailing modifier like
 /// "that are tapped and attacking" or "instead"). Returns the parsed count.
-fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
+pub(super) fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
     // The discriminator is the `tag("create ")` + count/anaphor parse below, read off the
     // recorded description; the gap's name is the parser's verdict on which sub-grammar
     // refused the clause and is not a stable key for this rewrite.
@@ -4821,7 +4912,7 @@ fn ability_reads_last_created(def: &AbilityDefinition) -> bool {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::AttackedPlayerOrPlaneswalker
             | TargetFilter::HasChosenName
             | TargetFilter::Named { .. }
@@ -4924,7 +5015,7 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -11494,7 +11585,9 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             // amount parses under that one scope, so a composite ("twice the
             // number of … that player controls") reaches its inner count too.
             let scope = if references_defending_player {
-                Some(ControllerRef::DefendingPlayer)
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                })
             } else if each_player_scope {
                 Some(ControllerRef::ScopedPlayer)
             } else {
@@ -12131,7 +12224,10 @@ fn resolve_player_anaphor_damage_recipient(
         Some(ControllerRef::TriggeringPlayer) | Some(ControllerRef::TargetPlayer) => {
             Some(TargetFilter::TriggeringPlayer)
         }
-        Some(ControllerRef::DefendingPlayer) => Some(TargetFilter::DefendingPlayer),
+        // CR 508.5 / CR 508.7a: the attack-relation reading carries over unchanged.
+        Some(ControllerRef::DefendingPlayer { reading }) => {
+            Some(TargetFilter::DefendingPlayer { reading })
+        }
         // CR 608.2k: No explicit player scope — fall back to the trigger
         // subject. A player-actor subject (a bare player filter: empty type
         // filters with a controller ref, e.g. "an opponent draws a card", or
@@ -12964,8 +13060,7 @@ pub(crate) fn parse_where_x_quantity_expression_with_antecedents(
 /// Every arm of [`parse_where_x_quantity_expression`] except the printed-name
 /// possessive arm. The count entry's equal-to chain
 /// (`oracle_util::parse_equal_to_count`) reads its quantity through this core so
-/// "mills cards equal to your Ring-bearer's power" stays a miss instead of
-/// becoming the source's power.
+/// a foreign possessive stays a miss instead of becoming the source's power.
 pub(crate) fn parse_where_x_quantity_core(where_x: &str) -> Option<QuantityExpr> {
     parse_where_x_quantity_with_owner(
         where_x,
@@ -13006,6 +13101,22 @@ fn parse_where_x_quantity_with_owner(
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
     let expression_lower = expression.to_ascii_lowercase();
+    // CR 701.54a + CR 208.1: the ability controller's current Ring-bearer.
+    if all_consuming((
+        tag::<_, _, OracleError<'_>>("your ring-bearer"),
+        crate::parser::oracle_nom::condition::parse_apostrophe_s,
+        tag(" power"),
+    ))
+    .parse(expression_lower.as_str())
+    .is_ok()
+    {
+        return Some(QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::RingBearer,
+            },
+        });
+    }
+
     // CR 702.51c + CR 603.3: Knight-Errant of Eos reads the number of
     // creatures that convoked the spell which became this permanent. The
     // casting pipeline preserves that count through the zone change, so the
@@ -15191,7 +15302,7 @@ pub(crate) fn parse_with_counters_suffix_spanned(
 /// It is `many0` over an explicit first element rather than `separated_list1`
 /// because the two positions no longer take the same parser: only a NON-LEADING
 /// element may elide its count.
-fn parse_enter_counters_clause_body(
+pub(super) fn parse_enter_counters_clause_body(
     input: &str,
 ) -> OracleResult<'_, Vec<(CounterType, QuantityExpr)>> {
     let (rest, _) = tag("with ").parse(input)?;
@@ -19784,7 +19895,9 @@ mod token_anaphor_rewrite_tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let destination = TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::Token {
@@ -19830,7 +19943,9 @@ mod token_anaphor_rewrite_tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let destination = TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::CopyTokenOf {

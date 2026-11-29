@@ -724,6 +724,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
             enter_tapped: _,
             enters_attacking: _,
             enter_with_counters: _,
+            conditional_enter_with_counters: _,
             face_down_profile: _,
             library_position: _,
             library_shuffle: _,
@@ -962,6 +963,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -4076,9 +4078,12 @@ pub struct ResolvedAbility {
     pub sibling_condition: SiblingCondition,
     /// CR 608.2c: Copied through from the originating `AbilityDefinition`.
     /// `ListSlot` makes this node continue the instruction its preceding
-    /// sibling began (`zones::within_instruction`). See [`InstructionJoin`].
-    #[serde(default, skip_serializing_if = "InstructionJoin::is_own")]
-    pub instruction_join: InstructionJoin,
+    /// sibling began (`zones::within_instruction`). Explicit `Own` distinguishes
+    /// newly compiled instructions from a saved ability whose writer omitted
+    /// it before placements used this metadata. Those saved nodes retain
+    /// batch grouping for counter placements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_join: Option<InstructionJoin>,
     /// CR 700.2b + CR 603.3c: Modal choice for a reflexive modal trigger whose modes
     /// are gated behind an optional cost (Caesar). Carried from the def so
     /// `try_materialize_reflexive_trigger` can hand it to the PendingTrigger and
@@ -4882,6 +4887,7 @@ impl ResolvedAbility {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -5003,7 +5009,7 @@ impl ResolvedAbility {
             target_reads: TargetReadOrigin::OwnAnnouncement,
             entry_onset: ContinuousEffectOnset::WhenFollowed,
             sibling_condition: SiblingCondition::Dependent,
-            instruction_join: InstructionJoin::Own,
+            instruction_join: Some(InstructionJoin::Own),
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,

@@ -24,7 +24,8 @@ use super::effects::attach::{attach_to as attach_object_to, attach_to_player};
 use super::effects::change_zone::shuffle_library;
 use super::effects::energy::try_add_energy_with_replacement;
 use super::effects::life::{
-    try_apply_life_gain, try_apply_life_loss, LifeChangeError, ReplacementDeferred,
+    apply_final_life_change, try_apply_life_gain, try_apply_life_loss, LifeChangeError,
+    ReplacementDeferred,
 };
 use super::effects::player_counter::{
     try_add_player_counter_with_replacement, PlayerCounterAdditionOutcome,
@@ -514,7 +515,6 @@ pub fn apply_debug_action(
         }
 
         DebugAction::SetLife { player_id, life } => {
-            // CR 119.5: Setting life gains or loses the required semantic delta.
             validate_player(state, player_id)?;
             let current_life = state
                 .players
@@ -522,14 +522,9 @@ pub fn apply_debug_action(
                 .find(|player| player.id == player_id)
                 .expect("the validated debug player must remain present")
                 .life;
-            if current_life != life {
-                let delta = life.checked_sub(current_life).ok_or_else(|| {
-                    EngineError::InvalidAction("Debug: life delta is not representable".to_string())
-                })?;
-                state
-                    .resolve_and_apply_player_edit(player_id, ResolvedPlayerEdit::Life { delta })
-                    .map_err(|err| EngineError::InvalidAction(format!("{err:?}")))?;
-            }
+            // CR 119.5: setting life gains or loses the exact difference from the player's own
+            // stored field. In a shared-life format the writer applies it to the team's total.
+            apply_final_life_change(state, player_id, i64::from(life) - i64::from(current_life));
         }
 
         DebugAction::GainLife { player_id, amount } => {
@@ -3253,7 +3248,9 @@ mod tests {
         use super::*;
         use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
         use crate::game::scenario_db::GameScenarioDbExt;
-        use crate::types::ability::{ChooseOneOfKind, PlayerFilter};
+        use crate::types::ability::{
+            ChooseOneOfKind, PlayerFilter, QuantityRef, ReplacementPlayerScope,
+        };
         use crate::types::actions::MAX_DEBUG_LIFE_AMOUNT;
         use crate::types::game_state::{PendingReplacement, UnrepresentablePolicy};
         use crate::types::phase::Phase;
@@ -3323,52 +3320,6 @@ mod tests {
                 .contains(&id)
         }
 
-        /// The typed rejection of an unrepresentable final life edit.
-        fn assert_not_representable(error: &EngineError) {
-            assert!(
-                matches!(error, EngineError::LifeChangeUnrepresentable { .. }),
-                "expected the typed unrepresentable-life rejection, got {error:?}"
-            );
-        }
-
-        /// Everything the action boundary must restore exactly when it rejects
-        /// an action: every player's life and per-turn counters, the state
-        /// revision, the prompt and its parked proposal, the stack, the resolved
-        /// rules journal and the Pridemate's counters.
-        #[derive(Debug, PartialEq)]
-        struct RollbackSet {
-            players: Vec<(i32, u32, u32)>,
-            state_revision: u64,
-            waiting_for: WaitingFor,
-            pending_replacement: Option<PendingReplacement>,
-            stack_is_empty: bool,
-            journal_len: usize,
-            pridemate_counters: u32,
-        }
-
-        fn rollback_set(runner: &GameRunner, pridemate: ObjectId) -> RollbackSet {
-            let state = runner.state();
-            RollbackSet {
-                players: state
-                    .players
-                    .iter()
-                    .map(|player| {
-                        (
-                            player.life,
-                            player.life_gained_this_turn,
-                            player.life_lost_this_turn,
-                        )
-                    })
-                    .collect(),
-                state_revision: state.state_revision,
-                waiting_for: state.waiting_for.clone(),
-                pending_replacement: state.pending_replacement.clone(),
-                stack_is_empty: state.stack.is_empty(),
-                journal_len: state.resolved_rules_journal.entries().len(),
-                pridemate_counters: p1p1(runner, pridemate),
-            }
-        }
-
         pub(super) fn replacement_prompt_open(runner: &GameRunner) -> bool {
             matches!(
                 runner.state().waiting_for,
@@ -3384,86 +3335,46 @@ mod tests {
                 .map(|pending| pending.unrepresentable_life_change)
         }
 
-        /// Answers the open replacement-order prompts with index 0 until one
-        /// answer is rejected; returns the number of answers accepted before it,
-        /// the rollback set taken just before the rejected answer, and its error.
-        fn answer_until_rejected(
-            runner: &mut GameRunner,
-            pridemate: ObjectId,
-        ) -> (usize, RollbackSet, EngineError) {
-            for accepted in 0..16 {
-                assert!(
-                    replacement_prompt_open(runner),
-                    "reach guard: an ordering prompt must be open, got {:?}",
-                    runner.state().waiting_for
-                );
-                let before = rollback_set(runner, pridemate);
-                match runner.act(GameAction::ChooseReplacement { index: 0 }) {
-                    Ok(_) => {}
-                    Err(error) => return (accepted, before, error),
-                }
-            }
-            panic!("no replacement answer was rejected");
+        /// The candidate count of the parked replacement proposal, if any.
+        pub(super) fn pending_candidate_count(runner: &GameRunner) -> Option<usize> {
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .map(|pending| pending.candidates.len())
         }
 
-        /// The delivering `ChooseReplacement` is rejected with the exact error,
-        /// the previously accepted proposal and prompt are restored, and
-        /// answering again is rejected the same way (the prompt stays answerable).
-        fn assert_choice_rejected_and_still_answerable(
-            runner: &mut GameRunner,
-            pridemate: ObjectId,
-        ) -> usize {
-            let (accepted, before, error) = answer_until_rejected(runner, pridemate);
-            assert_not_representable(&error);
-            assert_eq!(
-                rollback_set(runner, pridemate),
-                before,
-                "a rejected answer must restore the accepted proposal and prompt"
-            );
-            assert!(replacement_prompt_open(runner));
-            let again = runner
-                .act(GameAction::ChooseReplacement { index: 0 })
-                .expect_err("the restored prompt must reject the same answer again");
-            assert_not_representable(&again);
-            assert_eq!(rollback_set(runner, pridemate), before);
-            accepted
-        }
-
-        /// Answers any open ordering prompts with index 0 until none remains.
-        fn answer_to_completion(runner: &mut GameRunner) {
+        /// Answers any open ordering prompts with index 0 until none remains,
+        /// returning the events of every answer.
+        fn answer_to_completion(runner: &mut GameRunner) -> Vec<GameEvent> {
+            let mut events = Vec::new();
             for _ in 0..16 {
                 if !replacement_prompt_open(runner) {
-                    return;
+                    return events;
                 }
-                runner
-                    .act(GameAction::ChooseReplacement { index: 0 })
-                    .expect("a representable control answer must be accepted");
+                events.extend(
+                    runner
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .expect("every ordering answer must be accepted")
+                        .events,
+                );
             }
             panic!("the replacement prompts never completed");
         }
 
-        /// Submits `action` expecting an unrepresentable final result: either the
-        /// action itself is rejected with the rollback set unchanged, or it parks
-        /// an ordering prompt whose delivering answer is.
-        fn submit_expecting_rejection(
-            runner: &mut GameRunner,
-            pridemate: ObjectId,
-            action: GameAction,
-        ) {
-            let before = rollback_set(runner, pridemate);
-            match runner.act(action) {
-                Err(error) => {
-                    assert_not_representable(&error);
-                    assert_eq!(
-                        rollback_set(runner, pridemate),
-                        before,
-                        "the rejected action must leave the state unchanged"
-                    );
-                }
-                Ok(_) => {
-                    assert_choice_rejected_and_still_answerable(runner, pridemate);
-                }
-            }
+        /// Every `LifeChanged` event as `(player, amount, new_total)`.
+        fn life_changes(events: &[GameEvent]) -> Vec<(PlayerId, i32, Option<i32>)> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::LifeChanged {
+                        player_id,
+                        amount,
+                        new_total,
+                    } => Some((*player_id, *amount, new_total.0)),
+                    _ => None,
+                })
+                .collect()
         }
 
         /// Puts `count` Bloodletter of Aclazotz objects (P0) in play, with the
@@ -3912,68 +3823,86 @@ mod tests {
             assert_eq!(p1p1(&runner, mate), 0);
         }
 
-        /// CR 608.2c + CR 614.6: an unrepresentable branch answer restores the
-        /// live prompt and interaction; a legal alternate branch may re-pause,
-        /// then its nested choice and the replacement tail each resolve once.
-        #[test]
-        fn interactive_lich_branch_rejects_loss_overflow_then_resumes_valid_nested_choice() {
-            let setup = |life_lost_this_turn| {
-                let mut scenario = scenario();
-                scenario.with_library_top(P0, &["Forest", "Island", "Mountain"]);
-                let mut runner = debug_runner(scenario);
-                runner.state_mut().players[0].life_lost_this_turn = life_lost_this_turn;
-                let lich = create_object(
-                    runner.state_mut(),
-                    CardId(9_703),
-                    P0,
-                    "Interactive Lich".to_string(),
-                    Zone::Battlefield,
-                );
-                let loss = AbilityDefinition::new(
+        /// A P0 "Interactive Lich" whose replacement substitutes a choice for a
+        /// life gain (CR 614.6): branch 0 is `first_branch`, branch 1 opens a
+        /// nested one-branch draw choice, and a draw tail follows either branch.
+        /// `preset` adjusts the runner before the source is created. Synthetic:
+        /// no printed card's life-gain replacement offers a choice, and the
+        /// tests need one so the substitute pauses on its own prompt and a
+        /// branch answer can be rejected or resume a nested choice. The nearest
+        /// printed card is Nefarious Lich, whose "If you would gain life, draw
+        /// that many cards instead." substitutes a draw for the gain.
+        fn interactive_lich(
+            first_branch: Effect,
+            preset: impl FnOnce(&mut GameRunner),
+        ) -> (GameRunner, ObjectId) {
+            let mut scenario = scenario();
+            scenario.with_library_top(P0, &["Forest", "Island", "Mountain"]);
+            let mut runner = debug_runner(scenario);
+            preset(&mut runner);
+            let lich = create_object(
+                runner.state_mut(),
+                CardId(9_703),
+                P0,
+                "Interactive Lich".to_string(),
+                Zone::Battlefield,
+            );
+            let first = AbilityDefinition::new(AbilityKind::Spell, first_branch);
+            let nested = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::ChooseOneOf {
+                    chooser: PlayerFilter::Controller,
+                    branches: vec![AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::Draw {
+                            count: QuantityExpr::Fixed { value: 1 },
+                            target: TargetFilter::Controller,
+                        },
+                    )],
+                    kind: ChooseOneOfKind::Ordinary,
+                },
+            );
+            let tail = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            );
+            let substitution = ReplacementDefinition::new(ReplacementEvent::GainLife).execute(
+                AbilityDefinition::new(
                     AbilityKind::Spell,
+                    Effect::ChooseOneOf {
+                        chooser: PlayerFilter::Controller,
+                        branches: vec![first, nested],
+                        kind: ChooseOneOfKind::Ordinary,
+                    },
+                )
+                .sub_ability(tail),
+            );
+            {
+                let obj = runner.state_mut().objects.get_mut(&lich).unwrap();
+                obj.replacement_definitions = vec![substitution.clone()].into();
+                obj.base_replacement_definitions = std::sync::Arc::new(vec![substitution]);
+            }
+            (runner, lich)
+        }
+
+        /// CR 608.2c + CR 614.6: a substitute's loss branch whose life-lost
+        /// counter would pass `u32::MAX` saturates the counter and resolves its
+        /// tail once, like the in-range control.
+        #[test]
+        fn interactive_lich_loss_branch_saturates_the_lost_counter() {
+            let setup = |life_lost_this_turn| {
+                interactive_lich(
                     Effect::LoseLife {
                         amount: QuantityExpr::Fixed { value: 2 },
                         target: None,
                     },
-                );
-                let nested = AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    Effect::ChooseOneOf {
-                        chooser: PlayerFilter::Controller,
-                        branches: vec![AbilityDefinition::new(
-                            AbilityKind::Spell,
-                            Effect::Draw {
-                                count: QuantityExpr::Fixed { value: 1 },
-                                target: TargetFilter::Controller,
-                            },
-                        )],
-                        kind: ChooseOneOfKind::Ordinary,
+                    |runner| {
+                        runner.state_mut().players[0].life_lost_this_turn = life_lost_this_turn
                     },
-                );
-                let tail = AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    Effect::Draw {
-                        count: QuantityExpr::Fixed { value: 1 },
-                        target: TargetFilter::Controller,
-                    },
-                );
-                let substitution = ReplacementDefinition::new(ReplacementEvent::GainLife).execute(
-                    AbilityDefinition::new(
-                        AbilityKind::Spell,
-                        Effect::ChooseOneOf {
-                            chooser: PlayerFilter::Controller,
-                            branches: vec![loss, nested],
-                            kind: ChooseOneOfKind::Ordinary,
-                        },
-                    )
-                    .sub_ability(tail),
-                );
-                {
-                    let obj = runner.state_mut().objects.get_mut(&lich).unwrap();
-                    obj.replacement_definitions = vec![substitution.clone()].into();
-                    obj.base_replacement_definitions = std::sync::Arc::new(vec![substitution]);
-                }
-                (runner, lich)
+                )
             };
 
             // Positive control: the loss branch completes with its tail once.
@@ -4001,7 +3930,69 @@ mod tests {
                 1
             );
 
-            // Hostile path: a real life-loss counter overflow rejects the answer
+            // Hostile path: the life-lost counter saturates at u32::MAX and the
+            // answer completes like the control.
+            let (mut runner, lich) = setup(u32::MAX - 1);
+            let initial_hand = runner.state().players[0].hand.len();
+            act_ok(&mut runner, gain(P0, 4));
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+            assert_eq!(
+                runner.state().objects[&lich].replacement_definitions.len(),
+                1
+            );
+
+            runner
+                .act(GameAction::ChooseBranch { index: 0 })
+                .expect("the loss branch saturates the life-lost counter");
+            assert_eq!(life(&runner, P0), 18);
+            assert_eq!(runner.state().players[0].life_lost_this_turn, u32::MAX);
+            assert_eq!(
+                runner.state().players[0].hand.len(),
+                initial_hand + 1,
+                "the replacement tail runs once"
+            );
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert!(!runner.state().has_post_replacement_drain());
+            assert_eq!(
+                runner.state().objects[&lich].replacement_definitions.len(),
+                1
+            );
+        }
+
+        /// CR 608.2c + CR 614.6: an unrepresentable branch answer (an energy
+        /// total past `u32::MAX`) restores the live prompt and interaction; a
+        /// legal alternate branch may re-pause, then its nested choice and the
+        /// replacement tail each resolve once.
+        #[test]
+        fn interactive_lich_branch_rejects_energy_overflow_then_resumes_valid_nested_choice() {
+            let setup = |energy| {
+                interactive_lich(
+                    Effect::GainEnergy {
+                        amount: QuantityExpr::Fixed { value: 2 },
+                    },
+                    |runner| runner.state_mut().players[0].energy = energy,
+                )
+            };
+
+            // Positive control: the energy branch reaches u32::MAX exactly.
+            let (mut control, _) = setup(u32::MAX - 2);
+            act_ok(&mut control, gain(P0, 4));
+            assert!(matches!(
+                control.state().waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+            control
+                .act(GameAction::ChooseBranch { index: 0 })
+                .expect("the representable energy branch completes");
+            assert_eq!(control.state().players[0].energy, u32::MAX);
+
+            // Hostile path: a real energy-total overflow rejects the answer
             // without deleting the replacement source to force the outcome.
             let (mut runner, lich) = setup(u32::MAX - 1);
             let initial_hand = runner.state().players[0].hand.len();
@@ -4018,8 +4009,14 @@ mod tests {
 
             let error = runner
                 .act(GameAction::ChooseBranch { index: 0 })
-                .expect_err("the loss branch overflows the life-lost counter");
-            assert_not_representable(&error);
+                .expect_err("the energy branch overflows the energy total");
+            assert!(
+                matches!(
+                    error,
+                    EngineError::LifeChangeUnrepresentable { player } if player == P0
+                ),
+                "expected the typed unrepresentable rejection for P0, got {error:?}"
+            );
             assert_eq!(
                 runner.state(),
                 &prompt_entry,
@@ -4041,7 +4038,7 @@ mod tests {
                 "the valid alternate opens its nested choice"
             );
             assert_eq!(life(&runner, P0), 20);
-            assert_eq!(runner.state().players[0].life_lost_this_turn, u32::MAX - 1);
+            assert_eq!(runner.state().players[0].energy, u32::MAX - 1);
             assert_eq!(runner.state().players[0].hand.len(), initial_hand);
 
             runner
@@ -4053,7 +4050,7 @@ mod tests {
             ));
             assert_eq!(runner.state().players[0].hand.len(), initial_hand + 2);
             assert_eq!(life(&runner, P0), 20);
-            assert_eq!(runner.state().players[0].life_lost_this_turn, u32::MAX - 1);
+            assert_eq!(runner.state().players[0].energy, u32::MAX - 1);
             assert!(!runner.state().has_post_replacement_drain());
             assert_eq!(
                 runner.state().objects[&lich].replacement_definitions.len(),
@@ -4062,10 +4059,10 @@ mod tests {
         }
 
         /// Older parked replacement payloads omit the policy and deserialize
-        /// as `IgnoreImpossible`; a resumed public action still rejects and
-        /// restores on the ingress life window's recorded failure.
+        /// as `IgnoreImpossible`; a resumed public action whose gain would pass
+        /// `i32::MAX` lands on the limit and reports the rules amount.
         #[test]
-        fn legacy_pending_replacement_policy_still_rejects_public_overflow() {
+        fn legacy_pending_replacement_policy_resumes_and_saturates() {
             let mut scenario = scenario();
             scenario.with_life(P0, i32::MAX - 1);
             add_card(&mut scenario, P0, "Boon Reflection");
@@ -4103,30 +4100,37 @@ mod tests {
                 UnrepresentablePolicy::IgnoreImpossible
             );
 
-            let mut rejected = false;
+            let mut events = Vec::new();
             for _ in 0..4 {
-                let prompt_entry = runner.state().clone();
-                match runner.act(GameAction::ChooseReplacement { index: 0 }) {
-                    Ok(_)
-                        if matches!(
-                            runner.state().waiting_for,
-                            WaitingFor::ReplacementChoice { .. }
-                        ) =>
-                    {
-                        continue
-                    }
-                    Ok(_) => panic!("the overflowed legacy gain must not complete"),
-                    Err(error) => {
-                        assert_not_representable(&error);
-                        assert_eq!(runner.state(), &prompt_entry);
-                        rejected = true;
-                        break;
-                    }
+                if !replacement_prompt_open(&runner) {
+                    break;
                 }
+                let result = runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("every answer of the saturating legacy gain is accepted");
+                events.extend(result.events);
             }
             assert!(
-                rejected,
-                "the old policy must not turn public overflow into success"
+                !replacement_prompt_open(&runner),
+                "the legacy gain must complete"
+            );
+            assert_eq!(life(&runner, P0), i32::MAX);
+            let gained = runner.state().players[0].life_gained_this_turn;
+            assert!(
+                gained == 7 || gained == 8,
+                "Boon first 3→6→7, Leyline first 3→4→8; got {gained}"
+            );
+            let amounts: Vec<i32> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::LifeChanged { amount, .. } => Some(*amount),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                amounts,
+                vec![i32::try_from(gained).unwrap()],
+                "one LifeChanged reports the rules amount"
             );
         }
 
@@ -4157,58 +4161,86 @@ mod tests {
             assert_eq!(life(&runner, P0), expected);
         }
 
-        /// Unrepresentable final results are rejected unchanged by the action
-        /// boundary — no wrap, no clamp.
+        /// A debug life change whose result would pass a limit saturates: the
+        /// life total stops at the `i32` limit it moves toward and the per-turn
+        /// counters at `u32::MAX`, and the change is still a real life-change
+        /// event.
         #[test]
-        fn debug_life_change_rejects_unrepresentable_results_unchanged() {
+        fn debug_life_change_saturates_at_the_limits() {
             type Setup = fn(&mut GameState);
-            let cases: [(Setup, GameAction); 4] = [
-                (|s| s.players[0].life = i32::MAX - 1, gain(P0, 2)),
-                (|s| s.players[0].life = i32::MIN + 1, lose(P0, 2)),
-                (
-                    |s| s.players[0].life_gained_this_turn = u32::MAX - 1,
-                    gain(P0, 2),
-                ),
-                (
-                    |s| s.players[0].life_lost_this_turn = u32::MAX - 1,
-                    lose(P0, 2),
-                ),
-            ];
-            for (index, (setup, action)) in cases.into_iter().enumerate() {
+            let run = |setup: Setup, action: GameAction| {
                 let mut scenario = scenario();
                 let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
                 let mut runner = debug_runner(scenario);
                 setup(runner.state_mut());
-                let before = runner.state().players[0].clone();
-                let revision = runner.state().state_revision;
+                act_ok(&mut runner, action);
+                (runner, mate)
+            };
 
-                let error = runner
-                    .act(action)
-                    .expect_err(&format!("case {index} must be rejected"));
-                assert_not_representable(&error);
-                let after = &runner.state().players[0];
-                assert_eq!(after.life, before.life, "case {index}");
-                assert_eq!(
-                    after.life_gained_this_turn, before.life_gained_this_turn,
-                    "case {index}"
-                );
-                assert_eq!(
-                    after.life_lost_this_turn, before.life_lost_this_turn,
-                    "case {index}"
-                );
-                assert_eq!(runner.state().state_revision, revision, "case {index}");
-                assert!(runner.state().stack.is_empty(), "case {index}");
-                assert_eq!(p1p1(&runner, mate), 0, "case {index}");
-            }
+            // Gain 2 at i32::MAX - 1 lands on i32::MAX and still triggers.
+            let (mut runner, mate) = run(|s| s.players[0].life = i32::MAX - 1, gain(P0, 2));
+            assert_eq!(life(&runner, P0), i32::MAX);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, 2);
+            assert_eq!(
+                runner.state().stack.len(),
+                1,
+                "the Pridemate trigger is on the stack"
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
+
+            // CR 704.5a: lose 2 at i32::MIN + 1 lands on i32::MIN and P0 loses.
+            let (runner, mate) = run(|s| s.players[0].life = i32::MIN + 1, lose(P0, 2));
+            assert_eq!(life(&runner, P0), i32::MIN);
+            assert_eq!(runner.state().players[0].life_lost_this_turn, 2);
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(winner) } if winner == P1
+                ),
+                "got {:?}",
+                runner.state().waiting_for
+            );
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
+            assert_eq!(p1p1(&runner, mate), 0);
+
+            // The gained-this-turn counter saturates at u32::MAX.
+            let (mut runner, mate) = run(
+                |s| s.players[0].life_gained_this_turn = u32::MAX - 1,
+                gain(P0, 2),
+            );
+            assert_eq!(life(&runner, P0), 22);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, u32::MAX);
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
+
+            // The lost-this-turn counter saturates at u32::MAX.
+            let (runner, mate) = run(
+                |s| s.players[0].life_lost_this_turn = u32::MAX - 1,
+                lose(P0, 2),
+            );
+            assert_eq!(life(&runner, P0), 18);
+            assert_eq!(runner.state().players[0].life_lost_this_turn, u32::MAX);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
+            assert_eq!(p1p1(&runner, mate), 0);
         }
 
-        /// The final gain edit is the representability authority: Rhox Faithmender
-        /// ("If you would gain life, you gain twice that much life instead.")
-        /// doubles a requested 1 to 2, and a life total of `i32::MAX - 1` cannot
-        /// take it. The action is rejected unchanged; one below the limit it
-        /// applies in full.
+        /// Rhox Faithmender ("If you would gain life, you gain twice that much
+        /// life instead.") doubles a requested 1 to 2. From `i32::MAX - 2` it
+        /// applies in full and reaches `i32::MAX` exactly; from `i32::MAX - 1` the
+        /// total lands on `i32::MAX` and the gain reports the doubled rules amount.
         #[test]
-        fn debug_gain_final_life_overflow_after_a_parsed_doubler_is_rejected_unchanged() {
+        fn debug_gain_after_a_parsed_doubler_saturates_the_life_total() {
             // Accepted control: 1 doubled to 2 reaches i32::MAX exactly.
             let mut scenario = scenario();
             scenario.with_life(P0, i32::MAX - 2);
@@ -4225,17 +4257,30 @@ mod tests {
             let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
             add_card(&mut scenario, P0, "Rhox Faithmender");
             let mut runner = debug_runner(scenario);
-            let before = rollback_set(&runner, mate);
-            let error = runner
-                .act(gain(P0, 1))
-                .expect_err("a doubled gain past i32::MAX must be rejected, not panic");
-            assert_not_representable(&error);
-            assert_eq!(rollback_set(&runner, mate), before);
+            let result = act_ok(&mut runner, gain(P0, 1));
+            assert_eq!(life(&runner, P0), i32::MAX);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, 2);
+            let amounts: Vec<i32> = result
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::LifeChanged { amount, .. } => Some(*amount),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                amounts,
+                vec![2],
+                "the gain reports the doubled rules amount"
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
         }
 
-        /// The gained-this-turn counter is checked by the same final edit.
+        /// The gained-this-turn counter saturates at `u32::MAX` in the same
+        /// final edit.
         #[test]
-        fn debug_gain_final_counter_overflow_after_a_parsed_doubler_is_rejected_unchanged() {
+        fn debug_gain_after_a_parsed_doubler_saturates_the_gained_counter() {
             let mut scenario = scenario();
             let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
             add_card(&mut scenario, P0, "Rhox Faithmender");
@@ -4251,21 +4296,19 @@ mod tests {
             add_card(&mut scenario, P0, "Rhox Faithmender");
             let mut runner = debug_runner(scenario);
             runner.state_mut().players[0].life_gained_this_turn = u32::MAX - 1;
-            let before = rollback_set(&runner, mate);
-            let error = runner
-                .act(gain(P0, 1))
-                .expect_err("a doubled gain past the per-turn counter must be rejected");
-            assert_not_representable(&error);
-            assert_eq!(rollback_set(&runner, mate), before);
+            act_ok(&mut runner, gain(P0, 1));
+            assert_eq!(runner.state().players[0].life_gained_this_turn, u32::MAX);
+            assert_eq!(life(&runner, P0), 22);
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
         }
 
-        /// A choice-resumed delivery is rejected the same way: Rhox Faithmender
+        /// A choice-resumed delivery saturates the same way: Rhox Faithmender
         /// and Boon Reflection make the player order the doublers (CR 616.1),
-        /// 1 doubled twice is 4, and `i32::MAX - 3` cannot take it. The
-        /// delivering answer is rejected, the accepted proposal and prompt are
-        /// restored and stay answerable.
+        /// 1 doubled twice is 4, and from `i32::MAX - 3` the total lands on
+        /// `i32::MAX` while the gain counts 4.
         #[test]
-        fn debug_gain_choice_resumed_overflow_is_rejected_and_the_prompt_stays_answerable() {
+        fn debug_gain_choice_resumed_gain_saturates() {
             // Accepted control: i32::MAX - 4 + 4 reaches i32::MAX.
             let mut scenario = scenario();
             scenario.with_life(P0, i32::MAX - 4);
@@ -4301,16 +4344,19 @@ mod tests {
                 Some(UnrepresentablePolicy::Reject),
                 "reach guard: a debug gain's parked proposal is stamped for rejection"
             );
-            assert_choice_rejected_and_still_answerable(&mut runner, mate);
-            assert_eq!(life(&runner, P0), i32::MAX - 3);
+            answer_to_completion(&mut runner);
+            assert_eq!(life(&runner, P0), i32::MAX);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, 4);
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
         }
 
         /// CR 616.1f: a re-parked record keeps the rejection stamp. Three
         /// doublers re-park the ordering prompt after the first answer; the
-        /// delivering (third) application of 1 -> 2 -> 4 -> 8 overflows
-        /// `i32::MAX - 7` and is rejected.
+        /// delivering (third) application of 1 -> 2 -> 4 -> 8 from
+        /// `i32::MAX - 7` lands on `i32::MAX` and counts 8.
         #[test]
-        fn debug_gain_reparked_choice_keeps_the_rejection_stamp() {
+        fn debug_gain_reparked_choice_keeps_the_rejection_stamp_then_saturates() {
             // Accepted control: i32::MAX - 8 + 8 reaches i32::MAX.
             let mut scenario = scenario();
             scenario.with_life(P0, i32::MAX - 8);
@@ -4357,38 +4403,37 @@ mod tests {
                 UnrepresentablePolicy::Reject,
                 "the re-parked record must keep the rejection stamp"
             );
-            assert_choice_rejected_and_still_answerable(&mut runner, mate);
-            assert_eq!(life(&runner, P0), i32::MAX - 7);
+            answer_to_completion(&mut runner);
+            assert_eq!(life(&runner, P0), i32::MAX);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, 8);
+            runner.advance_until_stack_empty();
+            assert_eq!(p1p1(&runner, mate), 1);
         }
 
         /// Puts one P0 permanent per entry of `factors` in play, each carrying a
-        /// `Multiply { factor, EventContextAmount }` replacement execute of
-        /// `event` (the shape Boon Reflection / Bloodletter of Aclazotz parse to,
-        /// with a chosen factor). Distinct objects with an execute body are
-        /// order-material, so every application but the last is a CR 616.1
-        /// ordering prompt. The factors are chosen so that the overflow needs
-        /// three candidates, not a dozen doubling cards.
-        fn add_life_multipliers(runner: &mut GameRunner, event: ReplacementEvent, factors: &[i32]) {
-            use crate::types::ability::{QuantityRef, ReplacementPlayerScope};
+        /// `LoseLife { Multiply { factor, EventContextAmount } }` replacement
+        /// execute that applies to any player's life loss. No printed card
+        /// multiplies a life change by these factors; the nearest printed cards
+        /// are Boon Reflection ("If you would gain life, you gain twice that much
+        /// life instead.") and Bloodletter of Aclazotz, whose loss doubler
+        /// parses to a `Times` quantity modification (see
+        /// `debug_lose_large_multipliers_saturate_at_i32_min`). Distinct objects
+        /// with an execute body are order-material, so every application but the
+        /// last is a CR 616.1 ordering prompt. Returns the permanents' ids in
+        /// `factors` order.
+        fn add_life_multipliers(runner: &mut GameRunner, factors: &[i32]) -> Vec<ObjectId> {
+            let mut ids = Vec::with_capacity(factors.len());
             for (index, factor) in factors.iter().enumerate() {
-                let amount = QuantityExpr::Multiply {
-                    factor: *factor,
-                    inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount,
-                    }),
-                };
-                let effect = match event {
-                    ReplacementEvent::GainLife => Effect::GainLife {
-                        amount,
-                        player: TargetFilter::Controller,
+                let effect = Effect::LoseLife {
+                    amount: QuantityExpr::Multiply {
+                        factor: *factor,
+                        inner: Box::new(QuantityExpr::Ref {
+                            qty: QuantityRef::EventContextAmount,
+                        }),
                     },
-                    ReplacementEvent::LoseLife => Effect::LoseLife {
-                        amount,
-                        target: None,
-                    },
-                    _ => panic!("add_life_multipliers supports GainLife and LoseLife only"),
+                    target: None,
                 };
-                let mut definition = ReplacementDefinition::new(event.clone())
+                let mut definition = ReplacementDefinition::new(ReplacementEvent::LoseLife)
                     .execute(AbilityDefinition::new(AbilityKind::Spell, effect));
                 definition.valid_player = Some(ReplacementPlayerScope::AnyPlayer);
                 let id = create_object(
@@ -4401,128 +4446,177 @@ mod tests {
                 let object = runner.state_mut().objects.get_mut(&id).unwrap();
                 object.replacement_definitions = vec![definition.clone()].into();
                 object.base_replacement_definitions = std::sync::Arc::new(vec![definition]);
+                ids.push(id);
+            }
+            ids
+        }
+
+        /// Puts a chain of `doublers` printed life-gain doublers under P0, each
+        /// printing "If you would gain life, you gain twice that much life
+        /// instead.": Rhox Faithmender, Alhammarret's Archive and `doublers - 2`
+        /// copies of Boon Reflection. The Archive is legendary, so a chain holds
+        /// one (the legend rule, CR 704.5j); Boon Reflection repeats. Each
+        /// doubler's replacement is an order-material execute on its own object,
+        /// so every application but the last is a CR 616.1 ordering prompt to
+        /// P0. Returns the doublers' ids.
+        fn add_printed_gain_doublers(
+            scenario: &mut GameScenario,
+            doublers: usize,
+        ) -> Vec<ObjectId> {
+            assert!(
+                doublers >= 2,
+                "the chain holds Rhox Faithmender and Alhammarret's Archive"
+            );
+            let mut ids = vec![
+                add_card(scenario, P0, "Rhox Faithmender"),
+                add_card(scenario, P0, "Alhammarret's Archive"),
+            ];
+            for _ in 2..doublers {
+                ids.push(add_card(scenario, P0, "Boon Reflection"));
+            }
+            ids
+        }
+
+        /// Puts Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter
+        /// on this creature.") and a chain of `doublers` printed life-gain
+        /// doublers (`add_printed_gain_doublers`) under P0 on a debug runner.
+        /// Returns the runner, the Pridemate's id and the doublers' ids.
+        fn printed_gain_doubler_chain(doublers: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+            let mut scenario = scenario();
+            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
+            let ids = add_printed_gain_doublers(&mut scenario, doublers);
+            (debug_runner(scenario), mate, ids)
+        }
+
+        /// Answers a chain's ordering prompts with index 0, asserting one prompt
+        /// per candidate count from `doublers` down to two (CR 616.1f: after each
+        /// application the choice repeats among the rest) and that the last
+        /// doubler applies itself; returns every answer's events.
+        fn answer_each_ordering_prompt(runner: &mut GameRunner, doublers: usize) -> Vec<GameEvent> {
+            let mut events = Vec::new();
+            for candidates in (2..=doublers).rev() {
+                assert_eq!(
+                    pending_candidate_count(runner),
+                    Some(candidates),
+                    "{doublers} doublers: an ordering prompt over {candidates} candidates"
+                );
+                events.extend(
+                    runner
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .expect("every answer must be accepted")
+                        .events,
+                );
+            }
+            assert!(
+                !replacement_prompt_open(runner),
+                "{doublers} doublers: the last doubler applies itself, got {:?}",
+                runner.state().waiting_for
+            );
+            events
+        }
+
+        /// CR 616.1 + CR 616.1f: printed doublers take a requested 1,000,000
+        /// past `i32` and then past `u32`. Rhox Faithmender, Alhammarret's
+        /// Archive and copies of Boon Reflection each print "If you would gain
+        /// life, you gain twice that much life instead."; P0 orders them. Eleven
+        /// make 2,048,000,000, which fits an `i32` and applies in full (the
+        /// accepted control). Twelve make 4,096,000,000: the total stops at
+        /// `i32::MAX` and the gained counter counts the gain in full. The
+        /// thirteenth application passes `u32` and lands on `u32::MAX`, and a
+        /// fourteenth keeps it there (an engine limit, not a rule). Each chain
+        /// delivers one gain, and Ajani's Pridemate triggers once.
+        #[test]
+        fn debug_gain_large_multipliers_saturate_past_u32() {
+            // (doublers, P0's life, gained-this-turn counter, `LifeChanged` amount)
+            let cases: [(usize, i32, u32, i32); 4] = [
+                (11, 20 + 2_048_000_000, 2_048_000_000, 2_048_000_000),
+                (12, i32::MAX, 4_096_000_000, i32::MAX),
+                (13, i32::MAX, u32::MAX, i32::MAX),
+                (14, i32::MAX, u32::MAX, i32::MAX),
+            ];
+            for (doublers, life_after, gained, amount) in cases {
+                let (mut runner, mate, _) = printed_gain_doubler_chain(doublers);
+                let mut events = act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT)).events;
+                assert_eq!(
+                    parked_policy(&runner),
+                    Some(UnrepresentablePolicy::Reject),
+                    "{doublers} doublers: a debug gain's parked proposal is stamped for rejection"
+                );
+                events.extend(answer_each_ordering_prompt(&mut runner, doublers));
+                assert_eq!(life(&runner, P0), life_after, "{doublers} doublers");
+                assert_eq!(
+                    runner.state().players[0].life_gained_this_turn,
+                    gained,
+                    "{doublers} doublers"
+                );
+                assert_eq!(
+                    life_changes(&events),
+                    vec![(P0, amount, Some(life_after))],
+                    "{doublers} doublers: one gain"
+                );
+                assert_eq!(
+                    runner.state().replacement_quantity_overflow,
+                    None,
+                    "{doublers} doublers"
+                );
+                runner.advance_until_stack_empty();
+                assert_eq!(
+                    p1p1(&runner, mate),
+                    1,
+                    "{doublers} doublers: Ajani's Pridemate triggers once"
+                );
             }
         }
 
-        /// Engine numeric capacity + CR 616.1: a parsed Boon Reflection ("If you would gain life,
-        /// you gain twice that much life instead.") and two hand-built x1,000
-        /// multipliers would take a requested 1,000,000 to 2,000,000,000,000, past
-        /// an `i32`. Prompts are asked while two or more candidates remain (three,
-        /// then two): the first answer applies one candidate (at most
-        /// 1,000,000 x 1,000 = 1,000,000,000, which fits), and the second applies
-        /// another (at most 2,000,000,000, which fits) and then auto-applies the
-        /// last, whose checked multiply reports the result as unrepresentable in
-        /// any order. That answer is rejected unchanged, the prompt stays
-        /// answerable, and no later prompt is asked. The accepted control (Boon
-        /// Reflection with x10 and x100 = 2 x 10 x 100 x 1,000,000 =
-        /// 2,000,000,000) fits and applies in full.
+        /// CR 616.1f: fourteen printed doublers (Rhox Faithmender, Alhammarret's
+        /// Archive and twelve Boon Reflections, each printing "If you would gain
+        /// life, you gain twice that much life instead.") on 1,000,000: the
+        /// thirteenth application passes `u32`, and every application still
+        /// applies. Prompts are asked at fourteen down to two candidates, the
+        /// last doubler applies itself, and each of the fourteen reports its
+        /// application; the gain lands on `i32::MAX` with the gained counter at
+        /// `u32::MAX`. (A player-counter or energy count still stops at the
+        /// overflowing replacement:
+        /// `player_and_energy_times_overflow_stops_the_loop_at_the_overflowing_replacement`.)
         #[test]
-        fn debug_gain_large_multipliers_reject_the_overflowing_application() {
-            // Accepted control: the product 2,000 x 1,000,000 fits an i32.
-            let mut scenario = scenario();
-            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
-            add_card(&mut scenario, P0, "Boon Reflection");
-            let mut runner = debug_runner(scenario);
-            add_life_multipliers(&mut runner, ReplacementEvent::GainLife, &[10, 100]);
-            act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT));
-            assert!(
-                replacement_prompt_open(&runner),
-                "reach guard: three doublers park an ordering prompt, got {:?}",
-                runner.state().waiting_for
-            );
-            answer_to_completion(&mut runner);
-            assert_eq!(life(&runner, P0), 20 + 2_000_000_000);
-            assert_eq!(
-                runner.state().players[0].life_gained_this_turn,
-                2_000_000_000
-            );
+        fn debug_gain_multipliers_past_u32_apply_every_replacement() {
+            let (mut runner, mate, doublers) = printed_gain_doubler_chain(14);
+            let mut events = act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT)).events;
+            events.extend(answer_each_ordering_prompt(&mut runner, doublers.len()));
+            let mut applied: Vec<ObjectId> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::ReplacementApplied { source_id, .. } => Some(*source_id),
+                    _ => None,
+                })
+                .collect();
+            applied.sort();
+            let mut expected = doublers.clone();
+            expected.sort();
+            assert_eq!(applied, expected, "every doubler in the chain applies once");
+            assert_eq!(life(&runner, P0), i32::MAX);
+            assert_eq!(runner.state().players[0].life_gained_this_turn, u32::MAX);
+            assert_eq!(life_changes(&events), vec![(P0, i32::MAX, Some(i32::MAX))]);
+            assert_eq!(runner.state().replacement_quantity_overflow, None);
             runner.advance_until_stack_empty();
             assert_eq!(p1p1(&runner, mate), 1);
-
-            // Overflow: the product 2,000,000 x 1,000,000 does not fit.
-            let mut scenario = self::scenario();
-            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
-            add_card(&mut scenario, P0, "Boon Reflection");
-            let mut runner = debug_runner(scenario);
-            add_life_multipliers(&mut runner, ReplacementEvent::GainLife, &[1_000, 1_000]);
-            act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT));
             assert!(
-                replacement_prompt_open(&runner),
-                "reach guard: three doublers park an ordering prompt, got {:?}",
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "got {:?}",
                 runner.state().waiting_for
             );
-            assert_eq!(
-                parked_policy(&runner),
-                Some(UnrepresentablePolicy::Reject),
-                "reach guard: a debug gain's parked proposal is stamped for rejection"
-            );
-            let accepted = assert_choice_rejected_and_still_answerable(&mut runner, mate);
-            // Prompts are asked while two or more candidates remain: the first
-            // answer applies one candidate (fits) and leaves two, the second
-            // answer applies another (fits) and then auto-applies the last, which
-            // overflows. The exact count is not load-bearing here (the
-            // loop-head stop is pinned by the next row); some answer was
-            // accepted before the rejection.
-            assert!(
-                (1..=2).contains(&accepted),
-                "accepted {accepted} answers before the rejection"
-            );
-            assert_eq!(life(&runner, P0), 20);
-            assert_eq!(
-                runner.state().replacement_quantity_overflow,
-                None,
-                "the rejected action's snapshot restore clears the record"
-            );
-        }
-
-        /// Engine numeric capacity + CR 616.1f: the loop-head stop, through the production
-        /// action. Four x100 multipliers on 1,000,000: the first application
-        /// gives 100,000,000 (fits) and the second 10,000,000,000, which
-        /// overflows an `i32` in any order. Prompts are asked only while two or
-        /// more applicable replacements remain: the first prompt (four
-        /// candidates) is answered and accepted, leaving three; the second
-        /// answer applies the overflowing multiplier, and the repetition stops
-        /// there, so the answer is rejected. Exactly one answer is accepted. If
-        /// the loop kept going after the overflow, two candidates would remain,
-        /// the second answer would re-park a prompt and be accepted, and the
-        /// rejection would only come with the third answer (`accepted == 2`).
-        #[test]
-        fn debug_gain_overflow_stops_the_repetition_before_the_remaining_multipliers() {
-            let mut scenario = scenario();
-            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
-            let mut runner = debug_runner(scenario);
-            add_life_multipliers(
-                &mut runner,
-                ReplacementEvent::GainLife,
-                &[100, 100, 100, 100],
-            );
-            act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT));
-            assert_eq!(
-                runner
-                    .state()
-                    .pending_replacement
-                    .as_ref()
-                    .map(|pending| pending.candidates.len()),
-                Some(4),
-                "reach guard: all four multipliers are ordered at the first prompt"
-            );
-            let accepted = assert_choice_rejected_and_still_answerable(&mut runner, mate);
-            assert_eq!(
-                accepted, 1,
-                "the overflow on the second application ends the repetition"
-            );
-            assert_eq!(life(&runner, P0), 20);
-            assert_eq!(runner.state().replacement_quantity_overflow, None);
         }
 
         /// Bloodletter of Aclazotz ("If an opponent would lose life during your
         /// turn, they lose twice that much life instead.") parsed from its
         /// Oracle text: eleven copies turn a requested 1,000,000 into
-        /// 1,000,000 x 2^11 = 2,048,000,000, which fits (accepted control); the
-        /// twelfth makes 4,096,000,000, which fits a `u32` but not an `i32` delta
-        /// and is rejected unchanged.
+        /// 1,000,000 x 2^11 = 2,048,000,000 (control); the twelfth makes
+        /// 4,096,000,000, past `i32::MAX`: the loss is carried exactly, P1's
+        /// total stops at `i32::MIN` and the event reports the clamp,
+        /// `-i32::MAX`. CR 704.5a:
+        /// P1 at or below 0 loses the game.
         #[test]
-        fn debug_lose_parsed_doublers_accept_the_representable_and_reject_the_i32_overflow() {
+        fn debug_lose_parsed_doublers_carry_a_loss_past_i32_and_saturate() {
             let mut scenario = scenario();
             let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
             let mut runner = debug_runner(scenario);
@@ -4535,125 +4629,528 @@ mod tests {
                 "reach guard: eleven doublers apply (CR 616.1f repeats until none remain)"
             );
             assert_eq!(runner.state().players[1].life_lost_this_turn, 2_048_000_000);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
             assert_eq!(p1p1(&runner, mate), 0);
 
             let mut scenario = self::scenario();
             let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
             let mut runner = debug_runner(scenario);
             add_bloodletters(&mut runner, 12);
-            submit_expecting_rejection(&mut runner, mate, lose(P1, MAX_DEBUG_LIFE_AMOUNT));
-            assert_eq!(life(&runner, P1), 20);
+            let mut events = act_ok(&mut runner, lose(P1, MAX_DEBUG_LIFE_AMOUNT)).events;
+            events.extend(answer_to_completion(&mut runner));
+            assert_eq!(life(&runner, P1), i32::MIN);
+            assert_eq!(runner.state().players[1].life_lost_this_turn, 4_096_000_000);
+            assert_eq!(life_changes(&events), vec![(P1, -i32::MAX, Some(i32::MIN))]);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
+            assert_eq!(p1p1(&runner, mate), 0);
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(winner) } if winner == P0
+                ),
+                "got {:?}",
+                runner.state().waiting_for
+            );
         }
 
-        /// Engine numeric capacity: the loss twin of the large-multiplier gain row. Three
-        /// multipliers (x10, x10, x1,000) take 1,000,000 past an `i32`; the loss is
-        /// rejected unchanged. The loop-stop discrimination is in the `replacement`
-        /// unit row `lose_life_times_overflow_stops_the_loop_at_the_overflowing_replacement`.
+        /// Thirteen parsed Bloodletter of Aclazotz ("If an opponent would lose
+        /// life during your turn, they lose twice that much life instead.") take
+        /// 1,000,000 past `u32` (CR 616.1f; their quantity modifications commute,
+        /// so no prompt): the loss lands on `u32::MAX`, P1 stops at `i32::MIN`
+        /// and loses (CR 704.5a). Twelve copies are the control (4,096,000,000,
+        /// within `u32`).
         #[test]
-        fn debug_lose_large_multipliers_reject_the_overflowing_application() {
-            let mut scenario = scenario();
-            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
-            let mut runner = debug_runner(scenario);
-            add_life_multipliers(&mut runner, ReplacementEvent::LoseLife, &[10, 10, 1_000]);
-            submit_expecting_rejection(&mut runner, mate, lose(P1, MAX_DEBUG_LIFE_AMOUNT));
-            assert_eq!(life(&runner, P1), 20);
-            assert_eq!(runner.state().replacement_quantity_overflow, None);
-        }
-
-        /// One parsed doubler: the final loss overflows the life total
-        /// (`i32::MIN + 3` losing 2 doubled to 4) or the lost-this-turn counter
-        /// (`u32::MAX - 3` losing 2 doubled to 4), and is rejected unchanged; one
-        /// below each limit applies.
-        #[test]
-        fn debug_lose_final_overflow_after_a_parsed_doubler_is_rejected_unchanged() {
-            // (case, P1 life, P1 lost-this-turn counter, accepted result)
-            type LossCase = (&'static str, i32, u32, Option<(i32, u32)>);
-            let cases: [LossCase; 4] = [
-                ("life total, accepted", i32::MIN + 4, 0, Some((i32::MIN, 4))),
-                ("life total, rejected", i32::MIN + 3, 0, None),
-                ("counter, accepted", 20, u32::MAX - 4, Some((16, u32::MAX))),
-                ("counter, rejected", 20, u32::MAX - 3, None),
-            ];
-            for (name, start_life, lost_counter, accepted) in cases {
-                let mut scenario = scenario();
-                scenario.with_life(P1, start_life);
-                let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
-                let mut runner = debug_runner(scenario);
-                runner.state_mut().players[1].life_lost_this_turn = lost_counter;
-                add_bloodletters(&mut runner, 1);
-                match accepted {
-                    Some((life_after, counter_after)) => {
-                        act_ok(&mut runner, lose(P1, 2));
-                        answer_to_completion(&mut runner);
-                        let player = &runner.state().players[1];
-                        assert_eq!(
-                            (player.life, player.life_lost_this_turn),
-                            (life_after, counter_after),
-                            "{name}: the doubled loss (2 -> 4) must apply in full"
-                        );
-                    }
-                    None => submit_expecting_rejection(&mut runner, mate, lose(P1, 2)),
-                }
+        fn debug_lose_parsed_doublers_past_u32_land_on_u32_max() {
+            for (copies, lost) in [(12, 4_096_000_000), (13, u32::MAX)] {
+                let mut runner = debug_runner(scenario());
+                add_bloodletters(&mut runner, copies);
+                let events = act_ok(&mut runner, lose(P1, MAX_DEBUG_LIFE_AMOUNT)).events;
+                assert!(
+                    !replacement_prompt_open(&runner),
+                    "{copies} copies: commuting doublers ask no prompt"
+                );
+                assert_eq!(life(&runner, P1), i32::MIN, "{copies} copies");
+                assert_eq!(
+                    runner.state().players[1].life_lost_this_turn,
+                    lost,
+                    "{copies} copies"
+                );
+                assert_eq!(
+                    life_changes(&events),
+                    vec![(P1, -i32::MAX, Some(i32::MIN))],
+                    "{copies} copies"
+                );
+                assert_eq!(runner.state().replacement_quantity_overflow, None);
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::GameOver { winner: Some(winner) } if winner == P0
+                    ),
+                    "{copies} copies: got {:?}",
+                    runner.state().waiting_for
+                );
             }
         }
 
-        /// A cross-event substitute of the ingress gain is held to the same rule:
+        /// CR 614.1a + CR 614.6: Tainted Remedy ("If an opponent would gain life,
+        /// that player loses that much life instead.") under P1 next to twelve
+        /// printed doublers under P0 (Rhox Faithmender, Alhammarret's Archive and
+        /// ten Boon Reflections, each "If you would gain life, you gain twice
+        /// that much life instead.") on P0's requested 1,000,000. P0 orders them
+        /// (CR 616.1), and after each application the choice repeats among the
+        /// effects still applicable (CR 616.1f). Doublers first: the gain becomes
+        /// 1,000,000 x 2^12 = 4,096,000,000 and Tainted Remedy turns it into a
+        /// loss of "that much"; the `i32` stamp carries `i32::MAX`, so "that
+        /// much" is 2,147,483,647, not the 4,096,000,000 the rules name (as with
+        /// the `LifeChanged` amount). Tainted Remedy first: the gain is replaced
+        /// by a loss of 1,000,000, so no doubler, each a life-gain replacement,
+        /// applies. Either way P0 loses (CR 704.5a).
+        #[test]
+        fn a_gain_past_i32_substituted_by_tainted_remedy_reads_the_saturated_stamp() {
+            // (answer the doublers first, P0 life, P0 lost, stamp, LifeChanged amount)
+            type Case = (bool, i32, u32, i32, i32);
+            let cases: [Case; 2] = [
+                (
+                    true,
+                    -2_147_483_627,
+                    2_147_483_647,
+                    i32::MAX,
+                    -2_147_483_647,
+                ),
+                (false, -999_980, 1_000_000, 1_000_000, -1_000_000),
+            ];
+            for (doublers_first, p0_life, p0_lost, stamp, amount) in cases {
+                let label = if doublers_first {
+                    "doublers first"
+                } else {
+                    "Tainted Remedy first"
+                };
+                let mut scenario = scenario();
+                let remedy = add_card(&mut scenario, P1, "Tainted Remedy");
+                let doublers = add_printed_gain_doublers(&mut scenario, 12);
+                let mut runner = debug_runner(scenario);
+                let mut events = act_ok(&mut runner, gain(P0, MAX_DEBUG_LIFE_AMOUNT)).events;
+                let WaitingFor::ReplacementChoice {
+                    player, candidates, ..
+                } = &runner.state().waiting_for
+                else {
+                    panic!(
+                        "reach guard: expected the ordering prompt, got {:?}",
+                        runner.state().waiting_for
+                    );
+                };
+                assert_eq!(*player, P0, "CR 616.1: the affected player chooses");
+                let mut sources: Vec<ObjectId> = candidates
+                    .iter()
+                    .map(|candidate| candidate.source_id)
+                    .collect();
+                sources.sort();
+                let mut expected: Vec<ObjectId> =
+                    doublers.iter().copied().chain([remedy]).collect();
+                expected.sort();
+                assert_eq!(
+                    sources, expected,
+                    "{label}: Tainted Remedy and the doublers"
+                );
+                // Doublers first: a doubler is answered at each prompt, from
+                // thirteen candidates down to two, and Tainted Remedy then
+                // applies itself. Tainted Remedy first: one answer.
+                let chosen = |source: ObjectId| {
+                    if doublers_first {
+                        doublers.contains(&source)
+                    } else {
+                        source == remedy
+                    }
+                };
+                let answers = if doublers_first { doublers.len() } else { 1 };
+                for answered in 0..answers {
+                    assert_eq!(
+                        pending_candidate_count(&runner),
+                        Some(doublers.len() + 1 - answered),
+                        "{label}: an ordering prompt over the effects still applicable"
+                    );
+                    let WaitingFor::ReplacementChoice { candidates, .. } =
+                        &runner.state().waiting_for
+                    else {
+                        panic!(
+                            "{label}: expected the ordering prompt, got {:?}",
+                            runner.state().waiting_for
+                        );
+                    };
+                    let index = candidates
+                        .iter()
+                        .position(|candidate| chosen(candidate.source_id))
+                        .unwrap_or_else(|| panic!("{label}: the chosen candidate is offered"));
+                    events.extend(
+                        runner
+                            .act(GameAction::ChooseReplacement { index })
+                            .expect("the answer must be accepted")
+                            .events,
+                    );
+                }
+                assert!(
+                    !replacement_prompt_open(&runner),
+                    "{label}: no prompt remains, got {:?}",
+                    runner.state().waiting_for
+                );
+
+                assert_eq!(life(&runner, P0), p0_life, "{label}");
+                assert_eq!(
+                    runner.state().players[0].life_lost_this_turn,
+                    p0_lost,
+                    "{label}"
+                );
+                assert_eq!(
+                    runner.state().players[0].life_gained_this_turn,
+                    0,
+                    "{label}"
+                );
+                assert_eq!(runner.state().last_effect_count, Some(stamp), "{label}");
+                assert_eq!(
+                    life_changes(&events),
+                    vec![(P0, amount, Some(p0_life))],
+                    "{label}"
+                );
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::GameOver { winner: Some(winner) } if winner == P1
+                    ),
+                    "{label}: got {:?}",
+                    runner.state().waiting_for
+                );
+            }
+        }
+
+        /// Exquisite Blood ("Whenever an opponent loses life, you gain that much
+        /// life.") reads the loss through its `LifeChanged` event. Twelve parsed
+        /// Bloodletters turn P1's requested 1,000,000 into 4,096,000,000: the
+        /// event reports `-i32::MAX` (CR 119.3, the rules amount clamped to the
+        /// event field), so "that much" is 2,147,483,647 and P0's total stops at
+        /// `i32::MAX`. Eleven copies are the in-range control (2,048,000,000).
+        /// Platinum Angel keeps P1 in the game so the trigger resolves.
+        #[test]
+        fn a_loss_past_i32_reports_the_clamp_and_that_much_reads_it() {
+            // (Bloodletters, P1 lost, LifeChanged amount, P1 life, P0 life,
+            // P0 gained)
+            type Case = (usize, u32, i32, i32, i32, u32);
+            let cases: [Case; 2] = [
+                (
+                    11,
+                    2_048_000_000,
+                    -2_048_000_000,
+                    20 - 2_048_000_000,
+                    2_048_000_020,
+                    2_048_000_000,
+                ),
+                (
+                    12,
+                    4_096_000_000,
+                    -i32::MAX,
+                    i32::MIN,
+                    i32::MAX,
+                    2_147_483_647,
+                ),
+            ];
+            for (copies, lost, amount, p1_life, p0_life, p0_gained) in cases {
+                let mut scenario = scenario();
+                add_card(&mut scenario, P0, "Exquisite Blood");
+                add_card(&mut scenario, P1, "Platinum Angel");
+                let mut runner = debug_runner(scenario);
+                add_bloodletters(&mut runner, copies);
+                let mut events = act_ok(&mut runner, lose(P1, MAX_DEBUG_LIFE_AMOUNT)).events;
+                events.extend(answer_to_completion(&mut runner));
+                assert_eq!(
+                    life_changes(&events),
+                    vec![(P1, amount, Some(p1_life))],
+                    "{copies} copies"
+                );
+                assert_eq!(life(&runner, P1), p1_life, "{copies} copies");
+                assert_eq!(runner.state().players[1].life_lost_this_turn, lost);
+                assert!(
+                    !runner.state().players[1].is_eliminated,
+                    "reach guard: Platinum Angel keeps P1 in the game"
+                );
+                assert_eq!(
+                    runner.state().stack.len(),
+                    1,
+                    "{copies} copies: Exquisite Blood's trigger is on the stack"
+                );
+
+                runner.advance_until_stack_empty();
+                assert_eq!(life(&runner, P0), p0_life, "{copies} copies");
+                assert_eq!(
+                    runner.state().players[0].life_gained_this_turn,
+                    p0_gained,
+                    "{copies} copies"
+                );
+                assert!(runner.state().stack.is_empty());
+                assert!(
+                    matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                    "{copies} copies: got {:?}",
+                    runner.state().waiting_for
+                );
+            }
+        }
+
+        /// CR 119.5: debug `SetLife` gains or loses the exact difference, so it
+        /// lands on the target across the whole `i32` range (from `i32::MIN` to
+        /// `i32::MAX` is a gain of `u32::MAX`, and back a loss of `u32::MAX`).
+        /// In-range control: 20 to 25. In Two-Headed Giant the difference from
+        /// P0's own field moves the team's shared total (CR 810.9): P0's field
+        /// lands on the target while the team's total stays inside the `i32`
+        /// limits, and otherwise the team caps as one total, with no refusal.
+        #[test]
+        fn debug_set_life_lands_exactly_from_i32_min_to_i32_max() {
+            for (start, target, gained, lost) in [
+                (i32::MIN, i32::MAX, u32::MAX, 0),
+                (i32::MAX, i32::MIN, 0, u32::MAX),
+                (20, 25, 5, 0),
+            ] {
+                let mut scenario = scenario();
+                scenario.with_life(P0, start);
+                add_card(&mut scenario, P0, "Platinum Angel");
+                let mut runner = debug_runner(scenario);
+                act_ok(
+                    &mut runner,
+                    GameAction::Debug(DebugAction::SetLife {
+                        player_id: P0,
+                        life: target,
+                    }),
+                );
+                assert_eq!(life(&runner, P0), target);
+                assert_eq!(runner.state().players[0].life_gained_this_turn, gained);
+                assert_eq!(runner.state().players[0].life_lost_this_turn, lost);
+                assert!(
+                    matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                    "got {:?}",
+                    runner.state().waiting_for
+                );
+            }
+
+            // Two-Headed Giant, P0 + P1 one team: ((P0, P1) fields, P0's target,
+            // ((P0, P1) fields after, P0 gained, P0 lost)).
+            type Row = ((i32, i32), i32, ((i32, i32), u32, u32));
+            let (max, min) = (i32::MAX, i32::MIN);
+            let rows: [Row; 8] = [
+                ((15, 15), 25, ((25, 15), 10, 0)),
+                // The team's total lands exactly on `i32::MAX`.
+                ((15, 15), max - 15, ((max - 15, 15), 2_147_483_617, 0)),
+                // Past it, the team caps at `i32::MAX`; the counter counts the
+                // whole difference.
+                ((15, 15), max - 14, ((max - 15, 15), 2_147_483_618, 0)),
+                ((15, 15), max, ((max - 15, 15), 2_147_483_632, 0)),
+                // The team's total lands exactly on `i32::MIN`.
+                (
+                    (200, -100),
+                    min + 100,
+                    ((min + 100, -100), 0, 2_147_483_748),
+                ),
+                // Past it, the team caps at `i32::MIN`.
+                ((200, -100), min + 99, ((min + 100, -100), 0, 2_147_483_749)),
+                // The team's total is outside `i32` (MAX + 10); a loss moves it
+                // by exactly its amount.
+                ((max, 10), max - 5, ((max - 5, 10), 0, 5)),
+                // The team's total is MAX + 9, already past the top: a gain
+                // leaves it where it is.
+                ((max - 1, 10), max, ((max - 1, 10), 1, 0)),
+            ];
+            for ((p0, p1), target, (after, gained, lost)) in rows {
+                let mut scenario = GameScenario::new_with_format(
+                    crate::types::format::FormatConfig::two_headed_giant(),
+                    4,
+                    7,
+                );
+                scenario.at_phase(Phase::PreCombatMain);
+                scenario.with_life(P0, p0);
+                scenario.with_life(P1, p1);
+                let mut runner = debug_runner(scenario);
+                act_ok(
+                    &mut runner,
+                    GameAction::Debug(DebugAction::SetLife {
+                        player_id: P0,
+                        life: target,
+                    }),
+                );
+                assert_eq!(
+                    (
+                        runner.state().players[0].life,
+                        runner.state().players[1].life,
+                    ),
+                    after,
+                    "({p0}, {p1}) -> {target}"
+                );
+                assert_eq!(
+                    (
+                        runner.state().players[0].life_gained_this_turn,
+                        runner.state().players[0].life_lost_this_turn,
+                    ),
+                    (gained, lost),
+                    "({p0}, {p1}) -> {target}"
+                );
+            }
+        }
+
+        /// The loss twin: three multipliers (x10, x10, x1,000) take 1,000,000
+        /// past `u32`; the loss lands on `u32::MAX`, P1's total stops at
+        /// `i32::MIN`, and P1 loses the game (CR 704.5a). The multipliers are
+        /// synthetic: the test needs loss multipliers that park an ordering
+        /// prompt (CR 616.1), and no printed card multiplies a loss with an
+        /// ordering prompt in this engine. The nearest printed card, Bloodletter
+        /// of Aclazotz ("If an opponent would lose life during your turn, they
+        /// lose twice that much life instead."), parses to a commuting `Times`
+        /// quantity modification that applies with no prompt
+        /// (`debug_lose_parsed_doublers_past_u32_land_on_u32_max` covers it),
+        /// and the engine leaves unimplemented the "If enchanted player would
+        /// lose life, they lose twice that much life instead." that Selenia,
+        /// the Cursed Heart gives its Selenia's Curse token.
+        #[test]
+        fn debug_lose_large_multipliers_saturate_at_i32_min() {
+            let mut scenario = scenario();
+            let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
+            let mut runner = debug_runner(scenario);
+            add_life_multipliers(&mut runner, &[10, 10, 1_000]);
+            let mut events = act_ok(&mut runner, lose(P1, MAX_DEBUG_LIFE_AMOUNT)).events;
+            assert!(
+                replacement_prompt_open(&runner),
+                "reach guard: three multipliers park an ordering prompt, got {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                parked_policy(&runner),
+                Some(UnrepresentablePolicy::Reject),
+                "reach guard: a debug loss's parked proposal is stamped for rejection"
+            );
+            events.extend(answer_to_completion(&mut runner));
+            assert_eq!(life(&runner, P1), i32::MIN);
+            assert_eq!(runner.state().players[1].life_lost_this_turn, u32::MAX);
+            assert_eq!(life_changes(&events), vec![(P1, -i32::MAX, Some(i32::MIN))]);
+            assert_eq!(runner.state().replacement_quantity_overflow, None);
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
+            assert_eq!(p1p1(&runner, mate), 0);
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(winner) } if winner == P0
+                ),
+                "got {:?}",
+                runner.state().waiting_for
+            );
+        }
+
+        /// One parsed doubler: the final loss (2 doubled to 4) reaches or would
+        /// pass the life total's limit (`i32::MIN + 4` / `i32::MIN + 3`) or the
+        /// lost-this-turn counter's (`u32::MAX - 4` / `u32::MAX - 3`); each lands
+        /// on the limit and counts the rules amount. CR 704.5a: a P1 life total
+        /// at or below 0 ends the game for P0.
+        #[test]
+        fn debug_lose_final_after_a_parsed_doubler_saturates() {
+            // (case, P1 life, P1 lost-this-turn counter, result)
+            type LossCase = (&'static str, i32, u32, (i32, u32));
+            let cases: [LossCase; 4] = [
+                ("life total, exact", i32::MIN + 4, 0, (i32::MIN, 4)),
+                ("life total, saturated", i32::MIN + 3, 0, (i32::MIN, 4)),
+                ("counter, exact", 20, u32::MAX - 4, (16, u32::MAX)),
+                ("counter, saturated", 20, u32::MAX - 3, (16, u32::MAX)),
+            ];
+            for (name, start_life, lost_counter, (life_after, counter_after)) in cases {
+                let mut scenario = scenario();
+                scenario.with_life(P1, start_life);
+                add_card(&mut scenario, P0, "Ajani's Pridemate");
+                let mut runner = debug_runner(scenario);
+                runner.state_mut().players[1].life_lost_this_turn = lost_counter;
+                add_bloodletters(&mut runner, 1);
+                act_ok(&mut runner, lose(P1, 2));
+                answer_to_completion(&mut runner);
+                let player = &runner.state().players[1];
+                assert_eq!(
+                    (player.life, player.life_lost_this_turn),
+                    (life_after, counter_after),
+                    "{name}: the doubled loss (2 -> 4) must apply, stopping at the limit"
+                );
+                assert_eq!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::GameOver { winner: Some(winner) } if winner == P0
+                    ),
+                    life_after <= 0,
+                    "{name}: got {:?}",
+                    runner.state().waiting_for
+                );
+            }
+        }
+
+        /// A cross-event substitute of the ingress gain saturates the same way:
         /// Tainted Remedy ("If an opponent would gain life, that player loses
         /// that much life instead.") turns P0's gain of 2 into a loss of 2, and
-        /// that substituted loss is not representable, so the action is rejected
-        /// instead of the loss being silently skipped.
+        /// that substituted loss stops at `i32::MIN` and at a lost-this-turn
+        /// counter of `u32::MAX`. CR 704.5a: a P0 life total at or below 0 ends
+        /// the game for P1.
         #[test]
-        fn debug_gain_replaced_by_an_unrepresentable_substitute_loss_is_rejected() {
-            // (life total, per-turn lost counter, gain, accepted)
+        fn debug_gain_replaced_by_a_substitute_loss_saturates() {
+            // (life total, per-turn lost counter, gain, expected life, expected lost)
             let cases = [
-                (i32::MIN + 2, 0, 2, true),
-                (i32::MIN + 1, 0, 2, false),
-                (20, u32::MAX - 2, 2, true),
-                (20, u32::MAX - 1, 2, false),
+                (i32::MIN + 2, 0, 2, i32::MIN, 2),
+                (i32::MIN + 1, 0, 2, i32::MIN, 2),
+                (20, u32::MAX - 2, 2, 18, u32::MAX),
+                (20, u32::MAX - 1, 2, 18, u32::MAX),
             ];
-            for (start_life, lost_counter, amount, accepted) in cases {
+            for (start_life, lost_counter, amount, expected_life, expected_lost) in cases {
                 let mut scenario = scenario();
                 scenario.with_life(P0, start_life);
                 let mate = add_card(&mut scenario, P0, "Ajani's Pridemate");
                 add_card(&mut scenario, P1, "Tainted Remedy");
                 let mut runner = debug_runner(scenario);
                 runner.state_mut().players[0].life_lost_this_turn = lost_counter;
-                if accepted {
-                    act_ok(&mut runner, gain(P0, amount));
-                    let player = &runner.state().players[0];
-                    assert_eq!(
-                        player.life_gained_this_turn, 0,
-                        "reach guard: the gain was replaced by a loss (start {start_life})"
-                    );
-                    assert_eq!(
-                        player.life,
-                        start_life - amount as i32,
-                        "the substituted loss applies when representable"
-                    );
-                    assert_eq!(p1p1(&runner, mate), 0, "no gain occurred, so no trigger");
-                } else {
-                    let before = rollback_set(&runner, mate);
-                    let error = runner
-                        .act(gain(P0, amount))
-                        .expect_err("an unrepresentable substituted loss must reject the action");
-                    assert_not_representable(&error);
-                    assert_eq!(rollback_set(&runner, mate), before);
-                }
+                act_ok(&mut runner, gain(P0, amount));
+                let player = &runner.state().players[0];
+                assert_eq!(
+                    player.life_gained_this_turn, 0,
+                    "reach guard: the gain was replaced by a loss (start {start_life})"
+                );
+                assert_eq!(
+                    (player.life, player.life_lost_this_turn),
+                    (expected_life, expected_lost),
+                    "the substituted loss applies, stopping at the limit (start {start_life})"
+                );
+                assert!(
+                    runner.state().stack.is_empty(),
+                    "no life-gain trigger is queued"
+                );
+                assert_eq!(p1p1(&runner, mate), 0, "no gain occurred, so no trigger");
+                assert_eq!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::GameOver { winner: Some(winner) } if winner == P1
+                    ),
+                    expected_life <= 0,
+                    "start {start_life}: got {:?}",
+                    runner.state().waiting_for
+                );
             }
         }
 
         /// The substitute can also be chosen at the ordering prompt. Tainted
         /// Remedy and Boon Reflection ("If you would gain life, you gain twice
         /// that much life instead.") both apply to P0's gain, so the player
-        /// orders them (CR 616.1). The overflow is in the lost-this-turn counter
-        /// (`u32::MAX`), never the life total: a life total at or below 0 would
+        /// orders them (CR 616.1). The limit is the lost-this-turn counter's
+        /// (`u32::MAX`), never the life total's: a life total at or below 0 would
         /// make the action boundary's state-based actions end the game before
         /// the prompt could be observed (CR 704.5a), so P0 stays at 20 life.
-        /// At `u32::MAX` both orders end in an unrepresentable loss (lose 1, or
-        /// gain 2 then lose 2); whichever answer delivers it is rejected and the
-        /// prompt stays answerable. At `u32::MAX - 2` both orders apply.
+        /// At `u32::MAX` both orders end in a loss (lose 1, or the gain doubled
+        /// to 2 and then replaced by a loss of 2) whose counter stays at
+        /// `u32::MAX`. At `u32::MAX - 2` both orders apply in full.
         #[test]
-        fn debug_gain_resumed_substitute_loss_overflow_is_rejected_and_answerable() {
+        fn debug_gain_resumed_substitute_loss_saturates_the_lost_counter() {
             let mut scenario = scenario();
             add_card(&mut scenario, P0, "Boon Reflection");
             add_card(&mut scenario, P1, "Tainted Remedy");
@@ -4670,8 +5167,8 @@ mod tests {
             assert!(
                 (player.life, player.life_lost_this_turn) == (19, u32::MAX - 1)
                     || (player.life, player.life_lost_this_turn) == (18, u32::MAX),
-                "Tainted first loses 1 (19, MAX - 1); Boon first gains 2 then loses 2 (18, MAX); \
-                 got ({}, {})",
+                "Tainted first loses 1 (19, MAX - 1); Boon first doubles the gain to 2, which \
+                 Tainted Remedy replaces with a loss of 2 (18, MAX); got ({}, {})",
                 player.life,
                 player.life_lost_this_turn
             );
@@ -4693,9 +5190,21 @@ mod tests {
                 Some(UnrepresentablePolicy::Reject),
                 "reach guard: a debug gain's parked proposal is stamped for rejection"
             );
-            assert_choice_rejected_and_still_answerable(&mut runner, mate);
+            answer_to_completion(&mut runner);
             let player = &runner.state().players[0];
-            assert_eq!((player.life, player.life_lost_this_turn), (20, u32::MAX));
+            assert!(
+                (player.life, player.life_lost_this_turn) == (19, u32::MAX)
+                    || (player.life, player.life_lost_this_turn) == (18, u32::MAX),
+                "Tainted first loses 1 (19, MAX); Boon first doubles the gain to 2, which \
+                 Tainted Remedy replaces with a loss of 2 (18, MAX); got ({}, {})",
+                player.life,
+                player.life_lost_this_turn
+            );
+            assert!(
+                runner.state().stack.is_empty(),
+                "no life-gain trigger is queued"
+            );
+            assert_eq!(p1p1(&runner, mate), 0, "no gain occurred, so no trigger");
         }
 
         /// The sandbox audit log describes both actions (engine-owned wording).
@@ -6177,6 +6686,56 @@ mod tests {
                 // (an opponent's counters, halved, rounded down) turns 1 into 0;
                 // P1's own Halving Season does not apply to P1's counters.
                 assert_eq!(p1p1(&runner, bears), 0);
+            }
+
+            /// Older parked replacement payloads omit the policy and deserialize
+            /// as `IgnoreImpossible`; a resumed public energy give still rejects
+            /// and restores on the ingress window's recorded failure.
+            #[test]
+            fn legacy_pending_replacement_policy_still_rejects_public_energy_overflow() {
+                let park_legacy = |preset: u32| {
+                    let (mut runner, p0_vorinclex, _) =
+                        parked_pair_give(Resource::Energy, preset, 3);
+                    let mut legacy_json = serde_json::to_value(
+                        runner
+                            .state()
+                            .pending_replacement
+                            .as_ref()
+                            .expect("the ordering prompt owns a pending replacement"),
+                    )
+                    .expect("pending replacement serializes");
+                    legacy_json
+                        .as_object_mut()
+                        .expect("pending replacement serializes as an object")
+                        .remove("unrepresentable_life_change");
+                    runner.state_mut().pending_replacement = Some(
+                        serde_json::from_value::<PendingReplacement>(legacy_json)
+                            .expect("old payload shape deserializes"),
+                    );
+                    assert_eq!(
+                        parked_policy(&runner),
+                        Some(UnrepresentablePolicy::IgnoreImpossible),
+                        "reach guard: the stripped field deserializes as the legacy policy"
+                    );
+                    let doubler = candidate_index(&runner, p0_vorinclex);
+                    (runner, doubler)
+                };
+
+                // Doubler first: 3 -> 6 -> 3 passes u32::MAX from u32::MAX - 2.
+                let (mut runner, doubler) = park_legacy(u32::MAX - 2);
+                let entry = runner.state().clone();
+                let error = runner
+                    .act(GameAction::ChooseReplacement { index: doubler })
+                    .expect_err("the old policy must not turn public overflow into success");
+                assert_unrepresentable_for(&error, P1);
+                assert_eq!(runner.state(), &entry);
+
+                // Control: one lower lands exactly on the limit.
+                let (mut runner, doubler) = park_legacy(u32::MAX - 3);
+                runner
+                    .act(GameAction::ChooseReplacement { index: doubler })
+                    .expect("a representable legacy delivery must be accepted");
+                assert_eq!(Resource::Energy.get(&runner, P1), u32::MAX);
             }
         }
     }
