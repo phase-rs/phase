@@ -48,8 +48,9 @@ use crate::types::zones::Zone;
 /// "it" names the source the same clause named first. The five `behold … and
 /// exile it` additional costs, whose "it" is the beheld card, never reach this
 /// function: `parse_additional_cost_line` hands them whole to
-/// [`parse_single_cost`], whose `parse_behold_cost` arm consumes them before any
-/// leg arm runs (here `split_cost_parts` would split them at " and " first). A
+/// [`parse_single_cost_in`] on [`CostChannel::SpellAdditionalCost`], whose
+/// `parse_behold_cost` arm consumes them before any leg arm runs (here
+/// `split_cost_parts` would split them at " and " first). A
 /// resolving ability's own optional payment ("you may <cost>. When/If you do,
 /// …", CR 118.12 + CR 603.12), whose object pronoun names something that
 /// ability's text introduced, must go through [`parse_oracle_cost_in`] with
@@ -106,10 +107,23 @@ fn parse_binary_cost_alternatives_nom(
 }
 
 /// CR 601.2f + CR 601.2h: two " and "-joined costs are both part of the total cost and both paid.
+#[cfg(test)]
 pub(crate) fn parse_binary_cost_conjunction_nom(text: &str) -> Option<AbilityCost> {
+    parse_binary_cost_conjunction_nom_in(text, CostChannel::SourceCost)
+}
+
+/// `parse_binary_cost_conjunction_nom` for a conjunction written on an
+/// explicit [`CostChannel`], so both legs are read with the same channel.
+pub(crate) fn parse_binary_cost_conjunction_nom_in(
+    text: &str,
+    channel: CostChannel,
+) -> Option<AbilityCost> {
     let (_, (left, right)) = split_once_on(text, " and ").ok()?;
     let (left, right) = validate_binary_cost_legs(left, right)?;
-    let costs = vec![parse_single_cost(left), parse_single_cost(right)];
+    let costs = vec![
+        parse_single_cost_in(left, channel),
+        parse_single_cost_in(right, channel),
+    ];
     costs
         .iter()
         .all(is_concrete_cost_leg)
@@ -962,7 +976,7 @@ fn is_meaningful_tap_x_filter(filter: &TargetFilter) -> bool {
 }
 
 /// [`parse_single_cost`] for a cost leg written on an explicit [`CostChannel`].
-fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
+pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
     type E<'a> = super::oracle_nom::error::OracleError<'a>;
     let text = text.trim();
     let lower = text.to_lowercase();
@@ -1288,8 +1302,11 @@ fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
             };
         }
         // CR 107.3a + CR 118.8: "Exile X card(s) from your graveyard" — variable
-        // count announced during casting (Harvest Pyre). Ordered before the typed
-        // `parse_type_phrase_folding` arm, which cannot represent a bare zone with no filter.
+        // count announced during casting (Harvest Pyre). One "x " head feeds two
+        // forms: the unconditional bare-zone form, which has no filter to carry,
+        // and the typed form below, which is scoped to a spell's additional cost
+        // because the engine's activation path (`cost_needs_activation_x_announcement`)
+        // does not yet announce X for an activation's exile cost (CR 602.1a).
         if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
@@ -1311,6 +1328,27 @@ fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
                     zone: Some(Zone::Graveyard),
                     filter: None,
                 };
+            }
+            // CR 118.8 + CR 107.3a + CR 601.2b: only a spell's additional cost
+            // announces this graveyard-exile X. An activation's pre-colon cost
+            // (CR 602.1a) keeps the numeric fallback's 0 until the engine models
+            // X announcement for this cost class.
+            if channel == CostChannel::SpellAdditionalCost {
+                // CR 107.3a + CR 601.2b: "Exile X <type> cards from your graveyard"
+                // (Haunting Misery, Chill Haunting) carries the same announced
+                // count with the printed type restriction. Gated on the filter's
+                // zone so a non-graveyard typed exile ("Exile X artifacts you
+                // control") keeps its existing parse.
+                let (filter, remainder) = parse_type_phrase_folding(rest_after_x);
+                if remainder.trim().is_empty()
+                    && extract_filter_zone(&filter) == Some(Zone::Graveyard)
+                {
+                    return AbilityCost::Exile {
+                        count: EXILE_COST_X,
+                        zone: Some(Zone::Graveyard),
+                        filter: Some(filter),
+                    };
+                }
             }
         }
         // CR 118.8: "Exile N card(s) from your graveyard" without a type filter.
@@ -1421,7 +1459,7 @@ fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
         let requirement = match channel {
             CostChannel::ActivatedAbility => Some(TapCreaturesRequirement::AnnouncedX),
             CostChannel::ResolutionPayment => Some(TapCreaturesRequirement::ResolutionX),
-            CostChannel::SourceCost => None,
+            CostChannel::SourceCost | CostChannel::SpellAdditionalCost => None,
         };
         if let (true, Some(requirement), Some((word, filter_text))) = (exact, requirement, parsed) {
             if let Some(filter) = tap_cost_filter(&filter_text.to_lowercase(), word)
@@ -4670,6 +4708,61 @@ mod tests {
                 filter: None,
             }
         );
+    }
+
+    /// CR 602.1a + CR 107.3a: an activated ability's pre-colon cost keeps the
+    /// base numeric fallback for "Exile X <type> cards from your graveyard"
+    /// (Winter, Cursed Rider's Exhaust). The announced-X marker is scoped to a
+    /// spell's additional cost (`CostChannel::SpellAdditionalCost`).
+    #[test]
+    fn cost_activation_exile_x_artifact_cards_from_graveyard_keeps_base_zero() {
+        match parse_oracle_cost("{2}{U}{B}, {T}, Exile X artifact cards from your graveyard") {
+            AbilityCost::Composite { costs } => {
+                let Some(AbilityCost::Exile {
+                    count,
+                    zone,
+                    filter,
+                }) = costs
+                    .iter()
+                    .find(|cost| matches!(cost, AbilityCost::Exile { .. }))
+                else {
+                    panic!("expected the exile leg: {costs:?}")
+                };
+                assert_eq!(*count, 0, "activation keeps the base numeric fallback");
+                assert_eq!(*zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the artifact restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Artifact));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected Composite exhaust cost, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cost_exile_x_typed_non_graveyard_keeps_its_existing_parse() {
+        // Drives the same input through the channel that owns the typed
+        // X-exile gate (CR 107.3a + CR 601.2b), so a dropped graveyard
+        // predicate in that gate turns this input into the X/graveyard form
+        // and fails the assertions below.
+        match parse_single_cost_in(
+            "Exile X artifacts you control",
+            CostChannel::SpellAdditionalCost,
+        ) {
+            AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            } => {
+                assert_ne!(count, EXILE_COST_X);
+                assert_ne!(zone, Some(Zone::Graveyard));
+                assert!(matches!(filter, Some(TargetFilter::Typed(_))));
+            }
+            other => panic!("Expected Exile cost, got {other:?}"),
+        }
     }
 
     #[test]
