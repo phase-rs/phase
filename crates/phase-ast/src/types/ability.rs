@@ -5472,8 +5472,10 @@ pub enum CastingPermission {
         /// Mindrender's life). `cost` is then zero. Read through
         /// `elected_cast_alternative_ability_cost`, like
         /// `PlayFromExile.alt_ability_cost`. `None` for every other grant.
+        /// Boxed so the permission, and every `Effect` that carries one, does
+        /// not grow by a whole `AbilityCost`: parser frames hold `Effect`s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alt_ability_cost: Option<AbilityCost>,
+        alt_ability_cost: Option<Box<AbilityCost>>,
     },
     /// CR 400.7i: Play from exile until duration expires (impulse draw).
     /// Building block for "exile top N, choose one, you may play it this turn" patterns.

@@ -11911,7 +11911,7 @@ fn effect_fields_read_filter_population(
                         constraint.as_ref().is_some_and(has_cast_constraint)
                             || duration.as_ref().is_some_and(has_duration)
                             || has_pending_enters(enters_with_modifications)
-                            || alt_ability_cost.as_ref().is_some_and(has_cost)
+                            || alt_ability_cost.as_deref().is_some_and(has_cost)
                     }
                     CastingPermission::ExileWithAltAbilityCost {
                         cost,

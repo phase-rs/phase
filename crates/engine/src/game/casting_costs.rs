@@ -11747,7 +11747,7 @@ pub(super) fn elected_cast_alternative_ability_cost(
         ..
     }) = selected_permission
     {
-        return (granted_to.is_none() || *granted_to == Some(player)).then(|| cost.clone());
+        return (granted_to.is_none() || *granted_to == Some(player)).then(|| (**cost).clone());
     }
     if obj.zone == Zone::Exile {
         selected_permission

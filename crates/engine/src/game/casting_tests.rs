@@ -49184,11 +49184,11 @@ fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
             .push(crate::types::ability::CastingPermission::ExileWithAltCost {
                 cost: ManaCost::zero(),
                 cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
-                alt_ability_cost: Some(AbilityCost::PayEnergy {
+                alt_ability_cost: Some(Box::new(AbilityCost::PayEnergy {
                     amount: QuantityExpr::Ref {
                         qty: QuantityRef::SelfManaValue,
                     },
-                }),
+                })),
                 source_id: None,
                 cast_transformed: false,
                 constraint: None,

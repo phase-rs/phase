@@ -19848,7 +19848,7 @@ fn install_resolution_cast_permission(
         // CR 118.9 + CR 601.2h: a non-mana alternative cost replaces the mana
         // cost entirely; the cast pays it through the additional-cost authority.
         crate::types::ability::ResolutionCastCost::Alternative { cost } => {
-            alt_ability_cost = Some(cost.clone());
+            alt_ability_cost = Some(Box::new(cost.clone()));
             (ManaCost::zero(), None, CastPaymentMode::Auto, None)
         }
     };
