@@ -9286,7 +9286,9 @@ fn token_source_pt_followup_can_apply_to_chunk(text: &str) -> bool {
 // (", " + "a legendary" peek passes) → "Boo" is not an `Effect::Token` → the
 // caller emits `unimplemented`. Zero such cards in the corpus today; teach the
 // item unit a leading named-token preamble only if one ever appears.
-fn split_create_token_sequence<'a>(after_create: TextPair<'a>) -> Option<Vec<(&'a str, &'a str)>> {
+pub(super) fn split_create_token_sequence<'a>(
+    after_create: TextPair<'a>,
+) -> Option<Vec<(&'a str, &'a str)>> {
     // Disjunctive rejector — require a conjunctive "and <noun>" coordinator.
     nom_primitives::scan_preceded(after_create.lower, parse_token_sequence_conjunction)?;
 
