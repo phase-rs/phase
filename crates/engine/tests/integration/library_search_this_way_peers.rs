@@ -17,18 +17,23 @@
 //! "Whenever you sacrifice a Food, you may search your library for a basic land
 //! card..." trigger parks an `OptionalEffectChoice`. Accepting searches the
 //! library, puts the land onto the battlefield tapped and moves the Merchant to
-//! the bottom of its owner's library; declining leaves it on the battlefield and
-//! performs no search. With a printed Mindlock Orb the accepted may-search
-//! cannot search the library, so the guarded put-on-bottom does not run and the
-//! Merchant stays. A save/restore at the parked choice (`PersistedGameState`)
-//! must produce the same outcome.
+//! its owner's library; declining leaves it on the battlefield and performs no
+//! search. With a printed Mindlock Orb the accepted may-search cannot search the
+//! library, so the guarded put-on-bottom does not run and the Merchant stays. A
+//! save/restore at the parked choice (`PersistedGameState`) must produce the
+//! same outcome.
 //!
 //! Cabbage gap: the committed card data parses the printed "then shuffle" as an
 //! unparsed tail (`confirmed_misparse: missing_effect`), and the guard lands on
 //! the `PutAtLibraryPosition` clause instead (see the parser test
-//! `unlucky_cabbage_merchant_guard_lands_on_the_put_on_bottom_clause`). Its rows
-//! therefore witness the guarded put-on-bottom and the optional search, not a
-//! `Shuffle`; no shuffle count is asserted for this card.
+//! `unlucky_cabbage_merchant_guard_lands_on_the_put_on_bottom_clause`). The rows
+//! therefore pin the guarded put-on-bottom as a move of the Merchant to its
+//! owner's library, and witness the optional search; they do not assert the
+//! final library order, and the accept rows cannot assert a `ShuffledLibrary`
+//! because the printed tail is unparsed. Under CR 608.2c / CR 701.24a the bottom
+//! placement precedes the shuffle, and that shuffle is missing from the card
+//! data here (the card stays unsupported). The no-search rows assert zero
+//! `ShuffledLibrary`.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -442,8 +447,6 @@ struct CabbageObs {
     land_tapped: bool,
     /// Basic lands that moved from the library to the battlefield.
     library_lands_entered: usize,
-    /// The Merchant is the last element of P0's library (index 0 is the top).
-    merchant_is_bottom: bool,
     completed: bool,
 }
 
@@ -557,7 +560,6 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
         land_zone: None,
         land_tapped: false,
         library_lands_entered: 0,
-        merchant_is_bottom: false,
         completed: false,
     };
 
@@ -601,7 +603,7 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
             ..
         } = event
         {
-            if *object_id == merchant && *to == Zone::Library {
+            if *object_id == merchant && *from == Some(Zone::Battlefield) && *to == Zone::Library {
                 obs.merchant_to_library += 1;
             }
             if matches!(*from, Some(Zone::Library))
@@ -613,12 +615,6 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
         }
     }
     obs.merchant_zone = runner.state().objects.get(&merchant).map(|obj| obj.zone);
-    obs.merchant_is_bottom = runner.state().players[0]
-        .library
-        .iter()
-        .next_back()
-        .copied()
-        == Some(merchant);
     if let Some(land) = obs.land {
         let obj = &runner.state().objects[&land];
         obs.land_zone = Some(obj.zone);
@@ -631,7 +627,7 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
 }
 
 #[test]
-fn unlucky_cabbage_merchant_search_puts_the_land_and_bottoms_itself() {
+fn unlucky_cabbage_merchant_search_puts_the_land_and_moves_to_library() {
     let o = run_cabbage_case(true, false, false);
     assert!(
         o.optional_offered,
@@ -650,15 +646,14 @@ fn unlucky_cabbage_merchant_search_puts_the_land_and_bottoms_itself() {
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Library),
-        "CR 608.2c: the searched Merchant is put on the bottom of its library: {o:?}"
+        "the searched Merchant moves to its owner's library: {o:?}"
     );
+    // The guarded put-on-bottom is asserted as the one battlefield-to-library
+    // move; final order is not asserted (the printed "then shuffle" tail is
+    // unparsed, and CR 608.2c / CR 701.24a put the bottom placement before it).
     assert_eq!(
         o.merchant_to_library, 1,
         "exactly one battlefield-to-library move: {o:?}"
-    );
-    assert!(
-        o.merchant_is_bottom,
-        "the Merchant is the bottom card of P0's library: {o:?}"
     );
     assert!(
         o.searched >= 1,
@@ -763,15 +758,11 @@ fn unlucky_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outc
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Library),
-        "the restored search still bottoms the Merchant: {o:?}"
+        "the restored search still moves the Merchant to its library: {o:?}"
     );
     assert_eq!(
         o.merchant_to_library, 1,
         "exactly one battlefield-to-library move: {o:?}"
-    );
-    assert!(
-        o.merchant_is_bottom,
-        "the Merchant is the bottom card of P0's library after restore: {o:?}"
     );
     assert!(
         o.searched >= 1,
