@@ -320,8 +320,24 @@ fn ronom_hulk_is_not_a_legal_target_for_a_snow_sources_ability() {
 fn hire_mercenary(db: &CardDatabase) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Draw);
-    scenario.with_library_top(P0, &["Forest", "Island", "Swamp", "Mountain"]);
-    scenario.with_library_top(P1, &["Forest", "Island", "Swamp", "Mountain"]);
+    scenario.with_library_top(
+        P0,
+        &[
+            "Synthetic Library Filler 1",
+            "Synthetic Library Filler 2",
+            "Synthetic Library Filler 3",
+            "Synthetic Library Filler 4",
+        ],
+    );
+    scenario.with_library_top(
+        P1,
+        &[
+            "Synthetic Library Filler 1",
+            "Synthetic Library Filler 2",
+            "Synthetic Library Filler 3",
+            "Synthetic Library Filler 4",
+        ],
+    );
     scenario.add_real_card(P0, "Black Market Connections", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Unnatural Selection", Zone::Battlefield, db);
     let mut runner = scenario.build();

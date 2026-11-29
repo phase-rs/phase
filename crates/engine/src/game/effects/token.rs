@@ -10513,7 +10513,7 @@ mod tests {
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Shapeshifter".to_string(),
+            "Synthetic Changeling Test Object".to_string(),
             Zone::Battlefield,
         );
         {
