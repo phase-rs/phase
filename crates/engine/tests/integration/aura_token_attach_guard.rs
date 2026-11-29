@@ -49,6 +49,7 @@ use engine::types::ability::{
     TypedFilter,
 };
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -267,8 +268,10 @@ fn tokens_named(board: &Board, needle: &str) -> Vec<ObjectId> {
 /// it, so no token is created — and, unlike the create-then-sweep path, nothing
 /// lands in a graveyard either.
 ///
-/// Reverting the gate turns this red: the token is created, the CR 704.5m SBA
-/// moves it, and the graveyard half of the assertion fails.
+/// The refusal happens at the proposal seam: the Aura member is dropped before
+/// the batch reaches the replacement pipeline, so no creation event exists at
+/// all. The entrant gate is the second line of defence and is covered directly
+/// by `an_unbound_aura_entrant_is_denied_at_the_apply_seam`.
 #[test]
 fn an_aura_token_with_an_unbound_host_is_not_created() {
     let mut board = board();
@@ -355,20 +358,22 @@ fn an_ordinary_token_without_a_host_is_still_created() {
     );
 }
 
-/// WHY the gate sits after the CR 614 replacement pipeline rather than before
-/// the proposal.
+/// WHY the entrant gate still reads the post-replacement entrant.
 ///
-/// A replacement effect may change what is actually entering. The event below is
-/// what the pipeline hands the apply path in that case: the instruction named a
-/// host and nothing bound it (`TokenHostRequest::Unbound`), but the entrant is
-/// no longer an Aura — so CR 303.4i is not its rule and it must be created. A
-/// gate keyed on the pre-replacement announcement, which is what the first head
-/// of this PR had, would have suppressed it.
+/// The proposal seam drops an Aura member whose named host bound nothing before
+/// the batch reaches the replacement pipeline (CR 614.7: a replacement applied
+/// to a creation that never happens does nothing), so the ordinary
+/// instruction-level shape is denied earlier. This row hands the apply path an
+/// event a replacement changed: the instruction named a host and nothing bound
+/// it (`TokenHostRequest::Unbound`), but the entrant is no longer an Aura — so
+/// CR 303.4i is not its rule and it must be created. A gate keyed on the
+/// pre-replacement announcement, rather than on the entrant, would have
+/// suppressed it.
 ///
 /// What this row does NOT prove: that any shipped card replaces an Aura token
-/// with a non-Aura one. None does today. It proves that the seam reads the
-/// ENTRANT rather than the announcement, which is the property that makes the
-/// placement correct rather than incidental.
+/// with a non-Aura one. That is unreachable today. It proves that the seam reads
+/// the ENTRANT rather than the announcement, which is the property that makes
+/// the placement correct rather than incidental.
 #[test]
 fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
     let mut board = board();
@@ -427,5 +432,75 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
         board.runner.state().objects[&tokens[0]].attached_to,
         None,
         "CR 303.4h: it enters unattached"
+    );
+}
+
+/// CR 303.4i at the apply seam: an Aura entrant whose host request is `Unbound`
+/// is not created, even when it reaches the apply path directly.
+///
+/// The proposal seam now drops the ordinary instruction-level shape, so this row
+/// reaches the gate the way a replacement-changed or resumed event does: with a
+/// fully built `CreateToken` proposal. The trail matters as much as the empty
+/// board — no object in any zone, no created-token row, and no `TokenCreated`
+/// event, so nothing downstream can read a creation the rule denies.
+#[test]
+fn an_unbound_aura_entrant_is_denied_at_the_apply_seam() {
+    let mut board = board();
+    let spec = TokenSpec {
+        blocking_attacker: None,
+        blocking_attacker_incarnation: None,
+        characteristics: TokenCharacteristics {
+            display_name: "Cursed Role".to_string(),
+            power: Some(0),
+            toughness: Some(0),
+            loyalty: None,
+            core_types: vec![CoreType::Enchantment],
+            subtypes: vec!["Aura".to_string(), "Role".to_string()],
+            supertypes: vec![],
+            colors: vec![],
+            keywords: vec![],
+        },
+        script_name: "Cursed Role".to_string(),
+        static_abilities: vec![],
+        enter_with_counters: vec![],
+        tapped: false,
+        enters_attacking: false,
+        attack_request: engine::types::proposed_event::TokenAttackRequest::Unspecified,
+        sacrifice_at: None,
+        source_id: board.source,
+        controller: P0,
+        attach_to: TokenHostRequest::Unbound,
+    };
+
+    let mut events = Vec::new();
+    engine::game::effects::token::apply_create_token_after_replacement(
+        board.runner.state_mut(),
+        ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: P0,
+            spec: Box::new(spec),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: Vec::new(),
+            applied: HashSet::new(),
+        },
+        &mut events,
+    );
+
+    assert!(
+        tokens_named(&board, "Role").is_empty(),
+        "CR 303.4i: an Aura token with an undefined host is not created, in any zone"
+    );
+    assert!(
+        board.runner.state().last_created_token_ids.is_empty(),
+        "CR 303.4i: the denied entry leaves no created-token row behind, got {:?}",
+        board.runner.state().last_created_token_ids
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::TokenCreated { .. })),
+        "no token-creation event is emitted for the denied entrant"
     );
 }

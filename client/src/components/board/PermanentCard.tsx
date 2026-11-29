@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
@@ -316,6 +316,11 @@ export const PermanentCard = memo(function PermanentCard({
   const { t } = useTranslation("game");
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
+  // The seat whose area the board renders at the bottom — the layout's own
+  // authority (GameBoard). It differs from the local seat while this client
+  // controls another player's turn, and a card's lunge direction must follow
+  // the area that renders it, not who owns it.
+  const perspectivePlayerId = usePerspectivePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
@@ -589,9 +594,11 @@ export const PermanentCard = memo(function PermanentCard({
       if (!obj) return;
       const band = attackLungeBand(obj.power);
       // Compact height uses its own smaller magnitude; an opponent's card mirrors
-      // the direction because its slide already points the other way.
+      // the direction because its slide already points the other way. Direction
+      // follows the area that renders the card: the perspective seat's own area
+      // is at the bottom, every other seat's is mirrored above it.
       const magnitude = isCompactHeight ? 12 : 30;
-      const direction = obj.controller === playerId ? -1 : 1;
+      const direction = obj.controller === perspectivePlayerId ? -1 : 1;
       const from = currentTranslateY(cardRef.current);
       // Wind-up pulls back from wherever the card sits; the thrust is measured
       // from the card's slot.
@@ -634,7 +641,7 @@ export const PermanentCard = memo(function PermanentCard({
       if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
       recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
     }
-  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, playerId, reduceMotion, selectedAttackers, sessionGeneration]);
+  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration]);
 
   // The lunge is a finite keyframe run; after it, y is the resting slide again.
   useEffect(() => {
@@ -815,10 +822,11 @@ export const PermanentCard = memo(function PermanentCard({
   const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
-  // Attacker slide-forward: player creatures slide up, opponent creatures slide down.
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
   const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === playerId;
+  const attacksUpward = obj.controller === perspectivePlayerId;
   const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
 
   const handleClick = (e: React.MouseEvent) => {

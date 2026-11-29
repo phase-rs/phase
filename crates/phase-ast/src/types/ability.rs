@@ -6689,6 +6689,17 @@ impl MultiTargetSpec {
         }
     }
 
+    /// CR 601.2c: whether both target-count bounds are printed constants.
+    /// The declined-gate audit admits only literal bounds; dynamic bounds are
+    /// outside this proof. Stack targets and their count are determined at
+    /// announcement. `None` max ("any number") is likewise not fixed.
+    /// Exhaustive over [`QuantityExpr`] via [`QuantityExpr::is_literal`] so a
+    /// new expression form is reconsidered rather than silently admitted as a
+    /// constant.
+    pub fn has_fixed_bounds(&self) -> bool {
+        self.min.is_literal() && self.max.as_ref().is_some_and(QuantityExpr::is_literal)
+    }
+
     pub fn map_quantities<F>(&mut self, mut map: F)
     where
         F: FnMut(QuantityExpr) -> QuantityExpr,
@@ -17707,6 +17718,25 @@ impl<'de> serde::Deserialize<'de> for QuantityExpr {
 }
 
 impl QuantityExpr {
+    /// Whether this expression is a printed literal rather than a game-state
+    /// read. Exhaustive over [`QuantityExpr`] so a new expression form is
+    /// reconsidered rather than silently admitted as a constant.
+    pub fn is_literal(&self) -> bool {
+        match self {
+            QuantityExpr::Fixed { .. } => true,
+            QuantityExpr::Ref { .. }
+            | QuantityExpr::DivideRounded { .. }
+            | QuantityExpr::Offset { .. }
+            | QuantityExpr::ClampMin { .. }
+            | QuantityExpr::Multiply { .. }
+            | QuantityExpr::Sum { .. }
+            | QuantityExpr::UpTo { .. }
+            | QuantityExpr::Power { .. }
+            | QuantityExpr::Difference { .. }
+            | QuantityExpr::Max { .. } => false,
+        }
+    }
+
     /// CR 608.2c: whether a `repeat_for` iterates a population an earlier
     /// instruction published — the chain's tracked set as a whole
     /// (`TrackedSetSize`), or an object count whose universe is that set ("for

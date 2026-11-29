@@ -100,6 +100,19 @@ function makeState(power: number | null = 2): GameState {
   return gameStateFactory.withObjects(makeObject(power)).build();
 }
 
+/** The same body belonging to `controller`'s seat. */
+function makeControlledObject(controller: number): GameObject {
+  return gameObjectFactory
+    .creature()
+    .onBattlefield()
+    .withPower(2)
+    .colored("Green")
+    .withId(OBJECT)
+    .named("Lunge Test Creature")
+    .controlledBy(controller)
+    .build();
+}
+
 function setPower(power: number | null): void {
   const gameState = makeState(power);
   useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
@@ -332,6 +345,42 @@ describe("PermanentCard committed-attacker lunge", () => {
     render(view([OBJECT]));
 
     expect(frames(lastCard().animate?.y)).toHaveLength(SAMPLED);
+  });
+
+  it("lunges the perspective seat's card upward while controlling another player's turn", () => {
+    // Seat 0 controls seat 1's turn: the layout renders seat 1's area at the
+    // bottom, so its card must lunge upward like the local player's does.
+    const object = makeControlledObject(1);
+    const controlled = gameStateFactory
+      .withPlayers(0, 1)
+      .withObjects(object)
+      .activePlayer(1)
+      .params({ turn_decision_controller: 0 })
+      .build();
+    useGameStore.setState({ gameState: controlled, waitingFor: controlled.waiting_for });
+
+    const { rerender } = render(view([]));
+    rerender(view([OBJECT]));
+
+    const played = frames(lastCard().animate?.y);
+    expect(played[played.length - 1]).toBe(ATTACK_SLIDE);
+  });
+
+  it("keeps an opponent's card sliding downward while controlling another player's turn", () => {
+    // Perspective seat 1; seat 0's card renders in a mirrored area above it.
+    const controlled = gameStateFactory
+      .withPlayers(0, 1)
+      .withObjects(makeControlledObject(0))
+      .activePlayer(1)
+      .params({ turn_decision_controller: 0 })
+      .build();
+    useGameStore.setState({ gameState: controlled, waitingFor: controlled.waiting_for });
+
+    const { rerender } = render(view([]));
+    rerender(view([OBJECT]));
+
+    const played = frames(lastCard().animate?.y);
+    expect(played[played.length - 1]).toBe(-ATTACK_SLIDE);
   });
 
   it.each([

@@ -9386,7 +9386,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `MoveCounters`, `Token` and `Transform` decline. These effects
+/// `MoveCounters` and `Transform` decline. These effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9406,9 +9406,6 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   so the stamped spec would be dropped and a declined target still demanded
 ///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
 ///   Hereafter and the other stamped carriers).
-/// - `Token` treats a declined `attach_to` host as named and creates no token
-///   (Cut In; Eriette's Whisper; Gadwick's First Duel; Living Lectern; Shatter
-///   the Oath; Twisted Fealty; Witch's Mark).
 /// - `Transform` cannot tell a declined DECLARED target from its printed
 ///   no-target self-transform: `transform_effect::resolve` maps an empty subject
 ///   list to `ability.source_id` (`[] => source_id`), so "Transform up to one
@@ -9422,8 +9419,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// `MoveCounters` arms must move to `targeting_is_optional()`; `become_copy.rs`
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
-/// `token.rs`'s host-request derivation must treat a declined optional host as
-/// `NotRequested`; `copy_spell.rs` needs an explicit zero-target decline; and the
+/// `copy_spell.rs` needs an explicit zero-target decline; and the
 /// `Transform` follow-up named above.
 ///
 /// The write-side guards (no existing authority, announced non-context target)
@@ -9442,7 +9438,6 @@ pub(crate) fn extract_optional_target_multi_target(
             | Effect::CopySpell { .. }
             | Effect::BecomeCopy { .. }
             | Effect::MoveCounters { .. }
-            | Effect::Token { .. }
             | Effect::Transform { .. }
     ) {
         return None;
@@ -9483,7 +9478,7 @@ pub(crate) fn first_target_optional_count(text: &str) -> Option<MultiTargetSpec>
 /// CR 115.6 + CR 601.2c: whether the printed text carries an optional-count
 /// quantifier ("up to N", "any number of") in front of any target phrase,
 /// independent of the effect kind. `extract_optional_target_multi_target`
-/// declines the seven effects that cannot represent a declined optional target
+/// declines the effects that cannot represent a declined optional target
 /// (`Counter`, `Attach`, …), so `ParsedEffectClause::multi_target` is `None`
 /// for them even though zero targets is legal; a caller that must know whether
 /// the target is optional reads this instead of the stamped field. Shares
@@ -9528,9 +9523,9 @@ pub(crate) fn text_declares_optional_target_count(text: &str) -> bool {
 ///   count on it would be inert (Razorgrass Invoker's subject `Pump`).
 ///   `EachSourceDealsDamage` is the one live carve-out: its untyped recipient
 ///   is the printed one ("any target", CR 115.4), so it keeps the spec.
-/// - `extract_optional_target_multi_target` declines the seven effects that
-///   cannot yet represent a declined optional target (`Counter`, `Attach`,
-///   `CopySpell`, `BecomeCopy`, `MoveCounters`, `Token`, `Transform`),
+/// - `extract_optional_target_multi_target` declines the effects that cannot
+///   yet represent a declined optional target (`Counter`, `Attach`,
+///   `CopySpell`, `BecomeCopy`, `MoveCounters`, `Transform`),
 ///   keeping their base behavior.
 ///
 /// This function never writes `optional_targeting`; that flag belongs to the
