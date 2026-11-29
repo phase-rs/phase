@@ -958,10 +958,6 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
 // 8. Kang's "that turn" window — bound-turn and skipped-turn witnesses.
 // ---------------------------------------------------------------------------
 
-/// Printed Oracle text of the extra-turn skipper used by the skipped-turn
-/// witness (the same text the All in Good Time tests use).
-const UGINS_NEXUS: &str = "If a player would begin an extra turn, that player skips that turn instead.\nIf Ugin's Nexus would be put into a graveyard from the battlefield, instead exile it and take an extra turn after this one.";
-
 fn db() -> &'static engine::database::card_db::CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
 }
@@ -1212,11 +1208,11 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
 /// it begins retires its bound prohibition; it never arms on the next natural
 /// turn, so power-up is legal there.
 ///
-/// Printed cards: real Kang the Conqueror (`add_real_card`) and Ugin's Nexus's
-/// printed Oracle on a battlefield artifact (its BeginTurn replacement takes the
-/// `Prevented` arm). Revert-to-red: keep the restriction across the skip — it
-/// stays installed (the "absent" assertion fails), and the old player-untap
-/// mapping would arm it on the next real turn and reject the probe.
+/// Printed cards: real Kang the Conqueror and Ugin's Nexus (`add_real_card`).
+/// Its BeginTurn replacement takes the `Prevented` arm. Revert-to-red: keep the
+/// restriction across the skip — it stays installed (the "absent" assertion
+/// fails), and the old player-untap mapping would arm it on the next real turn
+/// and reject the probe.
 #[test]
 fn kang_skipped_granted_turn_retires_the_ban() {
     let mut scenario = GameScenario::new();
@@ -1228,7 +1224,7 @@ fn kang_skipped_granted_turn_retires_the_ban() {
     }
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
-    scenario.add_artifact_from_oracle(P0, "Ugin's Nexus", UGINS_NEXUS);
+    scenario.add_real_card(P0, "Ugin's Nexus", Zone::Battlefield, db());
     let probe = scenario
         .add_creature_from_oracle(
             P0,
