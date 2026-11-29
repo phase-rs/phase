@@ -16,7 +16,6 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::zones::Zone;
 
 const MR_HOUSE: &str = "Whenever you roll a 4 or higher, create a 3/3 colorless Robot artifact \
 creature token. If you rolled 6 or higher, instead create that token and a Treasure token.\n\
@@ -312,6 +311,14 @@ fn a_treasure_sacrificed_for_the_mana_still_counts() {
     let land = scenario.add_basic_land(P0, ManaColor::Green);
     scenario.with_mana_pool(P0, pool(&[(ManaType::Green, land)]));
     let mut runner = scenario.build();
+    // A Treasure is a token: sacrificed, it ceases to exist (CR 704.5d), so only
+    // its last known information remains.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&treasure)
+        .expect("the Treasure")
+        .is_token = true;
     runner
         .act(GameAction::ActivateAbility {
             source_id: treasure,
@@ -333,10 +340,9 @@ fn a_treasure_sacrificed_for_the_mana_still_counts() {
             count: 1,
         })
         .expect("choose red");
-    assert_ne!(
-        runner.state().objects.get(&treasure).map(|o| o.zone),
-        Some(Zone::Battlefield),
-        "reach: the Treasure was sacrificed for its mana"
+    assert!(
+        runner.state().objects.get(&treasure).is_none(),
+        "reach: the Treasure token was sacrificed for its mana and ceased to exist"
     );
     runner.activate(fixer, 0).resolve();
     assert_eq!(
