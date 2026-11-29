@@ -16526,21 +16526,6 @@ fn resolution_spell_face_choice_available(obj: &crate::game::game_object::GameOb
             }))
 }
 
-/// CR 709.3a + CR 712.11b: the mana value of each spell face a resolution cast
-/// could elect for `obj`. Only the elected face is cast, so a cost that reads the
-/// spell's mana value is judged per face, never by the combined off-stack value of
-/// a split card (CR 709.4b).
-pub(crate) fn resolution_spell_face_mana_values(
-    obj: &crate::game::game_object::GameObject,
-) -> Vec<u32> {
-    match obj.back_face.as_ref() {
-        Some(back) if resolution_spell_face_choice_available(obj) => {
-            vec![obj.mana_cost.mana_value(), back.mana_cost.mana_value()]
-        }
-        _ => vec![obj.spell_mana_value_for(false)],
-    }
-}
-
 /// CR 118.3 + CR 118.9: whether `player` can pay the non-mana alternative cost
 /// the indexed resolution permission substitutes, for a spell of
 /// `spell_mana_value`. A permission with no such cost passes.
@@ -16877,20 +16862,62 @@ pub(crate) fn resolution_spell_face_admission(
     object_id: ObjectId,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
 ) -> ResolutionSpellFaceLegality {
+    let [front, back] = map_prospective_spell_faces(state, object_id, |projected, object, zone| {
+        let context = super::filter::FilterContext::from_source_with_controller(
+            policy.source_id,
+            policy.controller,
+        );
+        super::filter::matches_target_filter_for_zone(
+            projected,
+            object_id,
+            zone,
+            &policy.filter,
+            &context,
+        ) && cast_permission_constraint_allows_cast(
+            projected,
+            object,
+            &policy.constraint,
+            Some(object.spell_mana_value()),
+        )
+    });
+    ResolutionSpellFaceLegality {
+        front: front.unwrap_or(false),
+        back: back.unwrap_or(false),
+    }
+}
+
+/// CR 709.3a + CR 712.11b: the mana value of each spell face a resolution cast
+/// could elect for `object_id`. Only the elected face is cast, so a cost that
+/// reads the spell's mana value is judged per face, never by the combined
+/// off-stack value of a split card (CR 709.4b), and an aftermath half outside a
+/// graveyard is not a face at all (CR 702.127a).
+pub(crate) fn resolution_spell_face_mana_values(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Vec<u32> {
+    map_prospective_spell_faces(state, object_id, |_, object, _| object.spell_mana_value())
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Run `read` on each prospective spell face of `object_id` (front, then the
+/// back of a split card or modal double-faced card), each projected on its own
+/// clone with that face chosen. A face that isn't available, that is an
+/// aftermath half outside a graveyard (CR 702.127a), or that can't enter the
+/// cast path yields `None`.
+fn map_prospective_spell_faces<T>(
+    state: &GameState,
+    object_id: ObjectId,
+    mut read: impl FnMut(&GameState, &crate::game::game_object::GameObject, Zone) -> T,
+) -> [Option<T>; 2] {
     let Some(original) = state.objects.get(&object_id) else {
-        return ResolutionSpellFaceLegality {
-            front: false,
-            back: false,
-        };
+        return [None, None];
     };
     let may_choose_back = resolution_spell_face_choice_available(original);
-    let mut admission = ResolutionSpellFaceLegality {
-        front: false,
-        back: false,
-    };
-    for back_face in [false, true] {
+    [false, true].map(|back_face| {
         if back_face && !may_choose_back {
-            continue;
+            return None;
         }
         let mut projected = state.clone();
         let zone = {
@@ -16912,38 +16939,14 @@ pub(crate) fn resolution_spell_face_admission(
                 KeywordKind::Aftermath,
             )
         {
-            continue;
+            return None;
         }
         let object = projected
             .objects
             .get(&object_id)
             .expect("projected object persists");
-        if !object_may_enter_cast_path(object) {
-            continue;
-        }
-        let context = super::filter::FilterContext::from_source_with_controller(
-            policy.source_id,
-            policy.controller,
-        );
-        let allowed = super::filter::matches_target_filter_for_zone(
-            &projected,
-            object_id,
-            zone,
-            &policy.filter,
-            &context,
-        ) && cast_permission_constraint_allows_cast(
-            &projected,
-            object,
-            &policy.constraint,
-            Some(object.spell_mana_value()),
-        );
-        if back_face {
-            admission.back = allowed;
-        } else {
-            admission.front = allowed;
-        }
-    }
-    admission
+        object_may_enter_cast_path(object).then(|| read(&projected, object, zone))
+    })
 }
 
 /// Project each independently castable spell face through the exact temporary

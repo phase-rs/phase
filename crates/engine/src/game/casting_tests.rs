@@ -57485,6 +57485,35 @@ fn mark_resolution_test_back_face_as_aftermath(state: &mut GameState, spell: Obj
     back_face.keywords.push(Keyword::Aftermath);
 }
 
+/// CR 709.3a + CR 709.4b + CR 702.127a: a split card in exile offers each half
+/// it may cast from there at that half's own mana value, never the combined
+/// value, and its aftermath half not at all (Struggle // Survive shape:
+/// Struggle {2}{R}, Survive {1}{G} with aftermath).
+#[test]
+fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_graveyard() {
+    let mut state = setup_game_at_main_phase();
+    let spell = resolution_test_two_spell_faces(&mut state, CoreType::Sorcery, CoreType::Sorcery);
+    {
+        let object = state.objects.get_mut(&spell).expect("fixture spell exists");
+        object.mana_cost = ManaCost::generic(3);
+        let back = object.back_face.as_mut().expect("fixture has a back face");
+        back.layout_kind = Some(LayoutKind::Split);
+        back.mana_cost = ManaCost::generic(2);
+    }
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3, 2],
+        "each half is judged at its own mana value, not the combined 5"
+    );
+
+    mark_resolution_test_back_face_as_aftermath(&mut state, spell);
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3],
+        "an aftermath half can't be cast from exile, so it isn't a face here"
+    );
+}
+
 /// A frozen resolution policy is applied to each face, rather than to the
 /// card's unchosen front.  Here the policy accepts only the instant back face,
 /// so no choice is issued and that face is announced automatically.

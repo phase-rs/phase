@@ -1389,12 +1389,9 @@ pub fn resolve(
         // CR 118.3 + CR 608.2g: an alternative cost the caster can't pay leaves
         // no cast to offer; the card stays where it is. CR 709.3a: a cost that
         // reads the spell's mana value is judged per electable face, so a split
-        // card is offered when either half is payable.
-        let face_mana_values = state
-            .objects
-            .get(&target_ids[0])
-            .map(crate::game::casting::resolution_spell_face_mana_values)
-            .unwrap_or_default();
+        // card is offered when a half it may cast from here is payable.
+        let face_mana_values =
+            crate::game::casting::resolution_spell_face_mana_values(state, target_ids[0]);
         if paid_alternative_cost.is_some_and(|cost| {
             !face_mana_values.iter().any(|&mana_value| {
                 crate::game::costs::can_pay(
