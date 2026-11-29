@@ -1899,7 +1899,7 @@ fn reelect_unambiguous_announcer(state: &mut GameState, pending_cast: &mut Pendi
 /// inert today.
 fn keep_prompt_with_reelected_ability(state: &mut GameState, ability: &ResolvedAbility) {
     if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        pending_cast.ability = Box::new(ability.clone());
+        *pending_cast.ability = ability.clone();
     }
 }
 
