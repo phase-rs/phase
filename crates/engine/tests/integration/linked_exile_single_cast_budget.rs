@@ -605,10 +605,12 @@ fn soul_jar_bears_first_spends_the_grant_but_the_scourge_keeps_its_own_route() {
     );
 }
 
+// Printed Oracle text of Birchlore Rangers ({G} Creature — Elf Druid Ranger 1/1), verbatim from the MTGJSON card data (data/card-data.json, key "birchlore rangers").
 const BIRCHLORE_RANGERS: &str = "Tap two untapped Elves you control: Add one mana of any color.\n\
      Morph {G} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any \
      time for its morph cost.)";
 
+// Printed Oracle text of Patron of the Wild ({G} Creature — Elf 1/1), verbatim from the MTGJSON card data (data/card-data.json, key "patron of the wild"), reminder text included.
 const PATRON_OF_THE_WILD: &str = "Morph {2}{G} (You may cast this card face down as a 2/2 \
      creature for {3}. Turn it face up any time for its morph cost.)\n\
      When this creature is turned face up, target creature gets +3/+3 until end of turn.";
