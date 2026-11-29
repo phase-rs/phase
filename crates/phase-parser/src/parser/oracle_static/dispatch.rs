@@ -2827,6 +2827,14 @@ pub(crate) fn parse_static_line_inner(
 
     // --- "~ can't attack" ---
     if nom_primitives::scan_contains(tp.lower, "can't attack") {
+        // A leading-if restriction is owned by the typed per-player prohibition
+        // parser above. If that parser declines an unsupported gate or tail,
+        // fail closed here instead of turning the line into unconditional
+        // `CantAttack(SelfRef)`; ordinary unconditional attack restrictions
+        // still use the generic fallback below.
+        if split_leading_if_gate(&tp).0.is_some() {
+            return None;
+        }
         // CR 508.1d: Subject-led lines ("Each creature ... can't attack you") must not
         // collapse to SelfRef — `parse_subject_combat_rule_static` handles them above.
         if let Some((subject_lower, _, rest)) =

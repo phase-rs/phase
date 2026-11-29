@@ -3,6 +3,9 @@
 use nom::combinator::opt;
 use nom::sequence::{pair, preceded};
 
+use crate::parser::oracle_condition::parse_restriction_condition;
+use crate::types::ability::TurnWindow;
+
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
@@ -1115,68 +1118,84 @@ pub(crate) fn parse_per_player_conditional_prohibition(
     tp: &TextPair<'_>,
     text: &str,
 ) -> Option<StaticDefinition> {
+    let (leading_condition, body) = split_leading_if_gate(tp);
+
     // 1. Strip the subject → scope. For "each opponent who ..." this yields
-    //    (Opponents, "who ..."). Only opponent-scoped prohibitions are modeled
-    //    by this combinator today (the only printed text class).
-    let (who, predicate) = strip_casting_prohibition_subject(tp.lower)?;
-    if who != ProhibitionScope::Opponents {
+    //    (Opponents, "who ..."), while Prahv's leading-if form yields
+    //    (Controller, "can't ..."). The subject mapping remains centralized in
+    //    `strip_casting_prohibition_subject`.
+    let (who, predicate) = strip_casting_prohibition_subject(body.lower)?;
+    if leading_condition.is_none() && who != ProhibitionScope::Opponents {
         return None;
     }
 
+    let leading_condition = match leading_condition {
+        Some(text) => Some(parse_leading_if_per_player_condition(text)?),
+        None => None,
+    };
+
     // 2. Strip the relative-clause marker and parse the per-player predicate.
-    let rest = nom_tag_lower(predicate, predicate, "who ")?;
-    let (rest, cond) = alt((
-        value(
-            ParsedCondition::YouAttackedThisTurn,
-            tag::<_, _, OracleError<'_>>("attacked with a creature this turn"),
-        ),
-        // CR 508.6: "attacked you or a planeswalker you control this turn" — the
-        // attacked-defender is the source's controller (CR 109.5 "you"), distinct
-        // from `YouAttackedThisTurn`'s attacked-anyone. Longer disjunctive form
-        // first; the bare "attacked you this turn" is the same predicate (the
-        // planeswalker disjunct collapses to the controller via CR 508.5).
-        // Sandswirl Wanderglyph.
-        value(
-            ParsedCondition::YouAttackedSourceControllerThisTurn,
-            alt((
-                tag::<_, _, OracleError<'_>>(
-                    "attacked you or a planeswalker you control this turn",
-                ),
-                tag("attacked you this turn"),
-            )),
-        ),
-        value(
-            ParsedCondition::YouCastSpellThisTurn { filter: None },
-            tag::<_, _, OracleError<'_>>("cast a spell this turn"),
-        ),
-        // CR 109.4 + CR 109.5 + CR 115.10 (Ward of Bones line 2): the board-state
-        // relative-count predicate "controls more <type> than you". Unlike the
-        // turn-activity predicates above, this is a LIVE per-affected-player board
-        // comparison (re-evaluated on each query), built by the shared
-        // `controls_more_than_you_condition` as
-        // `ObjectCount(<type>, ScopedPlayer) GT ObjectCount(<type>, You)`. Pairs
-        // with the "play lands" verb branch below for "each opponent who controls
-        // more lands than you can't play lands".
-        map(
-            preceded(
-                tag::<_, _, OracleError<'_>>("controls more "),
-                terminated(nom_target::parse_type_filter_word, tag(" than you")),
+    let (rest, cond) = if let Some(cond) = leading_condition {
+        (predicate, cond)
+    } else {
+        let rest = nom_tag_lower(predicate, predicate, "who ")?;
+        let (rest, cond) = alt((
+            value(
+                ParsedCondition::YouAttackedThisTurn,
+                tag::<_, _, OracleError<'_>>("attacked with a creature this turn"),
             ),
-            controls_more_than_you_condition,
-        ),
-        // NOTE: the *multi-type cast* relative-count predicate ("... can't cast
-        // <type> spells. The same is true for <T1> and <T2>", Ward of Bones line 1)
-        // is NOT routed here — each type is an independent prohibition needing a
-        // multi-def result, owned by `parse_relative_count_typed_cast_prohibitions`
-        // on the multi-static path, which runs before this single-def parser. The
-        // condition arm above only ever pairs with a single-type verb (play lands);
-        // the multi-type cast verbs fall through to `None` below.
-    ))
-    .parse(rest)
-    .ok()?;
+            // CR 508.6: "attacked you or a planeswalker you control this turn" — the
+            // attacked-defender is the source's controller (CR 109.5 "you"), distinct
+            // from `YouAttackedThisTurn`'s attacked-anyone. Longer disjunctive form
+            // first; the bare "attacked you this turn" is the same predicate (the
+            // planeswalker disjunct collapses to the controller via CR 508.5).
+            // Sandswirl Wanderglyph.
+            value(
+                ParsedCondition::YouAttackedSourceControllerThisTurn,
+                alt((
+                    tag::<_, _, OracleError<'_>>(
+                        "attacked you or a planeswalker you control this turn",
+                    ),
+                    tag("attacked you this turn"),
+                )),
+            ),
+            value(
+                ParsedCondition::YouCastSpellThisTurn { filter: None },
+                tag::<_, _, OracleError<'_>>("cast a spell this turn"),
+            ),
+            // CR 109.4 + CR 109.5 + CR 115.10 (Ward of Bones line 2): the board-state
+            // relative-count predicate "controls more <type> than you". Unlike the
+            // turn-activity predicates above, this is a LIVE per-affected-player board
+            // comparison (re-evaluated on each query), built by the shared
+            // `controls_more_than_you_condition` as
+            // `ObjectCount(<type>, ScopedPlayer) GT ObjectCount(<type>, You)`. Pairs
+            // with the "play lands" verb branch below for "each opponent who controls
+            // more lands than you can't play lands".
+            map(
+                preceded(
+                    tag::<_, _, OracleError<'_>>("controls more "),
+                    terminated(nom_target::parse_type_filter_word, tag(" than you")),
+                ),
+                controls_more_than_you_condition,
+            ),
+            // NOTE: the *multi-type cast* relative-count predicate ("... can't cast
+            // <type> spells. The same is true for <T1> and <T2>", Ward of Bones line 1)
+            // is NOT routed here — each type is an independent prohibition needing a
+            // multi-def result, owned by `parse_relative_count_typed_cast_prohibitions`
+            // on the multi-static path, which runs before this single-def parser. The
+            // condition arm above only ever pairs with a single-type verb (play lands);
+            // the multi-type cast verbs fall through to `None` below.
+        ))
+        .parse(rest)
+        .ok()?;
+        (rest, cond)
+    };
 
     // 3. Strip the prohibition connector " can't " and dispatch on the verb.
-    let rest = nom_tag_lower(rest, rest, " can't ")?;
+    let rest = alt((tag::<_, _, OracleError<'_>>(" can't "), tag("can't ")))
+        .parse(rest)
+        .ok()?
+        .0;
 
     // CR 601.3a: "... can't cast spells" — bare (untyped) cast-side prohibition.
     if let Some(tail) = nom_tag_lower(rest, rest, "cast spells") {
@@ -1201,8 +1220,14 @@ pub(crate) fn parse_per_player_conditional_prohibition(
     // a SelfRef CantAttack would be applied unconditionally, bypassing the gate.
     if let Some(tail) = nom_tag_lower(rest, rest, "attack with creatures") {
         if tail.trim_end_matches('.').is_empty() {
-            let affected =
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent));
+            let controller = match who {
+                ProhibitionScope::Controller => ControllerRef::You,
+                ProhibitionScope::Opponents => ControllerRef::Opponent,
+                ProhibitionScope::AllPlayers | ProhibitionScope::EnchantedCreatureController => {
+                    return None
+                }
+            };
+            let affected = TargetFilter::Typed(TypedFilter::creature().controller(controller));
             return Some(
                 StaticDefinition::new(StaticMode::CantAttack)
                     .affected(affected)
@@ -1237,6 +1262,43 @@ pub(crate) fn parse_per_player_conditional_prohibition(
     }
 
     None
+}
+
+/// The shared condition parser owns the leading-if condition grammar. The
+/// per-player prohibition fields retain their historical compact leaves for the
+/// exact turn-history predicates already used by Angelic Arbiter and Prahv.
+fn parse_leading_if_per_player_condition(text: &str) -> Option<ParsedCondition> {
+    let condition = parse_restriction_condition(text)?;
+    match condition {
+        ParsedCondition::QuantityComparison {
+            lhs:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::SpellsCast {
+                            scope: CountScope::Controller,
+                            filter,
+                            window: TurnWindow::ThisTurn,
+                        },
+                },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        } => Some(ParsedCondition::YouCastSpellThisTurn { filter }),
+        ParsedCondition::QuantityComparison {
+            lhs:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::AttackedThisTurn {
+                            scope: CountScope::Controller,
+                            filter,
+                        },
+                },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        } if filter.is_none() || filter == Some(TargetFilter::Typed(TypedFilter::creature())) => {
+            Some(ParsedCondition::YouAttackedThisTurn)
+        }
+        other => Some(other),
+    }
 }
 
 /// CR 109.4 + CR 109.5 + CR 115.10: Build the per-affected-player predicate
@@ -4877,6 +4939,49 @@ mod per_player_conditional_prohibition_tests {
             def.per_player_condition,
             Some(ParsedCondition::YouAttackedThisTurn)
         );
+    }
+
+    #[test]
+    fn parses_leading_if_attack_restriction_for_controller() {
+        let def = parse("If you cast a spell this turn, you can't attack with creatures.");
+        assert_eq!(def.mode, StaticMode::CantAttack);
+        assert_eq!(
+            def.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You)
+            ))
+        );
+        assert_eq!(
+            def.per_player_condition,
+            Some(ParsedCondition::YouCastSpellThisTurn { filter: None })
+        );
+        assert_eq!(def.condition, None);
+    }
+
+    #[test]
+    fn parses_leading_if_cast_restriction_for_controller() {
+        let def = parse("If you attacked with creatures this turn, you can't cast spells.");
+        assert_eq!(
+            def.mode,
+            StaticMode::CantBeCast {
+                who: ProhibitionScope::Controller
+            }
+        );
+        assert_eq!(def.affected, None);
+        assert_eq!(
+            def.per_player_condition,
+            Some(ParsedCondition::YouAttackedThisTurn)
+        );
+        assert_eq!(def.condition, None);
+    }
+
+    #[test]
+    fn leading_if_unsupported_attack_tail_declines() {
+        let text =
+            "If you cast a spell this turn, you can't attack with creatures unless you pay {1}.";
+        let lower = text.to_ascii_lowercase();
+        let tp = TextPair::new(text, &lower);
+        assert!(parse_per_player_conditional_prohibition(&tp, text).is_none());
     }
 
     /// The relative-count parser must DECLINE a bare (untyped) Angelic Arbiter

@@ -25,6 +25,7 @@ use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::statics::{
     AdditionalCostTaxAction, CostModifyMode, CrewAction, CrewContributionKind,
 };
+use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
@@ -26373,6 +26374,88 @@ fn cant_attack_opponent_cast_spell_this_turn() {
         Some(ParsedCondition::YouCastSpellThisTurn { filter: None }),
     );
     assert_eq!(def.condition, None);
+}
+
+#[test]
+fn prahv_exact_oracle_preserves_restrictions_and_chaos_hand_size_trigger() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "If you cast a spell this turn, you can't attack with creatures.\n\
+         If you attacked with creatures this turn, you can't cast spells.\n\
+         Whenever chaos ensues, you gain life equal to the number of cards in your hand.",
+        "Prahv",
+        &[],
+        &["Plane".to_string()],
+        &[],
+    );
+
+    let attack = parsed
+        .statics
+        .iter()
+        .find(|def| def.mode == StaticMode::CantAttack)
+        .expect("Prahv must emit the attack restriction");
+    assert_eq!(
+        attack.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        attack.per_player_condition,
+        Some(ParsedCondition::YouCastSpellThisTurn { filter: None })
+    );
+    assert_eq!(attack.condition, None);
+
+    let cast = parsed
+        .statics
+        .iter()
+        .find(|def| matches!(def.mode, StaticMode::CantBeCast { .. }))
+        .expect("Prahv must emit the cast restriction");
+    assert_eq!(
+        cast.mode,
+        StaticMode::CantBeCast {
+            who: ProhibitionScope::Controller
+        }
+    );
+    assert_eq!(cast.affected, None);
+    assert_eq!(
+        cast.per_player_condition,
+        Some(ParsedCondition::YouAttackedThisTurn)
+    );
+    assert_eq!(cast.condition, None);
+
+    let chaos = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::ChaosEnsues)
+        .expect("Prahv must preserve its chaos trigger");
+    let execute = chaos.execute.as_deref().expect("chaos trigger execute");
+    assert!(matches!(
+        execute.effect.as_ref(),
+        Effect::GainLife {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::HandSize {
+                    player: PlayerScope::Controller
+                }
+            },
+            player: TargetFilter::Controller,
+        }
+    ));
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "warnings: {:?}",
+        parsed.parse_warnings
+    );
+}
+
+#[test]
+fn unsupported_leading_if_attack_restriction_does_not_become_unconditional() {
+    let def = parse_static_line(
+        "If you cast a spell this turn, you can't attack with creatures unless you pay {1}.",
+    );
+    assert!(
+        def.is_none(),
+        "unsupported leading-if restriction must stay deferred, got {def:?}"
+    );
 }
 
 // --- Group A: Enchanted land type changes ---
