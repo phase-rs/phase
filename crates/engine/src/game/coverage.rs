@@ -29953,6 +29953,7 @@ mod typed_protection_fence_tests {
         );
         let cases: [PrintedCard<'_>; 1] = [
             (
+                // Printed text of Ronom Hulk.
                 "Synthetic Snow Protection Face",
                 "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
                 &["Cumulative upkeep", "Protection"],
@@ -29985,6 +29986,7 @@ mod typed_protection_fence_tests {
         // matcher cannot read from a source that never sat on the battlefield
         // and left no exit last-known information.
         let spare = parsed_face(
+            // Printed text of Spare from Evil.
             "Fenced Protection Spell",
             "Creatures you control gain protection from non-Human creatures until end of turn.",
             &[],
@@ -30026,6 +30028,7 @@ mod typed_protection_fence_tests {
         // text and flagged.
         assert!(
             features_of(&parsed_face(
+                // Printed text of Crypsis.
                 "Synthetic Opponent-Controller Quality Face",
                 "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
                 &[],
@@ -30037,6 +30040,7 @@ mod typed_protection_fence_tests {
         );
         // Reach guard: a quality that stays raw text is still flagged.
         let features = features_of(&parsed_face(
+            // Printed text of Devoted Caretaker.
             "Fenced Spell-Scoped Grant",
             "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
             &[],
@@ -30060,6 +30064,7 @@ mod typed_protection_fence_tests {
     fn dropped_qualities_stay_flagged_inert() {
         for (name, oracle, keywords, types, subtypes, quality) in [
             (
+                // Printed text of Harbinger of Spring.
                 "Non-Spirit-protection fence case",
                 "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
                 &["Protection", "Soulshift"][..],
@@ -30068,6 +30073,7 @@ mod typed_protection_fence_tests {
                 "non-spirit creatures",
             ),
             (
+                // Printed text of Tsabo Tavoc.
                 "Legend-protection fence case",
                 "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
                 &["First strike", "Protection"][..],
@@ -30099,6 +30105,7 @@ mod typed_protection_fence_tests {
     #[test]
     fn god_subtype_quality_stays_flagged_inert() {
         let face = parsed_face(
+            // Excerpt of Sigrid, God-Favored's printed text.
             "God-protection fence case",
             "Protection from God creatures",
             &["Protection"],

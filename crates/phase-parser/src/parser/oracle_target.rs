@@ -28970,6 +28970,7 @@ mod protection_quality_tests {
 
         let printed = crate::parser::parse_oracle_text(
             "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+            // Printed text of Harbinger of Spring.
             "Non-Spirit fence case",
             &strings(&["Protection", "Soulshift"]),
             &strings(&["Creature"]),
@@ -28994,6 +28995,7 @@ mod protection_quality_tests {
 
         let spare = crate::parser::parse_oracle_text(
             "Creatures you control gain protection from non-Human creatures until end of turn.",
+            // Printed text of Spare from Evil.
             "Fenced Protection Spell",
             &[],
             &strings(&["Instant"]),
