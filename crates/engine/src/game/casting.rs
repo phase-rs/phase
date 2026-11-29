@@ -16526,6 +16526,52 @@ fn resolution_spell_face_choice_available(obj: &crate::game::game_object::GameOb
             }))
 }
 
+/// CR 709.3a + CR 712.11b: the mana value of each spell face a resolution cast
+/// could elect for `obj`. Only the elected face is cast, so a cost that reads the
+/// spell's mana value is judged per face, never by the combined off-stack value of
+/// a split card (CR 709.4b).
+pub(crate) fn resolution_spell_face_mana_values(
+    obj: &crate::game::game_object::GameObject,
+) -> Vec<u32> {
+    match obj.back_face.as_ref() {
+        Some(back) if resolution_spell_face_choice_available(obj) => {
+            vec![obj.mana_cost.mana_value(), back.mana_cost.mana_value()]
+        }
+        _ => vec![obj.spell_mana_value_for(false)],
+    }
+}
+
+/// CR 118.3 + CR 118.9: whether `player` can pay the non-mana alternative cost
+/// the indexed resolution permission substitutes, for a spell of
+/// `spell_mana_value`. A permission with no such cost passes.
+fn resolution_alternative_cost_payable(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    permission_index: CastingPermissionIndex,
+    spell_mana_value: u32,
+) -> bool {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return false;
+    };
+    match obj.casting_permissions.get(permission_index.0) {
+        Some(CastingPermission::ExileWithAltCost {
+            alt_ability_cost: Some(cost),
+            ..
+        }) => super::costs::can_pay(
+            state,
+            player,
+            object_id,
+            &super::casting_costs::concretize_spell_mana_value_cost(cost, spell_mana_value),
+            &super::costs::PaymentScope::Activation {
+                excluded_sources: &std::collections::HashSet::new(),
+                ability_index: None,
+            },
+        ),
+        _ => true,
+    }
+}
+
 /// The legal spell faces of a card under one frozen resolution-time policy.
 /// `back` is false for single-face cards, spell/land MDFCs, and land/land
 /// cards; no land face can become a resolution cast candidate.
@@ -17076,6 +17122,15 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 object,
                 &policy.constraint,
                 Some(object.spell_mana_value()),
+            )
+            // CR 709.3a + CR 118.3: only this face is cast, so the alternative
+            // cost it would pay is judged at this face's mana value.
+            && resolution_alternative_cost_payable(
+                &projected,
+                player,
+                object_id,
+                permission_index,
+                object.spell_mana_value(),
             )
             && {
                 #[cfg(test)]

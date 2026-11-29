@@ -10868,6 +10868,42 @@ fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     }
 }
 
+/// CR 601.2a + CR 601.2f + CR 709.3a: an alternative cost that reads the spell's
+/// own mana value ("pay life equal to its mana value", "an amount of {E} equal to
+/// its mana value") is a fixed amount once the spell is proposed: the card is on
+/// the stack then, so a split card is only its chosen half. The engine keeps the
+/// card in its origin zone until the cast finalizes, where `SelfManaValue` would
+/// read the combined off-stack value (CR 709.4b), so the amount is bound to
+/// `spell_mana_value` here, the same way an announced X is bound above.
+pub(crate) fn concretize_spell_mana_value_cost(
+    cost: &AbilityCost,
+    spell_mana_value: u32,
+) -> AbilityCost {
+    let bind = |amount: &QuantityExpr| match amount {
+        QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        } => QuantityExpr::Fixed {
+            value: i32::try_from(spell_mana_value).unwrap_or(i32::MAX),
+        },
+        other => other.clone(),
+    };
+    match cost {
+        AbilityCost::PayLife { amount } => AbilityCost::PayLife {
+            amount: bind(amount),
+        },
+        AbilityCost::PayEnergy { amount } => AbilityCost::PayEnergy {
+            amount: bind(amount),
+        },
+        AbilityCost::Composite { costs } => AbilityCost::Composite {
+            costs: costs
+                .iter()
+                .map(|cost| concretize_spell_mana_value_cost(cost, spell_mana_value))
+                .collect(),
+        },
+        _ => cost.clone(),
+    }
+}
+
 /// Final step: create stack entry and record activation.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_ability_entry(
@@ -12145,6 +12181,18 @@ fn check_additional_cost_or_pay_with_kept_cost(
             casting_permission_index,
         )
     };
+    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
+    let alt_ability_cost = alt_ability_cost.map(|cost| {
+        state.objects.get(&object_id).map_or(cost.clone(), |obj| {
+            concretize_spell_mana_value_cost(
+                &cost,
+                obj.spell_mana_value_with_announced_x(
+                    casting_variant == CastingVariant::Fuse,
+                    ability.chosen_x.unwrap_or(0),
+                ),
+            )
+        })
+    });
     if let Some(alt_cost) = alt_ability_cost {
         let mut pending = pending_cast_keeping(
             object_id,

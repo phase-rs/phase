@@ -356,7 +356,10 @@ fn raptor_not_cast_from_hand_exiles_nothing() {
 /// CR 118.9 + CR 608.2g: the alternative cost is charged wherever the offered
 /// card is, not only in exile. A stand-in sorcery (the Conduit of Worlds shape
 /// with Bismuth Mindrender's life cost) casts a graveyard card by paying life
-/// equal to its mana value, and the cast is not free.
+/// equal to its mana value, and the cast is not free. No printed card casts a
+/// card outside exile with a non-mana alternative cost during resolution (Amped
+/// Raptor, The Infamous Cruelclaw and Bismuth Mindrender all cast from exile),
+/// so this guards the every-zone read in `elected_cast_alternative_ability_cost`.
 #[test]
 fn alternative_cost_cast_from_a_graveyard_pays_the_alternative_cost() {
     const STAND_IN: &str = "Choose target creature card in your graveyard. You may cast \
@@ -400,5 +403,55 @@ fn alternative_cost_cast_from_a_graveyard_pays_the_alternative_cost() {
         runner.state().players[0].life,
         life_before - 2,
         "a graveyard card cast this way pays life equal to its mana value"
+    );
+}
+
+/// CR 709.3a + CR 709.4b + CR 118.9: a split card exiled by the trigger is
+/// offered when either half's mana value is payable, only a payable half can be
+/// elected, and the energy paid is the chosen half's mana value (Assault, mana
+/// value 1), not the combined value the card has in exile (Assault // Battery, 5).
+#[test]
+fn raptor_energy_cast_of_a_split_card_pays_the_chosen_half() {
+    let mut table = table("Assault");
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert_eq!(
+        open_offer(&table.runner).map(|(card, _)| card),
+        Some(table.hit),
+        "a half the player can pay for is offered, found {:?}",
+        table.runner.state().waiting_for
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    // Battery (mana value 4) can't be paid with {E}{E}, so Assault is the only
+    // face that may be elected and no face choice is asked.
+    assert!(
+        !matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "an unpayable half is not offered as a face"
+    );
+    for _ in 0..10 {
+        if !matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            break;
+        }
+        table
+            .runner
+            .choose_first_legal_target()
+            .expect("Assault targets any target");
+    }
+    assert_eq!(
+        energy(&table.runner),
+        1,
+        "Assault costs {{E}} for its own mana value 1, found {:?}",
+        table.runner.state().waiting_for
     );
 }
