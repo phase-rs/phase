@@ -44,7 +44,7 @@ fn board() -> GameScenario {
 }
 
 /// Absolute Virtue under `player`, with its printed characteristics: legendary
-/// Avatar Warrior, {6}{W}{W}, 8/8, Flying, "can't be countered", and the
+/// Avatar Warrior, {6}{W}{U}, 8/8, Flying, "can't be countered", and the
 /// printed protection-from-opponents ability. Built rather than looked up, so
 /// the test needs no fixture row; the Oracle text is the pinned printing's.
 fn absolute_virtue(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
@@ -52,7 +52,7 @@ fn absolute_virtue(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
         .as_legendary()
         .with_subtypes(vec!["Avatar", "Warrior"])
         .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::White, ManaCostShard::White],
+            shards: vec![ManaCostShard::White, ManaCostShard::Blue],
             generic: 6,
         })
         .from_oracle_text_with_keywords(&["Flying"], ABSOLUTE_VIRTUE)
@@ -324,9 +324,15 @@ fn make_team_b_active(runner: &mut GameRunner) {
     runner.state_mut().waiting_for = WaitingFor::Priority { player: P2 };
 }
 
-/// Selfless Squire on P0's battlefield from its verbatim Oracle text.
+/// Selfless Squire on P0's battlefield with its printed characteristics:
+/// Human Soldier, {3}{W}, 1/1, Flash, and its verbatim Oracle text.
 fn add_squire(sc: &mut GameScenario) -> ObjectId {
     sc.add_creature(P0, "Selfless Squire", 1, 1)
+        .with_subtypes(vec!["Human", "Soldier"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 3,
+        })
         .from_oracle_text_with_keywords(&["Flash"], SELFLESS_SQUIRE_TEXT)
         .id()
 }
@@ -417,7 +423,12 @@ fn two_opponents_simultaneous_attacks_are_two_prevention_applications() {
     let mut sc = board();
     let virtue = absolute_virtue(&mut sc, P0);
     let squire = add_squire(&mut sc);
-    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT);
+    // Printed {G}; the cost is set after the builder's internal Oracle parse.
+    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        });
     let teammate_creature = sc.add_creature(P1, "Teammate Bear", 1, 1).id();
     let p2_attacker = sc.add_creature(P2, "Opponent Two Bear", 1, 1).id();
     let p3_attacker = sc.add_creature(P3, "Opponent Three Bear", 1, 1).id();
@@ -489,7 +500,12 @@ fn two_attackers_from_one_opponent_are_one_prevention_application() {
     let mut sc = board();
     absolute_virtue(&mut sc, P0);
     let squire = add_squire(&mut sc);
-    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT);
+    // Printed {G}; the cost is set after the builder's internal Oracle parse.
+    sc.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES_TEXT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        });
     let attacker_a = sc.add_creature(P2, "Opponent Two Bear A", 1, 1).id();
     let attacker_b = sc.add_creature(P2, "Opponent Two Bear B", 1, 1).id();
     let mut runner = build_layered(sc);
