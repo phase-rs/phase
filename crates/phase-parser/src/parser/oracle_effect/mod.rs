@@ -67173,9 +67173,10 @@ mod search_closing_shuffle_tests {
 
     /// CR 608.2c + CR 701.23a + CR 701.24a: a search's own closing shuffle
     /// names no card, so the found card stays the walk's nearest typed
-    /// referent. One hostile per conjunct: an optional shuffle (the population
-    /// walk's guard, conjunct (c)) and a non-search predecessor (conjunct (d))
-    /// each refuse, and a printed shuffle that closes no search stays opaque.
+    /// referent. One hostile per refusal: an optional shuffle (refused by the
+    /// population walk's guard) and a non-search predecessor (refused by the
+    /// search check) each refuse, and a printed shuffle that closes no search
+    /// stays opaque.
     #[test]
     fn search_closing_shuffle_keeps_the_found_card_as_referent() {
         let clauses = chain_clauses(
@@ -67217,14 +67218,14 @@ mod search_closing_shuffle_tests {
         assert_eq!(search_closed_by_shuffle(&clauses, 1), Some(0));
         assert!(chain_has_prior_typed_referent(&clauses, false));
 
-        // Hostile (a), conjunct (c): an optional shuffle is guarded.
+        // Hostile (a): an optional shuffle is refused by the population walk's guard.
         let mut optional = clauses.clone();
         optional[1].is_optional = true;
         assert_eq!(search_closed_by_shuffle(&optional, 1), None);
         assert!(!chain_has_prior_typed_referent(&optional, false));
 
-        // Hostile (b), conjunct (d): the shuffle is still transparent, but the
-        // clause before it is not a search.
+        // Hostile (b): the shuffle is still transparent, but the clause before
+        // it is not a search.
         let mut drawn = clauses.clone();
         drawn[0].parsed.effect = Effect::Draw {
             count: QuantityExpr::Fixed { value: 1 },
