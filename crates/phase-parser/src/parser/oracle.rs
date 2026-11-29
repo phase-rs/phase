@@ -4552,7 +4552,7 @@ fn is_spell_resolution_instruction_line(
         return false;
     }
 
-    if is_saga_chapter(&lower)
+    if is_saga_chapter(line)
         || is_flashback_equal_mana_cost(&lower)
         || lower_starts_with(&lower, "commander ninjutsu ")
         || lower_starts_with(&lower, "escape")
@@ -9567,7 +9567,7 @@ fn parse_normalized_oracle_ir(
         }
 
         // Priority 12: Roman numeral chapters (saga) — skip
-        if is_saga_chapter(&lower) {
+        if is_saga_chapter(dispatch_line) {
             i += 1;
             continue;
         }
