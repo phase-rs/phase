@@ -658,8 +658,7 @@ fn parse_body_end(input: &str) -> OracleResult<'_, ()> {
 /// CR 707.9b + CR 205.1a: "<copy subject><copula> a(n) <descriptor list>" with
 /// no P/T and no "in addition to its other types" carve-out — the exception
 /// supplies the copy's colors and types outright (Benthic Anomaly: "and it's a
-/// colorless Eldrazi creature"; Taskmaster, Mercenary Mimic: "he's a legendary
-/// Human Mercenary Villain creature").
+/// colorless Eldrazi creature").
 ///
 /// The list must name a core type and consist only of descriptor words
 /// (colors, "colorless", supertypes, core types, subtypes) before any keyword
