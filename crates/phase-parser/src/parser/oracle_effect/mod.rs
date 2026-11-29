@@ -52121,6 +52121,9 @@ fn unsupported_search_result_guard(
     ctx: &ParseContext,
 ) -> Option<(String, ParsedEffectClause)> {
     adjacent_search_result_owners(clauses, ctx, None)?;
+    if search_result_reveal_guard(text, clauses, ctx).is_some() {
+        return None;
+    }
     let mut trial = ctx.clone_throwaway();
     let ClauseAst::Conditional {
         guard: ConditionalGuard::Unlowered(GuardReading::State),
@@ -52131,19 +52134,77 @@ fn unsupported_search_result_guard(
         return None;
     };
     let body = lower_clause_ast(*clause, &mut trial, &clause_text);
-    if !matches!(
+    if !is_search_result_delivery(&body) {
+        return None;
+    }
+    Some((clause_text, body))
+}
+
+// CR 608.2c: a guarded body that moves exactly the adjacent search's found
+// card (forwarded as the parent target) and nothing else.
+fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
+    matches!(
         body.effect,
         Effect::ChangeZone {
             target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
             ..
         }
-    ) || body.multi_target.is_some()
-        || body.sub_ability.is_some()
-        || is_ownership_candidate(GuardReading::State, &body)
-    {
+    ) && body.multi_target.is_none()
+        && body.sub_ability.is_none()
+        && !is_ownership_candidate(GuardReading::State, body)
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
+/// <deliver the found card>" directly after a search that reveals the card it finds.
+/// "This way" names that search's reveal, so the revealed card is the found card and
+/// the guard reads the delivery's own found-card target (Nazahn, Revered Bladesmith).
+///
+/// Shapes that stay on the existing `search_result_condition` refusal: unrecognized
+/// descriptions, non-revealing searches, multi-owner folds, non-delivery bodies,
+/// non-adjacent searches, and searches whose own default delivery is present.
+fn search_result_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let owners = adjacent_search_result_owners(clauses, ctx, None)?;
+    let [owner] = owners.as_slice() else {
+        return None;
+    };
+    // CR 608.2c: `has_conditional_search_result_destination` has suppressed the
+    // search's default delivery, so the guarded put and its Otherwise are the
+    // search's only deliveries. A hand-fold owner, whose default Hand destination
+    // is still present, keeps the refusal.
+    let owner_clause = clauses.iter().rev().find(|clause| clause.id == *owner)?;
+    if !matches!(
+        owner_clause.disposition,
+        ClauseDisposition::Emit {
+            intrinsic: None,
+            followup: None
+        }
+    ) {
         return None;
     }
-    Some((clause_text, body))
+    // CR 701.20a: the search itself reveals what it finds, either fused into the
+    // search or as the adjacent reveal continuation `adjacent_search_result_owners`
+    // already proved belongs to `owner`.
+    let reveals = matches!(
+        owner_clause.parsed.effect,
+        Effect::SearchLibrary { reveal: true, .. }
+    ) || matches!(
+        clauses.last().map(|clause| &clause.disposition),
+        Some(ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::SearchRevealResult)
+        })
+    );
+    if !reveals {
+        return None;
+    }
+    let (guard, body) = conditions::split_leading_conditional(text)?;
+    let condition = conditions::parse_you_reveal_this_way_condition(&guard)?;
+    let mut trial = ctx.clone_throwaway();
+    let delivery = lower_clause_ast(parse_clause_ast(&body, &mut trial), &mut trial, &body);
+    is_search_result_delivery(&delivery).then_some((condition, body))
 }
 
 /// Parse an effect chain into its IR. A thin wrapper around
@@ -54083,6 +54144,15 @@ fn parse_effect_chain_ir_body(
         // declare the target as slot 0.
         let (condition, text) = if condition.is_none() {
             match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+                Some((cond, body)) => (Some(cond), body),
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
+        let (condition, text) = if condition.is_none() {
+            match search_result_reveal_guard(&text, builder.clauses(), ctx) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }

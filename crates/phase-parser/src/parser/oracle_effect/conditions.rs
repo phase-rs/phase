@@ -1961,6 +1961,50 @@ fn parse_if_revealed_card_type_conditional(text: &str) -> Option<(AbilityConditi
     ))
 }
 
+/// CR 608.2c + CR 701.20a: "you reveal <card description> this way" — a
+/// predicate over the card the caller-proven preceding instruction revealed.
+/// Not part of the context-free condition ladder: "this way" needs its producer.
+///
+/// `guard` is the leading condition fragment as [`split_leading_conditional`]
+/// returns it ("If you reveal a card named Hammer of Nazahn this way"). The
+/// description is any type phrase the shared type-phrase reader consumes
+/// completely; the result tests the gated node's own object target.
+pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<AbilityCondition> {
+    let lower = guard.to_lowercase();
+    let pair = TextPair::new(guard, &lower);
+    let rest = parse_leading_conditional_prefix(&lower)?;
+    let (desc_lower, _) = (
+        tag::<_, _, OracleError<'_>>("you reveal "),
+        nom_primitives::parse_article,
+    )
+        .parse(rest)
+        .ok()?;
+    let (tail_lower, _) = take_until::<_, _, OracleError<'_>>(" this way")
+        .parse(desc_lower)
+        .ok()?;
+    all_consuming((tag::<_, _, OracleError<'_>>(" this way"), opt(tag("."))))
+        .parse(tail_lower)
+        .ok()?;
+    let from_desc = pair.original_remainder(desc_lower)?;
+    let tail = pair.original_remainder(tail_lower)?;
+    let description = from_desc.strip_suffix(tail)?; // allow-noncombinator: split at a TextPair-mapped boundary, as split_leading_conditional does (conditions.rs:175)
+    let (filter, unconsumed) = parse_type_phrase_folding(description);
+    if !unconsumed.trim().is_empty() {
+        return None;
+    }
+    match &filter {
+        TargetFilter::Any => return None,
+        TargetFilter::Typed(typed) if *typed == TypedFilter::default() => return None,
+        _ => {}
+    }
+    Some(referent_condition(
+        filter,
+        ReferentTense::Present,
+        ObjectScope::Target,
+        None,
+    ))
+}
+
 /// CR 701.20a + CR 608.2c: `"If all cards revealed this way are <types> cards,
 /// …"` — gates a sub_ability on EVERY card the preceding reveal produced having
 /// the type (Game Preserve). The revealed set is the chain's tracked set, so
@@ -19775,4 +19819,67 @@ fn its_a_subtype_spell_in_a_cast_trigger_binds_the_event_spell() {
     assert!(names_spell_phrase("saga spell"));
     assert!(!names_spell_phrase("saga"));
     assert!(!names_spell_phrase("spellshaper"));
+}
+
+#[cfg(test)]
+mod you_reveal_this_way_tests {
+    use super::*;
+
+    fn found_card_filter(guard: &str) -> Option<TypedFilter> {
+        match parse_you_reveal_this_way_condition(guard)? {
+            AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(typed),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            } => Some(typed),
+            other => panic!("unexpected reveal-outcome predicate: {other:?}"),
+        }
+    }
+
+    /// CR 608.2c + CR 201.2: the named description keeps the printed name's case.
+    #[test]
+    fn you_reveal_a_named_card_this_way_reads_the_found_card_name() {
+        let typed = found_card_filter("If you reveal a card named Hammer of Nazahn this way")
+            .expect("named description");
+        assert!(
+            typed.properties.contains(&FilterProp::Named {
+                name: "Hammer of Nazahn".to_string()
+            }),
+            "{typed:?}"
+        );
+    }
+
+    /// CR 608.2c + CR 205.2a: any fully consumed type phrase is a description,
+    /// not only a name (the grammar's class reach).
+    #[test]
+    fn you_reveal_a_typed_card_this_way_reads_the_found_card_type() {
+        let typed =
+            found_card_filter("If you reveal a creature card this way").expect("typed description");
+        assert!(
+            typed.type_filters.contains(&TypeFilter::Creature),
+            "{typed:?}"
+        );
+    }
+
+    #[test]
+    fn you_reveal_this_way_declines_partial_or_foreign_grammar() {
+        for guard in [
+            // An unconsumed description (Selfie Preservation's art predicate).
+            "If you reveal a card with a tree in its art this way",
+            // No described card.
+            "If you revealed it this way",
+            // The passive sibling owns this head.
+            "If a creature card is revealed this way",
+            // A trailing conjunct after "this way".
+            "If you reveal a card named Hammer of Nazahn this way and you control a creature",
+            // No "this way" producer reference.
+            "If you reveal a card named Hammer of Nazahn",
+        ] {
+            assert!(
+                parse_you_reveal_this_way_condition(guard).is_none(),
+                "{guard}"
+            );
+        }
+    }
 }
