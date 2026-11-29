@@ -19,9 +19,9 @@
 //! milled trigger fires as a consequence. No synthetic `GameEvent` is injected.
 
 use engine::database::card_db::CardDatabase;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
@@ -999,5 +999,232 @@ fn wise_mothman_target_selection_never_bricks_pending_trigger() {
         p1p1_counters(&runner, creatures[0]),
         1,
         "the single chosen creature must receive exactly one +1/+1 counter"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Lo and Li, Royal Advisors — "Whenever an opponent discards a card or mills
+// one or more cards, put a +1/+1 counter on each Advisor you control."
+// ---------------------------------------------------------------------------
+//
+// The trigger sentence declares TWO abilities (CR 603.1 + CR 603.2), and the
+// parser now emits two definitions (see
+// `oracle_trigger_tests::discard_or_mill_splits_into_two_triggers`). These are
+// the runtime witnesses for both halves against the real card:
+//
+//   * opponent discards -> one counter on each Advisor (the half that already
+//     worked; it stays alive after the split),
+//   * opponent mills four cards in ONE instruction -> exactly one counter on
+//     each Advisor (CR 701.17a + CR 603.2c: the batched "one or more" half
+//     fires once per mill instruction, not once per card),
+//   * the controller mills their own library -> no counter (the mill half is
+//     opponent-scoped).
+//
+// Both halves share one effect: `PutCounterAll` on each Advisor P0 controls.
+
+/// Index of the `{2}{U/B}: Target player mills four cards` activated ability.
+fn lo_and_li_mill_ability_index(runner: &GameRunner, source: ObjectId) -> usize {
+    runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::Mill { .. }))
+        .expect("Lo and Li's mill ability must be present")
+}
+
+/// Activate `source`'s ability `ability_index` at `target`, answering the
+/// announcement prompts (target, floated-mana finalization) and stopping once
+/// the ability sits on the stack under normal priority.
+///
+/// CR 601.2c: `expect_target_prompt` distinguishes the two abilities driven
+/// through here. Lo and Li's "target player mills four cards" has BOTH players
+/// legal, so the engine must surface a `TargetSelection` and the test asserts
+/// it did. Cunning Advisor's "target opponent discards a card" has exactly one
+/// legal target in a two-player game, so the engine auto-selects it and no
+/// prompt appears; the `ChooseTarget` arm then simply never runs.
+fn activate_ability_at_player(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    ability_index: usize,
+    target: PlayerId,
+    expect_target_prompt: bool,
+) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the ability");
+
+    let mut saw_target_prompt = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                saw_target_prompt = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(target)),
+                    })
+                    .expect("choose the ability's player target");
+            }
+            // CR 601.2g: the engine parks floated mana for final confirmation
+            // even under `CastPaymentMode::Auto`.
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("finalize the floated mana payment");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt while activating: {other:?}"),
+        }
+    }
+    if expect_target_prompt {
+        assert!(
+            saw_target_prompt,
+            "the ability must ask for its player target"
+        );
+    }
+}
+
+/// Activate Lo and Li's mill ability at `target` and settle the stack.
+fn activate_lo_and_li_mill(runner: &mut GameRunner, source: ObjectId, target: PlayerId) {
+    let ability_index = lo_and_li_mill_ability_index(runner, source);
+    activate_ability_at_player(runner, source, ability_index, target, true);
+    runner.advance_until_stack_empty();
+}
+
+/// Lo and Li plus a second Advisor on P0's battlefield, both libraries stocked
+/// so either player can be milled for four, and {2}{U/B} floating for one
+/// activation. Returns the two Advisor ids.
+fn lo_and_li_board(db: &'static CardDatabase) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let lo_and_li = scenario.add_real_card(P0, "Lo and Li, Royal Advisors", Zone::Battlefield, db);
+    // Second Advisor: Cunning Advisor ({T}: Target opponent discards a card) —
+    // also the discard-half witness's source.
+    let advisor = scenario.add_real_card(P0, "Cunning Advisor", Zone::Battlefield, db);
+
+    for _ in 0..8 {
+        scenario.add_real_card(P1, "Lightning Bolt", Zone::Library, db);
+        scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    }
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    // {2}{U/B}: the hybrid pip is payable with blue.
+    add_blue_mana(&mut runner);
+    add_blue_mana(&mut runner);
+    add_blue_mana(&mut runner);
+    (runner, lo_and_li, advisor)
+}
+
+/// CR 701.17a + CR 603.2c: the opponent mills FOUR cards in one instruction, so
+/// the batched mill half fires ONCE and puts exactly one +1/+1 counter on each
+/// Advisor. A per-card matcher would put four on each and fail this assertion.
+#[test]
+fn lo_and_li_opponent_mill_fires_once_and_counters_each_advisor() {
+    let Some(db) = load_db() else {
+        return;
+    };
+
+    let (mut runner, lo_and_li, advisor) = lo_and_li_board(db);
+    activate_lo_and_li_mill(&mut runner, lo_and_li, P1);
+
+    assert_eq!(
+        runner.state().players[1].graveyard.len(),
+        4,
+        "the ability must really mill P1 four cards"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, lo_and_li),
+        1,
+        "the mill half is batched: one counter on Lo and Li, not one per milled card"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, advisor),
+        1,
+        "the mill half is batched: one counter on the other Advisor"
+    );
+}
+
+/// Hostile control for the opponent scope: when P0 mills their OWN library, the
+/// opponent-scoped mill half must not fire, and its negative is reachable (the
+/// four cards really were milled).
+#[test]
+fn lo_and_li_own_mill_puts_no_counter() {
+    let Some(db) = load_db() else {
+        return;
+    };
+
+    let (mut runner, lo_and_li, advisor) = lo_and_li_board(db);
+    activate_lo_and_li_mill(&mut runner, lo_and_li, P0);
+
+    assert_eq!(
+        runner.state().players[0].graveyard.len(),
+        4,
+        "the ability must really mill P0 four cards (a vacuous negative would prove nothing)"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, lo_and_li),
+        0,
+        "an opponent-scoped mill trigger must not fire when its controller mills"
+    );
+    assert_eq!(p1p1_counters(&runner, advisor), 0);
+}
+
+/// Paired positive for the OTHER half of the same sentence: an opponent really
+/// discards a card, and the (non-batched) discard half fires once. This is the
+/// reach guard proving the split did not break the first half, and the exact
+/// control that a regressed split (mill half swallowed by the discard arm) would
+/// fail only on the mill rows above.
+#[test]
+fn lo_and_li_opponent_discard_counters_each_advisor() {
+    let Some(db) = load_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let lo_and_li = scenario.add_real_card(P0, "Lo and Li, Royal Advisors", Zone::Battlefield, db);
+    let advisor = scenario.add_real_card(P0, "Cunning Advisor", Zone::Battlefield, db);
+    // Exactly one card in P1's hand: the discard resolves without a choice
+    // prompt, so the test does not have to answer "which card".
+    scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let discard_index = runner.state().objects[&advisor]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::Discard { .. }))
+        .expect("Cunning Advisor's {T} discard ability");
+    // Cunning Advisor's "target opponent" has one legal target in a two-player
+    // game, so the engine auto-selects it without a `TargetSelection` prompt.
+    activate_ability_at_player(&mut runner, advisor, discard_index, P1, false);
+    runner.advance_until_stack_empty();
+
+    let p1 = &runner.state().players[1];
+    assert!(
+        p1.hand.is_empty(),
+        "P1 must really have discarded their only card; hand = {:?}",
+        p1.hand
+    );
+    assert_eq!(
+        p1.graveyard.len(),
+        1,
+        "the discarded card must be in P1's graveyard"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, lo_and_li),
+        1,
+        "the discard half must put one counter on Lo and Li"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, advisor),
+        1,
+        "the discard half must put one counter on the other Advisor"
     );
 }

@@ -17,6 +17,7 @@ use crate::parser::oracle_nom::enters_under::{
 use crate::parser::parse_oracle_text;
 use crate::parser::swallow_evidence::UnitEvidence;
 use crate::types::ability::extract_target_filter_from_effect;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::CardPlayMode::{Cast, Play};
 use crate::types::ability::CastFromZoneDriver::{DuringResolution, LingeringPermission};
 use crate::types::ability::{
@@ -6975,11 +6976,19 @@ fn effect_damage_to_defending_player_counts_defending_player_objects() {
                             filter: TargetFilter::Typed(tf),
                         },
                 },
-            target: TargetFilter::DefendingPlayer,
+            target:
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
             damage_source: None,
             excess: _,
         } => {
-            assert_eq!(tf.controller, Some(ControllerRef::DefendingPlayer));
+            assert_eq!(
+                tf.controller,
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })
+            );
             assert!(tf
                 .type_filters
                 .iter()
@@ -24245,7 +24254,7 @@ fn optional_target_detector_masks_quoted_granted_abilities() {
 
 #[test]
 fn optional_target_detector_declines_effects_without_a_declined_target_representation() {
-    // CR 115.1 + CR 115.6: these eight effects have no representation for a
+    // CR 115.1 + CR 115.6: these seven effects have no representation for a
     // declined optional target yet, so the detector keeps their base behavior.
     // Every row pairs the declining effect with the same text under
     // `destroy_stand_in`: the text evidence alone is sufficient, so only the
@@ -24331,30 +24340,6 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::Token` treats a declined `attach_to` host as named and creates
-    // no token (Cut In; Eriette's Whisper; Gadwick's First Duel; Living
-    // Lectern; Shatter the Oath; Twisted Fealty; Witch's Mark).
-    for text in [
-        "Create a Young Hero Role token attached to up to one target creature you control.",
-        "Create a Wicked Role token attached to up to one target creature you control.",
-        "Create a Wicked Role token attached to up to one target creature.",
-        "Create a Cursed Role token attached to up to one target creature.",
-        "Create a Sorcerer Role token attached to up to one other target creature you control.",
-    ] {
-        let token = parse_effect(text);
-        assert!(matches!(token, Effect::Token { .. }), "{text}: {token:?}");
-        assert_eq!(
-            extract_optional_target_multi_target(text, &token),
-            None,
-            "{text}"
-        );
-        assert_eq!(
-            extract_optional_target_multi_target(text, &destroy_stand_in()),
-            Some(MultiTargetSpec::fixed(0, 1)),
-            "{text}"
-        );
-    }
-
     // `Effect::DealDamage` is one segment of a damage compound; a declined
     // segment would inherit the PREVIOUS segment's player target through
     // `inherited_parent_occurrences` (which gates only object targets on an
@@ -24393,6 +24378,38 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
     assert_eq!(
         extract_optional_target_multi_target(transform_text, &destroy_stand_in()),
         Some(MultiTargetSpec::fixed(0, 1))
+    );
+}
+
+/// A Role token's `attach_to` host is a printed target the spell may decline,
+/// so the detector stamps the announced min-0 count instead of excluding
+/// `Effect::Token`. The host filter is typed, so the effect-capacity exclusion
+/// is the only thing that used to decline these rows.
+#[test]
+fn optional_target_detector_stamps_a_role_token_host() {
+    for text in [
+        "Create a Young Hero Role token attached to up to one target creature you control.",
+        "Create a Wicked Role token attached to up to one target creature you control.",
+        "Create a Wicked Role token attached to up to one target creature.",
+        "Create a Cursed Role token attached to up to one target creature.",
+        "Create a Sorcerer Role token attached to up to one other target creature you control.",
+    ] {
+        let token = parse_effect(text);
+        assert!(matches!(token, Effect::Token { .. }), "{text}: {token:?}");
+        assert_eq!(
+            extract_optional_target_multi_target(text, &token),
+            Some(MultiTargetSpec::fixed(0, 1)),
+            "{text}"
+        );
+    }
+    // Negative reach guard: a Token host with no printed quantifier keeps its
+    // mandatory target and carries no announced count.
+    let mandatory = "Create a Wicked Role token attached to target creature you control.";
+    let token = parse_effect(mandatory);
+    assert!(matches!(token, Effect::Token { .. }), "{token:?}");
+    assert_eq!(
+        extract_optional_target_multi_target(mandatory, &token),
+        None
     );
 }
 
@@ -24592,13 +24609,12 @@ fn gold_rush_second_sentence_pump_recovers_up_to_one() {
 }
 
 #[test]
-fn token_attach_to_keeps_base_behavior_while_the_effect_is_excluded() {
-    // Residual (labelled, not a spec claim): `Effect::Token` treats a declined
-    // `attach_to` host as named — the token is never created — so the detector
-    // excludes the effect and these clauses keep base behavior (no announced
-    // count). Follow-up: `token.rs`'s host-request derivation must treat a
-    // declined optional host as `NotRequested`, then lift the exclusion.
-    // Witnesses: the seven printed Role carriers.
+fn role_token_optional_host_is_stamped_as_up_to_one() {
+    // A Role token's printed "attached to up to one target creature" host is an
+    // announced, declinable target: the token seam already leaves the token
+    // uncreated when no host is bound, so the clause carries the min-0 count
+    // instead of keeping a mandatory host. Witnesses: the seven printed Role
+    // carriers.
     for (name, text) in [
         (
             "Cut In",
@@ -24642,13 +24658,104 @@ fn token_attach_to_keeps_base_behavior_while_the_effect_is_excluded() {
             clause.effect
         );
         assert_eq!(
-            clause.multi_target, None,
+            clause.multi_target,
+            Some(MultiTargetSpec::fixed(0, 1)),
             "{name}: {:?}",
             clause.multi_target
         );
-        // CR 115.6: the Attach-host flag is the only other optionality
-        // authority and belongs to Attach; a Token clause never carries it.
+        // The Attach-host flag stays Attach-only; a Token clause is optional
+        // through the min-0 count alone.
         assert!(!clause.optional_targeting, "{name}");
+    }
+}
+
+// Verbatim Oracle text (reminder text included) from
+// `crates/engine/tests/fixtures/integration_cards/`.
+const CUT_IN_ORACLE: &str = "Cut In deals 4 damage to target creature.\nCreate a Young Hero Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature has \"Whenever this creature attacks, if its toughness is 3 or less, put a +1/+1 counter on it.\")";
+const ERIETTES_WHISPER_ORACLE: &str = "Target opponent discards two cards. Create a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const LIVING_LECTERN_ORACLE: &str = "{1}, Sacrifice this creature: Draw a card. Create a Sorcerer Role token attached to up to one other target creature you control. Activate only as a sorcery. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1 and has \"Whenever this creature attacks, scry 1.\")";
+const SHATTER_THE_OATH_ORACLE: &str = "Destroy target creature or enchantment. Create a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const TWISTED_FEALTY_ORACLE: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.\nCreate a Wicked Role token attached to up to one target creature. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const WITCHS_MARK_ORACLE: &str = "You may discard a card. If you do, draw two cards.\nCreate a Wicked Role token attached to up to one target creature you control. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)";
+const GADWICKS_FIRST_DUEL_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a Cursed Role token attached to up to one target creature. (If you control another Role on it, put that one into the graveyard. Enchanted creature is 1/1.)\nII — Scry 2.\nIII — When you next cast an instant or sorcery spell with mana value 3 or less this turn, copy that spell. You may choose new targets for the copy.";
+
+/// The six `target_wrong` Role carriers plus Gadwick's First Duel, parsed as
+/// whole cards: the printed Role-token clause lowers to an `Effect::Token`
+/// (however deep in the sub-ability chain, gated child, or Saga chapter) whose
+/// `attach_to` host carries the declinable min-0 count, and no clause falls back
+/// to the honest-refusal node.
+#[test]
+fn role_token_carriers_stamp_the_optional_host_on_the_full_card() {
+    for (name, text, types, subtypes) in [
+        ("Cut In", CUT_IN_ORACLE, &["Sorcery"][..], &[] as &[&str]),
+        (
+            "Eriette's Whisper",
+            ERIETTES_WHISPER_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Living Lectern",
+            LIVING_LECTERN_ORACLE,
+            &["Artifact", "Creature"][..],
+            &["Construct"][..],
+        ),
+        (
+            "Shatter the Oath",
+            SHATTER_THE_OATH_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Twisted Fealty",
+            TWISTED_FEALTY_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Witch's Mark",
+            WITCHS_MARK_ORACLE,
+            &["Sorcery"][..],
+            &[] as &[&str],
+        ),
+        (
+            "Gadwick's First Duel",
+            GADWICKS_FIRST_DUEL_ORACLE,
+            &["Enchantment"][..],
+            &["Saga"][..],
+        ),
+    ] {
+        let owned = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let parsed = parse_oracle_text(text, name, &[], &owned(types), &owned(subtypes));
+        let defs = all_ability_defs(&parsed);
+        assert!(
+            defs.iter().all(|def| unimplemented_name(def).is_none()),
+            "{name}: {defs:#?}"
+        );
+        let mut seen: Vec<*const AbilityDefinition> = Vec::new();
+        let tokens: Vec<_> = defs
+            .into_iter()
+            .filter(|def| matches!(def.effect.as_ref(), Effect::Token { .. }))
+            // `all_ability_defs` reaches a nested node once through its own root
+            // and once through its parent's chain walk; compare the printed
+            // clause, not the traversal count.
+            .filter(|def| {
+                let key = std::ptr::from_ref(*def);
+                let first_seen = !seen.iter().any(|prior| prior == &key);
+                if first_seen {
+                    seen.push(key);
+                }
+                first_seen
+            })
+            .collect();
+        assert_eq!(tokens.len(), 1, "{name}: one Role-token clause");
+        assert_eq!(
+            tokens[0].multi_target,
+            Some(MultiTargetSpec::fixed(0, 1)),
+            "{name}: {:?}",
+            tokens[0].multi_target
+        );
+        assert!(!tokens[0].optional_targeting, "{name}");
     }
 }
 
@@ -35187,7 +35294,9 @@ fn parse_look_at_possessive_hands_targets_player_axes() {
         ),
         (
             "Look at defending player's hand.",
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
         ),
     ];
 
@@ -35774,7 +35883,9 @@ fn defending_player_exiles_top_twenty_cards() {
         matches!(
             &*def.effect,
             Effect::ExileTop {
-                player: TargetFilter::DefendingPlayer,
+                player: TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                },
                 count: QuantityExpr::Fixed { value: 20 },
                 position: LibraryPosition::Top,
                 face_down: false,
@@ -56826,7 +56937,12 @@ fn defending_player_skips_next_untap_step_uses_defending_player_target() {
         panic!("expected SkipNextStep, got {:?}", def.effect);
     };
     assert_eq!(scope, &SkipScope::NextOccurrence);
-    assert_eq!(target, &TargetFilter::DefendingPlayer);
+    assert_eq!(
+        target,
+        &TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current
+        }
+    );
     assert_eq!(step, &StepSkipTarget::Step(Phase::Untap));
     assert_eq!(
         count,
@@ -57567,7 +57683,12 @@ fn the_motherlode_excavator_destroy_target_excludes_creatures() {
                     panic!("expected Typed filter for destroy target, got {target:?}");
                 };
                 assert_eq!(typed.type_filters, vec![TypeFilter::Land]);
-                assert_eq!(typed.controller, Some(ControllerRef::DefendingPlayer));
+                assert_eq!(
+                    typed.controller,
+                    Some(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    })
+                );
                 assert_eq!(
                     typed.properties,
                     vec![FilterProp::NotSupertype {
@@ -72195,10 +72316,10 @@ fn glen_elendras_answer_counter_all_conjunction_parses_single_or() {
 }
 
 /// The `EnchantedPlayer` relative-player scope produced by an "attack enchanted
-/// player" trigger must bind a bare player anaphor to the defender captured at
-/// attack declaration uniformly across every "that player"/"them"
+/// player" trigger must bind a bare player anaphor to the player the attack was
+/// declared against (CR 508.7a) uniformly across every "that player"/"them"
 /// resolver. `enchanted_player_anaphor_filter` is the single authority; this
-/// pins that it maps `EnchantedPlayer → DefendingPlayer` and nothing else, and that
+/// pins that it maps `EnchantedPlayer` → as-declared `DefendingPlayer` and nothing else, and that
 /// the library-owner sibling resolver (`that_player_library_filter`, the sibling
 /// of the subject.rs and damage-recipient resolvers) consults it — so "that
 /// player's library" in this trigger class belongs to that attacked player, not
@@ -72209,10 +72330,12 @@ fn enchanted_player_anaphor_binding_is_shared_across_resolvers() {
     use crate::parser::oracle_ir::context::ParseContext;
     use crate::types::ability::{ControllerRef, TargetFilter};
 
-    // Shared authority: EnchantedPlayer → DefendingPlayer; every other scope → None.
+    // Shared authority: EnchantedPlayer → as-declared DefendingPlayer; every other scope → None.
     assert_eq!(
         super::subject::enchanted_player_anaphor_filter(Some(&ControllerRef::EnchantedPlayer)),
-        Some(TargetFilter::DefendingPlayer)
+        Some(TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared
+        })
     );
     assert_eq!(
         super::subject::enchanted_player_anaphor_filter(Some(&ControllerRef::TriggeringPlayer)),
@@ -72227,8 +72350,8 @@ fn enchanted_player_anaphor_binding_is_shared_across_resolvers() {
     };
     assert_eq!(
         super::imperative::that_player_library_filter(&ctx),
-        TargetFilter::DefendingPlayer,
-        "'that player's library' under an attack-enchanted-player scope must use the captured defender"
+        TargetFilter::DefendingPlayer { reading: AttackRelationReading::AsDeclared },
+        "'that player's library' under an attack-enchanted-player scope must use the declared attacked player"
     );
 }
 
@@ -76059,7 +76182,7 @@ fn filter_has_chosen_color(f: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -76677,6 +76800,7 @@ fn effect_filter_has_chosen_color(effect: &Effect) -> bool {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -78969,13 +79093,15 @@ fn subject_anchored_may_names_the_announcing_player_across_the_anaphor_family() 
             .expect("the reveal clause is the sub_ability of the attacks trigger");
         assert!(node.optional, "reach-guard: the clause carries a may");
         assert!(
-            matches!(&*node.effect, Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer),
+            matches!(&*node.effect, Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current }),
             "reach-guard: expected RevealHand{{DefendingPlayer}}, got {:?}",
             node.effect
         );
         assert_eq!(
             node.optional_player,
-            Some(TargetFilter::DefendingPlayer),
+            Some(TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             "\"they\" is anchored to defending player, who announces the reveal"
         );
     }
@@ -79146,11 +79272,13 @@ fn defending_player_reveal_pair_splits_on_provenance_not_on_effect_shape() {
     assert!(smart_ass_node.optional);
     assert!(matches!(
         &*smart_ass_node.effect,
-        Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer
+        Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current }
     ));
     assert_eq!(
         smart_ass_node.optional_player,
-        Some(TargetFilter::DefendingPlayer),
+        Some(TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current
+        }),
         "subject-anchored \"they may\" is announced by the named defending player"
     );
 
@@ -79169,7 +79297,7 @@ fn defending_player_reveal_pair_splits_on_provenance_not_on_effect_shape() {
     assert!(port_inspector_node.optional);
     assert!(matches!(
         &*port_inspector_node.effect,
-        Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer
+        Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current }
     ));
     assert_eq!(
         port_inspector_node.optional_player, None,
@@ -79324,7 +79452,7 @@ fn chunk_level_you_may_have_keeps_the_may_with_the_controller() {
             .expect("Port Inspector has a becomes-blocked trigger");
         assert!(node.optional, "reach-guard: the clause carries a may");
         assert!(
-            matches!(&*node.effect, Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer),
+            matches!(&*node.effect, Effect::RevealHand { target, .. } if *target == TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current }),
             "reach-guard: expected RevealHand{{DefendingPlayer}}, got {:?}",
             node.effect
         );
@@ -79672,7 +79800,12 @@ fn they_may_trigger_head_defers_to_a_clause_local_anaphor() {
     );
     let slot = node.effect.target_filter().cloned();
     assert!(
-        matches!(slot, Some(TargetFilter::DefendingPlayer)),
+        matches!(
+            slot,
+            Some(TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            })
+        ),
         "UNTESTED FORWARD GUARD: Fixture A did not reach the DefendingPlayer slot, got {slot:?}"
     );
     assert_ne!(
@@ -79788,7 +79921,9 @@ fn a_delayed_payload_with_an_event_context_anaphor_lifts_the_may_and_drops_the_s
             slot,
             Some(
                 TargetFilter::TriggeringPlayer
-                    | TargetFilter::DefendingPlayer
+                    | TargetFilter::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }
                     | TargetFilter::TriggeringSourceController
                     | TargetFilter::EventTargetController
                     | TargetFilter::ScopedPlayer
@@ -89761,7 +89896,13 @@ fn that_player_keeper_scope_binds_only_a_trigger_event_player() {
     assert_eq!(that_player_keeper_scope(&ctx(true, None, None)), None);
     // (g) a defending player is not the trigger event's player.
     assert_eq!(
-        that_player_keeper_scope(&ctx(true, Some(ControllerRef::DefendingPlayer), None)),
+        that_player_keeper_scope(&ctx(
+            true,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
+            None
+        )),
         None
     );
 }
@@ -94055,7 +94196,12 @@ fn put_top_of_library_into_graveyard_carries_owner_and_count() {
     // Only a `ScopedPlayer` relative scope (an enclosing "Each player ...") makes
     // the literal "each player's library" anaphoric; under any other scope it is
     // still the per-player fan-out and fails closed.
-    for scope in [ControllerRef::DefendingPlayer, ControllerRef::TargetPlayer] {
+    for scope in [
+        ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+        ControllerRef::TargetPlayer,
+    ] {
         let mut ctx = ParseContext {
             relative_player_scope: Some(scope.clone()),
             ..ParseContext::default()
@@ -97064,7 +97210,9 @@ fn coordinated_member_maps_each_relative_antecedent() {
             PlayerFilter::ChosenPlayer { index: 1 },
         ),
         (
-            ControllerRef::DefendingPlayer,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             PlayerFilter::DefendingPlayer,
         ),
         (ControllerRef::TargetPlayer, PlayerFilter::TargetPlayer),
@@ -97948,14 +98096,16 @@ fn plural_damage_heads_keep_their_parse() {
 }
 
 /// P-5. CR 508.6: the "one or more players" antecedent is confined to attack
-/// heads. Zurzoth's head introduces the attacked (defending) players; the plural
+/// heads. Zurzoth's head introduces the attacked players (CR 508.7a); the plural
 /// damage head, whose players are damaged rather than attacked, introduces none.
 #[test]
 fn one_or_more_players_antecedent_is_confined_to_attack_heads() {
     let scope = crate::parser::oracle_trigger::relative_player_scope_for_condition;
     assert_eq!(
         scope("whenever one or more devils you control attack one or more players"),
-        Some(ControllerRef::DefendingPlayer)
+        Some(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared
+        })
     );
     assert_eq!(
         scope(
@@ -102192,6 +102342,46 @@ fn ring_saga_mill_reads_the_controller_bearer() {
         ),
         "{ring}"
     );
+}
+
+/// CR 113.10 + CR 701.54: a quoted ability the clause grants is not the
+/// clause's own instruction. Frodo, Sauron's Bane's {B}{B}{B} ability is a
+/// type change that grants a trigger; only that trigger tempts.
+#[test]
+fn quoted_ring_temptation_stays_in_the_granted_trigger() {
+    let frodo = parse_oracle_text(
+        "{W/B}{W/B}: If Frodo is a Citizen, it becomes a Halfling Scout with base power and toughness 2/3 and lifelink.\n{B}{B}{B}: If Frodo is a Scout, it becomes a Halfling Rogue with \"Whenever this creature deals combat damage to a player, that player loses the game if the Ring has tempted you four or more times this game. Otherwise, the Ring tempts you.\"",
+        "Frodo, Sauron's Bane",
+        &[],
+        &["Creature".to_string()],
+        &["Halfling".to_string(), "Citizen".to_string()],
+    );
+    let frodo = to_json(&frodo);
+    assert!(
+        serialized_effects(&frodo, "Unimplemented").is_empty(),
+        "{frodo}"
+    );
+    let rogue = &frodo["abilities"][1];
+    assert_eq!(rogue["effect"]["type"], "GenericEffect", "{frodo}");
+    assert_eq!(
+        serialized_effects(rogue, "GrantTrigger").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(serialized_effects(rogue, "LoseTheGame").len(), 1, "{frodo}");
+    // The only temptation is the granted trigger's otherwise branch.
+    let grant = serialized_effects(rogue, "GrantTrigger")[0];
+    assert_eq!(
+        serialized_effects(grant, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(
+        serialized_effects(rogue, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert!(rogue.to_string().contains("RingTemptCount"), "{frodo}");
 }
 
 #[test]
@@ -111912,4 +112102,187 @@ fn mill_cast_from_among_them_preserves_linked_hideaway_cast() {
         unreachable!()
     };
     assert_eq!(*target, TargetFilter::ExiledBySource);
+}
+
+/// The ability and its sub-ability chain, in resolution order.
+fn sub_ability_chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(def), |def| def.sub_ability.as_deref()).collect()
+}
+
+/// The search, its delivery and its closing shuffle that precede the grant on
+/// the found card (CR 701.23a + CR 400.7j + CR 701.24a).
+fn assert_search_delivery_shuffle(chain: &[&AbilityDefinition]) {
+    let [search, delivery, shuffle, ..] = chain else {
+        panic!("search, delivery and shuffle precede the grant: {chain:?}");
+    };
+    assert!(
+        matches!(*search.effect, Effect::SearchLibrary { .. }),
+        "{:?}",
+        search.effect
+    );
+    assert!(
+        matches!(
+            *delivery.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "{:?}",
+        delivery.effect
+    );
+    assert!(
+        delivery.forward_result,
+        "the delivery forwards the found card"
+    );
+    assert!(
+        matches!(
+            *shuffle.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ),
+        "{:?}",
+        shuffle.effect
+    );
+}
+
+/// SHAPE: CR 608.2c + CR 701.24a — Savage Order's "It" after the search's
+/// closing shuffle names the found Dinosaur, not the spell.
+#[test]
+fn savage_order_grant_binds_the_found_dinosaur() {
+    use crate::types::ability::{
+        AdditionalCost, Comparator, ContinuousModification, Duration, FilterProp, PlayerScope,
+        PtStat, SacrificeRequirement, TypeFilter,
+    };
+    let parsed = parse_oracle_text(
+        "As an additional cost to cast this spell, sacrifice a creature with power 4 or greater.\nSearch your library for a Dinosaur creature card, put it onto the battlefield, then shuffle. It gains indestructible until your next turn.",
+        "Savage Order",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(outer_gap_names(&parsed).is_empty(), "{parsed:#?}");
+    // CR 118.8 + CR 701.21a: exactly one creature with power 4 or greater.
+    let Some(AdditionalCost::Required(AbilityCost::Sacrifice(sacrifice))) = &parsed.additional_cost
+    else {
+        panic!("a required sacrifice cost: {:?}", parsed.additional_cost);
+    };
+    assert!(matches!(
+        sacrifice.requirement,
+        SacrificeRequirement::Count { count: 1 }
+    ));
+    let TargetFilter::Typed(filter) = &sacrifice.target else {
+        panic!("a typed sacrifice filter: {:?}", sacrifice.target);
+    };
+    assert_eq!(filter.type_filters, vec![TypeFilter::Creature]);
+    assert!(matches!(
+        filter.properties.as_slice(),
+        [FilterProp::PtComparison {
+            stat: PtStat::Power,
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value: 4 },
+            ..
+        }]
+    ));
+
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("one spell ability: {:?}", parsed.abilities);
+    };
+    let chain = sub_ability_chain(spell);
+    assert_eq!(chain.len(), 4, "{chain:?}");
+    assert_search_delivery_shuffle(&chain);
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        target: Some(TargetFilter::ParentTarget),
+        ..
+    } = &*chain[3].effect
+    else {
+        panic!("a grant targeting the found card: {:?}", chain[3].effect);
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("one granted static: {static_abilities:?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(
+        grant.modifications,
+        vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Indestructible
+        }]
+    );
+    // CR 611.2a: the grant lasts until the caster's next turn.
+    assert_eq!(
+        *duration,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller
+        })
+    );
+}
+
+/// SHAPE: CR 608.2c + CR 701.24a — Nahiri, the Harbinger's −8 "It gains
+/// haste" names the found card; the delayed return keeps its `ParentTarget`.
+#[test]
+fn nahiri_ultimate_haste_binds_the_found_card() {
+    use crate::types::ability::{ContinuousModification, DelayedTriggerCondition};
+    let parsed = parse_oracle_text(
+        "[+2]: You may discard a card. If you do, draw a card.\n[−2]: Exile target enchantment, tapped artifact, or tapped creature.\n[−8]: Search your library for an artifact or creature card, put it onto the battlefield, then shuffle. It gains haste. Return it to your hand at the beginning of the next end step.",
+        "Nahiri, the Harbinger",
+        &[],
+        &["Legendary".to_string(), "Planeswalker".to_string()],
+        &["Nahiri".to_string()],
+    );
+    assert!(outer_gap_names(&parsed).is_empty(), "{parsed:#?}");
+    let ultimate = &parsed.abilities[2];
+    assert!(matches!(
+        ultimate.cost,
+        Some(AbilityCost::Loyalty { amount: -8 })
+    ));
+    let chain = sub_ability_chain(ultimate);
+    assert_eq!(chain.len(), 5, "{chain:?}");
+    assert_search_delivery_shuffle(&chain);
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
+    let Effect::GenericEffect {
+        static_abilities,
+        target: Some(TargetFilter::ParentTarget),
+        ..
+    } = &*chain[3].effect
+    else {
+        panic!("a grant targeting the found card: {:?}", chain[3].effect);
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("one granted static: {static_abilities:?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(
+        grant.modifications,
+        vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Haste
+        }]
+    );
+    // CR 603.7c: the delayed return still names the found card.
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+        effect: delayed,
+        uses_tracked_set: false,
+    } = &*chain[4].effect
+    else {
+        panic!("the delayed end-step return: {:?}", chain[4].effect);
+    };
+    assert!(
+        matches!(
+            *delayed.effect,
+            Effect::Bounce {
+                target: TargetFilter::ParentTarget,
+                destination: None,
+                ..
+            }
+        ),
+        "{:?}",
+        delayed.effect
+    );
 }

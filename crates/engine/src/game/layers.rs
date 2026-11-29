@@ -16,6 +16,7 @@ use crate::game::conditions::{
     eval_source_is_tapped_on_battlefield,
 };
 use crate::game::devotion::count_devotion;
+use crate::game::effects::effect::is_live_object_rule_effect;
 use crate::game::filter::{
     attachment_relation_rejects, matches_target_filter, target_filter_characteristic_reads,
     target_filter_characteristic_reads_at, CharacteristicKinds, FilterContext,
@@ -32,13 +33,16 @@ use crate::game::quantity::{
     quantity_expr_characteristic_reads_at, QuantityContext,
 };
 use crate::game::speed::{effective_speed, has_max_speed};
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     quantity_expr_uses_recipient, AbilityCost, AbilityDefinition, AbilityKind,
-    ActivationRestriction, AttachmentReferent, AttackedYouScope, BasicLandType, CardTypeSetSource,
-    CastingPermission, ChosenSubtypeKind, CommanderOwnership, ContinuousModification,
-    CopiableValues, DefinitionOrigin, Designation, Duration, Effect, FilterProp, ManaContribution,
-    ManaProduction, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, StaticCondition,
-    StaticDefinition, TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
+    ActivationRestriction, AttachmentKind, AttachmentReferent, AttackedYouScope, BasicLandType,
+    CardTypeSetSource, CastingPermission, ChosenSubtypeKind, CommanderOwnership,
+    ContinuousModification, CopiableValues, DefinitionOrigin, Designation, Duration, Effect,
+    FilterProp, ManaContribution, ManaProduction, PlayerFilter, PlayerScope, QuantityExpr,
+    QuantityRef, StaticCondition, StaticDefinition, TargetFilter, TriggerGrantProducerKey,
+    TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -610,7 +614,7 @@ fn permission_scope_is_keyable(scope: &PlayerScope) -> bool {
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
         | PlayerScope::RecipientController
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer => false,
     }
@@ -644,7 +648,7 @@ fn permission_scope_selects(
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
         | PlayerScope::RecipientController
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer => false,
     }
@@ -1515,8 +1519,8 @@ impl ConditionContext {
         match scope {
             PlayerScope::Controller => true,
             PlayerScope::RecipientController => self.recipient.is_some(),
-            // No static designation resolver currently binds this subject.
-            PlayerScope::DefendingPlayer => false,
+            // No static designation resolver currently binds these subjects.
+            PlayerScope::DefendingPlayer { .. } => false,
             // Engine limitation, not CR-mandated: no binding authority for
             // these scopes is carried by this layer evaluation context.
             PlayerScope::ScopedPlayer
@@ -1625,7 +1629,7 @@ fn designation_player(
             .recipient
             .and_then(|id| state.objects.get(&id))
             .map(|object| object.controller),
-        PlayerScope::DefendingPlayer
+        PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ScopedPlayer
         | PlayerScope::Target
         | PlayerScope::Opponent { .. }
@@ -2744,6 +2748,19 @@ pub(crate) fn evaluate_condition_with_context(
     evaluate_condition_inner(state, condition, controller, source_id, context)
 }
 
+fn source_has_attachment_subtype(
+    state: &GameState,
+    source_id: ObjectId,
+    kind: &AttachmentKind,
+) -> bool {
+    state.objects.get(&source_id).is_some_and(|host| {
+        // CR 702.26b: phased-out attachments do not exist for this check;
+        // `phased_in_attachment_of_kinds` excludes them while their links persist.
+        crate::game::filter::phased_in_attachment_of_kinds(state, host, std::slice::from_ref(kind))
+            .any(|att| att.attached_to.and_then(|target| target.as_object()) == Some(source_id))
+    })
+}
+
 fn evaluate_condition_inner(
     state: &GameState,
     condition: &StaticCondition,
@@ -3109,22 +3126,13 @@ fn evaluate_condition_inner(
             .get(&source_id)
             .is_some_and(|obj| obj.controller == *player),
         // CR 301.5a: True when at least one Equipment is attached to the source object.
-        // Mirrors the attacher-is-equipment subtype check from `effects/attach.rs:64-67`.
-        // CR 301.5: Equipment can only attach to objects, so any non-Object host
-        // is rejected by `as_object`.
-        StaticCondition::SourceIsEquipped => state.objects.values().any(|obj| {
-            obj.attached_to.and_then(|t| t.as_object()) == Some(source_id)
-                && obj.card_types.subtypes.iter().any(|s| s == "Equipment")
-        }),
-        // CR 303.4: True when at least one Aura is attached to the source object.
-        // Aura-twin of `SourceIsEquipped` (CR 301.5a); the only delta is the
-        // subtype check ("Aura" vs "Equipment"). An Aura attaches to objects or
-        // players (CR 303.4), but a creature host is always an Object, so
-        // non-Object hosts are rejected by `as_object`.
-        StaticCondition::SourceIsEnchanted => state.objects.values().any(|obj| {
-            obj.attached_to.and_then(|t| t.as_object()) == Some(source_id)
-                && obj.card_types.subtypes.iter().any(|s| s == "Aura")
-        }),
+        StaticCondition::SourceIsEquipped => {
+            source_has_attachment_subtype(state, source_id, &AttachmentKind::Equipment)
+        }
+        // CR 303.4b: True when at least one Aura is attached to the source object.
+        StaticCondition::SourceIsEnchanted => {
+            source_has_attachment_subtype(state, source_id, &AttachmentKind::Aura)
+        }
         // CR 701.37: True when the source permanent is monstrous.
         StaticCondition::SourceIsMonstrous => state
             .objects
@@ -5745,7 +5753,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -10025,25 +10033,17 @@ fn gather_transient_continuous_effects_with(
             // `iter_cast_free_permission_source_ids`, giving one grant two
             // sources. CR 701.15b: `Goaded` is likewise a designation, not
             // an ability on the recipient; combat reads the live TCE directly.
-            // CR 611.2c + CR 613.11: a resolved `CantBeTargeted` rule effect
-            // (Vines of Vastwood, Veilstone Amulet) is read directly off the TCE by
-            // `static_abilities::transient_cant_be_targeted_prohibits`, so it is
-            // not an ability on the recipient and "loses all abilities" cannot
-            // clear it.
-            // CR 611.2c + CR 101.2: CantBeCountered is likewise a live rule
-            // prohibition, not an ability that can be removed from its recipient.
-            // CR 611.2c + CR 613.11: Combat reads admitted opponent-relative
-            // restrictions after characteristic and ability changes.
-            if transient_relative_blocker_filter(modification).is_some()
+            // CR 613.11: Direct transient object rules and opponent-relative
+            // combat restrictions apply after characteristic and ability changes.
+            if is_live_object_rule_effect(modification)
+                || transient_relative_blocker_filter(modification).is_some()
                 || matches!(
                     modification,
                     ContinuousModification::AddStaticMode {
                         mode: StaticMode::MayLookAtFaceDown
                             | StaticMode::ReduceAbilityCost { .. }
                             | StaticMode::CastFromHandFree { .. }
-                            | StaticMode::Goaded
-                            | StaticMode::CantBeTargeted { .. }
-                            | StaticMode::CantBeCountered,
+                            | StaticMode::Goaded,
                     }
                 )
             {
@@ -26544,6 +26544,14 @@ mod tests {
             obj.card_types.subtypes.push("Equipment".to_string());
             obj.attached_to = Some(AttachTarget::Object(creature));
         }
+        // CR 301.5a: keep the host's `attachments` list in sync with the
+        // attachment's `attached_to` back-pointer, as the attach action does.
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .attachments
+            .push(equipment);
         assert!(!evaluate_condition_for_test(
             &state,
             &StaticCondition::SourceIsEnchanted,
@@ -26564,6 +26572,13 @@ mod tests {
             obj.card_types.subtypes.push("Aura".to_string());
             obj.attached_to = Some(AttachTarget::Object(creature));
         }
+        // CR 303.4: sync both attachment links, as the attach action does.
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .attachments
+            .push(aura);
         assert!(evaluate_condition_for_test(
             &state,
             &StaticCondition::SourceIsEnchanted,
@@ -27806,14 +27821,18 @@ mod tests {
             (
                 "affirmative",
                 StaticCondition::IsMonarch {
-                    player: PlayerScope::DefendingPlayer,
+                    player: PlayerScope::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    },
                 },
             ),
             (
                 "negated",
                 StaticCondition::Not {
                     condition: Box::new(StaticCondition::IsMonarch {
-                        player: PlayerScope::DefendingPlayer,
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
                     }),
                 },
             ),
@@ -31439,7 +31458,12 @@ mod tests {
         let TargetFilter::Typed(filter) = target else {
             panic!("annihilator target must be a typed permanent filter");
         };
-        assert_eq!(filter.controller, Some(ControllerRef::DefendingPlayer));
+        assert_eq!(
+            filter.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            })
+        );
         assert!(filter
             .type_filters
             .iter()
@@ -31489,7 +31513,7 @@ mod tests {
                         target: TargetFilter::Typed(filter),
                         count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
                         ..
-                    }) if filter.controller == Some(ControllerRef::DefendingPlayer)
+                    }) if filter.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::Current })
                 )
             })
             .count();
@@ -31531,7 +31555,7 @@ mod tests {
                         target: TargetFilter::Typed(filter),
                         count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 3 }),
                         ..
-                    }) if filter.controller == Some(ControllerRef::DefendingPlayer)
+                    }) if filter.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::Current })
                 )
             })
             .expect("dynamic Annihilator 3 should install a sacrifice trigger");

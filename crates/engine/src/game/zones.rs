@@ -2482,29 +2482,35 @@ pub(crate) fn within_instruction<R>(
     body: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> R,
 ) -> R {
     let depth = state.instruction_scopes.len();
-    // CR 608.2c: a `ListSlot` that cannot find the slot just before it opens an
-    // `Unwatched` scope (fail closed) rather than a fresh instruction: a fresh
-    // start would be later than the list's, so its observer would see the
-    // earlier slots' events.
-    let (start, watch) = match node {
-        Some(node) if node.join == InstructionJoin::ListSlot => {
-            match list_slot_start(state, depth, node, events.len()) {
-                Some(start) => (start, InstructionWatch::Watched),
-                None => (events.len(), InstructionWatch::Unwatched),
-            }
+    // CR 608.2c: a `ListSlot` continues its sibling's start and watch; one that
+    // cannot find the slot just before it opens an `Unwatched` scope (fail
+    // closed) rather than a fresh instruction: a fresh start would be later
+    // than the list's, so its observer would see the earlier slots' events.
+    let open = match node {
+        Some(node) if node.join == Some(InstructionJoin::ListSlot) => {
+            list_slot_start(state, depth, node, events.len()).unwrap_or(OpenInstruction {
+                start: events.len(),
+                watch: InstructionWatch::Unwatched,
+            })
         }
-        _ => (events.len(), InstructionWatch::Watched),
+        Some(InstructionNode { join: None, .. }) => OpenInstruction {
+            start: events.len(),
+            watch: InstructionWatch::WatchedWithoutPlacementLead,
+        },
+        _ => OpenInstruction {
+            start: events.len(),
+            watch: InstructionWatch::Watched,
+        },
     };
-    state
-        .instruction_scopes
-        .push(OpenInstruction { start, watch });
+    state.instruction_scopes.push(open);
     let result = body(state, events);
     state.instruction_scopes.truncate(depth);
     // A scope opened for anything but an effect node breaks the sibling run.
     state.last_closed_instruction = node.map(|node| ClosedInstruction {
         depth,
         kind: node.kind,
-        start,
+        start: open.start,
+        watch: open.watch,
         end: events.len(),
     });
     result
@@ -2514,7 +2520,7 @@ pub(crate) fn within_instruction<R>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InstructionNode {
     pub(crate) kind: EffectKind,
-    pub(crate) join: InstructionJoin,
+    pub(crate) join: Option<InstructionJoin>,
 }
 
 impl InstructionNode {
@@ -2526,30 +2532,304 @@ impl InstructionNode {
     }
 }
 
+/// CR 608.2c: the verb a `ListSlot` node continues. One verb's slots may be
+/// lowered to different scope forms: "Put a +1/+1 counter on Ich-Tekik and a
+/// +1/+1 counter on each Golem you control" (Ich-Tekik, Salvage Splicer) is
+/// one counter-placement instruction lowered as `PutCounter` + `PutCounterAll`.
+/// `list_slot_start` compares the verbs of the closed sibling and the slot, so
+/// the relation is symmetric by construction; a further scope family is one arm.
+///
+/// Only counter placement folds its scope forms here. The other single/mass
+/// pairs the list splitters mint map to themselves and fail closed, as on
+/// `main`: folding the departure pairs (`Destroy`/`DestroyAll`,
+/// `ChangeZone`/`ChangeZoneAll`, `ChangeZone`/`ExileTop`, `Bounce`/`BounceAll`)
+/// changes which departures the departure window watches (CR 603.10a), a
+/// separate class (#11393 follow-up), which adds its arms here; `Tap`/`TapAll`
+/// carries no instruction lead and stays unfolded until a class needs it.
+///
+/// Exhaustive by design — no wildcard arm. A new `EffectKind` is a COMPILE
+/// ERROR here, forcing an explicit "is this a scope form of another verb?"
+/// decision (as `trigger_index::keys_from_effect_kind` does for the same enum).
+fn list_slot_verb(kind: EffectKind) -> EffectKind {
+    match kind {
+        EffectKind::PutCounterAll => EffectKind::PutCounter,
+        // Every other kind is its own verb, listed one by one.
+        kind @ (EffectKind::StartYourEngines
+        | EffectKind::ChangeSpeed
+        | EffectKind::DealDamage
+        | EffectKind::ApplyPostReplacementDamage
+        | EffectKind::ResumeDamageBatch
+        | EffectKind::EachDealsDamageEqualToPower
+        | EffectKind::EachSourceDealsDamage
+        | EffectKind::Draw
+        | EffectKind::Pump
+        | EffectKind::PairWith
+        | EffectKind::Destroy
+        | EffectKind::Counter
+        | EffectKind::CounterAll
+        | EffectKind::Token
+        | EffectKind::GainLife
+        | EffectKind::LoseLife
+        | EffectKind::Tap
+        | EffectKind::Untap
+        | EffectKind::RemoveCounter
+        | EffectKind::Sacrifice
+        | EffectKind::DiscardCard
+        | EffectKind::Mill
+        | EffectKind::Scry
+        | EffectKind::PumpAll
+        | EffectKind::DamageAll
+        | EffectKind::DamageEachPlayer
+        | EffectKind::DestroyAll
+        | EffectKind::TapAll
+        | EffectKind::UntapAll
+        | EffectKind::ChangeZone
+        | EffectKind::ChangeZoneAll
+        | EffectKind::Dig
+        | EffectKind::GainControl
+        | EffectKind::GainControlAll
+        | EffectKind::ControlNextTurn
+        | EffectKind::Attach
+        | EffectKind::AttachAll
+        | EffectKind::UnattachAll
+        | EffectKind::Surveil
+        | EffectKind::Fight
+        | EffectKind::Bounce
+        | EffectKind::BounceAll
+        | EffectKind::Explore
+        | EffectKind::ExploreAll
+        | EffectKind::Investigate
+        | EffectKind::Tribute
+        | EffectKind::TimeTravel
+        | EffectKind::BecomeMonarch
+        | EffectKind::ChoosePermanent
+        | EffectKind::NoOp
+        | EffectKind::Proliferate
+        | EffectKind::ProliferateTarget
+        | EffectKind::Populate
+        | EffectKind::Clash
+        | EffectKind::ExileTopCardContest
+        | EffectKind::OpponentGuess
+        | EffectKind::Behold
+        | EffectKind::EndTheTurn
+        | EffectKind::EndCombatPhase
+        | EffectKind::Vote
+        | EffectKind::SeparateIntoPiles
+        | EffectKind::SwitchPT
+        | EffectKind::CopySpell
+        | EffectKind::EpicCopy
+        | EffectKind::CastCopyOfCard
+        | EffectKind::CopyTokenOf
+        | EffectKind::CreateTokenCopyFromPool
+        | EffectKind::Myriad
+        | EffectKind::Encore
+        | EffectKind::CombineHost
+        | EffectKind::ChooseAugmentAndCombineWithHost
+        | EffectKind::Meld
+        | EffectKind::ExileHaunting
+        | EffectKind::HideawayConceal
+        | EffectKind::BecomeCopy
+        | EffectKind::GainActivatedAbilitiesOfTarget
+        | EffectKind::ChooseCard
+        | EffectKind::PutCounter
+        | EffectKind::MultiplyCounter
+        | EffectKind::DoublePT
+        | EffectKind::DoublePTAll
+        | EffectKind::MoveCounters
+        | EffectKind::ReproduceEventCounters
+        | EffectKind::Animate
+        | EffectKind::ReturnAsAura
+        | EffectKind::RegisterBending
+        | EffectKind::GenericEffect
+        | EffectKind::Cleanup
+        | EffectKind::Mana
+        | EffectKind::Discard
+        | EffectKind::Shuffle
+        | EffectKind::SearchLibrary
+        | EffectKind::SearchOutsideGame
+        | EffectKind::OpenBoosterPack
+        | EffectKind::ExileTop
+        | EffectKind::TargetOnly
+        | EffectKind::Choose
+        | EffectKind::ChooseDamageSource
+        | EffectKind::Suspect
+        | EffectKind::Unsuspect
+        | EffectKind::Connive
+        | EffectKind::PhaseOut
+        | EffectKind::PhaseIn
+        | EffectKind::ForceBlock
+        | EffectKind::ForceAttack
+        | EffectKind::SolveCase
+        | EffectKind::BecomePrepared
+        | EffectKind::BecomeUnprepared
+        | EffectKind::BecomeSaddled
+        | EffectKind::SetClassLevel
+        | EffectKind::CreateDelayedTrigger
+        | EffectKind::AddTargetReplacement
+        | EffectKind::AddRestriction
+        | EffectKind::ReduceNextSpellCost
+        | EffectKind::GrantNextSpellAbility
+        | EffectKind::AddPendingETBCounters
+        | EffectKind::AddPendingEntersModifications
+        | EffectKind::CreateEmblem
+        | EffectKind::CreateBoon
+        | EffectKind::PayCost
+        | EffectKind::CastFromZone
+        | EffectKind::FreeCastFromZones
+        | EffectKind::ExileResolvingSpellInsteadOfGraveyard
+        | EffectKind::PreventDamage
+        | EffectKind::CreateDamageReplacement
+        | EffectKind::CreateDrawReplacement
+        | EffectKind::CreatePlaneswalkReplacement
+        | EffectKind::Regenerate
+        | EffectKind::RemoveAllDamage
+        | EffectKind::LoseTheGame
+        | EffectKind::WinTheGame
+        | EffectKind::RollDie
+        | EffectKind::FlipCoins
+        | EffectKind::RingTemptsYou
+        | EffectKind::VentureIntoDungeon
+        | EffectKind::VentureInto
+        | EffectKind::TakeTheInitiative
+        | EffectKind::ArrangePlanarDeckTop
+        | EffectKind::Planeswalk
+        | EffectKind::AbandonScheme
+        | EffectKind::SetSchemeInMotion
+        | EffectKind::ChaosEnsues
+        | EffectKind::RedistributeLifeTotals
+        | EffectKind::ReverseTurnOrder
+        | EffectKind::OpenAttractions
+        | EffectKind::RollToVisitAttractions
+        | EffectKind::AssembleContraptions
+        | EffectKind::AssembleContraptionsFromRollDifference
+        | EffectKind::CrankContraptions
+        | EffectKind::ReassembleContraption
+        | EffectKind::AssembleContraptionOnSprocket
+        | EffectKind::ReassembleContraptionOnSprocket
+        | EffectKind::PutSticker
+        | EffectKind::ApplySticker
+        | EffectKind::ProcessRadCounters
+        | EffectKind::GrantCastingPermission
+        | EffectKind::ChooseFromZone
+        | EffectKind::RememberCard
+        | EffectKind::NoteManaSpent
+        | EffectKind::NoteNumber
+        | EffectKind::ChooseObjectsIntoTrackedSet
+        | EffectKind::ChooseCounterKind
+        | EffectKind::PutChosenCounter
+        | EffectKind::ChooseAndSacrificeRest
+        | EffectKind::EachPlayerCopyChosen
+        | EffectKind::Exploit
+        | EffectKind::GainEnergy
+        | EffectKind::GivePlayerCounter
+        | EffectKind::LoseAllPlayerCounters
+        | EffectKind::ExileFromTopUntil
+        | EffectKind::ExileFaceDownPile
+        | EffectKind::RevealUntil
+        | EffectKind::Discover
+        | EffectKind::PhysicalContest
+        | EffectKind::Heist
+        | EffectKind::HeistExile
+        | EffectKind::Cascade
+        | EffectKind::Ripple
+        | EffectKind::MiracleCast
+        | EffectKind::MadnessCast
+        | EffectKind::PutAtLibraryPosition
+        | EffectKind::ChooseDrawnThisTurnPayOrTopdeck
+        | EffectKind::PutOnTopOrBottom
+        | EffectKind::GiftDelivery
+        | EffectKind::Goad
+        | EffectKind::GoadAll
+        | EffectKind::Detain
+        | EffectKind::SetRoomDoorLock
+        | EffectKind::ExchangeControl
+        | EffectKind::ChangeTargets
+        | EffectKind::Incubate
+        | EffectKind::Amass
+        | EffectKind::EmpowerJace
+        | EffectKind::Monstrosity
+        | EffectKind::HordePlayCard
+        | EffectKind::Specialize
+        | EffectKind::Renown
+        | EffectKind::Bolster
+        | EffectKind::Adapt
+        | EffectKind::Manifest
+        | EffectKind::ManifestDread
+        | EffectKind::Cloak
+        | EffectKind::ExtraTurn
+        | EffectKind::GrantExtraLoyaltyActivations
+        | EffectKind::SkipNextTurn
+        | EffectKind::SkipNextStep
+        | EffectKind::AdditionalPhase
+        | EffectKind::Double
+        | EffectKind::ModifyAnnouncedX
+        | EffectKind::RuntimeHandled
+        | EffectKind::Learn
+        | EffectKind::Forage
+        | EffectKind::CompletePlayerAction
+        | EffectKind::Harness
+        | EffectKind::CollectEvidence
+        | EffectKind::Endure
+        | EffectKind::BlightEffect
+        | EffectKind::Seek
+        | EffectKind::SetLifeTotal
+        | EffectKind::ExchangeLifeWithStat
+        | EffectKind::ExchangeLifeTotals
+        | EffectKind::SetDayNight
+        | EffectKind::GiveControl
+        | EffectKind::RemoveFromCombat
+        | EffectKind::BecomeBlocked
+        | EffectKind::ReselectAttackTarget
+        | EffectKind::Conjure
+        | EffectKind::CreateCardCopyByName
+        | EffectKind::Intensify
+        | EffectKind::ApplyPerpetual
+        | EffectKind::DraftFromSpellbook
+        | EffectKind::ChooseOneOf
+        | EffectKind::ChooseCounterAdjustment
+        | EffectKind::FlipPermanent
+        | EffectKind::Unimplemented
+        | EffectKind::Equip
+        | EffectKind::Crew
+        | EffectKind::Station
+        | EffectKind::Saddle
+        | EffectKind::Reveal
+        | EffectKind::Transform
+        | EffectKind::TurnFaceUp
+        | EffectKind::TurnFaceDown
+        | EffectKind::DayTimeChange) => kind,
+    }
+}
+
 /// CR 608.2c: where a `ListSlot` node's instruction began — the start of the
 /// sibling that closed immediately before it, at the same scope depth, for the
-/// same verb, in the same buffer at the same length. `None` for an `Own` node
-/// (it opens an instruction of its own) and for a `ListSlot` that cannot prove
-/// its sibling (a pause between the slots, an intervening node): that slot's
-/// scope is `Unwatched`, because a fresh start would be LATER than the list's
-/// and widen the window it is allowed to see.
+/// same verb (`list_slot_verb`), in the same buffer at the same length. `None`
+/// for an `Own` node (it opens an instruction of its own) and for a `ListSlot`
+/// that cannot prove its sibling (a pause between the slots, an intervening
+/// node): that slot's scope is `Unwatched`, because a fresh start would be
+/// LATER than the list's and widen the window it is allowed to see. A
+/// continued slot inherits its sibling's `watch` (an `Unwatched` sibling
+/// proves nothing, so the list stays fail-closed to its end).
 fn list_slot_start(
     state: &GameState,
     depth: usize,
     node: InstructionNode,
     events_len: usize,
-) -> Option<usize> {
+) -> Option<OpenInstruction> {
     match node.join {
-        InstructionJoin::Own => None,
-        InstructionJoin::ListSlot => state
+        None | Some(InstructionJoin::Own) => None,
+        Some(InstructionJoin::ListSlot) => state
             .last_closed_instruction
             .filter(|closed| {
                 closed.depth == depth
-                    && closed.kind == node.kind
+                    && list_slot_verb(closed.kind) == list_slot_verb(node.kind)
                     && closed.end == events_len
                     && closed.start <= events_len
             })
-            .map(|closed| closed.start),
+            .map(|closed| OpenInstruction {
+                start: closed.start,
+                watch: closed.watch,
+            }),
     }
 }
 
@@ -2575,9 +2855,31 @@ pub(crate) fn open_instruction_lead(
     state
         .instruction_scopes
         .last()
-        .filter(|scope| scope.watch == InstructionWatch::Watched)
+        .filter(|scope| scope.watch != InstructionWatch::Unwatched)
         .and_then(|scope| events_len.checked_sub(scope.start))
         .map(InstructionLead)
+}
+
+/// CR 608.2c + CR 603.2c: the lead of a counter placement about to be pushed.
+/// Counted repeats and instructions restored without placement metadata keep
+/// batch grouping. A paused choice can compile a saved branch after its
+/// instruction scope has closed, so also consult the persisted resolution's
+/// stack entry in that case.
+pub(crate) fn open_placement_lead(state: &GameState, events_len: usize) -> Option<InstructionLead> {
+    if state.repeat_iteration_depth > 0
+        || state
+            .instruction_scopes
+            .iter()
+            .any(|scope| scope.watch == InstructionWatch::WatchedWithoutPlacementLead)
+        || state
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(|entry| entry.ability())
+            .is_some_and(|ability| ability.instruction_join.is_none())
+    {
+        return None;
+    }
+    open_instruction_lead(state, events_len)
 }
 
 /// CR 608.2c + CR 603.10: stamp a battlefield departure's instruction lead on
@@ -9777,7 +10079,10 @@ mod instruction_scope_tests {
     }
 
     fn node(kind: EffectKind, join: InstructionJoin) -> Option<InstructionNode> {
-        Some(InstructionNode { kind, join })
+        Some(InstructionNode {
+            kind,
+            join: Some(join),
+        })
     }
 
     /// CR 608.2c: a `ListSlot` node continues the instruction its directly
@@ -9848,13 +10153,14 @@ mod instruction_scope_tests {
         }];
         let slot = InstructionNode {
             kind: EffectKind::Destroy,
-            join: InstructionJoin::ListSlot,
+            join: Some(InstructionJoin::ListSlot),
         };
         // Different verb.
         state.last_closed_instruction = Some(ClosedInstruction {
             depth: 0,
             kind: EffectKind::Tap,
             start: 0,
+            watch: InstructionWatch::Watched,
             end: 1,
         });
         assert_eq!(list_slot_start(&state, 0, slot, 1), None);
@@ -9863,6 +10169,7 @@ mod instruction_scope_tests {
             depth: 1,
             kind: EffectKind::Destroy,
             start: 0,
+            watch: InstructionWatch::Watched,
             end: 1,
         });
         assert_eq!(list_slot_start(&state, 0, slot, 1), None);
@@ -9871,6 +10178,7 @@ mod instruction_scope_tests {
             depth: 0,
             kind: EffectKind::Destroy,
             start: 0,
+            watch: InstructionWatch::Watched,
             end: 4,
         });
         assert_eq!(list_slot_start(&state, 0, slot, 1), None);
@@ -9888,12 +10196,217 @@ mod instruction_scope_tests {
             depth: 0,
             kind: EffectKind::Destroy,
             start: 0,
+            watch: InstructionWatch::Watched,
             end: 1,
         });
-        assert_eq!(list_slot_start(&state, 0, slot, 1), Some(0));
+        assert_eq!(
+            list_slot_start(&state, 0, slot, 1),
+            Some(OpenInstruction {
+                start: 0,
+                watch: InstructionWatch::Watched,
+            })
+        );
         // A non-node scope breaks the run.
         within_instruction(&mut state, &mut events, None, |_, _| {});
         assert_eq!(state.last_closed_instruction, None);
+    }
+
+    /// CR 608.2c: counter placement's single and mass forms are one verb, so a
+    /// `ListSlot` continues across them in either direction ("put a +1/+1 counter
+    /// on Ich-Tekik and a +1/+1 counter on each Golem you control"). Every other
+    /// pair stays as it was: the departure pairs and removals fail closed, and
+    /// the depth check still applies.
+    #[test]
+    fn a_counter_list_slot_continues_across_scope_forms() {
+        let mut state = GameState::new_two_player(42);
+        let continues = |state: &mut GameState,
+                         closed_kind: EffectKind,
+                         closed_depth: usize,
+                         slot_kind: EffectKind| {
+            state.last_closed_instruction = Some(ClosedInstruction {
+                depth: closed_depth,
+                kind: closed_kind,
+                start: 0,
+                watch: InstructionWatch::Watched,
+                end: 1,
+            });
+            let slot = InstructionNode {
+                kind: slot_kind,
+                join: Some(InstructionJoin::ListSlot),
+            };
+            list_slot_start(state, 0, slot, 1)
+        };
+        let continued = Some(OpenInstruction {
+            start: 0,
+            watch: InstructionWatch::Watched,
+        });
+        // (a) single form closed, mass form slot.
+        assert_eq!(
+            continues(
+                &mut state,
+                EffectKind::PutCounter,
+                0,
+                EffectKind::PutCounterAll
+            ),
+            continued
+        );
+        // (b) mass form closed, single form slot.
+        assert_eq!(
+            continues(
+                &mut state,
+                EffectKind::PutCounterAll,
+                0,
+                EffectKind::PutCounter
+            ),
+            continued
+        );
+        // (c) Destroy / DestroyAll stays closed.
+        assert_eq!(
+            continues(&mut state, EffectKind::Destroy, 0, EffectKind::DestroyAll),
+            None
+        );
+        // (d) ChangeZone / ChangeZoneAll stays closed.
+        assert_eq!(
+            continues(
+                &mut state,
+                EffectKind::ChangeZone,
+                0,
+                EffectKind::ChangeZoneAll
+            ),
+            None
+        );
+        // (e) a removal never continues a placement.
+        assert_eq!(
+            continues(
+                &mut state,
+                EffectKind::RemoveCounter,
+                0,
+                EffectKind::PutCounter
+            ),
+            None
+        );
+        // (f) the scope forms still need the same depth.
+        assert_eq!(
+            continues(
+                &mut state,
+                EffectKind::PutCounter,
+                1,
+                EffectKind::PutCounterAll
+            ),
+            None
+        );
+    }
+
+    /// CR 608.2c: a slot after an `Unwatched` slot inherits `Unwatched`: the
+    /// sibling could not prove where the list began, so neither can the slot.
+    /// The start is kept, so the list's simultaneity group does not move.
+    #[test]
+    fn a_list_slot_after_an_unwatched_slot_stays_unwatched() {
+        let destroy = EffectKind::Destroy;
+        let at = |events: &[GameEvent], id: ObjectId| {
+            events
+                .iter()
+                .position(|event| {
+                    matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == id)
+                })
+                .unwrap()
+        };
+
+        // Head, an intervening event, then two slots.
+        let mut state = GameState::new_two_player(42);
+        let first = battlefield_creature(&mut state, "First");
+        let second = battlefield_creature(&mut state, "Second");
+        let third = battlefield_creature(&mut state, "Third");
+        let mut events = Vec::new();
+        within_instruction(
+            &mut state,
+            &mut events,
+            node(destroy, InstructionJoin::Own),
+            |state, events| move_to_zone(state, first, Zone::Graveyard, events),
+        );
+        events.push(GameEvent::PriorityPassed {
+            player_id: PlayerId(0),
+        });
+        let second_scope_start = events.len();
+        within_instruction(
+            &mut state,
+            &mut events,
+            node(destroy, InstructionJoin::ListSlot),
+            |state, events| move_to_zone(state, second, Zone::Graveyard, events),
+        );
+        within_instruction(
+            &mut state,
+            &mut events,
+            node(destroy, InstructionJoin::ListSlot),
+            |state, events| move_to_zone(state, third, Zone::Graveyard, events),
+        );
+        assert!(
+            at(&events, first) < at(&events, second) && at(&events, second) < at(&events, third),
+            "reach: all three departures are in the buffer, in order"
+        );
+        assert_eq!(
+            departure_record(&events, second).instruction_lead,
+            None,
+            "reach: the intervening event made the second slot fail closed"
+        );
+        assert_eq!(
+            departure_record(&events, third).instruction_lead,
+            None,
+            "a slot after an unwatched slot stays unwatched"
+        );
+        let closed = state
+            .last_closed_instruction
+            .expect("the third slot closed a node scope");
+        assert_eq!(
+            closed.start, second_scope_start,
+            "the start of the unproven slot is kept"
+        );
+        assert_eq!(closed.watch, InstructionWatch::Unwatched);
+
+        // Directly: a planted `Unwatched` sibling is continued as `Unwatched`.
+        state.last_closed_instruction = Some(ClosedInstruction {
+            depth: 0,
+            kind: destroy,
+            start: 2,
+            watch: InstructionWatch::Unwatched,
+            end: 5,
+        });
+        let slot = InstructionNode {
+            kind: destroy,
+            join: Some(InstructionJoin::ListSlot),
+        };
+        assert_eq!(
+            list_slot_start(&state, 0, slot, 5),
+            Some(OpenInstruction {
+                start: 2,
+                watch: InstructionWatch::Unwatched,
+            })
+        );
+
+        // Counterpart: with a direct `Watched` sibling the third slot keeps
+        // its lead.
+        let mut state = GameState::new_two_player(42);
+        let first = battlefield_creature(&mut state, "First");
+        let second = battlefield_creature(&mut state, "Second");
+        let third = battlefield_creature(&mut state, "Third");
+        let mut events = Vec::new();
+        for (id, join) in [
+            (first, InstructionJoin::Own),
+            (second, InstructionJoin::ListSlot),
+            (third, InstructionJoin::ListSlot),
+        ] {
+            within_instruction(
+                &mut state,
+                &mut events,
+                node(destroy, join),
+                |state, events| move_to_zone(state, id, Zone::Graveyard, events),
+            );
+        }
+        assert_eq!(
+            departure_record(&events, third).instruction_lead,
+            Some(InstructionLead(at(&events, third))),
+            "a slot after a watched slot continues the list from its start"
+        );
     }
 }
 
