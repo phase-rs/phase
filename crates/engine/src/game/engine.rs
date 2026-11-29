@@ -3319,28 +3319,32 @@ fn settle_finished_game(state: &mut GameState, result: &mut ActionResult) {
     }
 }
 
-/// CR 117.2e + CR 608.2c + CR 117.5: finish a resolution that a player's
-/// departure left unsettled (`elimination::DepartureResume::ResolutionTail`),
-/// then settle it as any action that completed one: the owed final part (CR 608.2n),
-/// state-based actions (CR 704.3), then the queued triggered abilities. The
-/// pipeline scans `events[scan_from..]` and skips every occurrence the departure
-/// already claimed (the departure collects its own triggers once, against the
-/// observers as they were before it: CR 603.10a, CR 603.2c), so the player-loss
-/// safety net starts at the departure's events and a concession at the resumed
-/// ones. The resume runs in its own buffer, because a drain that stops on another prompt takes
-/// the buffer it is handed into its parked carrier. A departure is never
-/// undone, so a failure is reported rather than returned.
-fn settle_resolution_resumed_after_departure(
+/// CR 117.2e + CR 608.2c + CR 117.5: settle the boundary a departure left
+/// owed — a resolution it left unsettled
+/// (`elimination::DepartureResume::ResolutionTail`), or the `Priority` a
+/// completed (or reversed) announcement produced
+/// (`elimination::DepartureResume::AnnouncementTail`). Either way the action is
+/// settled as any action that completed one: the owed final part (CR 608.2n),
+/// state-based actions (CR 704.3), then the queued triggered abilities
+/// (CR 603.3b). The pipeline scans `events[scan_from..]` and skips every
+/// occurrence the departure already claimed (the departure collects its own
+/// triggers once, against the observers as they were before it: CR 603.10a,
+/// CR 603.2c), so the player-loss safety net starts at the departure's events
+/// and a concession at the resumed ones. The resume runs in its own buffer,
+/// because a drain that stops on another prompt takes the buffer it is handed
+/// into its parked carrier. A departure is never undone, so a failure is
+/// reported rather than returned.
+fn settle_owed_boundary_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     scan_from: usize,
 ) {
     let mut resumed = Vec::new();
     if let Err(error) = resume_pending_continuation_if_priority(state, &mut resumed) {
-        tracing::error!(%error, "a resolution resumed after a departure did not finish");
+        tracing::error!(%error, "the owed boundary after a departure did not finish");
         debug_assert!(
             false,
-            "a resolution resumed after a departure did not finish: {error}"
+            "the owed boundary after a departure did not finish: {error}"
         );
     }
     events.append(&mut resumed);
@@ -3355,10 +3359,10 @@ fn settle_resolution_resumed_after_departure(
     ) {
         Ok(settled) => sync_waiting_for(state, &settled),
         Err(error) => {
-            tracing::error!(%error, "a resolution resumed after a departure did not settle");
+            tracing::error!(%error, "the owed boundary after a departure did not settle");
             debug_assert!(
                 false,
-                "a resolution resumed after a departure did not settle: {error}"
+                "the owed boundary after a departure did not settle: {error}"
             );
         }
     }
@@ -3413,11 +3417,17 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
             sba::check_state_based_actions_reporting_departure(state, &mut result.events);
         match resume {
             super::elimination::DepartureResume::ResolutionTail => {
-                settle_resolution_resumed_after_departure(
-                    state,
-                    &mut result.events,
-                    departure_start,
-                );
+                settle_owed_boundary_after_departure(state, &mut result.events, departure_start);
+            }
+            // CR 117.5 + CR 704.3 + CR 603.3b: an announcement completion owes
+            // the same boundary from its own unclaimed start. It cannot occur on
+            // this state-based-action route: the variant is produced only by a
+            // concession, and a live cast prompt withholds priority
+            // (`withholds_priority`), so this net does not run while one is open.
+            // Handled explicitly rather than with a wildcard so a future producer
+            // cannot silently lose the pass.
+            super::elimination::DepartureResume::AnnouncementTail { events_from } => {
+                settle_owed_boundary_after_departure(state, &mut result.events, events_from);
             }
             // CR 603.3 + CR 117.5: nothing was resumed, so no pipeline follows the
             // loss on this route; the abilities the departure triggered and queued
@@ -12594,9 +12604,10 @@ fn apply_action(
     // owned it (see `elimination::concede`), and queues what the departure triggered
     // (CR 603.6c), since no pipeline scans the departure's own events. When the
     // departure left a resolution still under way unsettled (see
-    // `elimination::DepartureResume::ResolutionTail`), the resolution is finished
-    // and the action settled through the post-action pipeline
-    // (`settle_resolution_resumed_after_departure`).
+    // `elimination::DepartureResume::ResolutionTail`) or completed/reversed an
+    // announcement (`elimination::DepartureResume::AnnouncementTail`), that
+    // boundary is settled through the post-action pipeline
+    // (`settle_owed_boundary_after_departure`).
     if let GameAction::Concede { player_id } = action {
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
@@ -12606,14 +12617,14 @@ fn apply_action(
         let mut events = Vec::new();
         let departure = super::elimination::concede(state, player_id, &mut events);
         // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
-        // still under way unsettled (`DepartureResume::ResolutionTail`).
-        // Finish that resolution, then settle
-        // the action as any action that completed one: the owed final part
-        // (CR 608.2n), state-based actions (CR 704.3), then the triggered
-        // abilities the departure queued together with the resumed ones.
-        if departure.resume == super::elimination::DepartureResume::ResolutionTail {
-            let scan_from = events.len();
-            settle_resolution_resumed_after_departure(state, &mut events, scan_from);
+        // still under way unsettled (`DepartureResume::ResolutionTail`), or it
+        // completed/reversed an announcement (`DepartureResume::AnnouncementTail`).
+        // Settle that boundary, then settle the action as any action that
+        // completed one: the owed final part (CR 608.2n), state-based actions
+        // (CR 704.3), then the triggered abilities the departure queued together
+        // with the resumed ones (CR 603.3b).
+        if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
+            settle_owed_boundary_after_departure(state, &mut events, scan_from);
         }
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR

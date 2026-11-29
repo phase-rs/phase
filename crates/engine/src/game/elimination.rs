@@ -425,7 +425,7 @@ pub enum DepartureResume {
     /// began has not been settled as an action, and no player has priority while it
     /// is unsettled. The caller resumes any remaining tail and settles the action
     /// before any player receives priority
-    /// (`engine::settle_resolution_resumed_after_departure`): the final part, then
+    /// (`engine::settle_owed_boundary_after_departure`): the final part, then
     /// state-based actions, then the triggers the departure left queued. This is owed
     /// even when reconciliation already finished the tail and retired its owner.
     /// Reported when the departure settled or ended an interrupted resolution's
@@ -436,6 +436,52 @@ pub enum DepartureResume {
     /// staled the chooser's open prompt (the pick pool emptied, or the branch set
     /// changed) and the remaining choices were walked without a prompt (CR 608.2d).
     ResolutionTail,
+    /// CR 117.5 + CR 704.3 + CR 603.3b: the departure completed (or reversed)
+    /// a cast/activation announcement, so the wait is a `Priority` whose
+    /// boundary is unperformed: the state-based actions, then the triggered
+    /// abilities. `events_from` is the first event no collector has claimed: the
+    /// departure collected everything before it once (CR 603.10a, CR 603.2c).
+    /// Produced only by a concession (`DepartureTriggers::CollectedByDeparture`).
+    AnnouncementTail { events_from: usize },
+}
+
+impl DepartureResume {
+    /// CR 117.5 + CR 704.3 + CR 603.3b: where the caller's post-action pipeline
+    /// scan must start, or `None` when no boundary is owed. The announcement
+    /// completion carries its own absolute start; a resolution tail starts at
+    /// the caller's settlement point.
+    pub(crate) fn owed_scan_start(self, resolution_tail_from: usize) -> Option<usize> {
+        match self {
+            Self::Settled => None,
+            Self::ResolutionTail => Some(resolution_tail_from),
+            Self::AnnouncementTail { events_from } => Some(events_from),
+        }
+    }
+
+    /// CR 603.3b + CR 117.5: combine the boundaries two reconcilers classified
+    /// in one departure. Precedence is by what is owed, not by arrival order:
+    /// an announcement completion owns the earliest scan start (the
+    /// completion's own unclaimed events), a resolution tail the settlement
+    /// point, and `Settled` nothing. Two announcement tails keep the earlier
+    /// start. Scanning from the earlier start is safe because the pipeline skips
+    /// occurrences a collector already claimed (CR 603.2c).
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Settled, other) => other,
+            (this, Self::Settled) => this,
+            (
+                Self::AnnouncementTail { events_from },
+                Self::AnnouncementTail {
+                    events_from: other_from,
+                },
+            ) => Self::AnnouncementTail {
+                events_from: events_from.min(other_from),
+            },
+            (this @ Self::AnnouncementTail { .. }, _) => this,
+            (_, other @ Self::AnnouncementTail { .. }) => other,
+            (Self::ResolutionTail, Self::ResolutionTail) => Self::ResolutionTail,
+        }
+    }
 }
 
 /// CR 603.2 + CR 603.6c: who collects the triggered abilities a departure's own
@@ -1262,7 +1308,8 @@ pub(crate) fn eliminate_players(
         // reverted to its owner's control, or one left the game). Rebuild the
         // prompt here — still before the dead-actor repoint below, which would
         // otherwise discard it.
-        rebuild_cast_target_selection_prompt_after_departure(state, events);
+        let announcement_resume =
+            rebuild_cast_target_selection_prompt_after_departure(state, events);
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1445,6 +1492,14 @@ pub(crate) fn eliminate_players(
             && (settled_interrupted_resolution || unpaused_zone_tail)
         {
             resume = DepartureResume::ResolutionTail;
+        }
+        // CR 117.5 + CR 704.3 + CR 603.3b: only a concession collects the
+        // departure's own triggers, so only it can have completed an
+        // announcement whose new `Priority` still owes the SBA-and-triggered-
+        // abilities boundary. A caller-collected departure hands its events back
+        // instead (see `DepartureTriggers`).
+        if departure_triggers == DepartureTriggers::CollectedByDeparture {
+            resume = resume.merge(announcement_resume);
         }
 
         // CR 603.3b + CR 117.5: dispatch a non-convergence-owned queue once,
@@ -1824,7 +1879,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 fn rebuild_cast_target_selection_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-) {
+) -> DepartureResume {
     let WaitingFor::TargetSelection {
         pending_cast,
         mode_labels,
@@ -1832,10 +1887,10 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         ..
     } = &state.waiting_for
     else {
-        return;
+        return DepartureResume::Settled;
     };
     if !players::is_alive(state, pending_cast.ability.controller) {
-        return;
+        return DepartureResume::Settled;
     }
     let ability = pending_cast.ability.clone();
     let constraints = pending_cast.target_constraints.clone();
@@ -1862,15 +1917,19 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             // authority an answered final slot uses.
             match super::ability_utils::build_target_slots(state, &ability) {
                 Ok(target_slots) if target_slots.is_empty() => {
-                    complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
-                    return;
+                    return complete_rebuilt_cast_target_selection(
+                        state,
+                        &pending_cast,
+                        &[],
+                        events,
+                    );
                 }
                 _ => {
                     tracing::debug!(
                         %error,
                         "cast target prompt could not be rebuilt after a departure"
                     );
-                    return;
+                    return DepartureResume::Settled;
                 }
             }
         }
@@ -1880,13 +1939,12 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     // slot has nothing to offer — `ChooseTarget` would answer "No target slot is
     // currently active" — so complete it instead of installing a dead prompt.
     if selection.current_slot >= target_slots.len() {
-        complete_rebuilt_cast_target_selection(
+        return complete_rebuilt_cast_target_selection(
             state,
             &pending_cast,
             &selection.selected_slots,
             events,
         );
-        return;
     }
     // CR 601.2c + CR 115.1: the rebuilt cursor, not the pre-departure prompt's
     // actor, owns the next announcement.
@@ -1909,6 +1967,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         mode_labels,
         selection,
     };
+    DepartureResume::Settled
 }
 
 /// CR 601.2c + CR 602.2b + CR 115.6: settle a rebuilt target walk that is
@@ -1927,9 +1986,12 @@ fn complete_rebuilt_cast_target_selection(
     pending_cast: &PendingCast,
     selected_slots: &[Option<TargetRef>],
     events: &mut Vec<GameEvent>,
-) {
+) -> DepartureResume {
+    // CR 117.5 + CR 704.3 + CR 603.3b: the completion's own events are the
+    // unclaimed suffix an announcement tail hands to the settlement pipeline.
+    let events_from = events.len();
     let snapshot = state.clone();
-    let events_start = events.len();
+    let events_start = events_from;
     match super::casting_targets::complete_cast_target_selection(
         state,
         pending_cast.clone(),
@@ -1956,6 +2018,15 @@ fn complete_rebuilt_cast_target_selection(
                 }
             }
         }
+    }
+    // CR 117.5 + CR 704.3 + CR 603.3b: the completion left the caster a plain
+    // `Priority`, so the caller still owes the boundary this action's ordinary
+    // route performs. CR 104.1 + CR 601.2g: a finished game owes none, and an
+    // interactive payment or distribution prompt keeps its own later pass.
+    if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        DepartureResume::AnnouncementTail { events_from }
+    } else {
+        DepartureResume::Settled
     }
 }
 

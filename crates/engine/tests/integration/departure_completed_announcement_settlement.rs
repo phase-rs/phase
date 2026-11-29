@@ -1,0 +1,674 @@
+//! F4 — CR 117.5 + CR 704.3 + CR 603.3b: a concession that empties a live
+//! cast/activation target declaration completes the announcement, and the
+//! completion owes the same priority boundary an ordinary announcement
+//! performs: state-based actions, then the triggered abilities, before the
+//! caster receives priority.
+//!
+//! Mu Yanling, Celestial Wind's "[−3]: Return up to two target creatures to
+//! their owners' hands" is the witness: P1 owns the only creature, so P1's
+//! concession (CR 104.3a + CR 800.4a) empties the declaration; CR 115.6 lets
+//! the ability complete with zero targets, and CR 704.5i must then put the
+//! 0-loyalty planeswalker into its owner's graveyard before P0 gets priority.
+//! At the unmodified head the completion leaves the wait at `Priority` without
+//! that pass, so Mu Yanling stays on the battlefield and the activation event
+//! never reaches a trigger collector.
+//!
+//! Every board is three players (P0 active, P1, P2) in P0's precombat main
+//! unless a row says otherwise. Observers are non-creature permanents, so they
+//! are never legal targets of a "target creature" declaration.
+//!
+//! Oracle text below is verbatim from `data/card-data.json`.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityCost, Effect, TargetRef};
+use engine::types::actions::{CastChoice, GameAction};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const P2: PlayerId = PlayerId(2);
+
+const MU_ORACLE: &str = "[+1]: Until your next turn, up to one target creature gets -5/-0.\n[−3]: Return up to two target creatures to their owners' hands.\n[−7]: Creatures you control with flying get +5/+5 until end of turn.";
+const AJANI_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
+const PYROSTATIC_PILLAR_ORACLE: &str = "Whenever a player casts a spell with mana value 3 or less, this enchantment deals 2 damage to that player.";
+const VICTIM: &str = "Grizzly Bears";
+
+fn three_player_game() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for index in 0..4 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Filler {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    scenario
+}
+
+fn add_mu(scenario: &mut GameScenario, loyalty: u32) -> ObjectId {
+    scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Mu Yanling, Celestial Wind",
+            "Yanling",
+            loyalty,
+            MU_ORACLE,
+        )
+        .id()
+}
+
+fn activate_mu_minus_three(runner: &mut GameRunner, mu: ObjectId) {
+    let ability_index = runner.state().objects[&mu]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -3 })))
+        .expect("Mu Yanling's parsed −3 loyalty ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mu,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Mu Yanling's −3");
+}
+
+/// Positive reach guard: the live prompt offers exactly the leaver's creature
+/// and nothing else, so the concession empties the declaration.
+fn assert_sole_legal_target(runner: &GameRunner, expected: ObjectId, expected_player: PlayerId) {
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, expected_player);
+    let legal = &target_slots[selection.current_slot].legal_targets;
+    assert_eq!(legal.len(), 1, "REACH: exactly one legal target: {legal:?}");
+    assert_eq!(legal[0], TargetRef::Object(expected));
+}
+
+fn assert_priority(runner: &GameRunner, player: PlayerId) {
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player: holder } if *holder == player
+        ),
+        "expected Priority for {player:?}, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn cast_spell(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode,
+        })
+        .expect("announce the spell");
+}
+
+fn assert_stack_entry_has_no_targets(runner: &GameRunner, source: ObjectId) {
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == source)
+        .unwrap_or_else(|| panic!("no stack entry sourced by {source:?}"));
+    assert!(
+        entry
+            .ability()
+            .expect("the announced spell/ability carries its resolved ability")
+            .targets
+            .is_empty(),
+        "the completed declaration announced no targets"
+    );
+}
+
+fn triggered_count(runner: &GameRunner, source: ObjectId) -> usize {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            entry.source_id == source
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .count()
+}
+
+/// T1 (discriminator): the sole target's owner concedes while Mu Yanling's −3
+/// is announcing. The completion must settle the priority boundary: Mu Yanling
+/// dies to CR 704.5i with its ability on the stack and zero targets, and P0
+/// holds priority.
+#[test]
+fn t1_a_conceding_sole_target_completion_settles_the_priority_boundary() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 3);
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate_mu_minus_three(&mut runner, mu);
+    assert_sole_legal_target(&runner, victim, P0);
+    assert_eq!(
+        runner.state().objects[&mu].loyalty,
+        Some(3),
+        "REACH: the −3 cost is paid at completion, not at announcement"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the −3's prompt is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(
+        runner.state().game_end.is_none(),
+        "three seats leave two players in the game"
+    );
+    assert_ne!(
+        runner.state().objects[&victim].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the target left the game with its owner"
+    );
+    assert_eq!(
+        runner.state().objects[&mu].zone,
+        Zone::Graveyard,
+        "CR 704.5i: a 0-loyalty planeswalker leaves before any player has priority"
+    );
+    assert_priority(&runner, P0);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "stack = {stack:?}");
+    assert_eq!(stack[0].source_id, mu);
+    assert_stack_entry_has_no_targets(&runner, mu);
+}
+
+/// T1b (ordinary reference): the same activation completed by declining the
+/// optional declaration with no concession. The unmodified tree already runs
+/// this boundary, so it pins the reference reading for T1/T1c.
+#[test]
+fn t1b_the_ordinary_no_target_completion_is_the_reference() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 3);
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate_mu_minus_three(&mut runner, mu);
+    assert_sole_legal_target(&runner, victim, P0);
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("decline the up-to-two declaration");
+
+    assert_eq!(
+        runner.state().objects[&mu].zone,
+        Zone::Graveyard,
+        "CR 704.5i: the ordinary completion also owes the state-based actions"
+    );
+    assert_priority(&runner, P0);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "stack = {stack:?}");
+    assert_eq!(stack[0].source_id, mu);
+    assert_stack_entry_has_no_targets(&runner, mu);
+}
+
+/// T1c (discriminator): Ajani Unrelenting watches the activation. The
+/// completion's own `AbilityActivated` event is the unclaimed suffix, so the
+/// boundary must place exactly one Cadet trigger above Mu Yanling's ability.
+#[test]
+fn t1c_the_completions_activation_event_reaches_the_trigger_collector_once() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 3);
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let ajani = scenario
+        .add_planeswalker_from_oracle(P0, "Ajani Unrelenting", "Ajani", 5, AJANI_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&ajani]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Ajani's loyalty-activation trigger parsed from its Oracle text"
+    );
+
+    activate_mu_minus_three(&mut runner, mu);
+    assert_sole_legal_target(&runner, victim, P0);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the −3's prompt is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_eq!(
+        runner.state().objects[&mu].zone,
+        Zone::Graveyard,
+        "CR 704.5i"
+    );
+    assert_priority(&runner, P0);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "stack = {stack:?}");
+    assert_eq!(stack[0].source_id, mu);
+    assert_stack_entry_has_no_targets(&runner, mu);
+    assert_eq!(
+        stack[1].source_id, ajani,
+        "CR 603.3b: the trigger is placed above the ability that caused it"
+    );
+    assert_eq!(
+        triggered_count(&runner, ajani),
+        1,
+        "CR 603.2c: the completion's activation event triggers Ajani exactly once"
+    );
+}
+
+/// T2: a spell's own completion (Lost in the Spirit World, mana value 3) is
+/// observed by Pyrostatic Pillar. The Pillar trigger is above the spell, which
+/// sits on the stack with zero targets.
+#[test]
+fn t2_a_spells_completion_settles_its_cast_observer() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let spell = scenario.add_real_card(P0, "Lost in the Spirit World", Zone::Hand, db);
+    let pillar = scenario
+        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
+        .id();
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&pillar]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: the Pillar's cast trigger parsed from its Oracle text"
+    );
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_sole_legal_target(&runner, victim, P0);
+    assert_eq!(
+        runner.state().objects[&pillar].zone,
+        Zone::Battlefield,
+        "REACH: Pyrostatic Pillar is a battlefield enchantment, not a legal creature target"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the spell's prompt is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_priority(&runner, P0);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "spell plus one Pillar trigger: {stack:?}");
+    assert_stack_entry_has_no_targets(&runner, spell);
+    assert_eq!(
+        triggered_count(&runner, pillar),
+        1,
+        "CR 603.2c: the completed cast triggers the Pillar exactly once"
+    );
+    assert_eq!(
+        stack.last().map(|entry| entry.source_id),
+        Some(pillar),
+        "the cast trigger is placed above the spell"
+    );
+}
+
+/// T3 (parity): a non-active caster keeps the priority its own cast earned
+/// when the boundary places nothing. The ordinary no-concession answer is
+/// T3b's reference.
+#[test]
+fn t3_a_non_active_casters_completion_keeps_its_priority() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority");
+    assert_priority(&runner, P2);
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_sole_legal_target(&runner, victim, P2);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while P2 announces");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert_eq!(runner.state().active_player, P0);
+    assert_priority(&runner, P2);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "stack = {stack:?}");
+    assert_stack_entry_has_no_targets(&runner, spell);
+}
+
+/// T3b (ordinary reference for T3): the same non-active cast answered by P2
+/// without any concession ends with the same wait.
+#[test]
+fn t3b_the_ordinary_no_target_answer_keeps_the_non_active_casters_priority() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority");
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_sole_legal_target(&runner, victim, P2);
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("decline the up-to-two declaration");
+
+    assert_priority(&runner, P2);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "stack = {stack:?}");
+    assert_stack_entry_has_no_targets(&runner, spell);
+}
+
+/// T6 (hostile/precedence): Bloodbraid Elf cascades into A Good Day to Pie
+/// during the cascade resolution. Bloodbraid Elf's mana value is 4, so only
+/// the cascade cast (mana value 2) triggers Pyrostatic Pillar. The announcement
+/// tail and a resolution tail coincide here; the override must still place
+/// exactly one trigger.
+#[test]
+fn t6_a_cascade_casts_completion_settles_the_observer_exactly_once() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    let elf = scenario.add_real_card(P0, "Bloodbraid Elf", Zone::Hand, db);
+    let pie = scenario.add_real_card(P0, "A Good Day to Pie", Zone::Library, db);
+    let pillar = scenario
+        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
+        .id();
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&pillar]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: the Pillar's cast trigger parsed from its Oracle text"
+    );
+    let mut events = Vec::new();
+    engine::game::zones::move_to_library_position(runner.state_mut(), pie, true, &mut events);
+
+    cast_spell(&mut runner, elf, CastPaymentMode::Auto);
+    for _ in 0..16 {
+        if matches!(&runner.state().waiting_for, WaitingFor::CastOffer { .. }) {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the cascade offer");
+            }
+            other => panic!("unexpected prompt before the cascade offer: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::Cascade { .. },
+                ..
+            }
+        ),
+        "REACH: the cascade offers its hit: {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::CascadeChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("cast the cascade hit without paying its mana cost");
+    assert_sole_legal_target(&runner, victim, P0);
+    assert!(
+        runner.state().resolving_stack_entry.is_some(),
+        "REACH: the cascade resolution is still live while the hit is announced"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the cascade cast announces its target");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_priority(&runner, P0);
+    let stack = &runner.state().stack;
+    assert_eq!(
+        triggered_count(&runner, pillar),
+        1,
+        "CR 603.2c: only the mana-value-2 cascade hit triggers the Pillar: {stack:?}"
+    );
+    assert!(
+        !stack.iter().any(|entry| matches!(
+            &entry.kind,
+            StackEntryKind::TriggeredAbility { ability, .. }
+                if matches!(&ability.effect, Effect::Cascade)
+        )),
+        "the cascade trigger settled: {stack:?}"
+    );
+    assert_stack_entry_has_no_targets(&runner, pie);
+    assert!(
+        runner.state().resolving_stack_entry.is_none(),
+        "the cascaded cast's announcement completed"
+    );
+}
+
+/// Negative (ii): a completion that surfaces an interactive payment prompt
+/// keeps that prompt as the wait and owes no boundary yet.
+#[test]
+fn a_completion_that_surfaces_a_payment_prompt_keeps_its_own_later_pass() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Lost in the Spirit World", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Manual);
+    assert_sole_legal_target(&runner, victim, P0);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the spell's prompt is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the manual completion surfaces its payment prompt: {:?}",
+        runner.state().waiting_for
+    );
+    // CR 601.2a: the announcement already put the proposed spell on the stack
+    // (`announce_spell_on_stack`); `finalize_cast` has not run yet because the
+    // manual payment prompt is still open. The entry is therefore the
+    // ability-less proposal, and nothing else has been placed.
+    let stack = &runner.state().stack;
+    assert_eq!(
+        stack.len(),
+        1,
+        "only the proposed spell is on the stack: {stack:?}"
+    );
+    assert_eq!(stack[0].id, spell);
+    assert_eq!(stack[0].source_id, spell);
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::Spell { ability: None, .. }),
+        "the stack still holds the proposal, not the finalized spell: {:?}",
+        stack[0].kind
+    );
+    assert!(
+        !stack
+            .iter()
+            .any(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
+        "no observer's boundary has been placed: {stack:?}"
+    );
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ManaPayment { player, .. } if *player == P0
+        ),
+        "the payment prompt is still P0's: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Negative (iii) + (iv): a two-player concession at the prompt ends the game
+/// (CR 104.1) and reports each departure event once.
+#[test]
+fn a_two_player_concession_ends_the_game_and_reports_each_event_once() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mu = add_mu(&mut scenario, 3);
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate_mu_minus_three(&mut runner, mu);
+    assert_sole_legal_target(&runner, victim, P0);
+    let result = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the −3's prompt is open");
+
+    assert!(
+        runner.state().game_end.is_some(),
+        "CR 104.1: the game ended"
+    );
+    assert!(
+        matches!(
+            &result.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(winner)
+            } if *winner == P0
+        ),
+        "P0 is the last player in the game: {:?}",
+        result.waiting_for
+    );
+    let lost = result
+        .events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::PlayerLost { player_id, .. } if *player_id == P1),
+        )
+        .count();
+    let eliminated = result
+        .events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::PlayerEliminated { player_id } if *player_id == P1),
+        )
+        .count();
+    assert_eq!(lost, 1, "one PlayerLost for the conceding seat");
+    assert_eq!(eliminated, 1, "one PlayerEliminated for the conceding seat");
+}
+
+/// Negative (v): a non-announcing concession leaves an unrelated live spell's
+/// priority untouched. Producer A must not fire off the announcement route.
+#[test]
+fn a_non_announcing_concession_leaves_priority_untouched() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    scenario.add_basic_land(P0, ManaColor::Black);
+    let spell = scenario.add_real_card(P0, "Dark Ritual", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_priority(&runner, P0);
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "REACH: P0's spell is on the stack"
+    );
+    let passes = runner.state().priority_passes.clone();
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes while P0 holds priority over the spell");
+
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_priority(&runner, P0);
+    assert_eq!(
+        runner.state().priority_passes,
+        passes,
+        "the off-route concession must not touch priority passes"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "the live spell remains on the stack"
+    );
+}
