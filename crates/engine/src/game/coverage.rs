@@ -29760,10 +29760,10 @@ mod typed_protection_fence_tests {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
     }
 
-    /// The two printed cards whose quality is a typed object description the
-    /// matcher reads from the source are no longer flagged. Spare from Evil's
-    /// granted quality and the two hidden-zone-fragile printed qualities are
-    /// FENCED (asserted below).
+    /// The printed card whose quality is a typed object description the matcher
+    /// reads from the source is no longer flagged. Spare from Evil's granted
+    /// quality and the hidden-zone-fragile printed qualities are FENCED
+    /// (asserted below).
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
         use crate::types::card_type::Supertype;
@@ -29777,18 +29777,7 @@ mod typed_protection_fence_tests {
             &'a [&'a str],
             TypedFilter,
         );
-        let cases: [PrintedCard<'_>; 2] = [
-            (
-                "Sigrid, God-Favored",
-                "Flash\nFirst strike, protection from God creatures\nWhen Sigrid enters, exile up to one target attacking or blocking creature until Sigrid leaves the battlefield.",
-                &["First strike", "Flash", "Protection"],
-                &["Creature"],
-                &["Human", "Warrior"],
-                TypedFilter {
-                    type_filters: vec![TypeFilter::Creature, TypeFilter::Subtype("God".to_string())],
-                    ..Default::default()
-                },
-            ),
+        let cases: [PrintedCard<'_>; 1] = [
             (
                 "Ronom Hulk",
                 "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
@@ -29885,13 +29874,13 @@ mod typed_protection_fence_tests {
         );
     }
 
-    /// CR 702.16a + CR 400.7 + CR 608.2h: the two printed qualities the parser
-    /// fences stay the raw `CardType` text, and coverage keeps flagging them
-    /// instead of claiming a protection the matcher cannot read from a source in
-    /// a hidden zone — an ability activated from hand and discarded as a cost can
-    /// still deal damage, but it leaves no characteristics to read (the
-    /// hand-source damage gap). The face names are neutral so no fixture entry is
-    /// needed; the Oracle texts are the printed ones.
+    /// CR 702.16a + CR 400.7 + CR 608.2h: the printed qualities below stay the
+    /// raw `CardType` text, and coverage keeps flagging them instead of claiming
+    /// a protection the matcher cannot read from a source in a hidden zone — an
+    /// ability activated from hand and discarded as a cost can still deal
+    /// damage, but it leaves no characteristics to read (the hand-source damage
+    /// gap). The face names are neutral so no fixture entry is needed; the
+    /// Oracle texts are the printed ones.
     #[test]
     fn dropped_qualities_stay_flagged_inert() {
         for (name, oracle, keywords, types, subtypes, quality) in [
@@ -29924,6 +29913,33 @@ mod typed_protection_fence_tests {
                 "{name}: a fenced quality must stay flagged {TAG}"
             );
         }
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: a positive subtype quality is decided
+    /// from a type line a continuous effect (Changeling plus Maskwood Nexus) can
+    /// give a hidden-zone card, and the live read then honours it, so the parser
+    /// keeps it raw text and coverage flags the grant instead of claiming a
+    /// protection answered from the wrong characteristics. The face name is
+    /// neutral so no fixture entry is needed.
+    #[test]
+    fn god_subtype_quality_stays_flagged_inert() {
+        let face = parsed_face(
+            "God-protection fence case",
+            "Protection from God creatures",
+            &["Protection"],
+            &["Creature"],
+            &[],
+        );
+        let raw = Keyword::Protection(ProtectionTarget::CardType("god creatures".to_string()));
+        assert!(
+            face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+            "production parse must retain the raw {raw:?}, got {:?}",
+            face.keywords
+        );
+        assert!(
+            features_of(&face).contains_key(TAG),
+            "a positive subtype quality must stay flagged {TAG}"
+        );
     }
 
     #[test]

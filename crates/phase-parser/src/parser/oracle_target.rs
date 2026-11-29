@@ -3009,7 +3009,8 @@ pub fn parse_type_phrase_folding(text: &str) -> (TargetFilter, &str) {
 ///   it would otherwise match every permanent of that type (needs a spell
 ///   scope, which a source's type line does not carry);
 /// - the reader leaves text over, or yields an empty or `Card`-headed filter;
-/// - the lowered filter leans on the source's type line in a way a hidden-zone
+/// - the lowered filter reads the source's type line through a subtype (positive
+///   or negated), or a supertype compounded with a type, in a way a hidden-zone
 ///   source cannot supply (see [`protection_quality_is_hidden_zone_fragile`]);
 /// - `TypedFilter::protection_source_read` finds a part the protection check
 ///   cannot read from the source (an unknown or plural subtype, counters, ...).
@@ -3049,13 +3050,16 @@ pub(crate) fn lower_protection_card_type(raw: &str) -> Option<ProtectionTarget> 
 /// `ProtectionSourceRef::NameOnly` when it never sat on the battlefield and left
 /// no exit record — for example a Channel ability activated from its owner's
 /// hand and discarded as a cost (CR 400.7), which can still deal damage to a
-/// creature with protection. A negated subtype and a type test compounded with a
-/// supertype (CR 205.4a) are both decided from that type line, so lowering
-/// either would claim a protection the matcher silently fails closed on. Such a
-/// quality stays the raw `CardType` text, which coverage documents as
+/// creature with protection. A negated subtype, a positive subtype, and a type
+/// test compounded with a supertype (CR 205.4a) are all decided from that type
+/// line. A subtype is the worse case: a continuous effect (Changeling plus
+/// Maskwood Nexus) can give a hidden-zone card the type (CR 613.3), and the live
+/// read then honours it, so lowering the quality would claim a protection the
+/// matcher answers from the wrong characteristics. Such a quality stays the raw
+/// `CardType` text, which coverage documents as
 /// `structural:inert_protection_quality_grant` instead of hiding the gap.
 fn protection_quality_is_hidden_zone_fragile(filter: &TypedFilter) -> bool {
-    let negated_subtype = filter.type_filters.iter().any(type_filter_is_non_subtype);
+    let names_subtype = filter.type_filters.iter().any(type_filter_names_subtype);
     // A printed "legendary creatures" tests a core type and a supertype
     // together; the supertype half is the same unreadable type-line leg.
     let has_supertype = filter
@@ -3063,18 +3067,16 @@ fn protection_quality_is_hidden_zone_fragile(filter: &TypedFilter) -> bool {
         .iter()
         .any(|prop| matches!(prop, FilterProp::HasSupertype { .. }));
     let compound_supertype = has_supertype && !filter.type_filters.is_empty();
-    negated_subtype || compound_supertype
+    names_subtype || compound_supertype
 }
 
-/// Negation of a subtype, at any depth of a `Non`/`AnyOf` chain. Exhaustive on
-/// the enum: a future nesting variant must decide its side here.
-fn type_filter_is_non_subtype(filter: &TypeFilter) -> bool {
+/// A subtype, positive or negated, at any depth of a `Non`/`AnyOf` chain.
+/// Exhaustive on the enum: a future nesting variant must decide its side here.
+fn type_filter_names_subtype(filter: &TypeFilter) -> bool {
     match filter {
-        TypeFilter::Non(inner) => match inner.as_ref() {
-            TypeFilter::Subtype(_) => true,
-            other => type_filter_is_non_subtype(other),
-        },
-        TypeFilter::AnyOf(filters) => filters.iter().any(type_filter_is_non_subtype),
+        TypeFilter::Subtype(_) => true,
+        TypeFilter::Non(inner) => type_filter_names_subtype(inner),
+        TypeFilter::AnyOf(filters) => filters.iter().any(type_filter_names_subtype),
         TypeFilter::Creature
         | TypeFilter::Land
         | TypeFilter::Artifact
@@ -3087,8 +3089,7 @@ fn type_filter_is_non_subtype(filter: &TypeFilter) -> bool {
         | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Card
-        | TypeFilter::Any
-        | TypeFilter::Subtype(_) => false,
+        | TypeFilter::Any => false,
     }
 }
 
@@ -28620,12 +28621,6 @@ mod protection_quality_tests {
 
     #[test]
     fn typed_object_qualities_lower_to_typed_filters() {
-        let god = lowered("god creatures");
-        assert!(god.type_filters.contains(&TypeFilter::Creature));
-        assert!(god.type_filters.contains(&subtype("God")));
-        assert_eq!(god.controller, None);
-        assert!(god.properties.is_empty());
-
         // CR 205.4g: a bare supertype has no noun for the grammar to head.
         let snow = lowered("snow");
         assert!(snow.type_filters.is_empty());
@@ -28640,14 +28635,6 @@ mod protection_quality_tests {
         assert!(noncreature
             .type_filters
             .contains(&TypeFilter::Non(Box::new(TypeFilter::Creature))));
-
-        // F3: "spellshaper" only STARTS with "spell"; a spell scope needs the
-        // whole word. Spellshaper is a canonical subtype, so the quality lowers
-        // instead of holding the raw text.
-        assert!(!names_spell_scope("spellshaper creatures"));
-        let spellshaper = lowered("spellshaper creatures");
-        assert!(spellshaper.type_filters.contains(&TypeFilter::Creature));
-        assert!(spellshaper.type_filters.contains(&subtype("Spellshaper")));
     }
 
     #[test]
@@ -28681,6 +28668,10 @@ mod protection_quality_tests {
             "non-spirit creatures",
             "non-human creatures",
             "legendary creatures",
+            // a positive subtype is the same type-line read: a continuous
+            // effect can give a hidden-zone card the type
+            "god creatures",
+            "spellshaper creatures",
             // the grammar keeps the plural in a negated subtype
             "non-squirrels",
             // reads the granting source's choice
@@ -28746,14 +28737,15 @@ mod protection_quality_tests {
             "non-human creatures",
             "non-spirit creatures",
             "legendary creatures",
+            "god creatures",
         ] {
             assert_eq!(granted(text), card_type(text), "{text:?} as a grant");
             assert_eq!(routed(text), card_type(text), "{text:?} as a printed line");
         }
 
-        // A negated core type and a positive subtype are decidable from the
-        // source and lower through both entry points.
-        for text in ["god creatures", "snow", "noncreature permanents"] {
+        // A negated core type and a bare supertype are decided from the source
+        // and lower through both entry points.
+        for text in ["snow", "noncreature permanents"] {
             assert!(
                 matches!(
                     granted(text),
@@ -28769,6 +28761,27 @@ mod protection_quality_tests {
                 "{text:?} as a printed line must lower"
             );
         }
+    }
+
+    /// CR 400.7 + CR 608.2h: the fence finds a subtype at any depth, so a
+    /// nested `Non`/`AnyOf` shape cannot slip a type-line read through as a
+    /// plain core-type test.
+    #[test]
+    fn the_fence_finds_a_subtype_at_any_depth() {
+        assert!(type_filter_names_subtype(&TypeFilter::Subtype(
+            "God".to_string()
+        )));
+        assert!(type_filter_names_subtype(&TypeFilter::AnyOf(vec![
+            subtype("Elf"),
+            subtype("Wizard"),
+        ])));
+        assert!(type_filter_names_subtype(&TypeFilter::Non(Box::new(
+            TypeFilter::Subtype("Elf".to_string())
+        ))));
+        assert!(type_filter_names_subtype(&TypeFilter::Non(Box::new(
+            TypeFilter::AnyOf(vec![subtype("Elf"), subtype("Wizard")])
+        ))));
+        assert!(!type_filter_names_subtype(&TypeFilter::Creature));
     }
 
     /// The production entry point: the printed non-Spirit keyword line (fenced)

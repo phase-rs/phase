@@ -1796,9 +1796,10 @@ fn protection_type_filter_matches(
                 // parser's static subtype vocabulary: that helper needs the
                 // game state's runtime `all_creature_types` catalog, which the
                 // stateless protection matcher (and a last-known source) does
-                // not carry, and the typed lowering already accepts only
-                // subtypes from this same vocabulary
-                // (`is_canonical_subtype`), as `matching_card_type_quality`
+                // not carry. The typed lowering no longer emits a subtype
+                // quality from Oracle text; filters built directly reach this
+                // arm, and `is_canonical_subtype` still vets the name through
+                // `protection_source_read`, as `matching_card_type_quality`
                 // reads subtypes through `parse_subtype`.
                 //
                 // A battlefield source's subtypes are already the layered ones

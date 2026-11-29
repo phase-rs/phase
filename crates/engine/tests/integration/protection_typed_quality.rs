@@ -1,30 +1,34 @@
-//! Protection from a typed object quality: "protection from God creatures" and
-//! "protection from snow" lower; "protection from non-Spirit creatures" and
-//! "protection from legendary creatures" stay fenced (raw).
+//! Protection from a typed object quality: "protection from snow" lowers;
+//! "protection from non-Spirit creatures", "protection from legendary
+//! creatures", and a positive subtype such as "protection from God creatures"
+//! stay fenced (raw).
 //!
 //! CR 702.16a: protection from a quality is protection from every object with
 //! that quality. CR 702.16f: a creature with protection from a quality can't be
 //! blocked by creatures with it; CR 702.16b: it can't be the target of spells or
-//! abilities from sources with it. The two claimed qualities used to stay the
+//! abilities from sources with it. "Protection from snow" used to stay the
 //! parser's raw `ProtectionTarget::CardType(<text>)` catch-all, which the
-//! matcher cannot read, so each card protected nothing; they now lower to a
-//! typed `ProtectionTarget::Filter` the matcher reads from the protection
-//! source.
+//! matcher cannot read, so the card protected nothing; it now lowers to a typed
+//! `ProtectionTarget::Filter` the matcher reads from the protection source.
 //!
-//! The two fenced qualities are decided from the protection source's type line,
+//! The fenced qualities are decided from the protection source's type line,
 //! which a source in a hidden zone with no exit last-known information does not
-//! have; they keep the raw quality, so coverage flags them instead of claiming a
-//! protection the matcher cannot evaluate. The same fence keeps Spare from
-//! Evil's GRANTED "non-Human creatures" quality raw.
+//! have; a subtype is the worse case because a continuous effect (Changeling
+//! plus Maskwood Nexus) can give a hidden-zone card the type and the live read
+//! then honours it. They keep the raw quality, so coverage flags them instead of
+//! claiming a protection the matcher cannot evaluate. The same fence keeps Spare
+//! from Evil's GRANTED "non-Human creatures" quality raw.
 //!
-//! Every witness drives the public actions of printed cards from the committed
-//! card fixture (`add_real_card`): attackers are declared, blockers are offered
-//! by the engine's `DeclareBlockers` prompt (actor and options asserted), an
-//! illegal block is refused, a legal one is accepted; one witness activates a
-//! targeted ability and asserts the `TargetSelection` prompt's legal targets
-//! (CR 702.16b). A control run
-//! with the same blockers against an unprotected attacker proves each exclusion
-//! comes from the protection and not from the blocker.
+//! The Ronom Hulk witnesses drive the public actions of a printed card from the
+//! committed card fixture (`add_real_card`): attackers are declared, blockers
+//! are offered by the engine's `DeclareBlockers` prompt (actor and options
+//! asserted), an illegal block is refused, a legal one is accepted. A control
+//! run with the same blockers against an unprotected attacker proves each
+//! exclusion comes from the protection and not from the blocker. The Spara's
+//! Adjudicators witness activates an ability whose source exiles itself from
+//! hand and shows the target stops being legal at resolution (CR 608.2b +
+//! CR 702.16b); the Changeling-token witness needs no combat and proves the
+//! token's characteristic-defining ability through the layer pass alone.
 
 use std::collections::HashMap;
 
@@ -79,13 +83,10 @@ fn assert_settled(runner: &GameRunner) {
 
 /// Attack P1 with `attacker_name` (P0's creature on the battlefield) while P1
 /// holds `blockers`, and return, for each blocker in order, whether the engine
-/// offered it as a blocker of the attacker. `before_combat` runs in P0's first
-/// main phase with the runner (a spell to cast, say).
+/// offered it as a blocker of the attacker.
 fn who_may_block(
     attacker_name: &str,
     blockers: &[&str],
-    spells_in_hand: &[&str],
-    before_combat: impl FnOnce(&mut GameRunner, &[ObjectId]),
 ) -> (Vec<bool>, GameRunner, ObjectId, Vec<ObjectId>) {
     let Some(db) = shared_card_db() else {
         panic!("the committed integration card fixture is required");
@@ -93,13 +94,6 @@ fn who_may_block(
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let attacker = scenario.add_real_card(P0, attacker_name, Zone::Battlefield, db);
-    for _ in 0..2 {
-        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
-    }
-    let spells: Vec<ObjectId> = spells_in_hand
-        .iter()
-        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
-        .collect();
     let blocker_ids: Vec<ObjectId> = blockers
         .iter()
         .map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db))
@@ -109,7 +103,6 @@ fn who_may_block(
     // GameScenario skips deck hydration, so seed its registry from the fixture DB.
     runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
     runner.state_mut().layers_dirty.mark_full();
-    before_combat(&mut runner, &spells);
     assert_settled(&runner);
     runner.advance_to_combat();
     runner
@@ -145,17 +138,11 @@ fn who_may_block(
 /// and the protected attacker may be blocked exactly by those marked `true`.
 /// An excluded blocker's declaration is refused and leaves the prompt open; a
 /// permitted one is accepted and the combat settles.
-fn assert_protection_from_blockers(
-    protected: &str,
-    control: &str,
-    blockers: &[(&str, bool)],
-    spells_in_hand: &[&str],
-    before_combat: impl Fn(&mut GameRunner, &[ObjectId]) + Copy,
-) {
+fn assert_protection_from_blockers(protected: &str, control: &str, blockers: &[(&str, bool)]) {
     let names: Vec<&str> = blockers.iter().map(|(name, _)| *name).collect();
 
     let (control_options, mut control_runner, control_attacker, control_blockers) =
-        who_may_block(control, &names, &[], |_, _| {});
+        who_may_block(control, &names);
     assert_eq!(
         control_options,
         vec![true; names.len()],
@@ -165,8 +152,7 @@ fn assert_protection_from_blockers(
         .declare_blockers(&[(control_blockers[0], control_attacker)])
         .expect("an unprotected attacker may be blocked");
 
-    let (options, mut runner, attacker, blocker_ids) =
-        who_may_block(protected, &names, spells_in_hand, before_combat);
+    let (options, mut runner, attacker, blocker_ids) = who_may_block(protected, &names);
     let expected: Vec<bool> = blockers.iter().map(|(_, may)| *may).collect();
     assert_eq!(
         options, expected,
@@ -202,89 +188,19 @@ fn assert_protection_from_blockers(
 }
 
 #[test]
-fn sigrid_refuses_god_blockers() {
-    // "First strike, protection from God creatures". Hazoret the Fervent is a
-    // God creature that is always a creature (a devotion God could be built
-    // only by seeding five blue permanents).
-    assert_protection_from_blockers(
-        "Sigrid, God-Favored",
-        "Grizzly Bears",
-        &[("Hazoret the Fervent", false), ("Grizzly Bears", true)],
-        &[],
-        |_, _| {},
-    );
-}
-
-#[test]
-fn sigrid_can_be_blocked_by_a_changeling_that_became_a_bear() {
-    let (options, mut unchanged, attacker, blockers) = who_may_block(
-        "Sigrid, God-Favored",
-        &["Mistwalker", "Grizzly Bears"],
-        &[],
-        |_, _| {},
-    );
-    assert_eq!(options, [false, true], "Changeling makes Mistwalker a God");
-    unchanged
-        .declare_blockers(&[(blockers[0], attacker)])
-        .expect_err("Mistwalker is a God and cannot block Sigrid");
-
-    // CR 205.1a + CR 613.3: Unnatural Selection replaces the creature types
-    // defined by Changeling without removing the ability.
-    let (options, mut runner, attacker, blockers) = who_may_block(
-        "Sigrid, God-Favored",
-        &["Mistwalker", "Grizzly Bears"],
-        &["Unnatural Selection"],
-        |runner, spells| {
-            for mana in [ManaType::Blue, ManaType::Colorless, ManaType::Colorless] {
-                let _ = runner
-                    .state_mut()
-                    .add_mana_to_pool(P0, ManaUnit::new(mana, ObjectId(0), false, vec![]));
-            }
-            let selection = spells[0];
-            runner
-                .cast(selection)
-                .resolve()
-                .assert_zone(&[selection], Zone::Battlefield);
-            let mistwalker = runner
-                .state()
-                .battlefield
-                .iter()
-                .copied()
-                .find(|id| runner.state().objects[id].name == "Mistwalker")
-                .expect("the scenario has a Mistwalker");
-            runner
-                .activate(selection, 0)
-                .target_object(mistwalker)
-                .choose_option("Bear")
-                .resolve();
-        },
-    );
-    let mistwalker = &runner.state().objects[&blockers[0]];
-    assert!(mistwalker.has_keyword(&Keyword::Changeling));
-    assert_eq!(mistwalker.card_types.subtypes, ["Bear"]);
-    assert_eq!(options, [true, true]);
-    runner
-        .declare_blockers(&[(blockers[0], attacker)])
-        .expect("Mistwalker is no longer a God and can block Sigrid");
-}
-
-#[test]
 fn ronom_hulk_refuses_snow_blockers() {
     // "Protection from snow": a quality that is only a supertype (CR 205.4g).
     assert_protection_from_blockers(
         "Ronom Hulk",
         "Grizzly Bears",
         &[("Icehide Troll", false), ("Grizzly Bears", true)],
-        &[],
-        |_, _| {},
     );
 }
 
 /// `attacker` (P0) is blocked by `blocker` (P1) and combat damage is dealt; returns the
 /// damage marked on the blocker afterwards.
 fn damage_marked_on_blocker(attacker_name: &str, blocker_name: &str) -> u32 {
-    let (may_block, mut runner, attacker, blockers) =
-        who_may_block(attacker_name, &[blocker_name], &[], |_, _| {});
+    let (may_block, mut runner, attacker, blockers) = who_may_block(attacker_name, &[blocker_name]);
     assert_eq!(
         may_block,
         vec![true],
@@ -399,10 +315,8 @@ fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
 /// real mode choice (CR 603.1 + CR 603.3c). Returns the settled runner (P0
 /// priority in the precombat main) and the token.
 ///
-/// The board also holds Unnatural Selection and a Grizzly Bears under P0, and
-/// Sigrid under P1: the token will block Sigrid on P1's following turn. Giant
-/// Growth sits in P0's hand so the damage witness can give the 3/2 Bear enough
-/// toughness to survive Sigrid's first-strike damage and hit back.
+/// Unnatural Selection sits on the battlefield under P0 so the token can be
+/// given a new creature type.
 fn hire_mercenary(db: &CardDatabase) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Draw);
@@ -410,9 +324,6 @@ fn hire_mercenary(db: &CardDatabase) -> (GameRunner, ObjectId) {
     scenario.with_library_top(P1, &["Forest", "Island", "Swamp", "Mountain"]);
     scenario.add_real_card(P0, "Black Market Connections", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Unnatural Selection", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-    scenario.add_real_card(P1, "Sigrid, God-Favored", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
     let mut runner = scenario.build();
     // CR 702.73a + CR 205.3m: GameScenario skips deck hydration, so seed the
     // creature-type registry the Changeling expansion reads.
@@ -485,83 +396,6 @@ fn object_named(runner: &GameRunner, name: &str) -> ObjectId {
         .unwrap_or_else(|| panic!("{name} must be on the battlefield"))
 }
 
-fn card_in_hand(runner: &GameRunner, name: &str) -> ObjectId {
-    runner
-        .state()
-        .objects
-        .values()
-        .find(|object| object.name == name && object.zone == Zone::Hand)
-        .map(|object| object.id)
-        .unwrap_or_else(|| panic!("{name} must be in hand"))
-}
-
-/// Pass single-seat priority until `player` holds it (CR 117.3d).
-fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
-    for _ in 0..8 {
-        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
-            return;
-        }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("a player passes priority");
-    }
-    panic!(
-        "{player:?} never received priority: {}",
-        runner.waiting_for_kind()
-    );
-}
-
-/// Pass priority one seat at a time to `expected`'s precombat main; seats not
-/// under test declare no attackers and no blockers.
-fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
-    for _ in 0..400 {
-        let state = runner.state();
-        if state.active_player == expected
-            && state.phase == Phase::PreCombatMain
-            && matches!(state.waiting_for, WaitingFor::Priority { .. })
-        {
-            return;
-        }
-        match &state.waiting_for {
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            WaitingFor::DeclareAttackers { .. } => {
-                runner.declare_attackers(&[]).expect("declare no attackers");
-            }
-            WaitingFor::DeclareBlockers { .. } => {
-                runner.declare_blockers(&[]).expect("declare no blockers");
-            }
-            other => panic!("next_turn: unexpected {other:?}"),
-        }
-    }
-    panic!("{expected:?}'s turn never arrived");
-}
-
-/// Attack `defender` with `attacker` and return the declare-blockers offer map.
-fn attack_and_block_options(
-    runner: &mut GameRunner,
-    attacker: ObjectId,
-    defender: PlayerId,
-) -> HashMap<ObjectId, Vec<ObjectId>> {
-    runner.advance_to_combat();
-    runner
-        .declare_attackers(&[(attacker, AttackTarget::Player(defender))])
-        .expect("the active player declares the attack");
-    for _ in 0..4 {
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::DeclareBlockers { .. }
-        ) {
-            break;
-        }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("a player passes priority in the declare-attackers step");
-    }
-    block_options(runner, defender)
-}
-
 fn assert_changeling_god(runner: &GameRunner, token: ObjectId) {
     let object = &runner.state().objects[&token];
     assert!(
@@ -593,46 +427,16 @@ fn assert_changeling_god(runner: &GameRunner, token: ObjectId) {
 /// CR 702.73a + CR 604.3 + CR 613.3: a Changeling TOKEN must carry the same
 /// characteristic-defining "every creature type" ability a printed card does.
 /// Without it the keyword-only fixup re-expands every creature type after the
-/// layer pass, so Unnatural Selection's "becomes a Bear" never sticks and
-/// Sigrid's protection from God creatures keeps refusing the block.
+/// layer pass, so Unnatural Selection's "becomes a Bear" never sticks.
 #[test]
-fn sigrid_refuses_a_changeling_token_blocker_until_it_becomes_a_bear() {
+fn changeling_token_stays_a_bear_after_unnatural_selection() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
-
-    // Unchanged: the token is a God, so Sigrid's protection refuses the block
-    // (CR 702.16f). The ordinary Grizzly Bears is the live-prompt control.
     let (mut runner, token) = hire_mercenary(db);
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_changeling_god(&runner, token);
-    next_turn(&mut runner, P1);
-    let sigrid = object_named(&runner, "Sigrid, God-Favored");
-    let offer = attack_and_block_options(&mut runner, sigrid, P0);
-    assert!(
-        !offer
-            .get(&token)
-            .is_some_and(|attackers| attackers.contains(&sigrid)),
-        "CR 702.16f: the God token cannot block Sigrid, offer {offer:?}"
-    );
-    let bears = object_named(&runner, "Grizzly Bears");
-    assert!(
-        offer
-            .get(&bears)
-            .is_some_and(|attackers| attackers.contains(&sigrid)),
-        "control: an ordinary blocker is offered, offer {offer:?}"
-    );
-    runner
-        .declare_blockers(&[(token, sigrid)])
-        .expect_err("a God token may not block Sigrid");
-    runner
-        .declare_blockers(&[(bears, sigrid)])
-        .expect("an ordinary blocker is accepted");
 
-    // Transformed: the printed Unnatural Selection makes the token a Bear, and
-    // the exact type line proves the CDA no longer re-expands after the change.
-    let (mut runner, token) = hire_mercenary(db);
-    next_turn(&mut runner, P1);
-    let sigrid = object_named(&runner, "Sigrid, God-Favored");
-    pass_priority_to(&mut runner, P0);
+    // CR 205.1a + CR 613.3: the printed Unnatural Selection replaces the
+    // creature types defined by Changeling without removing the ability.
     runner.state_mut().players[P0.0 as usize]
         .mana_pool
         .add(ManaUnit::new(
@@ -648,74 +452,26 @@ fn sigrid_refuses_a_changeling_token_blocker_until_it_becomes_a_bear() {
         .choose_option("Bear")
         .resolve();
     engine::game::layers::evaluate_layers(runner.state_mut());
-    {
-        let object = &runner.state().objects[&token];
-        assert!(
-            object.has_keyword(&Keyword::Changeling),
-            "CR 205.1a: the type change does not remove the ability"
-        );
-        assert_eq!(
-            object.card_types.subtypes,
-            ["Bear"],
-            "the layer-4 type change must replace the CDA's types, not add to them"
-        );
-        assert_eq!(object.power, Some(3), "the Bear keeps the printed P/T");
-        assert_eq!(object.toughness, Some(2), "the Bear keeps the printed P/T");
-    }
 
-    // CR 702.7b: Sigrid deals its 2 first-strike damage in a substep before the
-    // token's. A 3/2 Bear would die there and deal nothing, so give it +3/+3 (a
-    // 6/5): it survives that substep and its own damage lands in the regular
-    // one. The pump is the reach guard that the final witness really measures
-    // an opposing source's unprevented damage, not Sigrid's first strike.
-    let growth = card_in_hand(&runner, "Giant Growth");
-    runner.state_mut().players[P0.0 as usize]
-        .mana_pool
-        .add(ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]));
-    pass_priority_to(&mut runner, P0);
-    runner.cast(growth).target_object(token).resolve();
-    engine::game::layers::evaluate_layers(runner.state_mut());
-    {
-        let object = &runner.state().objects[&token];
-        assert_eq!(
-            object.power,
-            Some(6),
-            "reach guard: Giant Growth is applied"
-        );
-        assert_eq!(
-            object.toughness,
-            Some(5),
-            "reach guard: the Bear survives Sigrid's 2 first-strike damage"
-        );
-    }
-
-    let offer = attack_and_block_options(&mut runner, sigrid, P0);
+    let object = &runner.state().objects[&token];
     assert!(
-        offer
-            .get(&token)
-            .is_some_and(|attackers| attackers.contains(&sigrid)),
-        "CR 205.1a + CR 613.3: the Bear may block Sigrid, offer {offer:?}"
-    );
-    runner
-        .declare_blockers(&[(token, sigrid)])
-        .expect("the Bear may block Sigrid");
-    runner.combat_damage();
-    runner.advance_until_stack_empty();
-    // CR 702.16e + CR 704.5g: the Bear is no longer a God, so its 6 combat
-    // damage is not prevented and is lethal to the 2/2 Sigrid.
-    assert_eq!(
-        runner.state().objects[&sigrid].zone,
-        Zone::Graveyard,
-        "the 6/5 Bear's combat damage is not prevented, so Sigrid dies"
+        object.has_keyword(&Keyword::Changeling),
+        "CR 205.1a: the type change does not remove the ability"
     );
     assert_eq!(
-        runner.state().objects[&token].zone,
-        Zone::Battlefield,
-        "control: the pumped Bear survives Sigrid's 2 first-strike damage and dealt its own"
+        object.card_types.subtypes,
+        ["Bear"],
+        "the layer-4 type change must replace the CDA's types, not add to them"
     );
-    assert_eq!(
-        runner.state().objects[&token].damage_marked,
-        2,
-        "Sigrid's first-strike damage still reaches the token"
+    assert!(
+        !object
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "God"),
+        "the Bear is no longer a God: {:?}",
+        object.card_types.subtypes
     );
+    assert_eq!(object.power, Some(3), "the Bear keeps the printed P/T");
+    assert_eq!(object.toughness, Some(2), "the Bear keeps the printed P/T");
 }
