@@ -16,8 +16,8 @@ use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_util::{normalize_card_name_refs, normalize_card_name_refs_reporting};
 use engine::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, Comparator, ContinuousModification, Effect,
-    ObjectScope, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter,
+    AbilityCondition, AbilityCost, AbilityDefinition, Comparator, ContinuousModification,
+    DamageSource, Effect, ObjectScope, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -842,6 +842,18 @@ fn unattach_return_grants_bind_both_granter_references() {
             .is_some(),
             "{name}: the return effect must name the same granter: {def:#?}"
         );
+        // CR 120.2b + CR 608.2k: "It" is the Equipment the cost unattaches, so the
+        // Equipment — not the host the ability is on — deals the damage.
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::DealDamage {
+                    damage_source: Some(DamageSource::GrantingObject),
+                    ..
+                }
+            ),
+            "{name}: the granter must deal the damage: {def:#?}"
+        );
         assert!(
             find_effect(&def, |effect| matches!(
                 effect,
@@ -851,6 +863,38 @@ fn unattach_return_grants_bind_both_granter_references() {
             "{name}: both typed references must reach a supported granted body: {def:#?}"
         );
     }
+}
+
+/// CR 120.2b + CR 608.2k: an Unattach cost makes the granter the antecedent of a bare
+/// "it" only; "This creature deals damage" in the same position is still dealt by the
+/// equipped creature (Surestrike Trident — verbatim Oracle text, Scryfall).
+#[test]
+fn unattach_cost_leaves_a_this_creature_damage_source_on_the_host() {
+    let def = granted_activated_def(
+        "Equipped creature has first strike and \"{T}, Unattach Surestrike Trident: This creature deals damage equal to its power to target player or planeswalker.\"
+Equip {4} ({4}: Attach to target creature you control. Equip only as a sorcery.)",
+        "Surestrike Trident",
+    );
+    assert!(
+        matches!(
+            &def.cost,
+            Some(AbilityCost::Composite { costs }) if costs.iter().any(|cost| matches!(
+                cost,
+                AbilityCost::Unattach { target: Some(TargetFilter::GrantingObject { .. }) }
+            ))
+        ),
+        "reach-guard: the cost unattaches the granter: {def:#?}"
+    );
+    assert!(
+        matches!(
+            &*def.effect,
+            Effect::DealDamage {
+                damage_source: None,
+                ..
+            }
+        ),
+        "the equipped creature deals the damage: {def:#?}"
+    );
 }
 
 fn granter_residuals(parsed: &engine::parser::oracle::ParsedAbilities) -> Vec<&str> {
@@ -6990,11 +7034,19 @@ mod toggo_rock {
         assert_resolved(out.final_waiting_for(), state.stack.is_empty());
     }
 
-    /// CR 201.5a: "Unattach Rock" is a position the granter masker refuses, so the name
-    /// would read the host; the token clause does not lower (honest red).
+    /// CR 201.5a: a granter name as the damage-dealing subject ("Rock deals …") is a
+    /// position the granter masker refuses, so the name would read the host; the token
+    /// clause does not lower (honest red).
     #[test]
     fn token_body_refused_granter_name_does_not_lower() {
-        let refused = TOGGO.replace("{1}, {T}, Sacrifice Rock", "{T}, Unattach Rock");
+        let refused = TOGGO.replace(
+            "{1}, {T}, Sacrifice Rock: This creature deals",
+            "{1}, {T}: Rock deals",
+        );
+        assert_ne!(
+            refused, TOGGO,
+            "reach-guard: the refused frame was substituted"
+        );
         let parsed = parse_creator(&refused, "Foo Smith");
         assert!(!trigger_lowers_token(&parsed), "{parsed:#?}");
         let json = serde_json::to_string(&parsed).expect("ParsedAbilities serializes");

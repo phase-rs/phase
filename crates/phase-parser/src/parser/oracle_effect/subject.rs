@@ -4725,6 +4725,20 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
+        // CR 608.2k + CR 201.5a: with no nearer antecedent, a bare "it" names the
+        // specific object this activated ability's cost referred to — the granter
+        // an "Unattach <granter>" cost unattaches ("{T}, Unattach Razor Boomerang:
+        // It deals 1 damage to any target"), not the host the ability is on.
+        if let (None, Some(antecedent)) = (&ctx.subject, &ctx.cost_object_antecedent) {
+            return Some(SubjectApplication {
+                affected: antecedent.clone(),
+                target: None,
+                multi_target: None,
+                inherits_parent: false,
+                is_optional: false,
+                player_anaphor: None,
+            });
+        }
         return Some(SubjectApplication {
             affected: resolve_it_pronoun(ctx),
             target: None,

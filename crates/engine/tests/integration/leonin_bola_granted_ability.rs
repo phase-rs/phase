@@ -1,8 +1,13 @@
 use engine::ai_support::legal_actions;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::ability::{AbilityCost, TargetFilter};
+use engine::types::ability::{AbilityCost, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::CastPaymentMode;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::zones::Zone;
 
 const LEONIN_BOLA: &str =
     "Equipped creature has \"{T}, Unattach Leonin Bola: Tap target creature.\"\nEquip {1}";
@@ -64,6 +69,7 @@ fn leonin_bola_granted_ability_on_creature_with_activated_ability() {
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
+                ..
             } if *source_id == host_id => Some(*ability_index),
             _ => None,
         })
@@ -283,4 +289,192 @@ fn leonin_bola_granted_ability_distinct_granters() {
         "Bola 1 should remain attached to the same host"
     );
     assert!(runner.state().objects[&target_id].tapped);
+}
+
+/// Razor Boomerang — verbatim Oracle text (Scryfall).
+const RAZOR_BOOMERANG: &str = "Equipped creature has \"{T}, Unattach Razor Boomerang: It deals 1 damage to any target. Return Razor Boomerang to its owner's hand.\"\nEquip {2}";
+
+/// Toralf's Hammer (back face of Toralf, God of Fury) — verbatim Oracle text (Scryfall).
+const TORALFS_HAMMER: &str = "Equipped creature has \"{1}{R}, {T}, Unattach Toralf's Hammer: It deals 3 damage to any target. Return Toralf's Hammer to its owner's hand.\"\nEquipped creature gets +3/+0 as long as it's legendary.\nEquip {1}{R}";
+
+/// Builds `equipment` (printed `oracle`) attached to a vanilla host P0 controls and
+/// returns `(runner, host, equipment)` with the grant applied.
+fn equipped_host(
+    mut scenario: GameScenario,
+    name: &str,
+    oracle: &str,
+) -> (engine::game::scenario::GameRunner, ObjectId, ObjectId) {
+    let host_id = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut equipment = scenario.add_artifact_from_oracle(P0, name, oracle);
+    equipment.with_subtypes(vec!["Equipment"]);
+    let equipment_id = equipment.id();
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&equipment_id)
+        .unwrap()
+        .attached_to = Some(AttachTarget::Object(host_id));
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&host_id)
+        .unwrap()
+        .attachments
+        .push(equipment_id);
+    engine::game::layers::mark_layers_full(runner.state_mut());
+    engine::game::layers::flush_layers(runner.state_mut());
+    (runner, host_id, equipment_id)
+}
+
+/// The index of the ability `equipment` grants to `host`.
+fn granted_index(runner: &engine::game::scenario::GameRunner, host: ObjectId) -> usize {
+    runner.state().objects[&host]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(
+                ability.cost.as_ref(),
+                Some(AbilityCost::Composite { costs })
+                    if costs.iter().any(|cost| matches!(cost, AbilityCost::Unattach { .. }))
+            )
+        })
+        .expect("reach-guard: the Equipment grants its Unattach ability to the host")
+}
+
+/// The non-combat damage events in `events`, as `(source, recipient, amount)`.
+fn damage_dealt(events: &[GameEvent]) -> Vec<(ObjectId, TargetRef, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 120.2b + CR 201.5a + CR 608.2k: Razor Boomerang's granted "It deals 1 damage"
+/// is dealt by Razor Boomerang — the Equipment its Unattach cost names — not by the
+/// equipped creature that activated the ability; then it returns to its owner's hand.
+#[test]
+fn razor_boomerang_deals_its_damage_as_the_equipment() {
+    let mut scenario = GameScenario::new();
+    let target_id = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let (mut runner, host_id, boomerang_id) =
+        equipped_host(scenario, "Razor Boomerang", RAZOR_BOOMERANG);
+    let index = granted_index(&runner, host_id);
+
+    let outcome = runner
+        .activate(host_id, index)
+        .target_object(target_id)
+        .resolve();
+
+    assert_eq!(
+        damage_dealt(outcome.events()),
+        vec![(boomerang_id, TargetRef::Object(target_id), 1)],
+        "Razor Boomerang, not the equipped creature, deals the 1 damage"
+    );
+    assert_eq!(outcome.damage_marked(target_id), 1);
+    outcome.assert_zone(&[boomerang_id], Zone::Hand);
+    assert!(
+        !runner.state().objects[&host_id]
+            .attachments
+            .contains(&boomerang_id),
+        "the host no longer lists the unattached Equipment"
+    );
+    assert!(runner.state().objects[&host_id].tapped, "{{T}} was paid");
+}
+
+/// CR 120.2b + CR 201.5a + CR 608.2k: Toralf's Hammer deals its 3 damage itself; the
+/// equipped creature only activates the ability.
+#[test]
+fn toralfs_hammer_deals_its_damage_as_the_equipment() {
+    let mut scenario = GameScenario::new();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        ],
+    );
+    let (mut runner, host_id, hammer_id) =
+        equipped_host(scenario, "Toralf's Hammer", TORALFS_HAMMER);
+    let index = granted_index(&runner, host_id);
+
+    let outcome = runner.activate(host_id, index).target_player(P1).resolve();
+
+    assert_eq!(
+        damage_dealt(outcome.events()),
+        vec![(hammer_id, TargetRef::Player(P1), 3)],
+        "Toralf's Hammer, not the equipped creature, deals the 3 damage"
+    );
+    outcome.assert_life_delta(P1, -3);
+    outcome.assert_zone(&[hammer_id], Zone::Hand);
+    assert!(!runner.state().objects[&host_id]
+        .attachments
+        .contains(&hammer_id));
+}
+
+/// CR 608.2h + CR 113.7a: Razor Boomerang destroyed in response still deals the damage,
+/// as it last existed on the battlefield, and is not returned from the graveyard (the
+/// printed ruling: "Razor Boomerang will still deal damage to the targeted creature").
+#[test]
+fn razor_boomerang_removed_in_response_still_deals_its_damage() {
+    let mut scenario = GameScenario::new();
+    let target_id = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let (mut runner, host_id, boomerang_id) =
+        equipped_host(scenario, "Razor Boomerang", RAZOR_BOOMERANG);
+    let index = granted_index(&runner, host_id);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: host_id,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the granted ability activates");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target_id)),
+        })
+        .expect("the creature is a legal target");
+    assert_eq!(runner.state().stack.len(), 1, "the ability is on the stack");
+    engine::game::zones::move_to_zone(
+        runner.state_mut(),
+        boomerang_id,
+        Zone::Graveyard,
+        &mut Vec::new(),
+    );
+
+    let before = runner.state().objects[&target_id].damage_marked;
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority resolves the ability")
+                .events,
+        );
+    }
+    assert!(runner.state().stack.is_empty(), "the ability resolved");
+    assert_eq!(
+        damage_dealt(&events),
+        vec![(boomerang_id, TargetRef::Object(target_id), 1)],
+        "the departed Equipment still deals the damage"
+    );
+    assert_eq!(runner.state().objects[&target_id].damage_marked, before + 1);
+    assert_eq!(
+        runner.state().objects[&boomerang_id].zone,
+        Zone::Graveyard,
+        "a Razor Boomerang that left the battlefield is not returned"
+    );
 }

@@ -1224,6 +1224,14 @@ pub struct ParseContext {
     /// top-level morph reminder/special-action text). Set by
     /// `parse_quoted_ability`; defaults to `false` everywhere else.
     pub in_granted_activated_ability: bool,
+    /// CR 608.2k + CR 201.5a: the specific untargeted object this activated
+    /// ability's COST names, when that object stays where the effect can refer to
+    /// it — a granted body's "Unattach <granter>" cost names its granting
+    /// Equipment, which is the antecedent of a bare subject "it" in the effect
+    /// ("{T}, Unattach Razor Boomerang: It deals 1 damage to any target"). A
+    /// nearer antecedent (an earlier declared target, a trigger subject) still
+    /// wins. Set by `parse_quoted_ability`; `None` everywhere else.
+    pub cost_object_antecedent: Option<TargetFilter>,
     /// CR 400.1/400.2 + CR 601.2a + CR 608.2c: The player-referencing target of
     /// an EARLIER same-chain `Effect::RevealHand` clause ("look at that
     /// player's hand" / "reveal their hand"), e.g. `TriggeringPlayer`. When a

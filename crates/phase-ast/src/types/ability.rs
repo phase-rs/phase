@@ -22374,6 +22374,15 @@ pub enum DamageSource {
     /// CR 120.3 + CR 603.7c: The triggering event's source object is the
     /// damage source.
     TriggeringSource,
+    /// CR 120.2b + CR 201.5a + CR 608.2k: The object that granted this ability
+    /// is the damage source, not the host the ability is on. A granted body
+    /// whose cost names its granter ("{T}, Unattach Razor Boomerang: It deals 1
+    /// damage to any target") makes that granter the antecedent of the effect's
+    /// bare "it". Read from the granter incarnation stamped on the enclosing
+    /// definition, through its last known information once it has left the
+    /// battlefield (CR 608.2h); an unstamped definition reads the ability's own
+    /// source, as an unstamped `TargetFilter::GrantingObject` does.
+    GrantingObject,
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is

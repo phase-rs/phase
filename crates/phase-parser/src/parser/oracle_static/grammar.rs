@@ -1894,6 +1894,9 @@ pub(crate) fn parse_quoted_ability(text: &str) -> AbilityDefinition {
         // being rejected as the rule-based morph/disguise special action.
         let mut ctx = ParseContext {
             in_granted_activated_ability: true,
+            // CR 608.2k: an "Unattach <granter>" cost names the object the effect's
+            // bare "it" refers to (Razor Boomerang, Toralf's Hammer).
+            cost_object_antecedent: cost_unattached_granter(&cost),
             ..ParseContext::default()
         };
         // CR 602.1: the cost separator starts this granted ability's own effect body.
@@ -1945,6 +1948,23 @@ pub(crate) fn parse_quoted_ability(text: &str) -> AbilityDefinition {
         let mut def = parse_effect_chain(text, AbilityKind::Spell);
         def.description = Some(text.to_string());
         def
+    }
+}
+
+/// CR 608.2k + CR 701.3d + CR 201.5a: the granter an activated ability's cost
+/// unattaches, which is the antecedent of a bare "it" in that ability's effect.
+/// Unattaching leaves the Equipment on the battlefield, so the effect still refers
+/// to that specific object ("{T}, Unattach Razor Boomerang: It deals 1 damage to
+/// any target").
+fn cost_unattached_granter(cost: &crate::types::ability::AbilityCost) -> Option<TargetFilter> {
+    match cost {
+        crate::types::ability::AbilityCost::Unattach {
+            target: Some(granter @ TargetFilter::GrantingObject { .. }),
+        } => Some(granter.clone()),
+        crate::types::ability::AbilityCost::Composite { costs } => {
+            costs.iter().find_map(cost_unattached_granter)
+        }
+        _ => None,
     }
 }
 
