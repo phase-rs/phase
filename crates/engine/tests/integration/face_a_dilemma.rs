@@ -18,8 +18,11 @@
 //! database through `add_real_card`; its printed cost is paid with basic lands.
 //! Textless fillers (vanilla creatures, library cards, basic lands) remain
 //! scenario builders. The exception is Synthetic Opponent Chooses One, a
-//! fixture stand-in ("An opponent chooses one" with two executable modes) used
-//! where no printed card needs this shape executable; its rows say so.
+//! fixture stand-in ("An opponent chooses one" with two executable modes).
+//! The printed cards with that modal heading are Fatal Lore, Library of
+//! Lat-Nam and Misfortune; the nearest, Fatal Lore (same cost), cannot be
+//! executed at this head: its destroy mode parses to `Unimplemented`
+//! (`unparsed_verb_arguments`, data/card-data.json). Its rows say so.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::flatten_targets_in_chain;
@@ -443,8 +446,9 @@ fn the_mode_chooser_faces_the_dilemma_not_the_caster() {
     let mut scenario = board();
     add_seven(&mut scenario, P0, db);
     scenario.add_real_card(P1, "Obsidian Order Operative", Zone::Battlefield, db);
-    // Synthetic opponent-chooses card {2}{B}{B}. synthetic: no printed card
-    // needs this shape executable.
+    // Synthetic opponent-chooses card {2}{B}{B}. The nearest printed card with
+    // this heading, Fatal Lore, cannot be executed at this head: its destroy
+    // mode parses to Unimplemented (data/card-data.json).
     for _ in 0..4 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }
@@ -3544,8 +3548,9 @@ fn departing_caster(db: &CardDatabase) -> DepartingCaster {
     let seven = add_seven(&mut scenario, P0, db);
     let sisko = scenario.add_real_card(P0, "Captain Benjamin Sisko", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Leyline of Anticipation", Zone::Battlefield, db);
-    // Synthetic Opponent Chooses One {2}{B}{B}. synthetic: no printed card
-    // needs this shape executable.
+    // Synthetic Opponent Chooses One {2}{B}{B}. The nearest printed card with
+    // this heading, Fatal Lore, cannot be executed at this head: its destroy
+    // mode parses to Unimplemented (data/card-data.json).
     for _ in 0..4 {
         scenario.add_basic_land(P1, ManaColor::Black);
     }
