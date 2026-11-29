@@ -1255,7 +1255,8 @@ pub(crate) fn eliminate_players(
         // every reconciler and before the dead-actor repoint below; the drain at
         // the end of this function then places the dilemma observers queued at
         // its mode choice (CR 603.3b).
-        drop_unanswerable_pending_trigger_target_prompt_after_departure(state, events);
+        let carried_recipient =
+            drop_unanswerable_pending_trigger_target_prompt_after_departure(state, events);
         // CR 601.2c + CR 800.4a: a cast still announcing targets has the same
         // problem when the departure changed its legal set (a permanent
         // reverted to its owner's control, or one left the game). Rebuild the
@@ -1451,6 +1452,24 @@ pub(crate) fn eliminate_players(
         // its final part and state-based actions, then places the whole queue.
         if resume == DepartureResume::Settled {
             drain_or_clear_deferred_triggers_after_elimination(state, departure_triggers, events);
+            // CR 603.3b + CR 117.3c + CR 117.5: a construction prompt this drain
+            // surfaced is the same settled batch continuing — its deferred
+            // siblings triggered with the dropped one. The batch's owed priority
+            // recipient (the non-active caster of CR 117.3c, or the active player
+            // of CR 117.3b) must outlive the drop's cursor clear, so the answer's
+            // construction finisher hands priority to it rather than to the
+            // trigger's controller; dropping one trigger does not end the batch's
+            // priority obligation. Install only on a census prompt: when the tail
+            // places without one, the drop already settled the `Priority` above
+            // and a live carrier would leak into the next unrelated action (see
+            // `finish_trigger_construction_action`).
+            if let Some(player) = carried_recipient {
+                if super::triggers::is_trigger_construction_prompt(&state.waiting_for) {
+                    super::triggers::preserve_trigger_construction_priority_recipient(
+                        state, player,
+                    );
+                }
+            }
         }
     }
     // CR 800.4a: the departure's events belong to the departure, not to a
@@ -1681,15 +1700,23 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 /// construction cursors also unblocks
 /// `drain_or_clear_deferred_triggers_after_elimination`, which places those
 /// queued observers before the next priority (CR 603.3b).
+///
+/// Returns the seat the interrupted batch still owes priority, if it carried
+/// one: the live recipient, or the next living player in turn order when the
+/// recipient itself departed (CR 800.4j). `None` when no recipient was
+/// scheduled, or when the prompt was merely rebuilt/completed rather than
+/// dropped. The carrier itself is always cleared before returning, so a batch
+/// that ends here cannot leak it; the caller re-installs the returned seat only
+/// if the same queue's deferred tail opens another construction prompt.
 fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-) {
+) -> Option<PlayerId> {
     let WaitingFor::TriggerTargetSelection { .. } = &state.waiting_for else {
-        return;
+        return None;
     };
     let Some(entry_id) = state.pending_trigger_entry else {
-        return;
+        return None;
     };
     // CR 603.3d: only the topmost in-construction entry is the ability being
     // put on the stack; the helper returns false if another path already took
@@ -1706,7 +1733,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
             .as_ref()
             .is_some_and(|trigger| trigger.ability.targeting_is_optional());
         if optional && super::engine::complete_departed_trigger_target_step(state, &[], events) {
-            return;
+            return None;
         }
     } else {
         // CR 601.2c + CR 603.3d + CR 800.4a: a legal complete assignment still
@@ -1718,7 +1745,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
         // on the stack and the same `true` return applies. A prompt that cannot
         // be rebuilt at all falls through to the removal below.
         if super::engine::rebuild_pending_trigger_target_selection_prompt(state, events) {
-            return;
+            return None;
         }
         tracing::debug!(
             "pending trigger target prompt survived the departure but could not be rebuilt; \
@@ -1746,10 +1773,13 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     let recipient = state.pending_trigger_construction_priority_recipient;
     // CR 117.3b + CR 117.3c + CR 117.5: the carrier names whichever grant the
     // settled batch owed — a completed resolution's active-player priority
-    // (117.3b) or a non-active caster's own priority (117.3c). That batch has
-    // ceased with its tracked entry, so clear the carrier with the cursors
-    // (mirrors the dangling-cursor teardown in
-    // `remove_stack_objects_controlled_by_leaving_players`).
+    // (117.3b) or a non-active caster's own priority (117.3c). The clear is
+    // unconditional and happens with the cursors (mirrors the dangling-cursor
+    // teardown in `remove_stack_objects_controlled_by_leaving_players`), because
+    // a batch that ends here must not leave a durable recipient behind an
+    // ordinary `Priority`. The seat is handed back to the caller as this
+    // function's return value, so the settled-batch drain can re-install it if
+    // the same queue's deferred tail opens another construction prompt.
     state.pending_trigger_construction_priority_recipient = None;
     let next_player = match recipient {
         Some(recipient) if players::is_alive(state, recipient) => recipient,
@@ -1772,6 +1802,9 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     state.waiting_for = WaitingFor::Priority {
         player: next_player,
     };
+    // CR 117.3b + CR 117.3c + CR 117.5: hand the owed seat back. A drop with no
+    // carried recipient returns `None`; the ordinary settlement above stands.
+    recipient.map(|_| next_player)
 }
 
 /// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a
@@ -3580,8 +3613,8 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        ControlWindow, Effect, EffectKind, PostReplacementContinuation, ReplacementDefinition,
-        ReplacementMode, ResolvedAbility, TargetRef,
+        ControlWindow, Effect, EffectKind, PostReplacementContinuation, QuantityExpr,
+        ReplacementDefinition, ReplacementMode, ResolvedAbility, TargetRef,
     };
     use crate::types::actions::GameAction;
     use crate::types::counter::CounterType;
@@ -7303,6 +7336,127 @@ mod tests {
             Some(PlayerId(0)),
             "under reversed turn order the departed recipient re-points backward \
              through seating (the next player in TURN order), not seat-forward"
+        );
+    }
+
+    /// F5 dead-recipient arm (CR 800.4j): the drop must hand back the NEXT
+    /// LIVING seat when the carried recipient itself departed, so the settled
+    /// batch caller re-installs a seat that can actually receive priority.
+    /// P1 is the carried recipient and has left; the prompt's only legal target
+    /// was P1's own creature and left with P1, so the drop really removes the
+    /// half-built ability rather than rebuilding its prompt.
+    ///
+    /// Revert discriminator: return the departed recipient (or the trigger's
+    /// controller) from the `Some(recipient)` arm and `carried` reads
+    /// `Some(PlayerId(1))` instead of `Some(PlayerId(2))`.
+    #[test]
+    fn a_drop_whose_recipient_departed_returns_the_next_living_seat() {
+        let mut state = setup_three_player();
+        let source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(2),
+            "Construction source".to_string(),
+            Zone::Battlefield,
+        );
+        let departing = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Departing Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let departing_object = state
+            .objects
+            .get_mut(&departing)
+            .expect("the target exists");
+        departing_object
+            .card_types
+            .core_types
+            .push(crate::types::card_type::CoreType::Creature);
+        departing_object
+            .base_card_types
+            .clone_from(&departing_object.card_types);
+        let trigger = crate::game::triggers::PendingTrigger::ordinary(
+            source,
+            PlayerId(2),
+            None,
+            Box::new(ResolvedAbility::new(
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    target: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::creature(),
+                    ),
+                    damage_source: None,
+                    excess: None,
+                },
+                Vec::new(),
+                source,
+                PlayerId(2),
+            )),
+            state.turn_number,
+        );
+        let mut events = Vec::new();
+        let entry = crate::game::triggers::push_pending_trigger_to_stack(
+            &mut state,
+            trigger.clone(),
+            &mut events,
+        );
+        state.pending_trigger = Some(Box::new(trigger));
+        state.pending_trigger_entry = Some(entry);
+        state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
+        state.waiting_for = WaitingFor::TriggerTargetSelection {
+            player: PlayerId(2),
+            trigger_controller: Some(PlayerId(2)),
+            trigger_event: None,
+            trigger_events: Vec::new(),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            target_constraints: Vec::new(),
+            selection: Default::default(),
+            source_id: Some(source),
+            description: None,
+        };
+        state.pending_trigger_construction_priority_recipient = Some(PlayerId(1));
+
+        // The recipient departs with the only creature the prompt could target.
+        state.players[PlayerId(1).0 as usize].is_eliminated = true;
+        state.battlefield.retain(|id| *id != departing);
+        state
+            .objects
+            .get_mut(&departing)
+            .expect("the target exists")
+            .zone = Zone::Exile;
+        assert!(
+            !players::is_alive(&state, PlayerId(1)),
+            "REACH: the carried recipient has left the game"
+        );
+        assert_eq!(
+            state.pending_trigger_entry,
+            Some(entry),
+            "REACH: the half-built trigger is still the top construction entry"
+        );
+
+        let carried = drop_unanswerable_pending_trigger_target_prompt_after_departure(
+            &mut state,
+            &mut events,
+        );
+
+        assert_eq!(
+            carried,
+            Some(PlayerId(2)),
+            "CR 800.4j: the drop hands back the next living seat, not the departed recipient"
+        );
+        assert_eq!(state.pending_trigger, None);
+        assert_eq!(state.pending_trigger_entry, None);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient, None,
+            "the carrier is still cleared unconditionally"
+        );
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(2)),
+            "CR 800.4j: priority goes to the next living player, got {:?}",
+            state.waiting_for
         );
     }
 }

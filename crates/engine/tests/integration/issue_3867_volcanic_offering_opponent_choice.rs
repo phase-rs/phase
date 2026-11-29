@@ -25,7 +25,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -598,8 +598,16 @@ fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
 
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Volcanic Offering", true, VOLCANIC_OFFERING)
-        .with_mana_cost(ManaCost::zero())
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 4,
+        })
         .id();
+    // The printed {4}{R} stays payable: five basic Mountains, four generic and
+    // one red, paid automatically on cast.
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
 
     let mut runner = scenario.build();
     let spell_card = runner.state().objects[&spell].card_id;
@@ -610,7 +618,7 @@ fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("casting the free instant must succeed");
+        .expect("casting the printed-cost instant must succeed");
 
     // Both opponent-choice groups elect their announcer before slot 0 opens.
     for effect in ["second land", "second creature"] {

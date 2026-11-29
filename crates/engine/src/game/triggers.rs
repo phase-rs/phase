@@ -16458,7 +16458,9 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // only waiting-state-agnostic entries are
     // concession/elimination and debug actions, which is why `elimination.rs`
     // clears that recipient alongside the construction cursors it already
-    // clears.
+    // clears — and, when the drop's own settled-batch drain surfaces another
+    // censused construction prompt from the same queue, re-installs the owed
+    // seat only for that prompt.
     if state.pending_triggered_mana_resume.is_some() {
         return false;
     }

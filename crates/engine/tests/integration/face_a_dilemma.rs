@@ -17,12 +17,16 @@
 //! Every named card below is the printed card, added from the curated card
 //! database through `add_real_card`; its printed cost is paid with basic lands.
 //! Textless fillers (vanilla creatures, library cards, basic lands) remain
-//! scenario builders.
+//! scenario builders. The exception is Synthetic Opponent Chooses One, a
+//! fixture stand-in ("An opponent chooses one" with two executable modes) used
+//! where no printed card needs this shape executable; its rows say so.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::flatten_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::game_object::AttachTarget;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -32,6 +36,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
 use engine::types::game_state::{ActionResult, CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::log::{GameLogEntry, LogSegment};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -438,11 +443,12 @@ fn the_mode_chooser_faces_the_dilemma_not_the_caster() {
     let mut scenario = board();
     add_seven(&mut scenario, P0, db);
     scenario.add_real_card(P1, "Obsidian Order Operative", Zone::Battlefield, db);
-    // Fatal Lore {2}{B}{B}.
+    // Synthetic opponent-chooses card {2}{B}{B}. synthetic: no printed card
+    // needs this shape executable.
     for _ in 0..4 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }
-    let lore = scenario.add_real_card(P0, "Fatal Lore", Zone::Hand, db);
+    let lore = scenario.add_real_card(P0, "Synthetic Opponent Chooses One", Zone::Hand, db);
     let mut runner = scenario.build();
     let hand = hand_len(&runner, P0);
     let (p0, p1) = (runner.life(P0), runner.life(P1));
@@ -1140,6 +1146,9 @@ fn a_modal_trigger_waiting_for_its_target_has_no_observer_above_it() {
 }
 
 const P2: PlayerId = PlayerId(2);
+/// The fourth seat of the deferred-sibling boards: the observer whose cast
+/// trigger stays queued behind Bothersome Quasit's prompt.
+const P3: PlayerId = PlayerId(3);
 
 /// T1 — CR 700.17 (edition effective 2026-11-06) + CR 603.2 + CR 800.4a: P0
 /// controls P2's Seven of Nine through Control Magic. P0's Charming Prince
@@ -3387,7 +3396,7 @@ fn the_narrated_dilemma_names_the_mode_chooser() {
     for _ in 0..4 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }
-    let lore = scenario.add_real_card(P0, "Fatal Lore", Zone::Hand, db);
+    let lore = scenario.add_real_card(P0, "Synthetic Opponent Chooses One", Zone::Hand, db);
     let mut runner = scenario.build();
     let mut log = Narration::default();
     log.cast(&mut runner, lore);
@@ -3513,7 +3522,8 @@ fn officers(runner: &GameRunner) -> usize {
 
 /// P0 (active) controls Seven of Nine and Captain Benjamin Sisko; P1 controls
 /// Leyline of Anticipation (so P1 may cast the sorcery on P0's turn), four
-/// Swamps and four black mana in the pool, and holds Fatal Lore. P1 holds priority with an empty stack when the board is returned.
+/// Swamps and four black mana in the pool, and holds Synthetic Opponent Chooses
+/// One. P1 holds priority with an empty stack when the board is returned.
 struct DepartingCaster {
     runner: GameRunner,
     lore: ObjectId,
@@ -3534,11 +3544,12 @@ fn departing_caster(db: &CardDatabase) -> DepartingCaster {
     let seven = add_seven(&mut scenario, P0, db);
     let sisko = scenario.add_real_card(P0, "Captain Benjamin Sisko", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Leyline of Anticipation", Zone::Battlefield, db);
-    // Fatal Lore {2}{B}{B}.
+    // Synthetic Opponent Chooses One {2}{B}{B}. synthetic: no printed card
+    // needs this shape executable.
     for _ in 0..4 {
         scenario.add_basic_land(P1, ManaColor::Black);
     }
-    let lore = scenario.add_real_card(P1, "Fatal Lore", Zone::Hand, db);
+    let lore = scenario.add_real_card(P1, "Synthetic Opponent Chooses One", Zone::Hand, db);
     // The manual cast pays from the pool.
     scenario.with_mana_pool(
         P1,
@@ -3562,7 +3573,8 @@ fn departing_caster(db: &CardDatabase) -> DepartingCaster {
     DepartingCaster { runner, lore }
 }
 
-/// P1 casts Fatal Lore; P0, the opponent chooser, is asked for the mode.
+/// P1 casts Synthetic Opponent Chooses One; P0, the opponent chooser, is asked
+/// for the mode.
 fn cast_lore_to_the_mode_prompt(runner: &mut GameRunner, lore: ObjectId, mode: CastPaymentMode) {
     let card_id = runner.state().objects[&lore].card_id;
     runner
@@ -3572,7 +3584,7 @@ fn cast_lore_to_the_mode_prompt(runner: &mut GameRunner, lore: ObjectId, mode: C
             targets: vec![],
             payment_mode: mode,
         })
-        .expect("P1 casts Fatal Lore");
+        .expect("P1 casts Synthetic Opponent Chooses One");
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -3616,10 +3628,10 @@ fn end_step_officers(runner: &mut GameRunner, expected: usize) {
     assert_eq!(officers(runner), expected);
 }
 
-/// F1-1 — P1 announces Fatal Lore, P0 chooses "You draw three cards" (faces a
-/// dilemma), P1 concedes while paying. The spell is gone (CR 800.4a), Seven of
-/// Nine drew exactly once, and P0's history still holds the dilemma it faced:
-/// Sisko reads it at P0's end step.
+/// F1-1 — P1 announces Synthetic Opponent Chooses One, P0 chooses "You draw
+/// three cards" (faces a dilemma), P1 concedes while paying. The spell is gone
+/// (CR 800.4a), Seven of Nine drew exactly once, and P0's history still holds
+/// the dilemma it faced: Sisko reads it at P0's end step.
 #[test]
 fn a_caster_who_concedes_while_paying_leaves_the_choosers_dilemma_in_the_history() {
     let Some(db) = shared_card_db() else { return };
@@ -3982,16 +3994,20 @@ fn assert_quasit_goad_prompt(runner: &GameRunner, player: PlayerId, victims: [Ob
     }
 }
 
-/// F5-T (drop path) — CR 117.3c + CR 117.5: P0 is the active player; P1 casts
-/// Opt on P0's turn. Bothersome Quasit's cast trigger asks P1 for a goad
-/// target; P2 controls both legal creatures and concedes at that prompt, so
-/// both leave and the half-built trigger is dropped. The priority the
-/// interrupted construction owed belongs to P1 — the non-active player who
+/// F5-T (empty-queue drop path) — CR 117.3c + CR 117.5: P0 is the active
+/// player; P1 casts Opt on P0's turn. Bothersome Quasit's cast trigger asks P1
+/// for a goad target; P2 controls both legal creatures and concedes at that
+/// prompt, so both leave and the half-built trigger is dropped. The priority
+/// the interrupted construction owed belongs to P1 — the non-active player who
 /// cast — not to the active player P0.
 ///
-/// At head the prompt carries no recipient, so the drop settles at
-/// `Priority { player: P0 }`; this row discriminates the F5 carry for the drop
-/// path.
+/// This board has NO deferred sibling, so the drain after the drop returns at
+/// its empty-queue guard: the row covers only the empty-queue route and cannot
+/// detect a re-install leak. The sibling routes are
+/// `a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient`
+/// (target prompt) and
+/// `a_dropped_triggers_deferred_sibling_without_a_prompt_installs_no_recipient`
+/// (no-prompt tail).
 #[test]
 fn a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
     let Some(db) = shared_card_db() else { return };
@@ -4047,6 +4063,11 @@ fn a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
         "CR 117.3c + CR 117.5: priority returns to the non-active caster P1, \
          not to the active player P0: {:?}",
         runner.state().waiting_for
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "CR 117.3b + CR 117.3c: an empty-queue drop leaves no recipient installed"
     );
 }
 
@@ -4233,5 +4254,252 @@ fn a_resolution_time_cast_does_not_carry_the_casters_priority() {
         None,
         "CR 117.3b: a cast made during a resolution never installs an \
          ordinary-action carrier for P1"
+    );
+}
+
+/// CR 702.6a + CR 702.18a: attach `equipment` to `host` directly and re-derive
+/// layers, so the Equipment's "Equipped creature has …" static applies (same
+/// pattern as `blocked_by_at_least_threshold::attach`).
+fn attach_equipment(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
+    let state = runner.state_mut();
+    if let Some(AttachTarget::Object(old)) = state.objects[&equipment].attached_to {
+        state
+            .objects
+            .get_mut(&old)
+            .unwrap()
+            .attachments
+            .retain(|id| *id != equipment);
+    }
+    state.objects.get_mut(&equipment).unwrap().attached_to = Some(AttachTarget::Object(host));
+    let host_obj = state.objects.get_mut(&host).unwrap();
+    if !host_obj.attachments.contains(&equipment) {
+        host_obj.attachments.push(equipment);
+    }
+    evaluate_layers(state);
+}
+
+/// F5 deferred-sibling board. P0 is the active player. P1 controls Bothersome
+/// Quasit ("Whenever you cast a noncreature spell, goad target creature an
+/// opponent controls") plus one blue source and an Opt in hand; P2 controls
+/// the only two creatures an opponent of P1 could goad; P3 controls
+/// `observer_name` (a printed "whenever a player/opponent casts a spell"
+/// watcher) wearing Lightning Greaves ("Equipped creature has haste and
+/// shroud"). Shroud keeps P3's watcher out of the goad slot, so P2's
+/// concession empties that slot and the exactly-two reach guard below proves it.
+fn four_player_deferred_sibling_board(
+    db: &CardDatabase,
+    observer_name: &str,
+) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2], ObjectId) {
+    let mut scenario = GameScenario::new_n_player(4, 0x5A1B);
+    scenario.at_phase(Phase::PreCombatMain);
+    let quasit = scenario.add_real_card(P1, "Bothersome Quasit", Zone::Battlefield, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
+    let victims = [
+        scenario.add_creature(P2, "Foe Bear", 2, 2).id(),
+        scenario.add_creature(P2, "Foe Wolf", 3, 1).id(),
+    ];
+    let observer = scenario.add_real_card(P3, observer_name, Zone::Battlefield, db);
+    let greaves = scenario.add_real_card(P3, "Lightning Greaves", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    attach_equipment(&mut runner, greaves, observer);
+    assert!(
+        runner.state().objects[&observer].has_keyword(&Keyword::Shroud),
+        "REACH: Lightning Greaves grants shroud, so {observer_name} is not a legal goad target"
+    );
+    (runner, quasit, opt, victims, observer)
+}
+
+/// F5-F (deferred sibling opens a target prompt) — CR 117.3c + CR 117.5 +
+/// CR 603.3b + CR 603.3d + CR 800.4a: P0 is the active player; P1 casts Opt on
+/// P0's turn. Bothersome Quasit asks P1 for a goad target while P3's Kaervek
+/// the Merciless ("Whenever an opponent casts a spell, Kaervek deals damage
+/// equal to that spell's mana value to any target") waits in the deferred
+/// queue. P2's concession at the goad prompt takes the only legal goad targets
+/// with it, so Quasit's half-built ability is dropped (CR 603.3d) and the
+/// drain at the end of `eliminate_players` places Kaervek, which pauses on its
+/// own any-target prompt.
+///
+/// The priority the interrupted batch owes still belongs to P1, the non-active
+/// caster (CR 117.3c), and the batch's deferred sibling does not change that
+/// (CR 117.5). At head the drop clears the carrier, so Kaervek's answer settles
+/// at `Priority { P3 }`; this row is the revert discriminator for
+/// re-installing the carried recipient across the deferred prompt.
+#[test]
+fn a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, quasit, opt, victims, kaervek) =
+        four_player_deferred_sibling_board(db, "Kaervek the Merciless");
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "REACH: P1 holds priority on P0's turn: {:?}",
+        runner.state().waiting_for
+    );
+    cast(&mut runner, opt);
+    assert_quasit_goad_prompt(&runner, P1, victims);
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c: the cast's construction batch carries the non-active caster"
+    );
+
+    concede(&mut runner, P2);
+    for victim in victims {
+        assert_ne!(
+            runner.state().objects[&victim].zone,
+            Zone::Battlefield,
+            "CR 800.4a: P2's creature left the game with its owner"
+        );
+    }
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == quasit
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3d: the unanswerable goad trigger was dropped"
+    );
+
+    let (prompt_player, slots) = match runner.state().waiting_for.clone() {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            source_id,
+            ..
+        } => {
+            assert_eq!(
+                source_id,
+                Some(kaervek),
+                "REACH: Kaervek's any-target prompt opens after Quasit's is dropped: {:?}",
+                runner.state().waiting_for
+            );
+            (player, target_slots)
+        }
+        other => panic!(
+            "REACH: Kaervek's any-target prompt opens after Quasit's is dropped; got {other:?}"
+        ),
+    };
+    assert_eq!(
+        prompt_player, P3,
+        "the trigger's controller answers its own target"
+    );
+    let [slot] = slots.as_slice() else {
+        panic!("REACH: Kaervek's any-target declares one slot, got {slots:?}");
+    };
+    assert!(
+        slot.legal_targets.contains(&TargetRef::Player(P0)),
+        "REACH: the active player is a legal any-target choice: {slot:?}"
+    );
+    assert!(
+        !slot.legal_targets.contains(&TargetRef::Object(kaervek)),
+        "shroud keeps Kaervek out of its own any-target slot: {slot:?}"
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c + CR 117.5 + CR 603.3b: the deferred sibling prompt keeps the \
+         batch's owed recipient (head: None)"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P3 points Kaervek's damage at the active player");
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == kaervek
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "the answered trigger is on the stack"
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "the finished batch consumed the construction recipient"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
+         cast earned, not Kaervek's controller (head: Priority{{P3}}): {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// F5-NT (deferred sibling that needs no target) — CR 117.3b + CR 117.3c +
+/// CR 603.3b + CR 603.3d: the same board with a no-target watcher. Eidolon of
+/// the Great Revel's printed text is verbatim "Whenever a player casts a spell
+/// with mana value 3 or less, this creature deals 2 damage to that player."
+/// Opt has mana value 1, so the trigger is queued behind Quasit's prompt but
+/// declares no target. After Quasit is dropped the drain places Eidolon
+/// directly on the stack and the drop's `Priority { P1 }` stands. The
+/// re-install must not fire here: the tail opened no construction prompt, and a
+/// live carrier would leak into the next unrelated action (the
+/// `finish_trigger_construction_action` contract).
+///
+/// This row covers only the no-prompt-tail route; the empty-queue route is the
+/// existing three-player `a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster` row.
+#[test]
+fn a_dropped_triggers_deferred_sibling_without_a_prompt_installs_no_recipient() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, quasit, opt, victims, eidolon) =
+        four_player_deferred_sibling_board(db, "Eidolon of the Great Revel");
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    cast(&mut runner, opt);
+    assert_quasit_goad_prompt(&runner, P1, victims);
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c: the cast's construction batch carries the non-active caster"
+    );
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == eidolon
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "REACH: Eidolon's no-target trigger is still deferred behind Quasit's prompt"
+    );
+
+    concede(&mut runner, P2);
+    assert!(
+        !runner.state().stack.iter().any(|entry| {
+            entry.source_id == quasit
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3d: the unanswerable goad trigger was dropped"
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == eidolon
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "REACH: the drain placed the deferred no-target sibling after the drop"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "CR 117.3c + CR 117.5: the no-prompt tail leaves the caster's priority in \
+         place: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "CR 117.3b + CR 117.3c: a drop whose tail opens no prompt must leave no \
+         recipient installed"
     );
 }

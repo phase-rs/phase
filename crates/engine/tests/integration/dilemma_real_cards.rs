@@ -394,22 +394,18 @@ fn jett_reno_leaving_after_a_pump_surveils_instead_of_drawing() {
 }
 
 /// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko, The
-/// Caretaker, Jett Reno, Problem Solver and Seven of Nine are reported
-/// unsupported, each through its typed confirmed-misparse row (`other`):
-/// Sisko's activated ability and The Caretaker's resolution-cast never offer a
-/// prototype card's alternative mana value (CR 718.3a + CR 702.160a). Jett's
-/// condition itself parses correctly, but the quantity reads trigger-time power
-/// instead of her last-known power after she leaves the battlefield (CR 608.2h).
-/// Seven of Nine is reported unsupported because a concession while the
-/// player's trigger target prompt is open can strand the queued observer
-/// (CR 603.3d, CR 800.4a). The other five printed cards have no coverage gap;
-/// Tell Me What You See's `condition_wrong` row was deleted with the
-/// draw-allowance fix. Paired reach-guard: Palantir of Orthanc, a separate
-/// marked card in the same database, still reports its own `wrong_object` gap,
-/// so the gap query reaches marked faces.
+/// Caretaker and Jett Reno, Problem Solver are reported unsupported, each
+/// through its typed confirmed-misparse row (`other`): Sisko's activated
+/// ability and The Caretaker's resolution-cast never offer a prototype card's
+/// alternative mana value (CR 718.3a + CR 702.160a). Jett's condition itself
+/// parses correctly, but the quantity reads trigger-time power instead of her
+/// last-known power after she leaves the battlefield (CR 608.2h). The other six
+/// printed cards have no coverage gap; Tell Me What You See's `condition_wrong`
+/// row was deleted with the draw-allowance fix. Paired reach-guard: Palantir of
+/// Orthanc, a separate marked card in the same database, still reports its own
+/// `wrong_object` gap, so the gap query reaches marked faces.
 #[test]
-fn only_sisko_the_caretaker_jett_reno_seven_of_nine_and_palantir_of_the_dilemma_class_report_a_gap()
-{
+fn only_sisko_the_caretaker_jett_reno_and_palantir_of_the_dilemma_class_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
     let gaps_of = |name: &str| {
         card_face_gaps(
@@ -441,14 +437,8 @@ fn only_sisko_the_caretaker_jett_reno_seven_of_nine_and_palantir_of_the_dilemma_
          reads trigger-time power instead of last-known power after she leaves \
          the battlefield (CR 608.2h)"
     );
-    assert_eq!(
-        gaps_of("Seven of Nine"),
-        vec!["Misparse:other".to_string()],
-        "Seven of Nine is reported unsupported because a concession while the \
-         player's trigger target prompt is open can strand the queued observer \
-         (CR 603.3d, CR 800.4a)"
-    );
     for name in [
+        "Seven of Nine",
         "Tell Me What You See",
         "Elim Garak, Simple Tailor",
         "Gabriel Lorca, Mirror Menace",
