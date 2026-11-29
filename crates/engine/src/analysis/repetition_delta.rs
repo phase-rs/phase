@@ -861,6 +861,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // CR 608.2c: execution-local bookkeeping of the instruction scope that closed last;
         // no command records it.
         last_closed_instruction: _,
+        // CR 608.2c: `effects::within_counted_repeat_iteration` raises it and restores it on
+        // return, so it is 0 between actions.
+        repeat_iteration_depth: _,
         layer_control_changes,
         announced_control_changes,
         pending_discard_for_cost,
@@ -2642,6 +2645,18 @@ impl AdvanceOperands for ResolvedCombatMembershipCommand {
             ResolvedCombatMembershipEdit::RetireAttacked {
                 expected_attacked_by,
             } => expected_attacked_by.operands(f),
+            ResolvedCombatMembershipEdit::Reselect {
+                expected_attack_target,
+                expected_attack_target_identity,
+                resulting_defending_player: _,
+                resulting_attack_target,
+                resulting_attack_target_identity,
+            } => {
+                expected_attack_target.operands(f);
+                expected_attack_target_identity.operands(f);
+                resulting_attack_target.operands(f);
+                resulting_attack_target_identity.operands(f);
+            }
         }
         cause.operands(f);
     }
@@ -6405,6 +6420,7 @@ impl AdvanceOperands for GameEvent {
                 counter_type: _,
                 count,
                 actor: _,
+                instruction_lead: _,
             }
             | Self::CounterRemoved {
                 object_id,

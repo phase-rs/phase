@@ -1709,12 +1709,14 @@ pub fn choose_reselected_attack_target_or_apply(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: chooser,
-                object_id: attacker,
-                valid_targets,
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: chooser,
+                    object_id: attacker,
+                    valid_targets,
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
+                },
+            );
             Some(chooser)
         }
     }

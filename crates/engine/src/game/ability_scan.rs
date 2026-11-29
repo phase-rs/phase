@@ -10546,7 +10546,7 @@ fn poisoned(out: &mut Vec<ComparatorRead>, player: &PlayerScope) {
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
         | PlayerScope::RecipientController
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
@@ -10798,7 +10798,7 @@ pub(crate) fn trigger_condition_comparators(
         } => source_counters(out, counters, *minimum, *maximum),
         // CR 506.2: the defending player is combat-relative.
         TriggerCondition::IsPoisoned {
-            player: PlayerScope::DefendingPlayer,
+            player: PlayerScope::DefendingPlayer { .. },
         } => {}
         TriggerCondition::IsPoisoned { player } => poisoned(out, player),
         TriggerCondition::HasMaxSpeed => max_speed(out),
