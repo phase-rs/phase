@@ -39487,12 +39487,15 @@ impl SiblingCondition {
 }
 
 /// CR 608.2c: whether a chained node is its own instruction or one slot of the
-/// target list its previous sibling opened. "Destroy target artifact, target
+/// list its previous sibling opened. "Destroy target artifact, target
 /// creature, target enchantment, and target land" (Decimate) is one instruction
 /// lowered as four chained `Destroy` nodes; every node after the first is a
-/// `ListSlot`. Minted only by the parser's list splitters
-/// (`multi_target_list::try_split_multi_target_list` and the verbless conjunct
-/// of `try_split_targeted_compound`), never by a "then" chain, which is a
+/// `ListSlot`. So is every later kind of a counter list ("Put a +1/+1 counter
+/// and a lifelink counter on target creature", Unexpected Fangs). Minted only
+/// by the parser's list splitters (`multi_target_list::try_split_multi_target_list`,
+/// the verbless conjunct of `try_split_targeted_compound`, the counter-kind list
+/// `imperative::lower_put_counter_list`, and the fixed conjunct of
+/// `try_parse_put_counter_choice`), never by a "then" chain, which is a
 /// sequence of separate instructions. Orthogonal to `SubAbilityLink`, whose
 /// `ContinuationStep` covers both "," and "then" joins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -39500,8 +39503,9 @@ pub enum InstructionJoin {
     /// The node is an instruction of its own.
     #[default]
     Own,
-    /// The node is a further target slot of the instruction its immediately
-    /// preceding sibling began (same verb, same sentence).
+    /// The node is a further slot of the instruction its immediately
+    /// preceding sibling began (same verb, same sentence): a further target of
+    /// a target list, or a further kind of a counter list.
     ListSlot,
 }
 
@@ -42277,6 +42281,139 @@ pub enum TriggerConditionAnchor<'a> {
 }
 
 impl TriggerCondition {
+    /// THE `TriggerCondition` tree traversal: visits every LEAF in Oracle order,
+    /// descending through the combinators (`And`, `Or`, `Not`, `EventTime`), and
+    /// stops early when `visit` returns `ControlFlow::Break`. Mirrors
+    /// `StaticCondition::walk_leaves`.
+    ///
+    /// Exhaustive by design — no wildcard arm. A future variant that nests a
+    /// `TriggerCondition` is a COMPILE ERROR here, forcing an explicit
+    /// descend-or-leaf decision instead of a silent "no such leaf".
+    ///
+    /// `EventTime` is structure, not a leaf: it changes WHEN the wrapped
+    /// condition is read (CR 603.4), not what it reads.
+    ///
+    /// Unmigrated ad-hoc recursions remain (`trigger_condition_reads_filter_population`,
+    /// `extract_trigger_condition_features`, `ability_visit::trigger_condition`);
+    /// they are candidate future consumers.
+    ///
+    /// Takes `&mut dyn FnMut`: the recursive call would otherwise monomorphize
+    /// infinitely.
+    fn walk_leaves<'a>(
+        &'a self,
+        visit: &mut dyn FnMut(&'a TriggerCondition) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        match self {
+            // Boolean combinators and the evaluation-time wrapper are STRUCTURE,
+            // not leaves: descend, never visit.
+            TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
+                for condition in conditions {
+                    condition.walk_leaves(visit)?;
+                }
+                ControlFlow::Continue(())
+            }
+            TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
+                condition.walk_leaves(visit)
+            }
+            // Every non-combinator variant is a leaf, listed one by one.
+            TriggerCondition::GainedLife { .. }
+            | TriggerCondition::LostLife
+            | TriggerCondition::Descended
+            | TriggerCondition::ControlsType { .. }
+            | TriggerCondition::NoSpellsCastLastTurn
+            | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+            | TriggerCondition::DuringPlayersTurn { .. }
+            | TriggerCondition::SourceEnteredThisTurn
+            | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::ChoseOtherRingBearer
+            | TriggerCondition::ChoseRingBearer
+            | TriggerCondition::EchoDue
+            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::SolveConditionMet
+            | TriggerCondition::ClassLevelGE { .. }
+            | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::AttractionVisitRoll { .. }
+            | TriggerCondition::WasCast { .. }
+            | TriggerCondition::WasPlayed
+            | TriggerCondition::AdditionalCostPaid { .. }
+            | TriggerCondition::SourceIsAttacking { .. }
+            | TriggerCondition::CastVariantPaid { .. }
+            | TriggerCondition::CastVariantPaidPersistent { .. }
+            | TriggerCondition::ActivatedAbilityIsNonMana
+            | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+            | TriggerCondition::DealtDamageBySourceThisTurn
+            | TriggerCondition::DealtDamageThisTurnBySource { .. }
+            | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+            | TriggerCondition::WasType { .. }
+            | TriggerCondition::LifeTotalGE { .. }
+            | TriggerCondition::ControlCount { .. }
+            | TriggerCondition::ControlsNone { .. }
+            | TriggerCondition::AttackedThisTurn
+            | TriggerCondition::FirstCombatPhaseOfTurn
+            | TriggerCondition::CastSpellThisTurn { .. }
+            | TriggerCondition::QuantityComparison { .. }
+            | TriggerCondition::QuantityQuality { .. }
+            | TriggerCondition::HasMaxSpeed
+            | TriggerCondition::IsMonarch { .. }
+            | TriggerCondition::IsPoisoned { .. }
+            | TriggerCondition::IsDefendingPlayer { .. }
+            | TriggerCondition::HasBoon { .. }
+            | TriggerCondition::IsInitiative
+            | TriggerCondition::NoMonarch
+            | TriggerCondition::WasStartingPlayer { .. }
+            | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+            | TriggerCondition::HasCityBlessing
+            | TriggerCondition::HasEnduringStory
+            | TriggerCondition::CompletedDungeon { .. }
+            | TriggerCondition::SourceIsTapped
+            | TriggerCondition::SourceIsTransformed
+            | TriggerCondition::SourceIsFaceUp
+            | TriggerCondition::SourceIsFaceDown
+            | TriggerCondition::SourceInZone { .. }
+            | TriggerCondition::CounterAddedThisTurn
+            | TriggerCondition::LostLifeLastTurn
+            | TriggerCondition::DefendingPlayerControlsNone { .. }
+            | TriggerCondition::TributeNotPaid
+            | TriggerCondition::CastDuringPhase { .. }
+            | TriggerCondition::CurrentPhaseIs { .. }
+            | TriggerCondition::CastTimingPermission { .. }
+            | TriggerCondition::ManaColorSpent { .. }
+            | TriggerCondition::ManaSpentCondition { .. }
+            | TriggerCondition::HadCounters { .. }
+            | TriggerCondition::ControlsCommander { .. }
+            | TriggerCondition::IsRenowned { .. }
+            | TriggerCondition::HasCounters { .. }
+            | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+            | TriggerCondition::ZoneChangeObjectIsTapped
+            | TriggerCondition::SourceMatchesFilter { .. }
+            | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+            | TriggerCondition::EventObjectMatchesFilter { .. }
+            | TriggerCondition::DamagedPlayerIsEventSourceOwner
+            | TriggerCondition::ChosenLabelIs { .. }
+            | TriggerCondition::AttackersDeclaredCount { .. }
+            | TriggerCondition::ExceptFirstDrawInDrawStep
+            | TriggerCondition::PlacedByAbilitySource
+            | TriggerCondition::AddedManaWithThisAbilityThisTurn
+            | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+            | TriggerCondition::TriggeringSpellMatchesFilter { .. } => visit(self),
+        }
+    }
+
+    /// True when some LEAF of this condition satisfies `predicate`.
+    /// Short-circuiting projection of `walk_leaves`; combinator nodes are never
+    /// passed to `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&TriggerCondition) -> bool) -> bool {
+        self.walk_leaves(&mut |leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
@@ -56075,6 +56212,110 @@ mod cycling_quantity_serde_tests {
                 scope: CountScope::Controller,
                 filter: None
             },
+        );
+    }
+}
+
+/// CR 603.4: `TriggerCondition::walk_leaves` / `any_leaf` find a leaf under
+/// every combinator (`And`, `Or`, `Not`, `EventTime`), visit siblings in
+/// Oracle order, and stop early.
+#[cfg(test)]
+mod trigger_condition_traversal_tests {
+    use super::*;
+
+    /// `And[ Or[ Not(EventTime(probe)), <filler> ], <filler> ]`: the probe sits
+    /// under all four structural variants, with sibling leaves on both sides.
+    fn nested_under_every_combinator(probe: TriggerCondition) -> TriggerCondition {
+        TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::Or {
+                    conditions: vec![
+                        TriggerCondition::Not {
+                            condition: Box::new(TriggerCondition::EventTime {
+                                condition: Box::new(probe),
+                            }),
+                        },
+                        TriggerCondition::LostLife,
+                    ],
+                },
+                TriggerCondition::Descended,
+            ],
+        }
+    }
+
+    fn is_first_time_counters(leaf: &TriggerCondition) -> bool {
+        matches!(leaf, TriggerCondition::FirstTimeObjectCountersAddedThisTurn)
+    }
+
+    #[test]
+    fn any_leaf_finds_a_leaf_under_every_combinator() {
+        let tree =
+            nested_under_every_combinator(TriggerCondition::FirstTimeObjectCountersAddedThisTurn);
+        assert!(
+            tree.any_leaf(is_first_time_counters),
+            "the leaf under And(Or(Not(EventTime(..)))) must be found, got {tree:?}"
+        );
+    }
+
+    #[test]
+    fn any_leaf_is_false_when_no_leaf_matches() {
+        let tree = nested_under_every_combinator(TriggerCondition::SourceIsTapped);
+        assert!(
+            !tree.any_leaf(is_first_time_counters),
+            "no leaf of {tree:?} is the probe"
+        );
+    }
+
+    #[test]
+    fn any_leaf_visits_a_root_leaf() {
+        assert!(
+            TriggerCondition::FirstTimeObjectCountersAddedThisTurn.any_leaf(is_first_time_counters)
+        );
+    }
+
+    #[test]
+    fn walk_leaves_visits_in_oracle_order_and_stops_early() {
+        let tree = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Not {
+                    condition: Box::new(TriggerCondition::Or {
+                        conditions: vec![TriggerCondition::Descended, TriggerCondition::EchoDue],
+                    }),
+                },
+            ],
+        };
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert!(flow.is_continue());
+        assert_eq!(
+            seen,
+            vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Descended,
+                TriggerCondition::EchoDue,
+            ],
+            "every leaf, in Oracle order, and no combinator"
+        );
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            if *leaf == TriggerCondition::Descended {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert!(flow.is_break());
+        assert_eq!(
+            seen,
+            vec![TriggerCondition::LostLife, TriggerCondition::Descended],
+            "the walk stops at the breaking leaf and never visits the later sibling"
         );
     }
 }
