@@ -1414,6 +1414,7 @@ fn assert_veteran_soldier_extra_attacker(copy_name: Option<&str>) {
         player,
         object_id,
         valid_targets,
+        ..
     } = &runner.state().waiting_for
     else {
         panic!("Allenal's Soldier needs an entry attack destination");
