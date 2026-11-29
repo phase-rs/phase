@@ -46,7 +46,7 @@ type Coin3DFallbackProps = ComponentProps<typeof Coin3DImpl>;
 
 const DIE_SIZE = 132;
 /** The coin's size in the compact arrangement: a bottom-docked log on a short
- *  screen leaves the column too little height for the full face. */
+ *  screen leaves too little board above it for the full face. */
 const COIN_SIZE_COMPACT = 80;
 
 // Accent RGB triples (sans `rgb(...)`) so they compose into rgba()/gradients.
@@ -118,9 +118,9 @@ export function DiceRollOverlay() {
   const logPanelOpen = useUiStore((s) => s.logPanelOpen);
   // Below `lg` the log docks under the board (GamePage's `lg:flex-row` and the
   // panel's `lg:h-full`); at `lg` it is a side column that does not shorten the
-  // board. This overlay is `fixed` inside the paint-contained board column, so
-  // only the bottom-docked log plus compact height leaves the coin's full
-  // column too little room.
+  // board. This overlay is portaled to `document.body` and spans the viewport;
+  // a bottom-docked log on a compact height leaves little board visible above
+  // it, so the coin shrinks and the top padding tightens to fit.
   const logDocksBelow = !useMediaQuery("(min-width: 1024px)");
   const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
   const yieldsToPrompt =
@@ -343,7 +343,7 @@ function CoinFlip({
     ? t("diceRoll.wonCoinFlip", { name: playerLabel(payload.playerId) })
     : t("diceRoll.lostCoinFlip", { name: playerLabel(payload.playerId) });
   const outcomeRef = useBannerTitleFit(outcome, COIN_OUTCOME_MINIMUM_REM);
-  // A board column halved by the bottom log fits the coin only this small.
+  // The board visible above the bottom log fits the coin only this small.
   const coinSize = compact ? COIN_SIZE_COMPACT : DIE_SIZE;
 
   return (
