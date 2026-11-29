@@ -112003,7 +112003,8 @@ fn savage_order_grant_binds_the_found_dinosaur() {
     let chain = sub_ability_chain(spell);
     assert_eq!(chain.len(), 4, "{chain:?}");
     assert_search_delivery_shuffle(&chain);
-    // The bare-"It" targeted grant shape (as Sneak Attack / Through the Breach).
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
     let Effect::GenericEffect {
         static_abilities,
         duration,
@@ -112053,7 +112054,8 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
     let chain = sub_ability_chain(ultimate);
     assert_eq!(chain.len(), 5, "{chain:?}");
     assert_search_delivery_shuffle(&chain);
-    // The bare-"It" targeted grant shape (as Sneak Attack / Through the Breach).
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
     let Effect::GenericEffect {
         static_abilities,
         target: Some(TargetFilter::ParentTarget),

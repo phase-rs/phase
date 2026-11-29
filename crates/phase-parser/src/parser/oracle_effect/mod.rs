@@ -32484,8 +32484,10 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
 ///
 /// The shuffle's own guards are the population walk's single classification
 /// of an unguarded, unpatched library shuffle ([`classify_population_walk_step`]),
-/// fed the same patches [`admitted_population_producer`] would carry to it: the
-/// `Continue` continuations that immediately follow the shuffle (latest first).
+/// fed the `Continue` continuations that immediately follow the shuffle (latest
+/// first). A shuffle carrying its own `followup` is refused. Unlike
+/// [`admitted_population_producer`], this does not carry a later clause's
+/// `followup` back to the shuffle.
 /// A search under a `FoldSearchIntoElse` disposition stays opaque, as it is in
 /// [`admitted_population_producer`].
 fn search_closed_by_shuffle(clauses: &[ClauseIr], index: usize) -> Option<usize> {
