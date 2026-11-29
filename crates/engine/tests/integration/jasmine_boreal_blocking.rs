@@ -236,7 +236,7 @@ fn regenerate_shield_does_not_make_blocker_have_abilities() {
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .expect("P0 attacks with Grizzly Bears");
 
-    // CR 117.1c: after declaring attackers the active player (P0) receives
+    // CR 508.2 + CR 117.3d: after declaring attackers the active player (P0) receives
     // priority; exactly one pass hands it to P1, who may cast the instant in
     // this step.
     runner
