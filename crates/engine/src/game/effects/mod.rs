@@ -10611,9 +10611,9 @@ fn instruction_outlives_declined_gate(
         && target_chooser.is_none()
         && target_constraints.is_empty()
         && force_block_attacker.is_none()
-        // CR 601.2c: a target-count bound that is not a printed constant (X, or
-        // a count read from the game state at resolution) is part of what the
-        // instruction reads, so it cannot be inert.
+        // CR 601.2c: the declined-gate audit admits only literal bounds; dynamic
+        // bounds are outside this proof. Stack targets and their count are
+        // determined at announcement.
         && multi_target.as_ref().is_none_or(|spec| spec.has_fixed_bounds())
         && *target_reads == crate::types::ability::TargetReadOrigin::OwnAnnouncement;
     unbound
@@ -11096,7 +11096,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
     };
     let mut quantities_fixed = true;
     effect.for_each_quantity_expr(&mut |quantity| {
-        quantities_fixed &= quantity_is_fixed(quantity);
+        quantities_fixed &= quantity.is_literal();
     });
     LaterInstructionAudit {
         referents: referents.filter(|_| quantities_fixed),
@@ -11104,44 +11104,11 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
     }
 }
 
-/// Whether `quantity` is a printed number rather than a count of something.
-fn quantity_is_fixed(quantity: &QuantityExpr) -> bool {
-    match quantity {
-        QuantityExpr::Fixed { value: _ } => true,
-        QuantityExpr::Ref { qty: _ }
-        | QuantityExpr::DivideRounded {
-            inner: _,
-            divisor: _,
-            rounding: _,
-        }
-        | QuantityExpr::Offset {
-            inner: _,
-            offset: _,
-        }
-        | QuantityExpr::ClampMin {
-            inner: _,
-            minimum: _,
-        }
-        | QuantityExpr::Multiply {
-            factor: _,
-            inner: _,
-        }
-        | QuantityExpr::Sum { exprs: _ }
-        | QuantityExpr::UpTo { max: _ }
-        | QuantityExpr::Power {
-            base: _,
-            exponent: _,
-        }
-        | QuantityExpr::Difference { left: _, right: _ }
-        | QuantityExpr::Max { exprs: _ } => false,
-    }
-}
-
 /// Whether a printed power or toughness is a fixed number.
 fn pt_value_is_fixed(value: &PtValue) -> bool {
     match value {
         PtValue::Fixed(_) => true,
-        PtValue::Quantity(quantity) => quantity_is_fixed(quantity),
+        PtValue::Quantity(quantity) => quantity.is_literal(),
         PtValue::Variable(_) => false,
     }
 }
@@ -43302,9 +43269,9 @@ mod tests {
                 .is_empty(),
             "the printed \"up to one target creature you control\" host is announced, not gated"
         );
-        // A dynamic bound ("up to X targets") is chosen while the instruction
-        // resolves, so it must not survive the declined gate even though the
-        // same Token otherwise does.
+        // The declined-gate audit admits only literal bounds; dynamic bounds are
+        // outside this proof. Stack targets and their count are determined at
+        // announcement.
         let mut role_with_dynamic_host = sentence(role);
         role_with_dynamic_host.multi_target = Some(
             serde_json::from_str(
@@ -43315,7 +43282,7 @@ mod tests {
         assert!(
             declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_dynamic_host]))
                 .is_empty(),
-            "a dynamic target-count bound is read at resolution, not printed"
+            "the declined-gate audit admits only literal bounds; a dynamic target-count bound is outside this proof"
         );
         assert!(!survives(
             DRAW,
