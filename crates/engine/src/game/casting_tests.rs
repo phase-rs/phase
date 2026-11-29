@@ -55838,11 +55838,12 @@ fn tinybones_3player_cast_restricted_to_damaged_player_graveyard() {
     );
 }
 
-/// CR 500.7 + CR 514.2 + CR 109.5: Sphinx's Decree / Azor — "Each opponent can't
-/// cast … during that player's next turn." The ban must be dormant on the
-/// creating turn (opponents may still respond that turn) and take force on each
-/// opponent's OWN next turn. Resolving the restriction fans it out per opponent;
-/// the pre-armed marker only bites once that opponent's turn start arms it.
+/// CR 500.7 + CR 514.2 + CR 109.5: a synthetic, generic per-opponent cast ban
+/// shape ("Each opponent can't cast … during that player's next turn"), not any
+/// one card's printed ability. The ban must be dormant on the creating turn
+/// (opponents may still respond that turn) and take force on each opponent's OWN
+/// next turn. Resolving the restriction fans it out per opponent; the pre-armed
+/// marker only bites once that opponent's turn start arms it.
 #[test]
 fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     use crate::types::ability::{
@@ -55854,7 +55855,7 @@ fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
         &mut state,
         CardId(700),
         PlayerId(0),
-        "Sphinx's Decree".to_string(),
+        "Synthetic Cast Ban Source".to_string(),
         Zone::Battlefield,
     );
     let ability = ResolvedAbility::new(
