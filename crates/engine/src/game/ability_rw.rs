@@ -2376,6 +2376,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TurnsTaken
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -2448,6 +2449,7 @@ fn legacy_object_scope(s: &ObjectScope) -> bool {
         // CR 120.1: the per-iteration batch source is resolution-local, not one
         // of the retained legacy refs (mirrors EventTarget).
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         // CR 601.2c: the chain-root spell's declared target is resolution-local,
         // not one of the retained legacy refs (mirrors AmassedArmy).
         | ObjectScope::ChainRootTarget
@@ -3331,7 +3333,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::AssembleContraptionOnSprocket { target, .. }
         | Effect::ReassembleContraptionOnSprocket { target, .. }
         | Effect::ApplySticker { target, .. }
-        | Effect::RememberCard { target }
+        | Effect::RememberCard { target, .. }
         // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
@@ -3879,6 +3881,7 @@ fn legacy_effect(x: &Effect) -> bool {
             target,
             enters_under,
             enter_with_counters,
+            conditional_enter_with_counters,
             ..
         } => {
             legacy_library_instruction_actor(actor)
@@ -3887,6 +3890,9 @@ fn legacy_effect(x: &Effect) -> bool {
                 || enter_with_counters
                     .iter()
                     .any(|(_, q)| legacy_quantity_expr(q))
+                || conditional_enter_with_counters
+                    .iter()
+                    .any(|(filter, _, q)| legacy_target_filter(filter) || legacy_quantity_expr(q))
         }
         Effect::MoveCounters {
             source,
@@ -4109,6 +4115,7 @@ fn current_pt_scope(scope: &ObjectScope) -> CurrentPtReads {
         // CR 120.1 + CR 208.3: a batch-source P/T read is a live board
         // characteristic read, so counter writes to the batch population feed it.
         ObjectScope::BatchSource => CurrentPtReads::BOARD,
+        ObjectScope::RingBearer => CurrentPtReads::BOARD,
         ObjectScope::Recipient
         | ObjectScope::EventSource
         | ObjectScope::CostPaidObject
@@ -4641,6 +4648,7 @@ fn read_object_scope(scope: &ObjectScope, kind: StateKind) -> RwProfile {
         // member's live power — a mutable board characteristic (mirrors
         // `Target`/`Anaphoric`/`Demonstrative`).
         ObjectScope::BatchSource => reads_board_of(kind),
+        ObjectScope::RingBearer => reads_board_of(kind),
         // D5 carrier: `CostPaidObject` is one of the 12 retained refs.
         ObjectScope::CostPaidObject => legacy_ref(),
     }
@@ -5765,7 +5773,8 @@ fn rw_effect(
             for (_ct, q) in enter_with_counters {
                 p.merge(rw_quantity_expr(q));
             }
-            for (_f, _ct, q) in conditional_enter_with_counters {
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_library_instruction_actor(actor));
@@ -5777,6 +5786,7 @@ fn rw_effect(
             destination,
             target,
             enter_with_counters,
+            conditional_enter_with_counters,
             enters_under: _,
             enter_tapped: _,
             enters_attacking: _,
@@ -5787,6 +5797,10 @@ fn rw_effect(
         } => {
             let (mut p, sc) = mem(target, *origin, *destination);
             for (_ct, q) in enter_with_counters {
+                p.merge(rw_quantity_expr(q));
+            }
+            for (filter, _ct, q) in conditional_enter_with_counters {
+                p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
             }
             p.merge(rw_library_instruction_actor(actor));
@@ -7340,6 +7354,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TurnsTaken
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::AttackedThisTurn { .. }
         | QuantityRef::DescendedThisTurn
@@ -9244,6 +9259,7 @@ mod tests {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),

@@ -13,7 +13,10 @@ use super::ability_utils::{
 };
 use super::casting_targets::extract_distribution_total;
 use super::effects;
-use super::engine::{resume_pending_continuation_if_priority, EngineError};
+use super::engine::{
+    finish_trigger_construction_at_priority_boundary, resume_pending_continuation_if_priority,
+    EngineError,
+};
 use super::triggers::PendingTrigger;
 use super::{casting, priority, triggers};
 
@@ -256,10 +259,10 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     // Round-20 seam 3: wrapping at the action seam — not per return inside
     // `finalize_trigger_target_selection` — covers all five of its returns
     // uniformly and keeps the `engine_modes` delegation, which runs inside
-    // trigger dispatch, from consuming the recipient.
-    Ok(triggers::finish_trigger_construction_action(
-        state, events, produced,
-    ))
+    // trigger dispatch, from consuming the recipient. CR 603.12a: the last
+    // target of a reflexive sized by a completed repeated-payment frame retires
+    // that frame and resumes its still-resolving owner.
+    finish_trigger_construction_at_priority_boundary(state, events, produced)
 }
 
 pub(super) fn handle_trigger_target_selection_choose_target(
@@ -421,10 +424,10 @@ pub(super) fn handle_trigger_target_selection_choose_target(
                 events,
                 triggers::ConstructionSpanOwner::Finisher,
             );
-            // Round-20 seam 3, step-by-step walk completion.
-            Ok(triggers::finish_trigger_construction_action(
-                state, events, produced,
-            ))
+            // Round-20 seam 3, step-by-step walk completion. CR 603.12a: the
+            // last manual target of a reflexive sized by a completed
+            // repeated-payment frame retires that frame and resumes its owner.
+            finish_trigger_construction_at_priority_boundary(state, events, produced)
         }
     }
 }

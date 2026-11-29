@@ -250,6 +250,7 @@ export function useDeckBuilder({
       && currentDeck.sideboard.length === 0
       && (currentDeck.planar_deck?.length ?? 0) === 0
       && (currentDeck.scheme_deck?.length ?? 0) === 0
+      && (currentDeck.commander?.length ?? 0) === 0
     ) {
       setCompatibility(null);
       return;

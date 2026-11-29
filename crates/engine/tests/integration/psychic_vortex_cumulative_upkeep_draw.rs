@@ -4524,11 +4524,15 @@ fn a_mana_upkeep_admits_a_sacrifice_mana_ability() {
 /// CR 104.3a + CR 800.4a + CR 616.1: a concession whose reconciliation of the
 /// parked payment fails still stands, and leaves a game that can go on. P0's
 /// one upkeep draw is offered Words of Worship's shield and P1's Hullbreacher,
-/// with P0 one below the largest life total the engine holds. P1 concedes:
+/// with P0 one below the largest energy total the engine holds. P1 concedes:
 /// Hullbreacher is gone, the shield alone would apply, and its gain of 5
-/// cannot be represented. The payment is retired on the departed board: the
-/// departure is published once, the departed Hullbreacher is not offered, the
-/// board passes a checked save and restore, and the next action succeeds.
+/// energy cannot be represented. The payment is retired on the departed board:
+/// the departure is published once, the departed Hullbreacher is not offered,
+/// the board passes a checked save and restore, and the next action succeeds.
+/// The shield's gain is swapped in code from Words of Worship's 5 life to 5
+/// energy: no printed card replaces a draw with an energy or player-counter
+/// gain, and the test needs a substitute whose total the engine still refuses
+/// past its limit. Words of Worship is the nearest printed card.
 #[test]
 fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     let (mut runner, vortex, words) = three_player_vortex_board(0, |scenario| {
@@ -4553,7 +4557,25 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
         })
         .expect("Words of Worship's ability is activated");
     runner.advance_until_stack_empty();
-    runner.state_mut().players[P0.0 as usize].life = i32::MAX - 1;
+    let state = runner.state_mut();
+    assert_eq!(
+        state.pending_damage_replacements.len(),
+        1,
+        "reach guard: Words of Worship installs one floating shield"
+    );
+    let id = state.pending_damage_replacements[0].runtime_execute.expect(
+        "reach guard: Words of Worship's shield carries its gain as a runtime continuation",
+    );
+    let index = usize::try_from(id.0).expect("the continuation index fits a usize");
+    let rider = state
+        .replacement_continuations
+        .get_mut(index)
+        .filter(|rider| matches!(rider.effect, Effect::GainLife { .. }))
+        .expect("reach guard: the shield replaces a draw with a life gain");
+    rider.effect = Effect::GainEnergy {
+        amount: QuantityExpr::Fixed { value: 5 },
+    };
+    state.players[P0.0 as usize].energy = u32::MAX - 1;
     advance_through_upkeep(&mut runner);
     assert_draw_cost_prompt(&runner, 1, 1);
     let before = ZoneSizes::of(&runner, P0);
@@ -4581,9 +4603,9 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     );
     let state = runner.state();
     assert_eq!(
-        state.players[P0.0 as usize].life,
-        i32::MAX - 1,
-        "no life changed"
+        state.players[P0.0 as usize].energy,
+        u32::MAX - 1,
+        "no energy changed"
     );
     assert_eq!(ZoneSizes::of(&runner, P0), before, "nothing was drawn");
     assert!(
