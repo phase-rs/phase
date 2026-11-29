@@ -3463,6 +3463,100 @@ fn low3_batched_life_collapse_ends_where_a_seat_can_act_at_both_ends() {
     }
 }
 
+/// CR 119.3: the batched loop-collapse life arm holds a life total at `i32::MAX` and the collapse
+/// still completes. The Lifedynamo rig has no life observer, so the boundary batches its `Life`
+/// axis. Lifedynamo is this file's synthetic loop rig; the nearest printed card for its life gain
+/// is Pristine Talisman ("{T}: Add {C}. You gain 1 life."). The take is accepted at 2 and the stash is replaced through
+/// `register_pending_materialization` with a 3-life-per-cycle growth. At ordinary life the collapse
+/// lands exactly (+6). With P0 at `i32::MAX - 2` the total ends at `i32::MAX`, the gained-this-turn
+/// counter still moves by the full 6, and the collapse ends at Priority.
+#[test]
+fn batched_life_collapse_holds_life_at_the_cap() {
+    const PER_CYCLE: u32 = 3;
+    const COUNT: u32 = 2;
+
+    for seed in [None, Some(i32::MAX - 2)] {
+        let mut runner = low3_life_engine_offered(Low3BoardEtbTrigger::Absent);
+        low3_accept(&mut runner, COUNT);
+        let state = runner.state_mut();
+        // Reach-guard: the accept routed the production batched `Life` stash this row replaces.
+        assert!(
+            state
+                .pending_unbounded_materialization
+                .get(&P0)
+                .is_some_and(|items| items.iter().any(|m| matches!(
+                    m,
+                    PersistentAxisMaterialization::Life { player, .. } if *player == P0
+                ))),
+            "reach-guard: the accept must route a batched Life stash for P0, got {:?}",
+            state.pending_unbounded_materialization
+        );
+        state.pending_unbounded_materialization.clear();
+        state.register_pending_materialization(
+            P0,
+            PersistentAxisMaterialization::Life {
+                player: P0,
+                per_cycle_delta: PER_CYCLE,
+            },
+        );
+        if let Some(life) = seed {
+            state
+                .players
+                .iter_mut()
+                .find(|p| p.id == P0)
+                .expect("P0 is seated")
+                .life = life;
+        }
+
+        drive_priority_to_next_boundary(state);
+        let WaitingFor::PayAmountChoice {
+            resource: PayableResource::LoopCollapse { .. },
+            max,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach-guard: the boundary must prompt the collapse count, got {:?}",
+                state.waiting_for
+            )
+        };
+        assert_eq!(*max, COUNT, "the prompt is bounded by the accepted count");
+        let life_before = life_of(state, P0);
+        let gained_before = state
+            .players
+            .iter()
+            .find(|p| p.id == P0)
+            .expect("P0 is seated")
+            .life_gained_this_turn;
+
+        apply(state, P0, GameAction::SubmitPayAmount { amount: COUNT })
+            .expect("the batched life collapse is accepted at any life total");
+
+        let expected = seed.map_or_else(|| life_before + 6, |_| i32::MAX);
+        assert_eq!(
+            life_of(state, P0),
+            expected,
+            "seed {seed:?}: the batched gain of {PER_CYCLE} x {COUNT} lands, held at the cap"
+        );
+        let gained_after = state
+            .players
+            .iter()
+            .find(|p| p.id == P0)
+            .expect("P0 is seated")
+            .life_gained_this_turn;
+        assert_eq!(
+            gained_after - gained_before,
+            PER_CYCLE * COUNT,
+            "seed {seed:?}: the gained-this-turn counter moves by the rules amount"
+        );
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "seed {seed:?}: the collapse ends at Priority, got {:?}",
+            state.waiting_for
+        );
+    }
+}
+
 /// Which FUNCTIONING board trigger (if any) [`low3_life_engine_accepted`] installs before the loop
 /// is driven — the one-object difference between this rig's arms.
 ///
