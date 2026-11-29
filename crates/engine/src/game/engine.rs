@@ -18404,6 +18404,10 @@ struct ChooseObjectsSubmission<'a> {
 /// `effects::deal_damage::parked_recipient_pool`. That pick is bound to
 /// the parked damage instruction instead of being published, and may be a
 /// player.
+///
+/// CR 608.2d: the same prompt also carries a paired fight's pick
+/// (`effects::fight::parked_fight_pairing_pool`) — written onto the parked
+/// Fight node's record.
 fn apply_choose_objects_selection(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -18434,6 +18438,19 @@ fn apply_choose_objects_selection(
         .active_ability_continuation()
         .and_then(|continuation| effects::deal_damage::parked_recipient_pool(&continuation.chain))
         .filter(|pool| pool.as_slice() == eligible_set);
+    // CR 608.2d: the prompt belongs to a parked paired fight only when the active
+    // continuation is that Fight node and its next pick offers exactly this pool.
+    let fight_choice = recipient_pool
+        .is_none()
+        .then(|| {
+            state
+                .active_ability_continuation()
+                .and_then(|continuation| {
+                    effects::fight::parked_fight_pairing_pool(state, &continuation.chain)
+                })
+        })
+        .flatten()
+        .filter(|choice| choice.partners.as_slice() == eligible_set);
     // Validate all selected targets are distinct members of the eligible set;
     // a player is a legal pick only for a damage recipient.
     let mut selected: HashSet<TargetRef> = HashSet::with_capacity(selected_count);
@@ -18461,6 +18478,15 @@ fn apply_choose_objects_selection(
         // tracked-set selection.
         if let Some(frame) = state.active_ability_continuation_frame_mut() {
             frame.pending.chain.set_unpinned_targets(targets);
+        }
+    } else if let Some(choice) = fight_choice {
+        // CR 608.2d: the controller's pick pairs the anchor with this partner on the parked
+        // Fight node's record. Nothing is published: this is not a tracked-set selection.
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            let recorded = targets
+                .first()
+                .is_some_and(|picked| choice.record(&mut frame.pending.chain, picked));
+            debug_assert!(recorded, "a validated pick is one of the offered partners");
         }
     } else {
         let ids: Vec<ObjectId> = targets

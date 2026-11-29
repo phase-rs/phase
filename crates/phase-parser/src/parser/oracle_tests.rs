@@ -37355,9 +37355,9 @@ fn opponent_creature_count() -> QuantityExpr {
 }
 
 /// CR 701.7a + CR 701.14a + CR 608.2c (SHAPE): Ezuri's Predation creates its
-/// Beasts in one batched instruction, and the fight is the per-member loop
-/// pairing each created token (`LastCreated`) with one counted creature
-/// (`ParentTarget`). Runtime semantics are covered by
+/// Beasts in one batched instruction, and the fight is one instruction pairing
+/// the created tokens (`LastCreated`) with the counted creatures
+/// (`ParentTarget`); neither node loops. Runtime semantics are covered by
 /// `tests/integration/ezuri_predation_pairing.rs`.
 #[test]
 fn ezuri_predation_pairs_each_created_token_with_one_counted_creature() {
@@ -37378,6 +37378,9 @@ fn ezuri_predation_pairs_each_created_token_with_one_counted_creature() {
         panic!("expected the token head, got {:?}", head.effect);
     };
     assert_eq!(name, "Phyrexian Beast");
+    assert!(
+        matches!(&*head.effect, Effect::Token { additional_members, .. } if additional_members.is_empty())
+    );
     assert_eq!(
         count,
         &opponent_creature_count(),
@@ -37393,7 +37396,7 @@ fn ezuri_predation_pairs_each_created_token_with_one_counted_creature() {
             subject: TargetFilter::LastCreated,
         }
     );
-    assert_eq!(fight.repeat_for, Some(opponent_creature_count()));
+    assert_eq!(fight.repeat_for, None, "the fight is not a loop");
     assert_eq!(fight.sub_link, SubAbilityLink::SequentialSibling);
 }
 
@@ -37484,50 +37487,41 @@ fn for_each_token_creation_with_an_unrelated_sibling_keeps_its_loop() {
     assert_eq!(sibling.sub_link, SubAbilityLink::SequentialSibling);
 }
 
-/// CR 608.2c + CR 111.2 fail-closed: the paired loop re-counts "those
-/// creatures" after the tokens exist, so a counted population the created
-/// tokens can join (creatures YOU control) cannot be paired soundly and stays
-/// unsupported. The opponent-controlled Ezuri's Predation population, parsed in
-/// the same test, still binds — proving the recognizer is reached and only the
-/// population's controller decides.
+/// CR 608.2h + CR 111.2: the engine freezes the counted population before creation, so a population the tokens join binds.
 #[test]
-fn created_token_pairing_over_a_population_the_tokens_join_fails_closed() {
+fn created_token_pairing_over_a_population_the_tokens_join_binds() {
     let oracle = "For each creature you control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
     let parsed = parse_oracle_text(oracle, "Pairing Probe", &[], &["Sorcery".into()], &[]);
     let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert_eq!(chain.len(), 2, "{chain:#?}");
+    assert!(
+        chain
+            .iter()
+            .all(|node| !matches!(&*node.effect, Effect::Unimplemented { .. })),
+        "{chain:#?}"
+    );
     let head = chain[0];
     assert!(
         matches!(
             &*head.effect,
-            Effect::Token {
-                count: QuantityExpr::Fixed { value: 1 },
-                ..
+            Effect::Token { count, .. } if *count == QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                },
             }
         ),
-        "reach: the head parsed as an unfolded token creation: {chain:#?}"
+        "the creation is folded over creatures you control: {chain:#?}"
     );
+    assert_eq!(head.repeat_for, None, "the creation is not a loop");
+    let fight = chain[1];
     assert_eq!(
-        head.repeat_for,
-        Some(QuantityExpr::Ref {
-            qty: QuantityRef::ObjectCount {
-                filter: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-            },
-        }),
-        "reach: the head keeps its per-member loop over creatures you control: {chain:#?}"
+        *fight.effect,
+        Effect::Fight {
+            target: TargetFilter::ParentTarget,
+            subject: TargetFilter::LastCreated,
+        }
     );
-    assert!(
-        chain.iter().any(|node| matches!(
-            &*node.effect,
-            Effect::Unimplemented { name, .. } if name == "created_token_pairing_unbindable"
-        )),
-        "{chain:#?}"
-    );
-    assert!(
-        !chain
-            .iter()
-            .any(|node| matches!(&*node.effect, Effect::Fight { .. })),
-        "{chain:#?}"
-    );
+    assert_eq!(fight.repeat_for, None, "the fight is not a loop");
 
     let ezuri = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
     let parsed = parse_oracle_text(ezuri, "Ezuri's Predation", &[], &["Sorcery".into()], &[]);
@@ -37544,7 +37538,37 @@ fn created_token_pairing_over_a_population_the_tokens_join_fails_closed() {
             subject: TargetFilter::LastCreated,
         }
     );
-    assert_eq!(chain[1].repeat_for, Some(opponent_creature_count()));
+    assert_eq!(chain[1].repeat_for, None);
+}
+
+/// CR 701.7a fail-closed: a head that creates more than one token
+/// specification per member has no single created set "those tokens" names, so
+/// the pairing sentence stays unsupported.
+#[test]
+fn created_token_pairing_with_a_multi_member_head_fails_closed() {
+    let oracle = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token and a Food token. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(oracle, "Pairing Probe", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert!(
+        chain.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Token { additional_members, .. } if !additional_members.is_empty()
+        )),
+        "reach: the compound head parsed as a multi-member token creation: {chain:#?}"
+    );
+    assert!(
+        chain.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Unimplemented { name, .. } if name == "created_token_pairing_unbindable"
+        )),
+        "{chain:#?}"
+    );
+    assert!(
+        !chain
+            .iter()
+            .any(|node| matches!(&*node.effect, Effect::Fight { .. })),
+        "{chain:#?}"
+    );
 }
 
 /// CR 607.2a + CR 406.6 + CR 603.3: Tidehollow Sculler / Mesmeric Fiend print two

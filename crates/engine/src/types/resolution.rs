@@ -12206,7 +12206,6 @@ mod tests {
                 ability: Box::new(resolved_draw(111)),
                 tracked_members: Vec::new(),
                 iterated_counter_kinds: Vec::new(),
-                iterated_created_objects: Vec::new(),
                 next_iteration: 0,
                 total_iterations: 0,
                 order_fixed: None,

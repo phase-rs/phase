@@ -5,7 +5,8 @@ use crate::game::effects::deal_damage::{
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    Effect, EffectError, EffectKind, FightPair, FightPairing, QuantityExpr, QuantityRef,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -208,6 +209,302 @@ fn fight_eligible(state: &GameState, id: ObjectId) -> bool {
             && obj.card_types.core_types.contains(&CoreType::Creature)
             && obj.is_phased_in()
     })
+}
+
+/// CR 608.2c + CR 701.7a: the head of a paired created-object fight ("For each
+/// creature your opponents control, create a … token. Each of those tokens fights a
+/// different one of those creatures."): one token specification whose count is an
+/// `ObjectCount`, followed by a not-yet-stamped `Fight { LastCreated, ParentTarget }`,
+/// neither looping. Returns the counted population's filter.
+fn paired_fight_freeze_filter(head: &ResolvedAbility) -> Option<&TargetFilter> {
+    let Effect::Token {
+        count: QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        },
+        attach_to: None,
+        additional_members,
+        ..
+    } = &head.effect
+    else {
+        return None;
+    };
+    let sub = head.sub_ability.as_deref()?;
+    let paired_fight = matches!(
+        &sub.effect,
+        Effect::Fight {
+            subject: TargetFilter::LastCreated,
+            target: TargetFilter::ParentTarget,
+        }
+    );
+    // `CastingSpell` operands bind through the count's private referent binding; no
+    // paired-fight head carries one (the class is Ezuri's Predation), so refuse
+    // rather than read a different population than the count would.
+    let reads_casting_spell = crate::game::filter::filter_operands_contain(filter, &|node| {
+        matches!(node, TargetFilter::CastingSpell)
+    });
+    (additional_members.is_empty()
+        && head.repeat_for.is_none()
+        && paired_fight
+        && sub.repeat_for.is_none()
+        && sub.context.fight_pairing.is_none()
+        && !reads_casting_spell)
+        .then_some(filter)
+}
+
+/// CR 608.2h + CR 608.2c + CR 111.2: freeze "those creatures" before the creation.
+/// The counted population is read once, when the count is (CR 608.2h), so tokens
+/// the creation adds (CR 111.2: under the creator's control, or another player's
+/// under a control-changing replacement, CR 616.1b) never join it. Pins the
+/// members with the count's own resolver and context, rewrites the count to their
+/// number so the two are one read, and stamps the paired fight's record. `None`
+/// for any other shape. The stamped clone no longer matches, so re-entering the
+/// body with it terminates.
+pub(crate) fn freeze_paired_fight_head(
+    state: &GameState,
+    head: &ResolvedAbility,
+) -> Option<ResolvedAbility> {
+    let filter = paired_fight_freeze_filter(head)?;
+    let ctx = crate::game::filter::FilterContext::from_ability_with_controller(
+        head,
+        head.original_controller.unwrap_or(head.controller),
+    );
+    let members: Vec<ObjectIncarnationRef> =
+        crate::game::quantity::object_count_matching_ids(state, filter, &ctx, head.source_id)
+            .into_iter()
+            .filter_map(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(ObjectIncarnationRef::from_object)
+            })
+            .collect();
+    let mut bound = head.clone();
+    if let Effect::Token { count, .. } = &mut bound.effect {
+        *count = QuantityExpr::Fixed {
+            value: i32::try_from(members.len()).unwrap_or(i32::MAX),
+        };
+    }
+    let sub = bound.sub_ability.as_deref_mut()?;
+    sub.context.fight_pairing = Some(Box::new(FightPairing {
+        members,
+        fighters: None,
+        pairs: Vec::new(),
+    }));
+    Some(bound)
+}
+
+/// CR 608.2d: which side of a paired fight the controller matches one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorSide {
+    Members,
+    Fighters,
+}
+
+/// CR 608.2d: the anchors are the side with fewer *open* pins (ties: the counted
+/// creatures), recomputed at every step from the record and the board. Each pair
+/// removes one open pin from each side, and nothing changes the board between picks
+/// (no priority window), so the side is stable through a matching and the anchors
+/// never outnumber the partners.
+fn anchor_side(open_members: usize, open_fighters: usize) -> AnchorSide {
+    if open_fighters < open_members {
+        AnchorSide::Fighters
+    } else {
+        AnchorSide::Members
+    }
+}
+
+/// The pair an anchor and its partner form, normalized: `fighter` is always the
+/// created token (CR 701.7a: "those tokens"), `fought` the counted creature.
+fn pair_for(
+    side: AnchorSide,
+    anchor: ObjectIncarnationRef,
+    partner: ObjectIncarnationRef,
+) -> FightPair {
+    match side {
+        AnchorSide::Members => FightPair {
+            fighter: partner,
+            fought: anchor,
+        },
+        AnchorSide::Fighters => FightPair {
+            fighter: anchor,
+            fought: partner,
+        },
+    }
+}
+
+/// The next step of a paired fight's matching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FightChoice {
+    /// CR 608.2d + ruling (extra tokens fight nothing): one side has no open pin;
+    /// the other side's open pins stay unmatched.
+    Complete,
+    /// Exactly one open pin remains on each side, the only state with exactly one
+    /// completion of the matching: bound without a prompt.
+    Forced(FightPair),
+    /// Otherwise the controller picks the first open anchor's partner among every
+    /// open partner.
+    Choose {
+        side: AnchorSide,
+        anchor: ObjectIncarnationRef,
+        partners: Vec<ObjectIncarnationRef>,
+    },
+}
+
+/// CR 608.2d + CR 400.7: the single authority for the next matching step, read from the
+/// record (members, pinned fighters, pairs so far) and the board. A pin is *open* while it
+/// is current (CR 400.7) and not yet in a pair. Fight eligibility is not a matching
+/// criterion: CR 701.14b is applied per pair at the batch (`resolve_fight`'s `eligible`
+/// filter), so an ineligible pin is still a partner the controller may choose, and its
+/// pair deals no damage.
+fn next_fight_choice(state: &GameState, record: &FightPairing) -> FightChoice {
+    let Some(fighters) = record.fighters.as_deref() else {
+        return FightChoice::Complete;
+    };
+    let matched = |pin: &ObjectIncarnationRef| {
+        record
+            .pairs
+            .iter()
+            .any(|pair| pair.fighter == *pin || pair.fought == *pin)
+    };
+    let open = |pins: &[ObjectIncarnationRef]| -> Vec<ObjectIncarnationRef> {
+        pins.iter()
+            .filter(|pin| pin.is_current(state) && !matched(pin))
+            .copied()
+            .collect()
+    };
+    let open_members = open(&record.members);
+    let open_fighters = open(fighters);
+    let side = anchor_side(open_members.len(), open_fighters.len());
+    let (anchors, partners) = match side {
+        AnchorSide::Members => (open_members, open_fighters),
+        AnchorSide::Fighters => (open_fighters, open_members),
+    };
+    let Some(&anchor) = anchors.first() else {
+        return FightChoice::Complete;
+    };
+    match (anchors.len(), partners.as_slice()) {
+        (_, []) => FightChoice::Complete,
+        (1, &[partner]) => FightChoice::Forced(pair_for(side, anchor, partner)),
+        _ => FightChoice::Choose {
+            side,
+            anchor,
+            partners,
+        },
+    }
+}
+
+/// What a paired Fight node does next.
+pub(crate) enum FightMatching {
+    /// The matching is finished; resolve this node's pairs (phase 1's batch).
+    Complete(Box<ResolvedAbility>),
+    /// The controller chooses `anchor`'s partner among `partners`; `parked` is the
+    /// node to park (forced pairs already recorded).
+    Choose {
+        parked: Box<ResolvedAbility>,
+        anchor: ObjectId,
+        partners: Vec<TargetRef>,
+    },
+}
+
+/// CR 701.7a + CR 608.2d: the matching gate of a paired Fight node. Pins "those
+/// tokens" (every object the instruction created, CR 701.7a) on first entry, binds
+/// the forced pair (exactly one open pin left on each side), and stops at the first
+/// step with a real choice. `None` for a node without a pairing record.
+pub(crate) fn fight_matching(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<FightMatching> {
+    let mut record = ability.context.fight_pairing.as_deref()?.clone();
+    if record.fighters.is_none() {
+        record.fighters = Some(
+            state
+                .last_created_token_ids
+                .iter()
+                .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+                .collect(),
+        );
+    }
+    let pending = loop {
+        match next_fight_choice(state, &record) {
+            FightChoice::Complete => break None,
+            FightChoice::Forced(pair) => record.pairs.push(pair),
+            FightChoice::Choose {
+                anchor, partners, ..
+            } => break Some((anchor, partners)),
+        }
+    };
+    let mut node = ability.clone();
+    node.context.fight_pairing = Some(Box::new(record));
+    Some(match pending {
+        None => FightMatching::Complete(Box::new(node)),
+        Some((anchor, partners)) => FightMatching::Choose {
+            parked: Box::new(node),
+            anchor: anchor.object_id,
+            partners: partners
+                .iter()
+                .map(|pin| TargetRef::Object(pin.object_id))
+                .collect(),
+        },
+    })
+}
+
+/// The pick a parked paired-fight prompt offers: the anchor, its partners, and how a
+/// partner becomes a pair.
+pub(crate) struct ParkedFightChoice {
+    pub(crate) partners: Vec<TargetRef>,
+    side: AnchorSide,
+    anchor: ObjectIncarnationRef,
+    partner_pins: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 608.2d: the paired-fight pick a parked chain is waiting on, recomputed from its
+/// record by the same authority the gate used (`next_fight_choice`), so the answer and
+/// the gate cannot disagree. `None` when the chain is not a parked paired Fight.
+pub(crate) fn parked_fight_pairing_pool(
+    state: &GameState,
+    chain: &ResolvedAbility,
+) -> Option<ParkedFightChoice> {
+    let record = chain.context.fight_pairing.as_deref()?;
+    record.fighters.as_ref()?;
+    let FightChoice::Choose {
+        side,
+        anchor,
+        partners,
+    } = next_fight_choice(state, record)
+    else {
+        return None;
+    };
+    Some(ParkedFightChoice {
+        partners: partners
+            .iter()
+            .map(|pin| TargetRef::Object(pin.object_id))
+            .collect(),
+        side,
+        anchor,
+        partner_pins: partners,
+    })
+}
+
+impl ParkedFightChoice {
+    /// CR 608.2d: record the controller's pick on the parked chain. `false` when the pick
+    /// is not one of the offered partners.
+    pub(crate) fn record(&self, chain: &mut ResolvedAbility, picked: &TargetRef) -> bool {
+        let TargetRef::Object(picked) = picked else {
+            return false;
+        };
+        let Some(&partner) = self
+            .partner_pins
+            .iter()
+            .find(|pin| pin.object_id == *picked)
+        else {
+            return false;
+        };
+        let Some(record) = chain.context.fight_pairing.as_deref_mut() else {
+            return false;
+        };
+        record.pairs.push(pair_for(self.side, self.anchor, partner));
+        true
+    }
 }
 
 /// CR 701.14a: Fight — each creature deals damage equal to its power to the other.
@@ -1116,9 +1413,9 @@ mod tests {
 
     // --- Paired fights (one Fight instruction, several pairs: CR 701.14a + CR 608.2f) ---
     //
-    // No producer stamps a `FightPairing` yet, so these rows hand-build the paired Fight node
-    // that Ezuri's Predation's resolution will stamp ("Each of those tokens fights a different
-    // one of those creatures.") and drive it through `resolve_ability_chain`. The node is
+    // The producer (`freeze_paired_fight_head` + `fight_matching`) is covered end-to-end in
+    // `tests/integration/ezuri_predation_pairing.rs`; these rows hand-build the paired node to
+    // exercise the batch on shapes the matching never reaches (a departed pin). The node is
     // synthetic; its source is a real Ezuri's Predation object, and every card whose text is
     // exercised is built from its verbatim Oracle text. Grizzly Bears are textless filler.
 
@@ -1632,6 +1929,476 @@ mod tests {
         assert_eq!(
             child.context.fight_pairing, record_node.context.fight_pairing,
             "the child keeps its own pair record"
+        );
+    }
+
+    // --- Paired-fight producer: the freeze recognizer, the matching authority and the parked
+    // pick (CR 608.2h + CR 608.2d). Public-cast coverage lives in
+    // `tests/integration/ezuri_predation_pairing.rs`; these rows pin each building block's
+    // branches on hand-built records. ---
+
+    /// The Ezuri's Predation head as the engine resolves it, built from the card's parsed
+    /// Oracle text.
+    fn predation_head(state: &GameState, predation: ObjectId) -> ResolvedAbility {
+        crate::game::ability_utils::build_resolved_from_def(
+            &state.objects[&predation].abilities[0],
+            predation,
+            P0,
+        )
+    }
+
+    fn pin_of(state: &GameState, id: ObjectId) -> ObjectIncarnationRef {
+        ObjectIncarnationRef::from_object(&state.objects[&id])
+    }
+
+    fn matching_record(
+        members: &[ObjectIncarnationRef],
+        fighters: &[ObjectIncarnationRef],
+        pairs: &[FightPair],
+    ) -> FightPairing {
+        FightPairing {
+            members: members.to_vec(),
+            fighters: Some(fighters.to_vec()),
+            pairs: pairs.to_vec(),
+        }
+    }
+
+    /// Moves `id` to the graveyard, so a pin taken before the move is no longer current
+    /// (CR 400.7).
+    fn depart(state: &mut GameState, id: ObjectId) {
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(state, id, Zone::Graveyard, &mut events);
+    }
+
+    /// UF-REC: the freeze recognizer accepts the parsed Ezuri's Predation head and refuses
+    /// every other shape, including its own stamped output (the termination proof).
+    #[test]
+    fn paired_fight_freeze_filter_recognizes_only_the_unstamped_paired_head() {
+        use crate::types::ability::{ControllerRef, TokenCreationMember, TypedFilter};
+
+        let mut scenario = GameScenario::new();
+        let predation = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ezuri's Predation", false, EZURIS_PREDATION)
+            .id();
+        let runner = scenario.build();
+        let head = predation_head(runner.state(), predation);
+        let opponents_creatures =
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent));
+        assert_eq!(
+            paired_fight_freeze_filter(&head),
+            Some(&opponents_creatures),
+            "the parsed head is recognized: {head:#?}"
+        );
+
+        // (a) Stamped: the freeze's own output never matches again.
+        let mut stamped = head.clone();
+        stamped
+            .sub_ability
+            .as_deref_mut()
+            .expect("the head chains the fight")
+            .context
+            .fight_pairing = Some(Box::default());
+        assert_eq!(paired_fight_freeze_filter(&stamped), None, "stamped");
+
+        // (b) A second token specification in the same instruction.
+        let mut multi = head.clone();
+        let member = TokenCreationMember::new(head.effect.clone()).expect("a single-member token");
+        if let Effect::Token {
+            additional_members, ..
+        } = &mut multi.effect
+        {
+            additional_members.push(member);
+        }
+        assert_eq!(
+            paired_fight_freeze_filter(&multi),
+            None,
+            "multi-member head"
+        );
+
+        // (c) A looping head.
+        let mut looping = head.clone();
+        looping.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
+        assert_eq!(paired_fight_freeze_filter(&looping), None, "looping head");
+
+        // (d) A fight whose subject is not the created objects.
+        let mut self_fight = head.clone();
+        self_fight
+            .sub_ability
+            .as_deref_mut()
+            .expect("the head chains the fight")
+            .effect = Effect::Fight {
+            subject: TargetFilter::SelfRef,
+            target: TargetFilter::ParentTarget,
+        };
+        assert_eq!(paired_fight_freeze_filter(&self_fight), None, "self fight");
+
+        // (e) A fixed count.
+        let mut fixed = head.clone();
+        if let Effect::Token { count, .. } = &mut fixed.effect {
+            *count = QuantityExpr::Fixed { value: 2 };
+        }
+        assert_eq!(paired_fight_freeze_filter(&fixed), None, "fixed count");
+
+        // (f) A counted population that reads the spell being cast.
+        let casting_spell = TargetFilter::Or {
+            filters: vec![opponents_creatures.clone(), TargetFilter::CastingSpell],
+        };
+        assert!(
+            crate::game::filter::filter_operands_contain(&casting_spell, &|node| {
+                matches!(node, TargetFilter::CastingSpell)
+            }),
+            "reach: the population names the casting spell"
+        );
+        let mut casting = head.clone();
+        if let Effect::Token { count, .. } = &mut casting.effect {
+            *count = QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: casting_spell,
+                },
+            };
+        }
+        assert_eq!(paired_fight_freeze_filter(&casting), None, "casting spell");
+    }
+
+    /// UF-FREEZE — CR 608.2h: the freeze pins the counted creatures with the count's resolver,
+    /// rewrites the count to their number, stamps the fight's record and changes nothing else.
+    #[test]
+    fn freeze_paired_fight_head_pins_the_counted_creatures_and_fixes_the_count() {
+        let mut scenario = GameScenario::new();
+        let predation = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ezuri's Predation", false, EZURIS_PREDATION)
+            .id();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        let runner = scenario.build();
+        let state = runner.state();
+        let head = predation_head(state, predation);
+
+        let bound = freeze_paired_fight_head(state, &head).expect("the paired head freezes");
+        assert!(
+            matches!(
+                bound.effect,
+                Effect::Token {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    ..
+                }
+            ),
+            "the count is the members' number: {:?}",
+            bound.effect
+        );
+        let record = bound
+            .sub_ability
+            .as_deref()
+            .and_then(|sub| sub.context.fight_pairing.as_deref())
+            .expect("the fight is stamped");
+        let mut members = record.members.clone();
+        members.sort_by_key(|pin| pin.object_id.0);
+        let mut expected = vec![pin_of(state, bears), pin_of(state, giant)];
+        expected.sort_by_key(|pin| pin.object_id.0);
+        assert_eq!(members, expected, "the opponent's creatures, pinned");
+        assert_eq!(record.fighters, None);
+        assert!(record.pairs.is_empty());
+
+        // Every other field is the input's.
+        let mut restored = bound.clone();
+        restored.effect = head.effect.clone();
+        restored
+            .sub_ability
+            .as_deref_mut()
+            .expect("the head chains the fight")
+            .context
+            .fight_pairing = None;
+        assert_eq!(restored, head);
+        assert!(
+            freeze_paired_fight_head(state, &bound).is_none(),
+            "the stamped head does not freeze again"
+        );
+    }
+
+    /// UF-SIDE + UF-NEXT (g) — CR 608.2d + CR 400.7: the anchors are the side with fewer open
+    /// pins (ties: members), so a departed pin moves the anchors to its side.
+    #[test]
+    fn the_anchor_side_is_the_side_with_fewer_open_pins() {
+        assert_eq!(anchor_side(2, 3), AnchorSide::Members);
+        assert_eq!(anchor_side(3, 2), AnchorSide::Fighters);
+        assert_eq!(anchor_side(2, 2), AnchorSide::Members, "tie");
+
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let b1 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let b2 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let mut runner = scenario.build();
+        let [bears_pin, giant_pin, b1_pin, b2_pin] =
+            [bears, giant, b1, b2].map(|id| pin_of(runner.state(), id));
+        let record = matching_record(&[bears_pin, giant_pin], &[b1_pin, b2_pin], &[]);
+
+        // Reach: with every pin current the entries tie and the members anchor.
+        assert_eq!(
+            next_fight_choice(runner.state(), &record),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: bears_pin,
+                partners: vec![b1_pin, b2_pin],
+            }
+        );
+
+        depart(runner.state_mut(), b2);
+        assert_eq!(
+            next_fight_choice(runner.state(), &record),
+            FightChoice::Choose {
+                side: AnchorSide::Fighters,
+                anchor: b1_pin,
+                partners: vec![bears_pin, giant_pin],
+            },
+            "one open fighter left: it anchors and the controller still chooses"
+        );
+    }
+
+    /// UF-NEXT (a)–(f) — CR 608.2d + CR 400.7 + CR 701.14b: the matching authority's steps.
+    #[test]
+    fn next_fight_choice_offers_every_open_partner_and_forces_only_the_last_pair() {
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let b1 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let b2 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let b3 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let land = scenario.add_basic_land(P0, ManaColor::Green);
+        let mut runner = scenario.build();
+        let [bears_pin, giant_pin, b1_pin, b2_pin, b3_pin, land_pin] =
+            [bears, giant, b1, b2, b3, land].map(|id| pin_of(runner.state(), id));
+        let state = runner.state();
+
+        // (a) Two open partners: the first open anchor chooses among them.
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &matching_record(&[bears_pin, giant_pin], &[b1_pin, b2_pin], &[])
+            ),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: bears_pin,
+                partners: vec![b1_pin, b2_pin],
+            }
+        );
+
+        // (b) One open pin on each side: forced, normalized `fighter` = the token.
+        assert_eq!(
+            next_fight_choice(state, &matching_record(&[bears_pin], &[b1_pin], &[])),
+            FightChoice::Forced(FightPair {
+                fighter: b1_pin,
+                fought: bears_pin,
+            })
+        );
+
+        // (c) A matched anchor (and its partner) is skipped.
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &matching_record(
+                    &[bears_pin, giant_pin],
+                    &[b1_pin, b2_pin, b3_pin],
+                    &[FightPair {
+                        fighter: b1_pin,
+                        fought: bears_pin,
+                    }],
+                )
+            ),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: giant_pin,
+                partners: vec![b2_pin, b3_pin],
+            }
+        );
+
+        // (f) A current noncreature pin is still offered: CR 701.14b is applied per pair at
+        // the batch, not here.
+        assert!(!fight_eligible(state, land), "reach: the land cannot fight");
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &matching_record(&[bears_pin], &[b1_pin, land_pin], &[])
+            ),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: bears_pin,
+                partners: vec![b1_pin, land_pin],
+            },
+            "the noncreature pin is a partner"
+        );
+        // Positive twin: a creature pin in its place.
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &matching_record(&[bears_pin], &[b1_pin, b2_pin], &[])
+            ),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: bears_pin,
+                partners: vec![b1_pin, b2_pin],
+            }
+        );
+
+        // (d) A departed partner pin is not offered.
+        depart(runner.state_mut(), b3);
+        let state = runner.state();
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &matching_record(&[bears_pin, giant_pin], &[b1_pin, b2_pin, b3_pin], &[])
+            ),
+            FightChoice::Choose {
+                side: AnchorSide::Members,
+                anchor: bears_pin,
+                partners: vec![b1_pin, b2_pin],
+            }
+        );
+
+        // (e) One side has no open pin: complete, the other side's open pins unmatched.
+        assert_eq!(
+            next_fight_choice(state, &matching_record(&[bears_pin], &[b3_pin], &[])),
+            FightChoice::Complete
+        );
+        assert_eq!(
+            next_fight_choice(state, &matching_record(&[], &[b1_pin, b2_pin], &[])),
+            FightChoice::Complete
+        );
+        // An unpinned record is complete defensively.
+        assert_eq!(
+            next_fight_choice(
+                state,
+                &FightPairing {
+                    members: vec![bears_pin],
+                    fighters: None,
+                    pairs: Vec::new(),
+                }
+            ),
+            FightChoice::Complete
+        );
+    }
+
+    /// UF-POOL — CR 608.2d: the parked pick offers the gate's partners in the gate's order,
+    /// records only an offered partner, normalizes the pair whichever side anchors, and the
+    /// gate then forces the last pair.
+    #[test]
+    fn the_parked_fight_pick_records_one_normalized_pair_of_an_offered_partner() {
+        let mut scenario = GameScenario::new();
+        let predation = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ezuri's Predation", false, EZURIS_PREDATION)
+            .id();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let b1 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let b2 = scenario.add_creature(P0, "Phyrexian Beast", 4, 4).id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let [bears_pin, giant_pin, b1_pin, b2_pin] =
+            [bears, giant, b1, b2].map(|id| pin_of(state, id));
+        let mut node = ResolvedAbility::new(
+            Effect::Fight {
+                target: TargetFilter::ParentTarget,
+                subject: TargetFilter::LastCreated,
+            },
+            vec![],
+            predation,
+            P0,
+        );
+        node.context.fight_pairing = Some(Box::new(matching_record(
+            &[bears_pin, giant_pin],
+            &[b1_pin, b2_pin],
+            &[],
+        )));
+
+        let Some(FightMatching::Choose {
+            parked,
+            anchor,
+            partners,
+        }) = fight_matching(state, &node)
+        else {
+            panic!("two open partners raise a choice");
+        };
+        assert_eq!(anchor, bears);
+        assert_eq!(partners, vec![TargetRef::Object(b1), TargetRef::Object(b2)]);
+        let choice = parked_fight_pairing_pool(state, &parked).expect("the parked node waits");
+        assert_eq!(
+            choice.partners, partners,
+            "the gate's pool, in the gate's order"
+        );
+
+        let mut chain = (*parked).clone();
+        assert!(
+            !choice.record(&mut chain, &TargetRef::Object(giant)),
+            "not offered"
+        );
+        assert!(
+            !choice.record(&mut chain, &TargetRef::Player(P1)),
+            "a player"
+        );
+        assert_eq!(chain.context.fight_pairing, parked.context.fight_pairing);
+        assert!(choice.record(&mut chain, &TargetRef::Object(b2)));
+        assert_eq!(
+            chain
+                .context
+                .fight_pairing
+                .as_deref()
+                .map(|r| r.pairs.clone()),
+            Some(vec![FightPair {
+                fighter: b2_pin,
+                fought: bears_pin,
+            }])
+        );
+
+        // The resumed gate forces the last pair and completes.
+        let Some(FightMatching::Complete(done)) = fight_matching(state, &chain) else {
+            panic!("one open pin on each side completes");
+        };
+        assert_eq!(
+            done.context
+                .fight_pairing
+                .as_deref()
+                .map(|r| r.pairs.clone()),
+            Some(vec![
+                FightPair {
+                    fighter: b2_pin,
+                    fought: bears_pin,
+                },
+                FightPair {
+                    fighter: b1_pin,
+                    fought: giant_pin,
+                },
+            ])
+        );
+        assert!(
+            parked_fight_pairing_pool(state, &done).is_none(),
+            "a complete matching waits on nothing"
+        );
+
+        // Fighters anchoring: the pick still records `fighter` = the token.
+        let mut fewer_fighters = node.clone();
+        fewer_fighters.context.fight_pairing = Some(Box::new(matching_record(
+            &[bears_pin, giant_pin],
+            &[b1_pin],
+            &[],
+        )));
+        let choice =
+            parked_fight_pairing_pool(state, &fewer_fighters).expect("the lone fighter chooses");
+        assert_eq!(
+            choice.partners,
+            vec![TargetRef::Object(bears), TargetRef::Object(giant)]
+        );
+        assert!(choice.record(&mut fewer_fighters, &TargetRef::Object(giant)));
+        assert_eq!(
+            fewer_fighters
+                .context
+                .fight_pairing
+                .as_deref()
+                .map(|r| r.pairs.clone()),
+            Some(vec![FightPair {
+                fighter: b1_pin,
+                fought: giant_pin,
+            }])
         );
     }
 }

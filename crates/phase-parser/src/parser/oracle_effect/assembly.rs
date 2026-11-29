@@ -2057,13 +2057,15 @@ fn declares_published_object_target(effect: &Effect) -> bool {
 /// those tokens fights a different one of those creatures") to the "For each
 /// <object>, create a token" head that precedes it.
 ///
-/// The head must be a bare per-member token creation: one token per iteration,
-/// not attached to the iteration's object, no chained body, and repeated over
-/// an opponent-controlled `ObjectCount` population (the objects "those
-/// creatures" names). The
-/// head's repeat moves to the consumer — which becomes the per-member loop —
-/// and the head folds into one instruction creating that many tokens
-/// (`try_fold_token_repeat_into_count`), so the creation is a single event.
+/// The head must be a bare, single-member per-member token creation: one
+/// token per iteration, no other token specification in the same instruction,
+/// not attached to the iteration's object, no chained body, repeated over an
+/// `ObjectCount` population. The head folds into one instruction creating that
+/// many tokens (`try_fold_token_repeat_into_count`), so the creation is a single
+/// event (CR 701.7a), and neither node loops: the engine freezes "those
+/// creatures" before the creation (CR 608.2h) and pairs the created tokens with
+/// them at the fight (CR 608.2d), so a population the tokens could join is
+/// sound.
 ///
 /// Returns `false`, leaving both definitions untouched, when the head is not
 /// that shape; the caller then fails the consumer closed.
@@ -2073,32 +2075,31 @@ fn bind_created_token_pairing(
 ) -> bool {
     let Some(
         qty @ QuantityExpr::Ref {
-            qty: QuantityRef::ObjectCount { filter },
+            qty: QuantityRef::ObjectCount { .. },
         },
     ) = &head.repeat_for
     else {
         return false;
     };
-    // CR 608.2c + CR 111.2: "those creatures" names the population the creation
-    // was repeated for, never the instruction's own tokens. The paired loop
-    // re-counts that population after the tokens exist, so it binds only when
-    // the population is opponent-controlled: the tokens enter under the
-    // creating player's control and can never be counted into it. A population
-    // the tokens could join ("For each creature you control, create …") fails
-    // closed.
-    let counts_only_opponent_objects = matches!(
-        filter,
-        TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::Opponent)
-    );
     let qty = qty.clone();
-    if !counts_only_opponent_objects
+    // CR 701.7a: one token specification. A head that also creates other
+    // tokens ("… creature token and a Food token") has no single created set
+    // "those tokens" names.
+    let single_member = matches!(
+        &*head.effect,
+        Effect::Token { additional_members, .. } if additional_members.is_empty()
+    );
+    if !single_member
         || head.sub_ability.is_some()
         || !try_fold_token_repeat_into_count(head.effect.as_mut(), &qty)
     {
         return false;
     }
     head.repeat_for = None;
-    consumer.repeat_for = Some(qty);
+    debug_assert!(
+        consumer.repeat_for.is_none(),
+        "the paired fight is not a loop"
+    );
     true
 }
 
@@ -4487,10 +4488,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // CR 608.2c + CR 701.14a: "For each creature your opponents control,
         // create a token. Each of those tokens fights a different one of those
         // creatures." (Ezuri's Predation). The fight pairs each created token
-        // with one of the creatures the creation was repeated for, so the fight
-        // — not the creation — is the per-member loop: its subject names the
-        // created objects (`LastCreated`) and its target the iteration's member
-        // (`ParentTarget`). The creation itself folds into one batched
+        // with one of the creatures the creation was repeated for. The fight is
+        // one instruction: its subject names the created objects (`LastCreated`)
+        // and its target the counted creatures (`ParentTarget`, filled by the
+        // engine's pre-creation freeze), and neither it nor the folded creation
+        // loops. The creation itself folds into one batched
         // instruction (CR 701.7a), retroactively, once this consumer is known.
         // A head this consumer cannot bind fails closed.
         let paired_created_fight = current_defs
@@ -4641,8 +4643,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                             }
                         ) {
                             // CR 608.2c: a paired created-object fight (bound
-                            // above) keeps `ParentTarget` as the loop's
-                            // per-iteration member, not the chain's tracked set.
+                            // above) keeps `ParentTarget` as the counted
+                            // creatures the engine freezes before the creation
+                            // (CR 608.2h), not the chain's tracked set.
                             if plural_library_recall {
                                 rewrite_plural_library_recall_to_tracked_set(&mut current.effect);
                             }
