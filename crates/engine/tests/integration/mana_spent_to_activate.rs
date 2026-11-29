@@ -7,14 +7,16 @@
 //! activation with a different payment does not change the first.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::types::ability::ActivationManaSpend;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameRng, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameRng, ManaChoice, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const MR_HOUSE: &str = "Whenever you roll a 4 or higher, create a 3/3 colorless Robot artifact \
 creature token. If you rolled 6 or higher, instead create that token and a Treasure token.\n\
@@ -28,6 +30,8 @@ end of turn.";
 const PARAGON_OF_MODERNITY: &str = "{3}: This creature gets +1/+1 until end of turn. If exactly \
 three colors of mana were spent to activate this ability, put a +1/+1 counter on it instead.";
 const TREASURE: &str = "{T}, Sacrifice this token: Add one mana of any color.";
+const RINGS_OF_BRIGHTHEARTH: &str = "Whenever you activate an ability, if it isn't a mana \
+ability, you may pay {2}. If you do, copy that ability. You may choose new targets for the copy.";
 
 fn add_treasure(scenario: &mut GameScenario) -> ObjectId {
     scenario
@@ -169,7 +173,7 @@ fn jetmirs_fixer_counter_needs_treasure_mana() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let fixer = scenario
-            .add_creature_from_oracle(P0, "Jetmir's Fixer", 3, 2, JETMIRS_FIXER)
+            .add_creature_from_oracle(P0, "Jetmir's Fixer", 2, 2, JETMIRS_FIXER)
             .id();
         let treasure = add_treasure(&mut scenario);
         let land = scenario.add_basic_land(P0, ManaColor::Green);
@@ -183,10 +187,10 @@ fn jetmirs_fixer_counter_needs_treasure_mana() {
         let fixer_obj = &runner.state().objects[&fixer];
         if from_treasure {
             assert_eq!(p1p1(&runner, fixer), 1);
-            assert_eq!(fixer_obj.power, Some(4), "counter, no pump");
+            assert_eq!(fixer_obj.power, Some(3), "counter, no pump");
         } else {
             assert_eq!(p1p1(&runner, fixer), 0);
-            assert_eq!(fixer_obj.power, Some(4), "pump, no counter");
+            assert_eq!(fixer_obj.power, Some(3), "pump, no counter");
         }
     }
 }
@@ -199,7 +203,7 @@ fn forsworn_paladin_deathtouch_needs_treasure_mana() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let paladin = scenario
-            .add_creature_from_oracle(P0, "Forsworn Paladin", 1, 4, FORSWORN_PALADIN)
+            .add_creature_from_oracle(P0, "Forsworn Paladin", 1, 1, FORSWORN_PALADIN)
             .id();
         let bear = scenario.add_vanilla(P0, 2, 2);
         let treasure = add_treasure(&mut scenario);
@@ -229,9 +233,11 @@ fn forsworn_paladin_deathtouch_needs_treasure_mana() {
 /// paid this activation: exactly three trades the pump for a counter.
 #[test]
 fn paragon_of_modernity_counter_needs_exactly_three_colors() {
+    // Ruling: colorless mana isn't a color, so {W}{U}{C} is two colors.
     for colors in [
         vec![ManaType::White, ManaType::Blue, ManaType::Black],
         vec![ManaType::White, ManaType::Blue, ManaType::Blue],
+        vec![ManaType::White, ManaType::Blue, ManaType::Colorless],
     ] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -243,7 +249,7 @@ fn paragon_of_modernity_counter_needs_exactly_three_colors() {
         scenario.with_mana_pool(P0, pool(&units));
         let mut runner = scenario.build();
         runner.activate(paragon, 0).resolve();
-        let three = colors[2] == ManaType::Black;
+        let three = colors == [ManaType::White, ManaType::Blue, ManaType::Black];
         assert_eq!(p1p1(&runner, paragon), u32::from(three), "{colors:?}");
         assert_eq!(
             runner.state().objects[&paragon].power,
@@ -261,7 +267,7 @@ fn each_activation_keeps_its_own_payment() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let fixer = scenario
-        .add_creature_from_oracle(P0, "Jetmir's Fixer", 3, 2, JETMIRS_FIXER)
+        .add_creature_from_oracle(P0, "Jetmir's Fixer", 2, 2, JETMIRS_FIXER)
         .id();
     let treasure = add_treasure(&mut scenario);
     let land = scenario.add_basic_land(P0, ManaColor::Green);
@@ -280,7 +286,7 @@ fn each_activation_keeps_its_own_payment() {
             .act(GameAction::ActivateAbility {
                 source_id: fixer,
                 ability_index: 0,
-                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                payment_mode: CastPaymentMode::Auto,
             })
             .expect("activate");
     }
@@ -289,5 +295,167 @@ fn each_activation_keeps_its_own_payment() {
     settle(&mut runner, &mut events);
     // One activation spent Treasure mana (counter), the other did not (pump).
     assert_eq!(p1p1(&runner, fixer), 1);
-    assert_eq!(runner.state().objects[&fixer].power, Some(5));
+    assert_eq!(runner.state().objects[&fixer].power, Some(4));
+}
+
+/// CR 601.2h + CR 400.7: a Treasure sacrificed for mana is gone when the
+/// activation's payment is recorded; its last known information still makes it
+/// a Treasure.
+#[test]
+fn a_treasure_sacrificed_for_the_mana_still_counts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fixer = scenario
+        .add_creature_from_oracle(P0, "Jetmir's Fixer", 2, 2, JETMIRS_FIXER)
+        .id();
+    let treasure = add_treasure(&mut scenario);
+    let land = scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.with_mana_pool(P0, pool(&[(ManaType::Green, land)]));
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: treasure,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Treasure's mana ability");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "a Treasure adds one mana of any color, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert_ne!(
+        runner.state().objects.get(&treasure).map(|o| o.zone),
+        Some(Zone::Battlefield),
+        "reach: the Treasure was sacrificed for its mana"
+    );
+    runner.activate(fixer, 0).resolve();
+    assert_eq!(
+        p1p1(&runner, fixer),
+        1,
+        "the sacrificed Treasure's mana counts"
+    );
+    assert_eq!(runner.state().objects[&fixer].power, Some(3), "no pump");
+}
+
+/// CR 707.10: a copy of an activated ability isn't activated, so nothing was
+/// spent to activate it. Rings of Brighthearth copies a Jetmir's Fixer
+/// activation paid with Treasure mana: the original puts the counter, the copy
+/// only pumps.
+#[test]
+fn a_copied_activation_spent_no_mana() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fixer = scenario
+        .add_creature_from_oracle(P0, "Jetmir's Fixer", 2, 2, JETMIRS_FIXER)
+        .id();
+    scenario.add_artifact_from_oracle(P0, "Rings of Brighthearth", RINGS_OF_BRIGHTHEARTH);
+    let treasure = add_treasure(&mut scenario);
+    let land = scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            (ManaType::Red, treasure),
+            (ManaType::Green, land),
+            (ManaType::Colorless, land),
+            (ManaType::Colorless, land),
+        ]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: fixer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the Fixer");
+    let mut copied = false;
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                GameAction::PassPriority
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                copied = true;
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the engine accepts the action");
+    }
+    assert!(copied, "reach: the Rings offered the copy");
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "reach: the Rings' {{2}} was paid"
+    );
+    assert_eq!(
+        p1p1(&runner, fixer),
+        1,
+        "only the original counts Treasure mana"
+    );
+    assert_eq!(
+        runner.state().objects[&fixer].power,
+        Some(4),
+        "2 + the original's counter + the copy's pump"
+    );
+}
+
+/// Saves written before the activation latch named its sources hold it as a bare
+/// mana-type list; it decodes with no sources. A recorded payment with sources
+/// round-trips through the current shape.
+#[test]
+fn the_activation_mana_latch_decodes_old_and_current_saves() {
+    let legacy: ActivationManaSpend =
+        serde_json::from_str(r#"["Red","Colorless"]"#).expect("legacy latch decodes");
+    assert_eq!(legacy.types, vec![ManaType::Red, ManaType::Colorless]);
+    assert!(legacy.mana_spent_source_snapshots.is_empty());
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fixer = scenario
+        .add_creature_from_oracle(P0, "Jetmir's Fixer", 2, 2, JETMIRS_FIXER)
+        .id();
+    let treasure = add_treasure(&mut scenario);
+    let land = scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.with_mana_pool(
+        P0,
+        pool(&[(ManaType::Red, treasure), (ManaType::Green, land)]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: fixer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the Fixer");
+    let payment = runner
+        .state()
+        .stack
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::ActivatedAbility { ability, .. } => ability.noted_mana_payment.clone(),
+            _ => None,
+        })
+        .expect("the activation on the stack carries its payment");
+    assert_eq!(payment.mana_spent_source_snapshots.len(), 2);
+    let current = ActivationManaSpend {
+        types: payment.types,
+        mana_spent_source_snapshots: payment.mana_spent_source_snapshots,
+    };
+    let json = serde_json::to_string(&current).expect("serializes");
+    let decoded: ActivationManaSpend = serde_json::from_str(&json).expect("current latch decodes");
+    assert_eq!(decoded, current);
 }

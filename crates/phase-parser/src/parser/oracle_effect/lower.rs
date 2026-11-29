@@ -4248,9 +4248,6 @@ pub(super) fn rewrite_counter_instead_target_from_antecedent(
     false
 }
 
-/// Match an `Unimplemented` effect whose description is
-/// "create <N> of those tokens" (optionally with a trailing modifier like
-/// "that are tapped and attacking" or "instead"). Returns the parsed count.
 /// CR 111.1 + CR 608.2c: the members an `Unimplemented` "create that token and
 /// <token>[ and <token>]" anaphor adds to the creation it restates (Mr. House,
 /// President and CEO: "instead create that token and a Treasure token"). `None`
@@ -4276,6 +4273,9 @@ fn match_create_that_token_and_members(effect: &Effect) -> Option<Vec<TokenCreat
     }
 }
 
+/// Match an `Unimplemented` effect whose description is
+/// "create <N> of those tokens" (optionally with a trailing modifier like
+/// "that are tapped and attacking" or "instead"). Returns the parsed count.
 fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
     // The discriminator is the `tag("create ")` + count/anaphor parse below, read off the
     // recorded description; the gap's name is the parser's verdict on which sub-grammar
