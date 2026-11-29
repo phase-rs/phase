@@ -1168,6 +1168,88 @@ fn braids_frightful_return_iii_accept_sacrifices_the_chosen_permanent() {
     assert_eq!(runner.state().objects[&board.saga].zone, Zone::Graveyard);
 }
 
+// ── Rakdos, Patron of Chaos ────────────────────────────────────────────────
+
+/// MTGJSON MKM #224, verbatim.
+const RAKDOS_PATRON_OF_CHAOS_ORACLE: &str = "Flying, trample\nAt the beginning of your end step, target opponent may sacrifice two nonland, nontoken permanents of their choice. If they don't, you draw two cards.";
+
+/// P0's Rakdos and P1's exactly-two-permanent accept pool (two creatures plus a
+/// Forest that the nonland filter must exclude).
+fn rakdos_board() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = two_players();
+    let mut rakdos_builder = scenario.add_creature_from_oracle(
+        P0,
+        "Rakdos, Patron of Chaos",
+        6,
+        6,
+        RAKDOS_PATRON_OF_CHAOS_ORACLE,
+    );
+    // Summoning-sick so no attack is offered on the way to the end step (the
+    // trigger needs no untapped attacker).
+    rakdos_builder.with_summoning_sickness();
+    let rakdos = rakdos_builder.id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    (scenario.build(), rakdos, bears, giant, forest)
+}
+
+/// T-Rak-d — CR 118.12 + CR 115.1 + CR 608.2d: the announced P1 declines the
+/// may-sacrifice, so both nonland, nontoken permanents stay and P0 draws two.
+#[test]
+fn rakdos_end_step_decline_draws_two() {
+    let (mut runner, _rakdos, bears, giant, _forest) = rakdos_board();
+    let p0_hand = hand_len(&runner, P0);
+    runner.advance_to_end_step();
+    let record = drive(
+        &mut runner,
+        Answers::new(&[TargetRef::Player(P1)], &[false]),
+    );
+    assert_eq!(record.optional_actors, vec![P1], "{record:?}");
+    assert!(record.zone_choices.is_empty(), "{record:?}");
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand + 2,
+        "the decline's conditional rider draws two: {record:?}"
+    );
+}
+
+/// T-Rak-a — CR 118.12 + CR 608.2d: P1 accepts and sacrifices exactly the two
+/// nonland, nontoken permanents; the Forest is not in the pool and P0 draws
+/// nothing. The pool equals the required count, so the engine sacrifices both
+/// without an extra pick prompt (a pick prompt, if surfaced, is answered too).
+#[test]
+fn rakdos_end_step_accept_sacrifices_two_and_draws_none() {
+    let (mut runner, _rakdos, bears, giant, forest) = rakdos_board();
+    let p0_hand = hand_len(&runner, P0);
+    runner.advance_to_end_step();
+    let mut answers = Answers::new(&[TargetRef::Player(P1)], &[true]);
+    answers.zone_picks.push_back(vec![bears, giant]);
+    let record = drive(&mut runner, answers);
+    assert_eq!(record.optional_actors, vec![P1], "{record:?}");
+    if let Some((player, cards)) = record.zone_choices.first() {
+        assert_eq!(*player, P1, "{record:?}");
+        assert!(
+            !cards.contains(&forest),
+            "a land is not a legal sacrifice for this pool: {record:?}"
+        );
+    }
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&forest].zone,
+        Zone::Battlefield,
+        "the nonland filter keeps P1's Forest"
+    );
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand,
+        "an accepted sacrifice draws nothing: {record:?}"
+    );
+}
+
 // ── Minn, Wily Illusionist ────────────────────────────────────────────────
 
 /// Minn and a textless 3/1 Illusion filler under P0; P0 also holds a printed

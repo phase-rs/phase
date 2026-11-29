@@ -2147,6 +2147,31 @@ pub fn choose_target_for_ability(
     Ok(TargetSelectionAdvance::InProgress(next_progress))
 }
 
+/// CR 601.2c + CR 115.1 + CR 800.4a: the player who announces the slot at
+/// `current_slot` — that slot's `chooser` ("of an opponent's choice"), else the
+/// ability's controller. A player who has left the game can no longer announce
+/// (CR 104.3a + CR 800.4a), so a departed chooser falls back to `default_actor`
+/// rather than publishing a prompt no living player is authorized to answer.
+///
+/// Callers pass a live cursor: `current_slot < target_slots.len()`. A walk that
+/// reached its end must complete first (see `complete_cast_target_selection`).
+pub(crate) fn prompt_actor_for_selection(
+    state: &GameState,
+    target_slots: &[TargetSelectionSlot],
+    current_slot: usize,
+    default_actor: PlayerId,
+) -> PlayerId {
+    let actor = target_slots
+        .get(current_slot)
+        .and_then(|slot| slot.chooser)
+        .unwrap_or(default_actor);
+    if players::is_alive(state, actor) {
+        actor
+    } else {
+        default_actor
+    }
+}
+
 /// CR 601.2c + CR 603.3d + CR 800.4a: Rebuild a live target-declaration prompt
 /// against the current board after a departure changed which targets are legal.
 /// A player leaving the game removes the objects it owns and ends the control

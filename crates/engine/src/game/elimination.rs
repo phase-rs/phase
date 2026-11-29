@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EventOutcomes};
+use crate::types::ability::{Effect, EventOutcomes, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
@@ -1261,7 +1261,7 @@ pub(crate) fn eliminate_players(
         // reverted to its owner's control, or one left the game). Rebuild the
         // prompt here — still before the dead-actor repoint below, which would
         // otherwise discard it.
-        rebuild_cast_target_selection_prompt_after_departure(state);
+        rebuild_cast_target_selection_prompt_after_departure(state, events);
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1779,18 +1779,22 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 /// effects end and the objects it owns leave the game, so a cast still
 /// announcing targets can gain a target (a permanent reverts to its owner's
 /// control) or lose one. The prompt's slot set and its already-decided prefix
-/// are recomputed from the surviving board; the announcement itself, its
-/// chooser, and its per-slot mode labels (when the slot shape is unchanged)
-/// stay put.
+/// are recomputed from the surviving board; the next announcement is routed to
+/// the rebuilt cursor's chooser (CR 601.2c + CR 115.1), and the per-slot mode
+/// labels stay put when the slot shape is unchanged.
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
 /// caster's announcement. An ability whose slots cannot be rebuilt (an
 /// unresolved X, or no legal target) keeps the existing prompt; the
-/// zero-legal-target auto-cancel is a separate engine-owner decision.
-fn rebuild_cast_target_selection_prompt_after_departure(state: &mut GameState) {
+/// zero-legal-target auto-cancel is a separate engine-owner decision. A rebuilt
+/// walk with no slot left to answer completes through
+/// `complete_cast_target_selection` rather than publishing a dead prompt.
+fn rebuild_cast_target_selection_prompt_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
     let WaitingFor::TargetSelection {
-        player,
         pending_cast,
         mode_labels,
         selection,
@@ -1806,7 +1810,6 @@ fn rebuild_cast_target_selection_prompt_after_departure(state: &mut GameState) {
     let constraints = pending_cast.target_constraints.clone();
     let selected_prefix = selection.selected_slots.clone();
     let prompt_mode_labels = mode_labels.clone();
-    let player = *player;
     let pending_cast = pending_cast.clone();
 
     // CR 107.1b: an unresolved X cannot rebuild its slots (the builder reports
@@ -1821,13 +1824,47 @@ fn rebuild_cast_target_selection_prompt_after_departure(state: &mut GameState) {
     let (target_slots, selection) = match rebuilt {
         Ok(pair) => pair,
         Err(error) => {
-            tracing::debug!(
-                %error,
-                "cast target prompt could not be rebuilt after a departure"
-            );
-            return;
+            // CR 115.6 + CR 601.2c: the rebuilt slot set can now be empty — every
+            // declaration lost its legal targets and every one was optional. The
+            // live-prompt replay rejects an empty set, but the cast has nothing
+            // left to announce; complete it with no targets through the same
+            // authority an answered final slot uses.
+            match super::ability_utils::build_target_slots(state, &ability) {
+                Ok(target_slots) if target_slots.is_empty() => {
+                    complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
+                    return;
+                }
+                _ => {
+                    tracing::debug!(
+                        %error,
+                        "cast target prompt could not be rebuilt after a departure"
+                    );
+                    return;
+                }
+            }
         }
     };
+    // CR 115.6 + CR 603.3d: `build_target_selection_progress_*` auto-skips
+    // optional slots that lost every legal target. A walk already past its last
+    // slot has nothing to offer — `ChooseTarget` would answer "No target slot is
+    // currently active" — so complete it instead of installing a dead prompt.
+    if selection.current_slot >= target_slots.len() {
+        complete_rebuilt_cast_target_selection(
+            state,
+            &pending_cast,
+            &selection.selected_slots,
+            events,
+        );
+        return;
+    }
+    // CR 601.2c + CR 115.1 + CR 800.4a: the rebuilt cursor, not the pre-departure
+    // prompt's actor, owns the next announcement (a departed chooser is skipped).
+    let player = super::ability_utils::prompt_actor_for_selection(
+        state,
+        &target_slots,
+        selection.current_slot,
+        pending_cast.ability.controller,
+    );
     // CR 700.2 / CR 601.2b: mode labels are display-only and parallel to the
     // slots; keep the old labels only when the rebuilt slot shape matches.
     let mode_labels = if prompt_mode_labels.len() == target_slots.len() {
@@ -1842,6 +1879,53 @@ fn rebuild_cast_target_selection_prompt_after_departure(state: &mut GameState) {
         mode_labels,
         selection,
     };
+}
+
+/// CR 601.2c + CR 602.2b + CR 115.6 + CR 733.1: settle a rebuilt target walk
+/// that is already complete.
+///
+/// A departure reconciler cannot propagate an error: the concession that drove
+/// it must stand (CR 104.3a), so an `Err` here cannot roll back the whole action
+/// the way the action boundary rolls back a rejected `ChooseTarget`. The rebuilt
+/// walk has nothing left to answer, so an `Err` cancels the announcement
+/// instead — the same outcome `CancelCast` has at this prompt: undo everything
+/// the partial settlement touched, then return the spell/ability to before it
+/// was proposed and give its controller priority.
+fn complete_rebuilt_cast_target_selection(
+    state: &mut GameState,
+    pending_cast: &PendingCast,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) {
+    let snapshot = state.clone();
+    let events_start = events.len();
+    match super::casting_targets::complete_cast_target_selection(
+        state,
+        pending_cast.clone(),
+        selected_slots,
+        events,
+    ) {
+        Ok(waiting_for) => state.waiting_for = waiting_for,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "rebuilt cast target prompt could not complete after a departure"
+            );
+            *state = snapshot;
+            events.truncate(events_start);
+            let player = pending_cast.ability.controller;
+            match super::engine_casting::cancel_pending_cast(state, player, pending_cast, events) {
+                Ok(waiting_for) => state.waiting_for = waiting_for,
+                Err(cancel_error) => {
+                    tracing::debug!(
+                        %cancel_error,
+                        "canceling the incomplete cast after a departure failed"
+                    );
+                    state.waiting_for = WaitingFor::Priority { player };
+                }
+            }
+        }
+    }
 }
 
 /// CR 603.3b: If prune collapsed an ordering pass into `deferred_triggers`

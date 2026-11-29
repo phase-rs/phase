@@ -166,3 +166,117 @@ fn a_conceding_control_source_rebuilds_the_casts_target_prompt() {
         "the spell's +1/+1 went to the returned Bear"
     );
 }
+
+/// CR 601.2c + CR 115.6 + CR 800.4a: the only creature on the board is the sole
+/// target of an optional-only slot ("up to one target creature"), and its owner
+/// concedes while the prompt is open. The creature leaves the game with its
+/// owner, the rebuilt walk auto-skips the now-empty optional slot, and the spell
+/// must complete through the same announcement tail an answered final slot uses
+/// — go on the stack, resolve with no target (no bounce), and still create its
+/// token — instead of publishing a prompt whose cursor is past the last slot.
+#[test]
+fn a_conceding_optional_only_target_completes_the_spell() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for index in 0..2 {
+            let name = format!("Filler {player:?} {index}");
+            scenario.add_spell_to_library_top(player, &name, false);
+        }
+    }
+    let doomed = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let spell = scenario.add_real_card(P0, "Lost in the Spirit World", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the sorcery");
+
+    let legal = match runner.state().waiting_for.clone() {
+        WaitingFor::TargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(player, P0);
+            target_slots[selection.current_slot].legal_targets.clone()
+        }
+        other => panic!("REACH: the sorcery asks for its optional target: {other:?}"),
+    };
+    assert!(
+        legal.contains(&TargetRef::Object(doomed)),
+        "REACH: the sole creature is the optional slot's legal target: {legal:?}"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the optional target's prompt is open");
+
+    assert_ne!(
+        runner.state().objects[&doomed].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the target left the game with its owner"
+    );
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::GameOver { .. }
+        ),
+        "the completed walk must not publish an unanswerable prompt: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "the spell is on the stack after the rebuilt walk completed"
+    );
+
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority so the sorcery resolves");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the triggers");
+            }
+            other => panic!("unexpected prompt while the sorcery resolves: {other:?}"),
+        }
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Graveyard,
+        "the spell resolved"
+    );
+    assert!(
+        runner.state().objects.values().any(|object| {
+            object.zone == Zone::Battlefield && object.controller == P0 && object.name == "Spirit"
+        }),
+        "the token rider still applies after the target left the game"
+    );
+}

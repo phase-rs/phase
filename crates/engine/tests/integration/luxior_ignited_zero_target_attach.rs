@@ -31,7 +31,7 @@ use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -236,6 +236,121 @@ fn aetherspark_plus_one_with_no_creature_puts_no_counter() {
         "an ineligible creature receives no counter"
     );
     assert!(attach_effect_resolved(&declined));
+}
+
+/// CR 601.2c + CR 800.4a + CR 606.4: the only legal host is owned by P1 and
+/// controlled by P0. P1 concedes while the [+1] host prompt is open: P1's owned
+/// creature leaves the game, the rebuilt walk auto-skips the now-empty optional
+/// slot, and the activation must complete — paying the loyalty cost and
+/// resolving with neither an attachment nor a counter — instead of publishing a
+/// prompt whose cursor already sits past the last slot.
+#[test]
+fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spark = scenario
+        .add_planeswalker_from_oracle(P0, "The Aetherspark", "Aetherspark", 4, AETHERSPARK_ORACLE)
+        .as_artifact()
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let host = scenario.add_creature(P1, "Donated Host", 2, 2).id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        // Fixture control: P0 controls P1's creature. A full layer pass resets
+        // `controller` to `base_controller`, so set that base too; ownership
+        // stays P1, which is what the departure sweep reads (CR 800.4a).
+        let object = state.objects.get_mut(&host).unwrap();
+        object.controller = P0;
+        object.base_controller = Some(P0);
+        state.layers_dirty.mark_full();
+    }
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(
+        runner.state().objects[&host].controller,
+        P0,
+        "REACH: P0 controls P1's creature"
+    );
+    grant_priority(&mut runner, P0);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: spark,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the [+1] activation is announced");
+
+    let legal_before = match runner.state().waiting_for.clone() {
+        WaitingFor::TargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(player, P0);
+            target_slots[selection.current_slot].legal_targets.clone()
+        }
+        other => panic!("REACH: the [+1] asks P0 for its host: {other:?}"),
+    };
+    assert!(
+        legal_before.contains(&TargetRef::Object(host)),
+        "REACH: the P1-owned, P0-controlled creature is a legal host: {legal_before:?}"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the host prompt is open");
+
+    assert_ne!(
+        runner.state().objects[&host].zone,
+        Zone::Battlefield,
+        "CR 800.4a: P1's owned creature left the game"
+    );
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::GameOver { .. }
+        ),
+        "the completed walk must not publish an unanswerable prompt: {:?}",
+        runner.state().waiting_for
+    );
+    let stack_entry = runner
+        .state()
+        .stack
+        .last()
+        .expect("the announced ability is on the stack");
+    assert_eq!(stack_entry.source_id, spark);
+
+    let events = super::support::advance_until_stack_empty_and_collect_events(&mut runner);
+
+    assert_eq!(
+        runner.state().objects[&spark]
+            .counters
+            .get(&CounterType::Loyalty)
+            .copied()
+            .unwrap_or(0),
+        5,
+        "CR 606.4: the [+1] loyalty cost was paid"
+    );
+    assert_eq!(
+        attached_object_by_state(&runner, spark),
+        None,
+        "no host survived, so the Attach declines"
+    );
+    assert!(
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|object| !object.counters.contains_key(&CounterType::Plus1Plus1)),
+        "the counter rider has no host and puts no counter anywhere"
+    );
+    assert!(
+        attach_effect_resolved_in(&events),
+        "the declined Attach still resolves as a no-op: {events:?}"
+    );
+    assert!(runner.state().stack.is_empty(), "the activation resolved");
 }
 
 // ---------------------------------------------------------------------------

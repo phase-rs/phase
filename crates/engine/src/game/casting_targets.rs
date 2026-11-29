@@ -18,9 +18,9 @@ use super::ability_utils::{
     ability_target_legality_needs_chosen_x, assign_selected_slots_in_chain,
     assign_targets_in_chain, auto_select_targets_for_ability, begin_target_selection_for_ability,
     build_chained_resolved, build_target_slots_labelled, choose_target_for_ability,
-    distribution_targets, ordered_selected_mode_indices, random_select_targets_for_ability,
-    selected_mode_labels, validate_modal_indices, validate_selected_targets_for_ability,
-    TargetSelectionAdvance,
+    distribution_targets, ordered_selected_mode_indices, prompt_actor_for_selection,
+    random_select_targets_for_ability, selected_mode_labels, validate_modal_indices,
+    validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::announcement_triggers::stage_announcement_trigger_events;
 use super::casting_costs::{
@@ -520,10 +520,12 @@ pub(crate) fn handle_choose_target(
             // this slot's announcer ("of an opponent's choice"). Route the prompt to
             // that slot's `chooser`, defaulting to the spell/ability's controller.
             // This is the ONLY place the announcing player flips mid-walk.
-            let next_player = target_slots
-                .get(selection.current_slot)
-                .and_then(|slot| slot.chooser)
-                .unwrap_or(pending.ability.controller);
+            let next_player = prompt_actor_for_selection(
+                state,
+                &target_slots,
+                selection.current_slot,
+                pending.ability.controller,
+            );
             Ok(WaitingFor::TargetSelection {
                 player: next_player,
                 pending_cast: Box::new(pending),
@@ -533,71 +535,86 @@ pub(crate) fn handle_choose_target(
             })
         }
         TargetSelectionAdvance::Complete(selected_slots) => {
-            let mut ability = pending.ability.clone();
-            assign_selected_slots_in_chain(state, &mut ability, &selected_slots)?;
-            // CR 115.1: regardless of who announced each slot, the spell/ability is
-            // controlled, paid for, and put on the stack by its controller. Volcanic
-            // Offering's final slot is opponent-chosen; without re-anchoring here the
-            // inbound per-slot `player` (the opponent) would pay and stack the spell.
-            let controller = pending.ability.controller;
-            let mut pending = pending;
-            let announced_targets = super::ability_utils::declared_targets_in_chain(&ability);
-            pending.crime_candidate =
-                super::casting::targets_commit_crime(state, &announced_targets, controller);
-
-            // CR 601.2c / CR 602.2b: complete target declaration before later
-            // distribution or cost-payment continuations.
-            // CR 601.2c + CR 603.2: Stage announcement triggers for spells before cost payment.
-            if pending.activation_ability_index.is_none() {
-                let event_start = events.len();
-                super::casting::emit_targeting_events(
-                    state,
-                    &announced_targets,
-                    pending.object_id,
-                    controller,
-                    super::casting::pending_cast_targeter(state, &pending),
-                    events,
-                );
-                stage_announcement_trigger_events(state, events, event_start);
-            } else {
-                super::casting::emit_targeting_events(
-                    state,
-                    &announced_targets,
-                    pending.object_id,
-                    controller,
-                    super::casting::pending_cast_targeter(state, &pending),
-                    events,
-                );
-            }
-
-            if let Some(waiting_for) =
-                maybe_pause_for_cast_distribution(state, controller, &pending, &ability)?
-            {
-                return Ok(waiting_for);
-            }
-
-            if pending.activation_ability_index.is_some() {
-                pending.ability = ability;
-                // CR 601.2c + CR 602.2b: targets are committed; lock the cost
-                // before any interactive cost is surfaced.
-                let waiting_for = super::casting::settle_activation_cost(
-                    state,
-                    controller,
-                    pending,
-                    SettledTail::SurfaceThenBoundary,
-                    events,
-                )?;
-                return Ok(drain_deferred_triggers_after_stack_object_announcement(
-                    state,
-                    events,
-                    waiting_for,
-                ));
-            }
-
-            let cost = pending.cost.clone();
-            finish_pending_cast_cost_or_pay(state, controller, pending, *ability, cost, events)
+            complete_cast_target_selection(state, pending, &selected_slots, events)
         }
     }
+}
+
+/// CR 601.2c + CR 602.2b: finish a target declaration whose slot walk has
+/// completed. The single authority for the announcement tail, shared by an
+/// answered final `ChooseTarget` and by a departure rebuild that finds its
+/// rebuilt walk already complete — the spell/ability must be announced,
+/// distributed, paid for, and put on the stack exactly as if the last slot had
+/// just been answered.
+pub(crate) fn complete_cast_target_selection(
+    state: &mut GameState,
+    pending: PendingCast,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let mut ability = pending.ability.clone();
+    assign_selected_slots_in_chain(state, &mut ability, selected_slots)?;
+    // CR 115.1: regardless of who announced each slot, the spell/ability is
+    // controlled, paid for, and put on the stack by its controller. Volcanic
+    // Offering's final slot is opponent-chosen; without re-anchoring here the
+    // inbound per-slot `player` (the opponent) would pay and stack the spell.
+    let controller = pending.ability.controller;
+    let mut pending = pending;
+    let announced_targets = super::ability_utils::declared_targets_in_chain(&ability);
+    pending.crime_candidate =
+        super::casting::targets_commit_crime(state, &announced_targets, controller);
+
+    // CR 601.2c / CR 602.2b: complete target declaration before later
+    // distribution or cost-payment continuations.
+    // CR 601.2c + CR 603.2: Stage announcement triggers for spells before cost payment.
+    if pending.activation_ability_index.is_none() {
+        let event_start = events.len();
+        super::casting::emit_targeting_events(
+            state,
+            &announced_targets,
+            pending.object_id,
+            controller,
+            super::casting::pending_cast_targeter(state, &pending),
+            events,
+        );
+        stage_announcement_trigger_events(state, events, event_start);
+    } else {
+        super::casting::emit_targeting_events(
+            state,
+            &announced_targets,
+            pending.object_id,
+            controller,
+            super::casting::pending_cast_targeter(state, &pending),
+            events,
+        );
+    }
+
+    if let Some(waiting_for) =
+        maybe_pause_for_cast_distribution(state, controller, &pending, &ability)?
+    {
+        return Ok(waiting_for);
+    }
+
+    if pending.activation_ability_index.is_some() {
+        pending.ability = ability;
+        // CR 601.2c + CR 602.2b: targets are committed; lock the cost
+        // before any interactive cost is surfaced.
+        let waiting_for = super::casting::settle_activation_cost(
+            state,
+            controller,
+            pending,
+            SettledTail::SurfaceThenBoundary,
+            events,
+        )?;
+        return Ok(drain_deferred_triggers_after_stack_object_announcement(
+            state,
+            events,
+            waiting_for,
+        ));
+    }
+
+    let cost = pending.cost.clone();
+    finish_pending_cast_cost_or_pay(state, controller, pending, *ability, cost, events)
 }
 
 /// CR 602.2b + CR 605.3b + CR 616.1: Resume an automatic activation mana leg
