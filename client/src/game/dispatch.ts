@@ -1198,6 +1198,7 @@ export async function restoreGameState(
   if (!adapter) return "No adapter available";
 
   abandonPendingDispatches();
+  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
     await adapter.restoreState(state);
   } catch (err) {
@@ -1297,7 +1298,7 @@ export async function undoLastAction(): Promise<void> {
   // restored state while the store still shows the one being undone.
   latestUndoId += 1;
   const undoId = latestUndoId;
-  useGameStore.setState({ pendingUndoId: undoId });
+  useGameStore.setState((s) => ({ pendingUndoId: undoId, rewindCount: s.rewindCount + 1 }));
   try {
     try {
       await adapter.restoreState(previous.state);

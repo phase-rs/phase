@@ -35,6 +35,7 @@ import {
 } from "../adapter/types";
 import type {
   InteractionManaRestriction,
+  InteractionManaSpellProperty,
   InteractionPresentationSurface,
   ViewerInteraction,
 } from "../adapter/generated/interaction";
@@ -464,6 +465,9 @@ export function GamePage() {
         break;
       case "takebackResolved": {
         setPendingTakeback(null);
+        if (event.resolution === "approved") {
+          useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+        }
         const toastKey = TAKEBACK_RESOLUTION_TOAST_KEYS[event.resolution];
         if (toastKey !== null) {
           useMultiplayerStore.getState().showToast(t(toastKey, { ns: "multiplayer" }));
@@ -2131,7 +2135,7 @@ function GamePageContent({
               canActForWaitingState && <AssistPaymentUI />}
             {waitingFor?.type === "ReplacementChoice" &&
               canActForWaitingState && <ReplacementModal />}
-            {canActForWaitingState && <ResolveAllConsentModal playerId={playerId} />}
+            {canActForWaitingState && <ResolveAllConsentModal />}
             {waitingFor?.type === "OrderTriggers" &&
               canActForWaitingState && <TriggerOrderModal />}
             {waitingFor?.type === "OrderCostReductions" &&
@@ -3475,6 +3479,17 @@ export function manaRestrictionLabel(
       });
     case "onlyForSpecialAction":
       return t("gamePage.manaRestrictions.onlyForSpecialAction", restriction.data);
+    case "onlyForSpellProperty": {
+      const propertyKeys = {
+        commander: "gamePage.manaRestrictions.spellProperty.commander",
+        notOwnedByCaster: "gamePage.manaRestrictions.spellProperty.notOwnedByCaster",
+        noAbilities: "gamePage.manaRestrictions.spellProperty.noAbilities",
+        withoutXInManaCost: "gamePage.manaRestrictions.spellProperty.withoutXInManaCost",
+      } as const satisfies Record<InteractionManaSpellProperty, ParseKeys<"game">>;
+      return t("gamePage.manaRestrictions.onlyForSpellProperty", {
+        property: t(propertyKeys[restriction.data.property]),
+      });
+    }
     case "impossible":
       return t("gamePage.manaRestrictions.impossible");
     case "convokePayment":

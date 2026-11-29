@@ -128,10 +128,9 @@ pub enum EngineError {
         player: PlayerId,
         pending: Box<crate::types::game_state::PendingCast>,
     },
-    /// A life, player-counter or energy change in this action proved
-    /// unrepresentable (the final amount, the life total, the per-turn
-    /// gained/lost counter, or the counter/energy total does not fit the
-    /// engine's `i32`/`u32` storage). Representability is an engine limit, not
+    /// A player-counter or energy change in this action proved
+    /// unrepresentable (the final amount or the counter/energy total does not
+    /// fit the engine's `u32` storage). Representability is an engine limit, not
     /// a game rule; the action boundary rejects the whole action and restores
     /// its pre-action snapshot rather than silently skipping the change.
     #[error("Player-resource change is not representable for player {player:?}")]
@@ -1428,7 +1427,7 @@ fn close_ingress_window(
     window.and_then(|window| window.failed_player)
 }
 
-/// The player whose life, player-counter or energy change inside the current
+/// The player whose player-counter or energy change inside the current
 /// action proved unrepresentable, if any. An open ingress window records the first failure;
 /// the enclosing action boundary turns it into a rejection and restores its
 /// pre-action snapshot.
@@ -1606,7 +1605,7 @@ fn apply_action_boundary_core(
     // A player-resource change this action resolves must be representable: open
     // the ingress window after transient cleanup (which clears any prior window)
     // and close it before returning a `RawActionApplication`. Every ordinary
-    // life, player-counter and energy settlement records a failure here instead of silently treating the
+    // player-counter and energy settlement records a failure here instead of silently treating the
     // change as zero, so the boundary rejects the whole action atomically.
     state.ingress_life_window = Some(crate::types::game_state::IngressLifeWindow::default());
     // CR 601.2c + CR 602.2b + CR 603.2: the live announcement's trigger
@@ -5430,8 +5429,10 @@ fn build_shortcut_schema(
     build_shortcut_schema_within(points, iteration_count, threshold, MAX_SHORTCUT_CYCLES)
 }
 
-/// The most repetitions of `delta` every seat's life total stays representable across. An engine
-/// limit: CR 119.3 sets no maximum life total.
+/// The most repetitions of `delta` that keep every seat's own life field at or below `i32::MAX`,
+/// so outside a shared-life format an offered count lands exactly; a shared team total (CR 810.4)
+/// can reach the cap sooner, and a life total saturates there. An engine limit: CR 119.3 sets no
+/// maximum life total.
 fn repetition_budget(state: &GameState, delta: &crate::analysis::resource::ResourceVector) -> u32 {
     state
         .players
@@ -9341,6 +9342,35 @@ pub(super) fn resume_pending_continuation_if_priority(
     }
 }
 
+/// CR 603.3c + CR 603.3d + CR 603.12a: close out a reducer action whose answer
+/// completed a triggered ability's construction — its mode choice, its last
+/// manual target, or its announced division.
+///
+/// A completed repeated-payment frame (its payment driver gone) survives
+/// only so its payment count stays readable as the reflexive modal's "up to
+/// that many" cap while that reflexive is being put on the stack (CR 603.12a +
+/// CR 700.2b). The answer that finishes the construction ends that need, so
+/// when such a frame is on top and the finished wait is `Priority`, the
+/// common priority boundary retires it and resumes the resolution beneath it
+/// (CR 608.2c); no player receives priority while that resolution is still
+/// following its instructions (CR 117.2e). Without that frame the boundary is
+/// not run here, so every other construction seam keeps its existing
+/// hand-off. Intermediate construction prompts are returned unchanged.
+pub(super) fn finish_trigger_construction_at_priority_boundary(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    produced: WaitingFor,
+) -> Result<WaitingFor, EngineError> {
+    let construction_held_completed_payment_frame = state
+        .active_repeated_optional_payment_frame()
+        .is_some_and(|frame| frame.pending.is_none());
+    state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
+    if construction_held_completed_payment_frame {
+        resume_pending_continuation_if_priority(state, events)?;
+    }
+    Ok(state.waiting_for.clone())
+}
+
 /// CR 117.2e + CR 608.2 + CR 614.6: whether the frame on top owes unfinished
 /// resolving work — a copy owner or a post-replacement drain (a substitute's
 /// drain retired, or an inner copy owner completed). The work that frame belongs
@@ -10896,8 +10926,8 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
 /// Auto-pass loop: when a player has an auto-pass flag and receives priority,
 /// automatically pass for them until the goal condition is met or interrupted.
 ///
-/// Returns the typed action-ingress life failure when a pass settled a life
-/// change the engine cannot represent: the caller restores its boundary
+/// Returns the typed action-ingress failure when a pass settled a player-counter
+/// or energy change the engine cannot represent: the caller restores its boundary
 /// snapshot and rejects the action. Every other error keeps the established
 /// policy (restore the iteration checkpoint and stop the drive).
 fn run_auto_pass_loop(
@@ -12588,7 +12618,7 @@ fn apply_action(
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
         // 104.3a: the departure itself must survive a fallible payment recovery,
-        // so a recovery that fails, records an unrepresentable life change, or
+        // so a recovery that fails, records an unrepresentable player-counter or energy change, or
         // would leave a checkpoint that does not describe the departed board
         // (its seats, or a parked prompt naming an object that left) returns to
         // the departure and retires the payment.
@@ -15367,6 +15397,12 @@ fn apply_non_priority_pass_action(
             // metadata in SpellMeta and enforced during mana payment.
             pending.ability.set_chosen_x_recursive(value);
             pending.cost.concretize_x(value);
+            if pending.activation_ability_index.is_some() {
+                pending.activation_cost = pending
+                    .activation_cost
+                    .as_ref()
+                    .map(|cost| casting_costs::bind_activation_tap_count(cost, value));
+            }
             let object_id = pending.object_id;
             events.push(GameEvent::XValueChosen {
                 player,
@@ -15746,6 +15782,36 @@ fn apply_non_priority_pass_action(
                     "Only mana abilities can be activated during mana payment".to_string(),
                 ));
             }
+        }
+        // CR 601.2g + CR 605.3a: use the same current semantic capability
+        // during a payment window as during priority, retaining its parent.
+        (
+            window @ (WaitingFor::ManaPayment { .. } | WaitingFor::ManaAbilityManaPayment { .. }),
+            GameAction::ActivateManaSource { selection },
+        ) => {
+            let (player, resume) =
+                payment_window_resume(window).expect("the arm matches only payment windows");
+            if matches!(
+                mana_sources::priority_mana_route(state, &selection),
+                Some(mana_sources::PriorityManaRoute::LandTap)
+            ) {
+                return Err(EngineError::ActionNotAllowed(
+                    "Land mana abilities use TapLandForMana".to_string(),
+                ));
+            }
+            let waiting_for = mana_sources::activate_mana_source_selection(
+                state,
+                player,
+                &selection,
+                &mut events,
+                resume,
+            )?;
+            if let Some(order_wf) =
+                super::triggers::preserve_order_triggers_resume(state, waiting_for.clone())
+            {
+                return Ok(ActionResult::applied(events, order_wf));
+            }
+            waiting_for
         }
         // Allow basic land tapping during mana payment
         (
@@ -17869,8 +17935,14 @@ fn apply_non_priority_pass_action(
                         // wait — dangling recovery, deferred sibling, or success — goes
                         // through the construction finisher exactly once. The
                         // resolution-time and cast-time distribution arms below are not
-                        // trigger-owned and are deliberately untouched.
-                        triggers::finish_trigger_construction_action(state, &mut events, produced)
+                        // trigger-owned and are deliberately untouched. CR 603.12a:
+                        // the division answer of a reflexive sized by a completed
+                        // repeated-payment frame retires that frame and resumes its owner.
+                        finish_trigger_construction_at_priority_boundary(
+                            state,
+                            &mut events,
+                            produced,
+                        )?
                     } else {
                         // CR 601.2d: an announced division is always owned by a pending
                         // cast or a pending trigger; with neither there is nothing to
