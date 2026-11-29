@@ -979,6 +979,23 @@ fn refill_mana(runner: &mut GameRunner, player: PlayerId, blue: usize, colorless
     }
 }
 
+/// Replace `player`'s mana pool with `red` red and `colorless` colorless units.
+fn refill_red_mana(runner: &mut GameRunner, player: PlayerId, red: usize, colorless: usize) {
+    let pool = &mut runner.state_mut().players[player.0 as usize].mana_pool;
+    pool.clear();
+    for _ in 0..red {
+        pool.add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+    }
+    for _ in 0..colorless {
+        pool.add(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+}
+
 /// Every installed `UntilEndOfGrantedTurn` restriction's bound turn identity.
 fn granted_turn_restriction_ids(runner: &GameRunner) -> Vec<ExtraTurnId> {
     runner
@@ -1058,9 +1075,10 @@ fn advance_to_p0_main(runner: &mut GameRunner, what: &str) {
 /// taken. With Time Warp granting E2 later in the same turn, E2 is taken first
 /// (LIFO): power-up is legal on E2, blocked on E1, and legal again after E1.
 ///
-/// Printed cards: real Kang the Conqueror and Time Warp (`add_real_card`).
+/// Printed cards: real Kang the Conqueror, Time Warp, Human Torch, Johnny Storm and
+/// Volcanic Villain (`add_real_card`).
 /// Revert-to-red: the old player-untap mapping arms the ban on E2 (the first
-/// extra turn), so probe A is rejected.
+/// extra turn), so Human Torch is rejected.
 #[test]
 fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     let mut scenario = GameScenario::new();
@@ -1073,25 +1091,8 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
     let warp = scenario.add_real_card(P0, "Time Warp", Zone::Hand, db());
-    // Probe A and Probe B are synthetic creatures, not printed cards; the nearest printed Power-up card is Human Torch, Johnny Storm (Power-up — {6}{R}).
-    let probe_a = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Probe A",
-            2,
-            2,
-            "Power-up — {1}: Put a +1/+1 counter on Probe A.",
-        )
-        .id();
-    let probe_b = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Probe B",
-            2,
-            2,
-            "Power-up — {1}: Put a +1/+1 counter on Probe B.",
-        )
-        .id();
+    let torch = scenario.add_real_card(P0, "Human Torch, Johnny Storm", Zone::Battlefield, db());
+    let villain = scenario.add_real_card(P0, "Volcanic Villain", Zone::Battlefield, db());
 
     let mut runner = scenario.build();
     let kang_idx = power_up_index(&runner, kang);
@@ -1136,11 +1137,11 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
         e1,
         "reach guard: the turn in progress is E2 (Time Warp's)"
     );
-    let probe_a_idx = power_up_index(&runner, probe_a);
-    refill_mana(&mut runner, P0, 0, 1);
+    let torch_idx = power_up_index(&runner, torch);
+    refill_red_mana(&mut runner, P0, 1, 6);
     let on_e2 = runner.act(GameAction::ActivateAbility {
-        source_id: probe_a,
-        ability_index: probe_a_idx,
+        source_id: torch,
+        ability_index: torch_idx,
         payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
@@ -1160,11 +1161,11 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
         runner.state().extra_turns.is_empty(),
         "reach guard: both grants are consumed, so E1 is the turn in progress"
     );
-    let probe_b_idx = power_up_index(&runner, probe_b);
-    refill_mana(&mut runner, P0, 0, 1);
+    let villain_idx = power_up_index(&runner, villain);
+    refill_red_mana(&mut runner, P0, 1, 5);
     let on_e1 = runner.act(GameAction::ActivateAbility {
-        source_id: probe_b,
-        ability_index: probe_b_idx,
+        source_id: villain,
+        ability_index: villain_idx,
         payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
@@ -1193,10 +1194,10 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
         granted_turn_restriction_ids(&runner).is_empty(),
         "the bound prohibition ends with E1"
     );
-    refill_mana(&mut runner, P0, 0, 1);
+    refill_red_mana(&mut runner, P0, 1, 5);
     let after_e1 = runner.act(GameAction::ActivateAbility {
-        source_id: probe_b,
-        ability_index: probe_b_idx,
+        source_id: villain,
+        ability_index: villain_idx,
         payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
@@ -1209,11 +1210,12 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
 /// it begins retires its bound prohibition; it never arms on the next natural
 /// turn, so power-up is legal there.
 ///
-/// Printed cards: real Kang the Conqueror and Ugin's Nexus (`add_real_card`).
+/// Printed cards: real Kang the Conqueror, Ugin's Nexus and Human Torch, Johnny
+/// Storm (`add_real_card`).
 /// Its BeginTurn replacement takes the `Prevented` arm. Revert-to-red: keep the
 /// restriction across the skip — it stays installed (the "absent" assertion
 /// fails), and the old player-untap mapping would arm it on the next real turn
-/// and reject the probe.
+/// and reject Human Torch.
 #[test]
 fn kang_skipped_granted_turn_retires_the_ban() {
     let mut scenario = GameScenario::new();
@@ -1226,16 +1228,7 @@ fn kang_skipped_granted_turn_retires_the_ban() {
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
     scenario.add_real_card(P0, "Ugin's Nexus", Zone::Battlefield, db());
-    // Probe C is a synthetic creature, not a printed card; the nearest printed Power-up card is Human Torch, Johnny Storm (Power-up — {6}{R}).
-    let probe = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Probe C",
-            2,
-            2,
-            "Power-up — {1}: Put a +1/+1 counter on Probe C.",
-        )
-        .id();
+    let torch = scenario.add_real_card(P0, "Human Torch, Johnny Storm", Zone::Battlefield, db());
 
     let mut runner = scenario.build();
     let kang_idx = power_up_index(&runner, kang);
@@ -1286,11 +1279,11 @@ fn kang_skipped_granted_turn_retires_the_ban() {
         "the skipped turn retires its bound prohibition"
     );
 
-    let probe_idx = power_up_index(&runner, probe);
-    refill_mana(&mut runner, P0, 0, 1);
+    let torch_idx = power_up_index(&runner, torch);
+    refill_red_mana(&mut runner, P0, 1, 6);
     let attempt = runner.act(GameAction::ActivateAbility {
-        source_id: probe,
-        ability_index: probe_idx,
+        source_id: torch,
+        ability_index: torch_idx,
         payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
