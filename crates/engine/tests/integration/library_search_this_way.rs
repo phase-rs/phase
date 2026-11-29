@@ -2,24 +2,29 @@
 //!
 //! The 39 cards of the class search a zone set that includes the library ("your library and/or
 //! graveyard", "your graveyard, hand, and/or library", ...) and then shuffle only if the library
-//! was searched. Three cards outside that class (Chandra's Firemaw, Elspeth's Devotee and
-//! Chandra's Outburst) share the identical chain and keep their shuffle when the library is
-//! searched. A `CantSearchLibrary` effect (printed Mindlock Orb) leaves a graveyard find without a
-//! library search, so no shuffle. Every ability-bearing card is built from its verbatim MTGJSON
-//! Oracle text and driven through the production cast / activate / trigger path; the found card is
-//! a real printed card loaded from the card database by name, a textless filler, or the printed
-//! Rune of Sustenance where the found card's own text matters. Not asserted: a
-//! shuffle after a graveyard or hand find with the library searchable. The engine pools the zones
-//! into one search and has no action for the printed zone election (CR 608.2d: the player announces
-//! the choice while applying the effect), so the 39
-//! cards keep their `confirmed-misparses.toml` rows and stay unsupported; this file proves the
-//! guard, not the election. For the three peers, as for the 39 cards, a graveyard-only election is
-//! not proven here; they are not claimed beyond their existing coverage status.
+//! was searched. Two cards outside that class (Chandra's Firemaw and Elspeth's Devotee) share the
+//! identical chain and keep their shuffle when the library is searched. A `CantSearchLibrary`
+//! effect (printed Mindlock Orb) leaves a graveyard find without a library search, so no shuffle.
+//! Every ability-bearing card is built from its verbatim MTGJSON Oracle text and driven through the
+//! production cast / activate / trigger path; the found card is a real printed card loaded from the
+//! card database by name, a textless filler, the printed Rune of Sustenance where the found card's
+//! own text matters, or the synthetic `FICTIONAL_CHOICE_AURA` where no printed card's text parses.
+//! Not asserted: a shuffle after a graveyard or hand find with the library searchable. The engine
+//! pools the zones into one search and has no action for the printed zone election (CR 608.2d: the
+//! player announces the choice while applying the effect), so the 39 cards keep their
+//! `confirmed-misparses.toml` rows and stay unsupported; this file proves the guard, not the
+//! election. For the two peers, as for the 39 cards, a graveyard-only election is not proven here;
+//! they are not claimed beyond their existing coverage status.
 //!
 //! Dark Supplicant and Arachnus Spinner are not claimed: their printed found cards are Scion of
 //! Darkness and Arachnus Web, which the committed card data does not faithfully parse
 //! (`confirmed-misparses.toml`: `dropped_qualifier` for Scion of Darkness, `wrong_object` for
 //! Arachnus Web).
+//!
+//! Gideon's Resolve, Liberating Combustion and Chandra's Outburst are not claimed either: their
+//! printed found planeswalkers (Gideon, Martial Paragon; Chandra, Pyrogenius; Chandra, Bold
+//! Pyromancer) carry `Unimplemented` effects in the production card data, so their rows are omitted
+//! rather than written against parser-gap cards.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -73,7 +78,8 @@ enum Found {
     /// The printed Rune of Sustenance, built from its own Oracle text. It is the
     /// only printed find: an Aura that can attach to the searching permanent.
     Printed,
-    /// A printed card with its own text: type line, power/toughness and cost from MTGJSON.
+    /// A card built from the given inline text: a printed card loaded by its own Oracle text, or a
+    /// synthetic card where no printed card's text parses (`FICTIONAL_CHOICE_AURA`).
     Oracle {
         name: &'static str,
         oracle: &'static str,
@@ -399,19 +405,6 @@ If a triggered ability of another Shrine you control triggers while you control 
         variants: &["G", "L", "GM"],
     },
     Spec {
-        name: "Gideon's Resolve",
-        oracle: r####"When this enchantment enters, you may search your library and/or graveyard for a card named Gideon, Martial Paragon, reveal it, and put it into your hand. If you search your library this way, shuffle.
-Creatures you control get +1/+1."####,
-        kind: Kind::Enchantment,
-        subtypes: &[],
-        legendary: false,
-        generic: 4,
-        shards: &[ManaCostShard::White],
-        flow: Flow::Cast,
-        found: Found::Named("Gideon, Martial Paragon"),
-        variants: &["G", "L", "GM"],
-    },
-    Spec {
         name: "Gideon's Battle Cry",
         oracle: r####"Put a +1/+1 counter on each creature you control. You may search your library and/or graveyard for a card named Gideon, the Oathsworn, reveal it, and put it into your hand. If you search your library this way, shuffle."####,
         kind: Kind::Sorcery,
@@ -567,18 +560,6 @@ When this creature enters, search your library and/or graveyard for a card named
         variants: &["G", "L", "GM"],
     },
     Spec {
-        name: "Liberating Combustion",
-        oracle: r####"Liberating Combustion deals 6 damage to target creature. You may search your library and/or graveyard for a card named Chandra, Pyrogenius, reveal it, and put it into your hand. If you search your library this way, shuffle."####,
-        kind: Kind::Sorcery,
-        subtypes: &[],
-        legendary: false,
-        generic: 4,
-        shards: &[ManaCostShard::Red],
-        flow: Flow::Targets1,
-        found: Found::Named("Chandra, Pyrogenius"),
-        variants: &["G", "L", "GM"],
-    },
-    Spec {
         name: "Raven Clan War-Axe",
         oracle: r####"When this Equipment enters, you may search your library and/or graveyard for a card named Eivor, Battle-Ready, reveal it, and put it into your hand. If you search your library this way, shuffle.
 Equipped creature gets +2/+0 and has trample.
@@ -668,19 +649,6 @@ When this creature enters, you may search your library and/or graveyard for a ca
         found: Found::Named("Elspeth, Undaunted Hero"),
         variants: &["G", "L", "GM"],
     },
-    Spec {
-        name: "Chandra's Outburst",
-        oracle: r####"Chandra's Outburst deals 4 damage to target player or planeswalker.
-Search your library and/or graveyard for a card named Chandra, Bold Pyromancer, reveal it, and put it into your hand. If you search your library this way, shuffle."####,
-        kind: Kind::Sorcery,
-        subtypes: &[],
-        legendary: false,
-        generic: 3,
-        shards: &[ManaCostShard::Red, ManaCostShard::Red],
-        flow: Flow::TargetsPlayer,
-        found: Found::Named("Chandra, Bold Pyromancer"),
-        variants: &["G", "L", "GM"],
-    },
 ];
 
 const MINDLOCK: &str = r####"Players can't search libraries."####;
@@ -696,11 +664,14 @@ As Glorious Dragon-Kin enters the battlefield, choose a color.
 Artifact creatures and Dragons you control have protection from the chosen color."####;
 const FROSTKITE: &str = r####"Flying
 You may have this creature enter as a copy of a creature you control with power 4 or greater, except it's a Dragon in addition to its other types and it has flying."####;
-const CHROMATIC: &str = r####"Enchant creature
-As this Aura enters, choose a color.
-This Aura enters with a sleight counter on it.
-Prevent all damage that would be dealt to enchanted creature by sources of the last chosen color.
-{X}: Put a sleight counter on this Aura and choose a color. X is the number of sleight counters on this Aura."####;
+/// SYNTHETIC: a fictional Aura; no printed card has this name. The printed Chromatic Armor this
+/// witness replaces has unparsed clauses (its prevention effect and re-choice are `Unimplemented`
+/// in the production card data), so only the parsed as-enters choice is kept here.
+const FICTIONAL_CHOICE_AURA: (&str, &str) = (
+    "Fictional Choice Aura",
+    r####"Enchant creature
+As this Aura enters, choose a color."####,
+);
 
 fn pool() -> Vec<ManaUnit> {
     let mut v = Vec::new();
@@ -1409,10 +1380,12 @@ fn as_enters_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
         shards: &[],
         subtypes: &["Dragon"],
     });
+    // Synthetic Aura: no printed card is used because the printed Chromatic Armor has unparsed
+    // clauses (see `FICTIONAL_CHOICE_AURA`).
     let mut boonweaver = *spec_named("Boonweaver Giant");
     boonweaver.found = Found::Oracle {
-        name: "Chromatic Armor",
-        oracle: CHROMATIC,
+        name: FICTIONAL_CHOICE_AURA.0,
+        oracle: FICTIONAL_CHOICE_AURA.1,
         printed: PrintedFind::Aura,
         generic: 1,
         shards: &[ManaCostShard::White, ManaCostShard::Blue],
