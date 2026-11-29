@@ -91,6 +91,7 @@ fn real_single_owner_mass_library_order_state(
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),

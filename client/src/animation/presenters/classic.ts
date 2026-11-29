@@ -149,11 +149,11 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
       ]);
     },
 
-    spawnMillReveal: (cards, startIndex, from, to, timeScale) => {
+    spawnMillReveal: (cards, timing, from, to, timeScale) => {
       const id = ++millRevealIdCounter;
       deps.setMillReveals((prev) => [
         ...prev,
-        { id, cards, startIndex, from, to, timeScale },
+        { id, cards, timing, from, to, timeScale },
       ]);
     },
 

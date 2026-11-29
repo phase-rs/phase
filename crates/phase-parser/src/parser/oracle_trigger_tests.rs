@@ -25389,17 +25389,99 @@ fn discard_trigger_rejects_unconsumed_type_qualifier_tail() {
 }
 
 #[test]
-fn discard_trigger_accepts_or_tail_event_branch() {
-    let def = parse_trigger_line(
+fn discard_or_mill_splits_into_two_triggers() {
+    // Lo and Li, Royal Advisors — verbatim printed Oracle text.
+    //
+    // CR 603.1 + CR 603.2: the sentence declares TWO triggered abilities, each
+    // independently evaluated against its own event; CR 701.17a supplies the
+    // mill event. Before `mills` was an event head, the splitter declined and
+    // the whole line parsed as ONE `Discarded` trigger with the mill half
+    // silently dropped — the shape this test replaces pinned through the
+    // single-line entry point, which bypasses the splitter.
+    let triggers = parse_trigger_lines(
         "Whenever an opponent discards a card or mills one or more cards, put a +1/+1 counter on each Advisor you control.",
         "Lo and Li, Royal Advisors",
     );
-    assert_eq!(def.mode, TriggerMode::Discarded);
-    assert!(matches!(
-        def.valid_card,
-        Some(TargetFilter::Typed(TypedFilter { ref type_filters, .. }))
-            if type_filters == &[TypeFilter::Card]
-    ));
+    assert_eq!(
+        triggers.len(),
+        2,
+        "expected two trigger definitions: {triggers:#?}"
+    );
+
+    // First half — "Whenever an opponent discards a card": one firing per
+    // discarded card, so NOT batched. The "one or more" belongs to the mill
+    // half only.
+    let discarded = &triggers[0];
+    assert_eq!(discarded.mode, TriggerMode::Discarded);
+    assert!(
+        !discarded.batched,
+        "the discard half has no \"one or more\""
+    );
+    assert!(
+        matches!(
+            discarded.valid_target,
+            Some(TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            }))
+        ),
+        "discard half must be opponent-scoped, got {:?}",
+        discarded.valid_target
+    );
+    assert!(
+        matches!(
+            discarded.valid_card,
+            Some(TargetFilter::Typed(TypedFilter { ref type_filters, .. }))
+                if type_filters == &[TypeFilter::Card]
+        ),
+        "discard half must carry the printed Card filter, got {:?}",
+        discarded.valid_card
+    );
+
+    // Second half — "Whenever an opponent mills one or more cards": batched
+    // (CR 603.2c: one firing per mill instruction, not per milled card) and
+    // opponent-scoped. The active-voice mill arm binds the scope to the MILLED
+    // CARD (`valid_card.controller == Opponent`: it lives in the milling
+    // opponent's library) and leaves `valid_target` unset — that is the shape
+    // `trigger_matchers::match_milled` reads. Must never be `Unknown`.
+    let milled = &triggers[1];
+    assert_eq!(milled.mode, TriggerMode::Milled);
+    assert!(
+        milled.batched,
+        "\"one or more\" on the mill half stamps batched"
+    );
+    assert_eq!(
+        milled.valid_target, None,
+        "the active-voice mill arm scopes the card, not a target"
+    );
+    assert!(
+        matches!(
+            milled.valid_card,
+            Some(TargetFilter::Typed(TypedFilter {
+                ref type_filters,
+                controller: Some(ControllerRef::Opponent),
+                ..
+            })) if type_filters == &[TypeFilter::Card]
+        ),
+        "mill half must carry the printed Card filter scoped to the opponent's library, got {:?}",
+        milled.valid_card
+    );
+
+    // Both halves share the printed effect.
+    for def in &triggers {
+        let execute = def.execute.as_ref().expect("both halves carry the effect");
+        assert!(
+            matches!(
+                execute.effect.as_ref(),
+                Effect::PutCounterAll {
+                    counter_type: CounterType::Plus1Plus1,
+                    ..
+                }
+            ),
+            "both halves must carry the printed PutCounterAll effect, got {:?}",
+            execute.effect
+        );
+    }
 }
 
 #[test]
@@ -34334,6 +34416,112 @@ fn compound_or_create_or_sacrifice_token() {
     assert_eq!(triggers.len(), 2);
     assert_eq!(triggers[0].mode, TriggerMode::TokenCreated);
     assert_eq!(triggers[1].mode, TriggerMode::Sacrificed);
+}
+
+#[test]
+fn enters_or_specializes_splits_into_changeszone_and_specializes() {
+    // The complete printed class of "When this creature enters or specializes,
+    // …" (corpus census: five cards). Digital-only Specialize is not in the
+    // Comprehensive Rules (absent from both the pinned 2026-09-25 edition and
+    // the 2026-11-06 latest edition); the split itself is the ordinary
+    // CR 603.1 + CR 603.2 reading — two independent trigger events sharing one
+    // effect. Every Oracle text below is verbatim from the card-data export.
+    //
+    // Pre-fix the `enter` arm of `try_parse_event` prefix-matched "enters",
+    // left "s or specializes" unconsumed, and returned a single `ChangesZone`
+    // trigger with the specialize half silently dropped.
+    let printed = [
+        (
+            "Lae'zel, Blessed Warrior",
+            "When this creature enters or specializes, seek a nonland permanent card with mana value 3 or less.",
+        ),
+        (
+            "Lae'zel, Callous Warrior",
+            "When this creature enters or specializes, return up to two target creature cards with total mana value 3 or less from your graveyard to the battlefield.",
+        ),
+        (
+            "Lae'zel, Wrathful Warrior",
+            "When this creature enters or specializes, create two 1/1 white Soldier creature tokens.",
+        ),
+        (
+            "Lae'zel, Illithid Thrall",
+            "When this creature enters or specializes, conjure a duplicate of a random creature card from an opponent's library into your hand. It perpetually gains prismatic.",
+        ),
+        (
+            "Lae'zel, Primal Warrior",
+            "When this creature enters or specializes, other creatures you control and creature cards in your hand perpetually get +1/+1.",
+        ),
+    ];
+
+    for (name, oracle) in printed {
+        let triggers = parse_trigger_lines(oracle, name);
+        assert_eq!(
+            triggers.len(),
+            2,
+            "{name}: \"enters or specializes\" must split into two trigger definitions, got {triggers:#?}"
+        );
+
+        // First half: "When this creature enters" — a self ETB.
+        let enters = &triggers[0];
+        assert_eq!(enters.mode, TriggerMode::ChangesZone, "{name}");
+        assert_eq!(enters.origin, None, "{name}: enters from nowhere");
+        assert_eq!(
+            enters.destination,
+            Some(Zone::Battlefield),
+            "{name}: enters the battlefield"
+        );
+        assert_eq!(
+            enters.valid_card,
+            Some(TargetFilter::SelfRef),
+            "{name}: the entering permanent is the source"
+        );
+
+        // Second half: "specializes" — the self Specialize trigger.
+        let specializes = &triggers[1];
+        assert_eq!(specializes.mode, TriggerMode::Specializes, "{name}");
+        assert_eq!(
+            specializes.valid_card,
+            Some(TargetFilter::SelfRef),
+            "{name}: the specializing permanent is the source"
+        );
+    }
+}
+
+#[test]
+fn specializes_or_attacks_splits_into_specializes_and_attacks() {
+    // Lukamina, Wolf Form — verbatim printed Oracle text. This is the class
+    // effect of admitting `specializes` to the event-head lexicon: the subject
+    // terminator now stops at the FIRST event ("specializes"), so the second
+    // half is a real `Attacks` trigger. Before, the first half's subject span
+    // absorbed "specializes" and the second half re-parsed as a DUPLICATE
+    // `Specializes` ("~ specializes attacks") — the attack leg never fired and
+    // the specialize leg would have fired twice.
+    let triggers = parse_trigger_lines(
+        "Whenever this creature specializes or attacks, create a 2/2 green Wolf creature token.",
+        "Lukamina, Wolf Form",
+    );
+    assert_eq!(triggers.len(), 2, "got {triggers:#?}");
+    assert_eq!(triggers[0].mode, TriggerMode::Specializes);
+    assert_eq!(triggers[0].valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(triggers[1].mode, TriggerMode::Attacks);
+    assert_eq!(triggers[1].valid_card, Some(TargetFilter::SelfRef));
+
+    // Both halves share the printed token effect.
+    for def in &triggers {
+        let execute = def.execute.as_ref().expect("both halves carry the effect");
+        assert!(
+            matches!(
+                execute.effect.as_ref(),
+                Effect::Token {
+                    name,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    ..
+                } if name == "Wolf"
+            ),
+            "both halves must create one Wolf token, got {:?}",
+            execute.effect
+        );
+    }
 }
 
 #[test]

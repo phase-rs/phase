@@ -12724,7 +12724,11 @@ pub(crate) fn object_has_no_abilities(obj: &GameObject) -> bool {
     obj.keywords.is_empty()
         && obj.abilities.is_empty()
         && obj.trigger_definitions.is_empty()
-        && obj.replacement_definitions.is_empty()
+        // CR 701.19a + CR 611.2c: a resolving Regenerate's shield is a rule
+        // effect on the permanent, not an ability it has.
+        && obj.replacement_definitions.iter_all().all(
+            crate::types::ability::ReplacementDefinition::is_resolution_installed,
+        )
         // CR 109.3 + CR 611.2c: Installed rule effects do not count as abilities.
         && obj.static_definitions.iter_all().all(
             crate::types::ability::StaticDefinition::is_resolution_installed,
@@ -19213,6 +19217,7 @@ mod tests {
         let triggered = add_creature(&mut state, PlayerId(0), "Triggered");
         let replacement = add_creature(&mut state, PlayerId(0), "Replacement");
         let static_ability = add_creature(&mut state, PlayerId(0), "Static");
+        let resolution_replacement = add_creature(&mut state, PlayerId(0), "Resolution Shield");
 
         state
             .objects
@@ -19247,12 +19252,45 @@ mod tests {
             .unwrap()
             .static_definitions
             .push(StaticDefinition::new(StaticMode::Continuous));
+        // CR 701.19a + CR 611.2c: a Regenerate shield created by a resolving
+        // spell is a rule effect on the permanent, not an ability it has, so it
+        // stays in the no-abilities population. Install through the production
+        // authority the Regenerate effect uses (origin `Resolution`, EndOfTurn
+        // expiry).
+        state
+            .objects
+            .get_mut(&resolution_replacement)
+            .unwrap()
+            .install_resolution_replacement(
+                ReplacementDefinition::new(ReplacementEvent::Destroy)
+                    .valid_card(TargetFilter::SelfRef)
+                    .description("Regenerate".to_string())
+                    .regeneration_shield(),
+            );
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::HasNoAbilities]),
         );
 
+        let shield_defs = &state.objects[&resolution_replacement].replacement_definitions;
+        assert_eq!(
+            shield_defs.len(),
+            1,
+            "reach guard: exactly the one installed Regenerate shield"
+        );
+        assert!(
+            shield_defs
+                .iter_all()
+                .all(ReplacementDefinition::is_resolution_installed),
+            "reach guard: the Regenerate shield is installed as a resolution-origin replacement"
+        );
         assert!(matches_target_filter(&state, vanilla, &filter, source));
+        assert!(matches_target_filter(
+            &state,
+            resolution_replacement,
+            &filter,
+            source
+        ));
         assert!(!matches_target_filter(&state, keyworded, &filter, source));
         assert!(!matches_target_filter(&state, activated, &filter, source));
         assert!(!matches_target_filter(&state, triggered, &filter, source));

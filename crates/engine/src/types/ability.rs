@@ -724,6 +724,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
             enter_tapped: _,
             enters_attacking: _,
             enter_with_counters: _,
+            conditional_enter_with_counters: _,
             face_down_profile: _,
             library_position: _,
             library_shuffle: _,

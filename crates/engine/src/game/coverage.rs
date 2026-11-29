@@ -109,6 +109,11 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             | StaticMode::ImposeAdditionalCost { .. }
             | StaticMode::DefilerCostReduction { .. }
             | StaticMode::CantPayCost { .. }
+            // CR 701.21a: CantSacrifice carries `who` + the per-permanent
+            // `filter` (Quark, Humble Proprietor). Runtime enforcement is
+            // static_abilities.rs::player_cant_sacrifice, consulted by the
+            // sacrifice-effect choice and the sacrifice-cost authority.
+            | StaticMode::CantSacrifice { .. }
             | StaticMode::CantBeTargeted { .. }
             | StaticMode::CantBeCast { .. }
             // CR 601.3 + CR 109.5: CantCastFrom carries `who`; the prohibited-zone
@@ -3683,6 +3688,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile,
             library_position,
             library_shuffle,
@@ -3714,6 +3720,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 d.push((
                     "enter_with_counters".into(),
                     format!("{enter_with_counters:?}"),
+                ));
+            }
+            if !conditional_enter_with_counters.is_empty() {
+                d.push((
+                    "conditional_enter_with_counters".into(),
+                    format!("{conditional_enter_with_counters:?}"),
                 ));
             }
             if let Some(fd) = face_down_profile {
@@ -19701,6 +19713,7 @@ mod tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -19732,6 +19745,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle,
@@ -29090,6 +29104,36 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             "CantHaveKeyword(Flying) should be covered by is_data_carrying_static()"
         );
     }
+
+    /// CR 701.21a: a player-scoped "can't sacrifice <filter>" static parses to
+    /// `CantSacrifice` and is covered by `is_data_carrying_static()` (Quark,
+    /// Humble Proprietor: "You can't sacrifice Treasure tokens.").
+    #[test]
+    fn cant_sacrifice_static_has_no_coverage_gap() {
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the helper carries core types only, so the subtypes and
+        // P/T live in this comment.
+        let face = counter_rider_face(
+            "Quark, Humble Proprietor",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
+            &[],
+            &["Creature"],
+        );
+        assert!(
+            face.static_abilities
+                .iter()
+                .any(|s| matches!(s.mode, StaticMode::CantSacrifice { .. })),
+            "REACH: the line parses to a CantSacrifice static: {:?}",
+            face.static_abilities
+        );
+        assert!(
+            card_face_gaps(&face).is_empty(),
+            "CantSacrifice should be covered by is_data_carrying_static(): {:?}",
+            card_face_gaps(&face)
+        );
+    }
+
     /// The `fmt_quantity_ref` `PreviousEffectAmount` arms are ORDER-DEPENDENT:
     /// the `(_, Sum)` arm must stay first so every Excess-channel corpus card
     /// (all of which are `Sum`) keeps rendering the pre-change string. Nothing

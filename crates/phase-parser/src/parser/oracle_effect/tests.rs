@@ -3415,10 +3415,7 @@ fn grant_keyword_then_imperative_with_self_possessive_filter_chains() {
     );
 }
 
-/// Building-block guard: a possessive/contraction apostrophe (`~'s`) opens a
-/// phantom single-quote in the clause splitter, but a sentence-ending period
-/// must still split — Oracle quoted-ability text always uses double quotes,
-/// so a dangling single-quote can never legitimately span a sentence.
+/// Building-block guard: a self-reference possessive apostrophe (`~'s`) is classified as a possessive (`Apostrophe::SelfReferencePossessive`), never a quote opener, so a sentence-ending period after it still splits.
 #[test]
 fn self_ref_possessive_does_not_swallow_sentence_boundary_in_clause_splitter() {
     let chunks =
@@ -12049,6 +12046,7 @@ fn effect_exile_target_player_graveyard_is_change_zone_all() {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: _,
+                    conditional_enter_with_counters: _,
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: _,
@@ -12576,6 +12574,7 @@ fn effect_put_exiled_with_this_artifact_into_graveyard() {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: _,
+                conditional_enter_with_counters: _,
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: _,
@@ -17726,6 +17725,7 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -18578,6 +18578,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: _,
+            conditional_enter_with_counters: _,
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -18600,6 +18601,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: _,
+            conditional_enter_with_counters: _,
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -28500,10 +28502,6 @@ fn entry_rider_hostile_shapes_do_not_patch_the_mover() {
             "trailing_quantity",
             "Return target creature card from your graveyard to the battlefield. It enters with an additional +1/+1 counter on it for each creature you control.",
         ),
-        (
-            "semesters_end",
-            "Exile any number of target creatures and/or planeswalkers you control. At the beginning of the next end step, return each of them to the battlefield under its owner's control. Each of them enters with an additional +1/+1 counter on it if it's a creature and an additional loyalty counter on it if it's a planeswalker.",
-        ),
     ];
     for (label, text) in battlefield_rows {
         let abilities = spell_chain_definitions(text);
@@ -28554,6 +28552,86 @@ fn entry_rider_hostile_shapes_do_not_patch_the_mover() {
         "exile: the rider stays an explicit gap, got {exile:?}"
     );
     assert!(!has_parent_target_put(&exile_defs));
+}
+
+/// SHAPE: CR 614.1c + CR 614.12. Semester's End (verbatim) folds its delayed
+/// mass-return rider into two per-member entry-counter gates and leaves no
+/// unsupported clause anywhere in the card ability.
+#[test]
+fn semesters_end_delayed_mass_return_has_two_conditional_entry_gates() {
+    let parsed = parse_oracle_text(
+        "Exile any number of target creatures and/or planeswalkers you control. At the beginning of the next end step, return each of them to the battlefield under its owner's control. Each of them enters with an additional +1/+1 counter on it if it's a creature and an additional loyalty counter on it if it's a planeswalker.",
+        "Semester's End",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let defs = chain_definitions_through_delayed(&parsed.abilities);
+    let return_move = defs
+        .iter()
+        .find_map(|def| match def.effect.as_ref() {
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                conditional_enter_with_counters,
+                ..
+            } => Some(conditional_enter_with_counters),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("delayed mass return must parse: {parsed:#?}"));
+    assert_eq!(return_move.len(), 2, "got {parsed:#?}");
+    assert!(return_move.iter().any(|(filter, counter, count)| {
+        matches!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: filters,
+                ..
+            }) if filters == &[TypeFilter::Creature]
+        ) && *counter == CounterType::Plus1Plus1
+            && *count == QuantityExpr::Fixed { value: 1 }
+    }));
+    assert!(return_move.iter().any(|(filter, counter, count)| {
+        matches!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: filters,
+                ..
+            }) if filters == &[TypeFilter::Planeswalker]
+        ) && *counter == CounterType::Loyalty
+            && *count == QuantityExpr::Fixed { value: 1 }
+    }));
+    assert!(
+        defs.iter()
+            .all(|def| !matches!(def.effect.as_ref(), Effect::Unimplemented { .. })),
+        "whole card must have no Unimplemented effects: {parsed:#?}"
+    );
+}
+
+#[test]
+fn compound_entry_counter_count_rejects_i32_overflow() {
+    let parsed = parse_oracle_text(
+        "Return target creature card from your graveyard to the battlefield. Each of them enters with 2147483648 additional +1/+1 counters on it if it's a creature and an additional loyalty counter on it if it's a planeswalker.",
+        "Overflowing entry counters",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let defs = chain_definitions_through_delayed(&parsed.abilities);
+    let movers: Vec<_> = defs
+        .iter()
+        .filter_map(|def| battlefield_mover_entry_counters(def))
+        .collect();
+    assert!(
+        !movers.is_empty(),
+        "the battlefield mover must remain represented: {parsed:#?}"
+    );
+    assert!(
+        movers.iter().all(|counters| counters.is_empty()),
+        "an overflowing count must not become a wrapped entry counter: {parsed:#?}"
+    );
+    assert!(
+        has_unimplemented_rider(&defs),
+        "the overflowing rider must remain an explicit gap: {parsed:#?}"
+    );
 }
 
 #[test]
@@ -102481,6 +102559,46 @@ fn ring_saga_mill_reads_the_controller_bearer() {
         ),
         "{ring}"
     );
+}
+
+/// CR 113.10 + CR 701.54: a quoted ability the clause grants is not the
+/// clause's own instruction. Frodo, Sauron's Bane's {B}{B}{B} ability is a
+/// type change that grants a trigger; only that trigger tempts.
+#[test]
+fn quoted_ring_temptation_stays_in_the_granted_trigger() {
+    let frodo = parse_oracle_text(
+        "{W/B}{W/B}: If Frodo is a Citizen, it becomes a Halfling Scout with base power and toughness 2/3 and lifelink.\n{B}{B}{B}: If Frodo is a Scout, it becomes a Halfling Rogue with \"Whenever this creature deals combat damage to a player, that player loses the game if the Ring has tempted you four or more times this game. Otherwise, the Ring tempts you.\"",
+        "Frodo, Sauron's Bane",
+        &[],
+        &["Creature".to_string()],
+        &["Halfling".to_string(), "Citizen".to_string()],
+    );
+    let frodo = to_json(&frodo);
+    assert!(
+        serialized_effects(&frodo, "Unimplemented").is_empty(),
+        "{frodo}"
+    );
+    let rogue = &frodo["abilities"][1];
+    assert_eq!(rogue["effect"]["type"], "GenericEffect", "{frodo}");
+    assert_eq!(
+        serialized_effects(rogue, "GrantTrigger").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(serialized_effects(rogue, "LoseTheGame").len(), 1, "{frodo}");
+    // The only temptation is the granted trigger's otherwise branch.
+    let grant = serialized_effects(rogue, "GrantTrigger")[0];
+    assert_eq!(
+        serialized_effects(grant, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert_eq!(
+        serialized_effects(rogue, "RingTemptsYou").len(),
+        1,
+        "{frodo}"
+    );
+    assert!(rogue.to_string().contains("RingTemptCount"), "{frodo}");
 }
 
 #[test]
