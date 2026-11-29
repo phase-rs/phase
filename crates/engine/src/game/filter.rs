@@ -2008,9 +2008,12 @@ fn names_exiled_by_source(filter: &TargetFilter) -> bool {
 ///
 /// `let pile = scan_linked_pile(state, &filter, &ctx); let ctx = ctx.scoped_to(&pile);`
 ///
-/// Maintainer review item: pile membership was evaluated per candidate and each evaluation
-/// scanned the flat link store (O(candidates x links)). The pile is now read once per scan, so
-/// the scan reads the store once whatever the candidate count. The view is built only when
+/// Maintainer review item: direct pile membership was evaluated per candidate and each
+/// evaluation scanned the flat link store (O(candidates x links)). That membership is now read
+/// once per scan, so the direct `ExiledBySource` probe costs one store read per scan. Nested
+/// quantity reads still look up per candidate as on main: a `Cmc` threshold goes through
+/// `resolve_filter_threshold`, and an `ObjectScope::OwnedLinkedExileCard` read through
+/// `linked_exile_cards_for_source` (e.g. Triple Triad). The view is built only when
 /// `filter` names `ExiledBySource` anywhere; a context the view does not serve falls back to
 /// the direct probe, so the view can change the cost of a scan but never an answer.
 pub(crate) fn scan_linked_pile<'a>(

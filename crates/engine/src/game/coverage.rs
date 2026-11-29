@@ -43,6 +43,7 @@ use crate::types::ability::{
     StackAbilityKind, StaticCondition, StaticDefinition, TapStateChange, TargetFilter,
     TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
 };
+use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
@@ -4091,11 +4092,27 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::CastFromZone {
             target,
             without_paying_mana_cost,
+            driver,
             ..
         } => {
             d.push(("target".into(), fmt_target(target)));
             if *without_paying_mana_cost {
                 d.push(("free cast".into(), "yes".into()));
+            }
+            // CR 608.2c + CR 611.2a: a lingering permission that spends one
+            // cast budget across the pile is a different route from a
+            // per-object permission, so the parse-diff signature must expose
+            // it. The resolution-scoped drivers (CR 608.2g) leave no later
+            // priority window in which a budget could be elected.
+            match driver {
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::SharedSingleCast,
+                } => d.push(("cast budget".into(), "shared single cast".into())),
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                }
+                | CastFromZoneDriver::DuringResolution
+                | CastFromZoneDriver::ResolutionWindow { .. } => {}
             }
         }
         Effect::FreeCastFromZones {
@@ -19944,6 +19961,57 @@ mod tests {
                 .any(|k| k == "enters_attacking"),
             "a plain (non-attacking) ChangeZone must not add the row",
         );
+    }
+
+    /// CR 608.2c + CR 611.2a: a shared single-cast budget is a different route
+    /// over the pile from a per-object lingering permission, so the parse-diff
+    /// signature must expose it.
+    #[test]
+    fn cast_from_zone_signature_exposes_the_shared_cast_budget() {
+        let rows = |driver: CastFromZoneDriver| -> Vec<(String, String)> {
+            effect_details(&pile_cast(driver).effect)
+        };
+
+        let shared = rows(CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        });
+        let per_object = rows(CastFromZoneDriver::PER_OBJECT_LINGERING);
+        assert!(
+            shared
+                .iter()
+                .any(|(key, value)| key == "cast budget" && value == "shared single cast"),
+            "a shared single-cast budget must appear in the parse-diff signature",
+        );
+        assert!(
+            !per_object.iter().any(|(key, _)| key == "cast budget"),
+            "a per-object permission must not add the budget row",
+        );
+        let shared_without_budget: Vec<(String, String)> = shared
+            .iter()
+            .filter(|(key, _)| key != "cast budget")
+            .cloned()
+            .collect();
+        assert_eq!(
+            shared_without_budget, per_object,
+            "the budget row must be the only difference between the two routes",
+        );
+
+        for driver in [
+            CastFromZoneDriver::DuringResolution,
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: crate::types::ability::ResolutionCastWindow::UNBOUNDED,
+            },
+        ] {
+            let resolution_rows = rows(driver);
+            assert!(
+                !resolution_rows.iter().any(|(key, _)| key == "cast budget"),
+                "{driver:?} must not add a cast-budget row",
+            );
+            assert_eq!(
+                resolution_rows, per_object,
+                "{driver:?} must match a per-object lingering permission",
+            );
+        }
     }
 
     /// CR 608.2c: a subject the parser bound as a zone move's performer must

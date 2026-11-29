@@ -655,10 +655,12 @@ pub fn exiled_by_source_holds(
 /// A per-candidate membership probe scans the flat link store (O(candidates x links)); the
 /// pile is instead read once per zone scan
 /// (`filter::with_scan_linked_pile`) from the same admission rule (`pile_entries` /
-/// `linked_exile_cards_for_source`), so a scan reads the store once whatever the candidate
-/// count; a candidate whose context is not served by the view (a different source or trigger)
-/// falls back to the direct probe ([`exiled_by_source_holds`]), so answers never depend on the
-/// view.
+/// `linked_exile_cards_for_source`), so direct `ExiledBySource` membership reads the store once
+/// per scan. Nested quantity reads still look up per candidate as on main: a `Cmc` threshold
+/// through `resolve_filter_threshold`, an `ObjectScope::OwnedLinkedExileCard` read through
+/// `linked_exile_cards_for_source` (e.g. Triple Triad); a candidate whose context is not served
+/// by the view (a different source or trigger) falls back to the direct probe
+/// ([`exiled_by_source_holds`]), so answers never depend on the view.
 ///
 /// The view is a scan-local borrowed value carried by `FilterContext`; it is never stored on
 /// state, so it cannot go stale across a mutation.

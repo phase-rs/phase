@@ -1,8 +1,11 @@
 //! Maintainer review item: "pile membership is evaluated per candidate and each evaluation scans
-//! the flat link store". A scan over an exile population reads the link store once, whatever the
-//! candidate count (CR 607.2a: "cards exiled with ~" is one pile per source); a candidate outside
-//! exile never reads it (CR 400.7: a card not in exile cannot be an exiled-with card); and every
-//! answer is the one the direct per-candidate probe gives.
+//! the flat link store". Direct `ExiledBySource` membership in a scan over an exile population
+//! reads the link store once, whatever the candidate count (CR 607.2a: "cards exiled with ~" is
+//! one pile per source); a candidate outside exile never reads it (CR 400.7: a card not in exile
+//! cannot be an exiled-with card); and every answer is the one the direct per-candidate probe
+//! gives. Nested quantity reads still look up per candidate as on main: a `Cmc` threshold through
+//! `resolve_filter_threshold`, an `ObjectScope::OwnedLinkedExileCard` read through
+//! `linked_exile_cards_for_source`.
 //!
 //! The instrument is `filter::link_store_work().scans`, counted at `links_for_reader`, the one
 //! funnel behind both the live-link read (no trigger source) and the trigger-bound pile read.
@@ -276,7 +279,8 @@ fn linked_pile_scan_work_non_exile_candidates_read_no_link() {
 
 // ---------------------------------------------------------------------------------------------
 // Wired consumers: every scan below runs the printed card's own effect through the production
-// resolver and reads the link store once whatever the number of unrelated exile cards.
+// resolver, and its direct `ExiledBySource` membership reads the link store once whatever the
+// number of unrelated exile cards.
 // ---------------------------------------------------------------------------------------------
 
 /// One source on the battlefield with three creature cards exiled with it, a rival source whose
@@ -481,7 +485,8 @@ fn linked_pile_scan_work_mass_return_moves_exactly_the_pile() {
 /// CR 613.1f + CR 607.2a: SYNTHETIC (no printed card has a static whose `affected` filter names
 /// "cards exiled with ~"; Koh's grant copies abilities instead): a static whose `affected` is
 /// `And[Creature in exile, ExiledBySource]` grants flying to exactly the pile, and a layer pass
-/// reads the link store once for it whatever the number of unrelated exile cards. A static whose
+/// reads the link store once for its direct `ExiledBySource` membership whatever the number of
+/// unrelated exile cards. A static whose
 /// population is the battlefield alone reads none (a battlefield object is never exiled with
 /// anything).
 #[test]

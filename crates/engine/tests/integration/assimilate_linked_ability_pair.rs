@@ -478,8 +478,7 @@ const BORG_CUBE: &str = "Affinity for artifact creatures\n\
      If you can't, exile up to one target creature. (To assimilate a card, put it onto the \
      battlefield under your control with a +1/+1 counter. It's a Borg artifact creature and \
      loses all other creature types.)\n\
-     Station (Tap another creature you control: Put charge counters equal to its power on this \
-     Spacecraft. Station only as a sorcery. It's an artifact creature at 12+.)\n\
+     Station\n\
      12+ | Artifact creatures you control have flying.";
 
 /// CR 607.5 (the maintainer's scenario): Volrath copies a stationed Borg Cube

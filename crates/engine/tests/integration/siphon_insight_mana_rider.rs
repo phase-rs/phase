@@ -73,19 +73,15 @@ const MATTER_RESHAPER_ORACLE: &str = "({C} represents colorless mana.)\n\
 When this creature dies, reveal the top card of your library. You may put that card onto the battlefield \
 if it's a permanent card with mana value 3 or less. Otherwise, put that card into your hand.";
 
-/// Synthetic card with a fictional name: the fixture feeds the inline-conjunct
-/// recognizer with Court of Locthwain's printed text, used for its inline "and
-/// mana of any type can be spent to cast it" conjunct and, through
-/// `COURT_OF_LOCTHWAIN` below, for the free-monarch cast tests. The card's free
-/// pile grant is per-object, so `SHARED_BUDGET_PILE_ELECTION_GAP` does not fire
-/// for it: the engine offers no election between a free pile grant and a pile
-/// card's own cast-from-exile permission.
-const INLINE_CONJUNCT_ORACLE: &str = COURT_OF_LOCTHWAIN;
-
-/// The same printed text, as the Court's own card input for the free-monarch
-/// cast tests (`court_of_locthwains_*`): its free pile grant is per-object and
-/// reads the pile as the trigger latched it, so one resolution frees only the
-/// cards already linked when that trigger resolved.
+/// Court of Locthwain, card-data text verbatim. Its inline "and mana of any
+/// type can be spent to cast it" conjunct is pinned by
+/// `inline_any_type_conjunct_records_the_concession_on_the_play_grant`, and its
+/// free-monarch cast by the `court_of_locthwains_*` tests. Its free pile grant
+/// is per-object, so `SHARED_BUDGET_PILE_ELECTION_GAP` does not fire for it:
+/// the engine offers no election between a free pile grant and a pile card's
+/// own cast-from-exile permission. It reads the pile as the trigger latched it,
+/// so one resolution frees only the cards already linked when that trigger
+/// resolved.
 const COURT_OF_LOCTHWAIN: &str = "When this enchantment enters, you become the monarch.\n\
 At the beginning of your upkeep, exile the top card of target opponent's library. You may play that \
 card for as long as it remains exiled, and mana of any type can be spent to cast it. If you're the \
@@ -489,7 +485,7 @@ fn bloodsoaked_insights_any_type_rider_is_scoped_to_the_exiled_cards() {
 }
 
 /// The inline conjunct "You may play that card for as long as it remains
-/// exiled, and mana of any type can be spent to cast it." (CR 609.4b), fed with
+/// exiled, and mana of any type can be spent to cast it." (CR 609.4b), in
 /// Court of Locthwain's printed text. Its free pile grant is per-object, so
 /// `SHARED_BUDGET_PILE_ELECTION_GAP` does not fire for it: this test pins only
 /// the parser's inline-conjunct recognizer and the permission recorded on the
@@ -522,7 +518,11 @@ fn inline_any_type_conjunct_records_the_concession_on_the_play_grant() {
         scenario.add_basic_land(P0, ManaColor::Black),
     ];
     let source = scenario
-        .add_enchantment_from_oracle(P0, "Inline Conjunct Source", INLINE_CONJUNCT_ORACLE)
+        .add_enchantment_from_oracle(P0, "Court of Locthwain", COURT_OF_LOCTHWAIN)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 2,
+        })
         .id();
     let mut runner = scenario.build();
 
