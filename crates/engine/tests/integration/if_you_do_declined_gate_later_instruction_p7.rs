@@ -414,8 +414,10 @@ fn witchs_mark(accept: bool) -> (GameRunner, ObjectId, Vec<GameEvent>) {
     scenario.with_mana_pool(P0, mana(1, ManaType::Colorless));
     let mut runner = scenario.build();
     grant_priority(&mut runner, P0);
-    runner.cast(spell).commit();
-    let events = drive(&mut runner, &[TargetRef::Object(c1)], accept, vec![]);
+    // The optional host is announced as the spell is cast, so it is declared
+    // here rather than at resolution.
+    runner.cast(spell).target_object(c1).commit();
+    let events = drive(&mut runner, &[], accept, vec![]);
     (runner, c1, events)
 }
 

@@ -2244,7 +2244,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .objects
         .iter()
         .filter(|(id, obj)| {
-            !hidden_zone_change_ids.contains(id) && !obj.mana_spent_source_snapshots.is_empty()
+            !hidden_zone_change_ids.contains(id)
+                && !(obj.mana_spent_source_snapshots.is_empty()
+                    && obj
+                        .mana_spent_to_activate
+                        .mana_spent_source_snapshots
+                        .is_empty())
         })
         .map(|(id, _)| *id)
         .collect();
@@ -2252,6 +2257,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         if let Some(obj) = filtered.objects.get_mut(&id) {
             redact_payment_source_snapshots(
                 &mut obj.mana_spent_source_snapshots,
+                &hidden_zone_change_ids,
+            );
+            // CR 602.2b: the activation-payment latch names its sources too.
+            redact_payment_source_snapshots(
+                &mut obj.mana_spent_to_activate.mana_spent_source_snapshots,
                 &hidden_zone_change_ids,
             );
         }
@@ -5091,8 +5101,9 @@ fn redact_record_payment(
 }
 
 /// A resolved ability latches its source's payment snapshots and linked-exile members in
-/// `trigger_source`; blank only the hidden-source payment entries and zero only the hidden
-/// linked-exile members' mana values, across the whole sub/else chain.
+/// `trigger_source`, and an activation its own payment's sources in `noted_mana_payment`;
+/// blank only the hidden-source payment entries and zero only the hidden linked-exile
+/// members' mana values, across the whole sub/else chain.
 fn redact_ability_payment(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
@@ -5105,6 +5116,9 @@ fn redact_ability_payment(
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
+    }
+    if let Some(noted) = ability.noted_mana_payment.as_mut() {
+        redact_payment_source_snapshots(&mut noted.mana_spent_source_snapshots, hidden_ids);
     }
     for (_, child) in ability.child_links_mut() {
         redact_ability_payment(child, hidden_ids);
@@ -5133,6 +5147,9 @@ fn ability_payment_names_hidden_source(
         .trigger_source
         .as_ref()
         .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
+        || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
+            payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
+        })
         || ability
             .child_links()
             .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids))

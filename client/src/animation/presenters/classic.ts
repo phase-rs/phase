@@ -7,6 +7,7 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
+import { zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
 import { currentSnapshot } from "../../hooks/useGameDispatch.ts";
 import type { VfxQuality } from "../types.ts";
@@ -65,6 +66,8 @@ export interface ClassicPresenterDeps {
   particleRef: ElementRef<ParticleCanvasHandle>;
   pace: number;
   vfxQuality: VfxQuality;
+  /** `null` while the reduced-motion query has no answer yet. */
+  reduceMotion: boolean | null;
   getPosition: (objectId: number) => DOMRect | undefined;
   setFloats: (update: (previous: ActiveFloat[]) => ActiveFloat[]) => void;
   setDeathClones: (update: (previous: DeathClone[]) => DeathClone[]) => void;
@@ -84,7 +87,6 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     deps.getPosition(objectId) ??
     findCardElement(objectId)?.getBoundingClientRect() ??
     null;
-
   const objectPosition = (objectId: number): Point | null => {
     const rect = objectRect(objectId);
     return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
@@ -102,8 +104,81 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
   };
 
   const screenShake = (intensity: ScreenShakeIntensity): void => {
+    // Reduced motion leaves the board still; the hit's number, sound and
+    // vignette carry the impact instead.
+    if (deps.reduceMotion === true) return;
     const element = deps.containerRef.current;
     if (element) applyScreenShake(element, intensity, deps.pace);
+  };
+
+  /** The area a fixed surface may paint in: the board column, a paint
+   *  container, or the window when the column has no measured box yet. */
+  const presentingBounds = () => {
+    const board = deps.containerRef.current?.getBoundingClientRect();
+    return board && board.width > 0 && board.height > 0
+      ? { left: board.left, top: board.top, right: board.right, bottom: board.bottom }
+      : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  };
+
+  /** The centre of the part of `rect` that `clip` shows, or null where nothing
+   *  of it shows. */
+  const visibleCentre = (
+    rect: DOMRect,
+    clip: { left: number; top: number; right: number; bottom: number },
+  ): Point | null => {
+    const left = Math.max(rect.left, clip.left);
+    const top = Math.max(rect.top, clip.top);
+    const right = Math.min(rect.right, clip.right);
+    const bottom = Math.min(rect.bottom, clip.bottom);
+    return right > left && bottom > top
+      ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+      : null;
+  };
+
+  /** The rendered stack, aimed at the part of it that is actually on screen.
+   *  `objectId`'s own entry wins when the stack shows all of it, so a cast
+   *  lands on its slot; otherwise the panel's visible part is the anchor. A
+   *  collapsed stack translates its panel (and its cards) off its docked edge
+   *  while they stay laid out, and a tall pile scrolls entries out of its
+   *  scroller, so neither a laid-out rect nor its centre is a visible aim on
+   *  its own. Flex Layout and a docked log move the panel too. Today's point is
+   *  the last fallback. */
+  const stackPosition = (objectId?: number): Point => {
+    const bounds = presentingBounds();
+    const entry = objectId == null ? null : zoneSurface("Stack", objectId, 0);
+    const scroller = document.querySelector<HTMLElement>("[data-stack-pile-scroller]");
+    const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+    const scrollerRect = scroller?.getBoundingClientRect();
+
+    if (entry) {
+      const clip = scrollerRect
+        ? {
+            left: Math.max(bounds.left, scrollerRect.left),
+            top: Math.max(bounds.top, scrollerRect.top),
+            right: Math.min(bounds.right, scrollerRect.right),
+            bottom: Math.min(bounds.bottom, scrollerRect.bottom),
+          }
+        : bounds;
+      const rect = entry.getBoundingClientRect();
+      // Only a wholly shown entry is a target; a collapsed or scrolled-away
+      // one would put the aim on a sliver or on nothing at all.
+      if (
+        rect.left >= clip.left &&
+        rect.right <= clip.right &&
+        rect.top >= clip.top &&
+        rect.bottom <= clip.bottom
+      ) {
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      }
+    }
+
+    const anchor = panel ?? scroller;
+    if (anchor) {
+      const centre = visibleCentre(anchor.getBoundingClientRect(), bounds);
+      if (centre) return centre;
+    }
+
+    return { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
   };
 
   const particles: ClassicPresenter["particles"] = {
@@ -159,7 +234,15 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
     spawnRippleReveal: (cards, from, timeScale) => {
       const id = ++rippleRevealIdCounter;
-      deps.setRippleReveals((prev) => [...prev, { id, cards, from, timeScale }]);
+      // The fan lays itself out inside the presenting layer's own box: the
+      // board column, which a docked log narrows and a short screen shortens.
+      // A box with no area yet is no frame; the fan then reads the window.
+      const box = deps.containerRef.current?.getBoundingClientRect();
+      const frame =
+        box && box.width > 0 && box.height > 0
+          ? { left: box.left, top: box.top, width: box.width, height: box.height }
+          : null;
+      deps.setRippleReveals((prev) => [...prev, { id, cards, from, frame, timeScale }]);
     },
 
     spawnMeldForge: (forge: MeldForgeRequest) => {
@@ -193,7 +276,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
       if (deps.vfxQuality === "full" && deps.containerRef.current) {
         const intensity = amount >= 7 ? "heavy" : amount >= 4 ? "medium" : "light";
-        applyScreenShake(deps.containerRef.current, intensity, deps.pace);
+        screenShake(intensity);
       }
 
       if (isPlayerTarget) {
@@ -210,6 +293,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     registryRect: (objectId) => deps.getPosition(objectId),
     objectPosition,
     playerHudPosition,
+    stackPosition,
     damageTargetPosition: (target) =>
       "Player" in target
         ? playerHudPosition(target.Player)
