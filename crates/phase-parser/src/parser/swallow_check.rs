@@ -35,7 +35,8 @@ use super::oracle_ir::feature::{
 };
 use super::oracle_nom::error::OracleError;
 use super::oracle_nom::primitives::{
-    parse_loyalty_symbol_delta, scan_contains, scan_preceded, split_sentence_units,
+    parse_loyalty_symbol_delta, scan_at_word_boundaries, scan_contains, scan_preceded,
+    split_sentence_units,
 };
 use super::oracle_nom::quantity::parse_using_mana_produced_by_head;
 use super::oracle_nom::target::parse_supertype_word;
@@ -4448,8 +4449,8 @@ fn enters_modified_if_is_only_if_marker(stripped: &str, evidence: &UnitEvidence)
         return false;
     }
     // Text-scoped: drop the represented moved-object enters-modifier clause(s)
-    // sentence-by-sentence (mirrors `strip_cr_implicit_if_phrases`), then check
-    // whether any OTHER bare " if " survives.
+    // sentence-by-sentence (mirrors `strip_represented_search_guard_sentences`), then
+    // check whether any OTHER bare " if " survives.
     let residual: String = stripped
         .split('.')
         .filter(|sentence| {
@@ -5233,15 +5234,13 @@ fn detect_condition_if(
     if any_static_has_target_gated_cost_modification(parsed) {
         return;
     }
-    // Strip CR-implicit "if" phrases that aren't real conditional gates
-    // before scanning. These are built-in rules of their parent effect, not
-    // separate conditions:
-    //   "If you search your library this way, shuffle." — no CR makes this
-    //   implicit. The sentence is stripped here for every chain; where the rung
-    //   lowers it, its `ScopedPlayerMatches` Shuffle gate represents ONLY that
-    //   stripped sentence and is excluded from the condition-slot probes below
-    //   (`has_condition_slot_besides_search_gate`) so it cannot vouch for a
-    //   sibling guard left in the residual text.
+    // Strip the "If you search your library this way, …" sentence ONLY when this
+    // unit's parse represents the guard. The sentence is the search effect's own
+    // conditional shuffle instruction, so a parse that lowered its guard owns it,
+    // while a past-tense sentence or a chain that did not lower must stay visible
+    // to the detectors below. The represented gate is excluded from the
+    // condition-slot probes (`has_condition_slot_besides_search_gate`) so it cannot
+    // vouch for a sibling guard left in the residual text.
     //   CR 305.9 :  "If you don't, [it/this/this land] enters tapped." — the
     //               mana-payment alternative is encoded as a replacement
     //               with `ReplacementMode::Optional { decline: Tap(SelfRef) }`,
@@ -5249,7 +5248,7 @@ fn detect_condition_if(
     let residual = strip_copy_or_counter_guard(cleaned, parsed);
     let consumed_guard = residual.len() != cleaned.len();
     let stripped = strip_represented_excess_riders(residual, parsed);
-    let stripped = strip_cr_implicit_if_phrases(&stripped);
+    let stripped = strip_represented_search_guard_sentences(&stripped, evidence);
     // CR 614.1a: strip sentences that are structurally a *represented*
     // replacement antecedent ("if [subject] would [event], ... instead").
     // See `strip_represented_replacement_instead_sentences` doc comment for
@@ -5555,9 +5554,9 @@ fn detect_condition_if(
         OracleSemanticFeature::ConditionIf.detector_label(),
         truncate(original, 140),
         // Report AFTER this detector's exemptions are applied: `stripped` is `cleaned` with the
-        // CR-implicit "if" sentences, the represented replacement-antecedent sentences and the
-        // represented tiered counter pairs removed. Reporting from `cleaned` here would name a
-        // guard this detector has already decided is represented.
+        // represented search-guard sentences, the represented replacement-antecedent sentences
+        // and the represented tiered counter pairs removed. Reporting from `cleaned` here would
+        // name a guard this detector has already decided is represented.
         swallowed_clause_gap(
             SwallowedAxis::Guard(GuardWord::If),
             gap_residual.as_deref().unwrap_or(&stripped),
@@ -5566,7 +5565,8 @@ fn detect_condition_if(
 }
 
 /// CR 608.2c + CR 701.23a: the `ScopedPlayerMatches` gate lowered from "if you search your
-/// library this way, shuffle." — the one sentence `strip_cr_implicit_if_phrases` removes. It
+/// library this way, shuffle." — the one sentence
+/// `strip_represented_search_guard_sentences` removes, and only when this gate exists. It
 /// represents only that stripped sentence. Search-specific on purpose: other "this way" gates
 /// are not stripped, so they must keep vouching for their own sentence.
 fn is_search_this_way_gate(condition: &AbilityCondition) -> bool {
@@ -5584,38 +5584,63 @@ fn is_search_this_way_gate(condition: &AbilityCondition) -> bool {
 /// Is the `condition` slot populated by anything besides the stripped search-shuffle gate?
 /// The single probe for every detector that treats a populated `condition` slot as proof its
 /// marker (`if`, `unless`, `as long as`) is represented: the search gate stands for a sentence
-/// already removed from the text, so it must not discharge a marker in the residual.
+/// this unit's parse represents and the stripper therefore removed, so it must not discharge a
+/// marker in the residual.
 fn has_condition_slot_besides_search_gate(evidence: &UnitEvidence) -> bool {
     evidence.has_slot_other_than::<AbilityCondition>("condition", is_search_this_way_gate)
 }
 
-/// Remove sentences containing CR-implicit "if" phrases. These do not
-/// represent semantic conditional gates — they are built-in instructions
-/// of their parent effect that the engine handles automatically.
-fn strip_cr_implicit_if_phrases(cleaned: &str) -> String {
-    // Sentence-level replacement is sufficient: we drop the entire sentence
-    // containing the implicit phrase, then rejoin. This avoids partial
-    // matches leaving stray ", shuffle." fragments.
+/// Remove the "If you search your library this way, …" sentence ONLY when this unit's parse
+/// represents the guard (`is_search_this_way_gate`). An unrepresented guard — the past tense,
+/// or a card whose search chain did not lower — must stay visible to the `if`/`unless`/
+/// `as long as` detectors. Byte-identical for every sentence the predicate does not match
+/// (same `split('.')`/rejoin as the function this replaces).
+fn strip_represented_search_guard_sentences(cleaned: &str, evidence: &UnitEvidence) -> String {
+    if !evidence.any::<AbilityCondition>(is_search_this_way_gate) {
+        return cleaned.to_string();
+    }
     let mut out = String::with_capacity(cleaned.len());
     for sentence in cleaned.split('.') {
         let s = sentence.trim();
         if s.is_empty() {
             continue;
         }
-        // Stripped for every chain; the gate the rung lowers for it is discounted
-        // by `has_condition_slot_besides_search_gate`.
-        // allow-noncombinator: swallow detector phrase scan on classified text
-        if s.contains("if you search your library this way") {
-            continue;
-        }
-        // allow-noncombinator: swallow detector phrase scan on classified text
-        if s.contains("if you searched your library this way") {
+        if is_exactly_represented_search_guard_sentence(s) {
             continue;
         }
         out.push_str(sentence);
         out.push('.');
     }
     out
+}
+
+/// Is THIS sentence exactly the represented guard ("If you search your library this way,
+/// <body>")? Composed from the same combinator the parser lowers, so the past tense and the
+/// third person never match. A second `if`/`unless`/`as long as` after the guard keeps the
+/// whole sentence: a sibling guard in the same sentence must still reach the detectors.
+fn is_exactly_represented_search_guard_sentence(sentence: &str) -> bool {
+    use super::oracle_effect::conditions::{
+        parse_leading_conditional_prefix, split_leading_conditional,
+    };
+    let lower = sentence.to_lowercase();
+    let Some((guard, body)) = split_leading_conditional(&lower) else {
+        return false;
+    };
+    let Some(condition_text) = parse_leading_conditional_prefix(&guard) else {
+        return false;
+    };
+    all_consuming(super::oracle_nom::condition::parse_you_search_library_this_way_condition)
+        .parse(condition_text)
+        .is_ok()
+        && !scan_at_word_boundaries(&body, |input| {
+            alt((
+                value((), tag::<_, _, OracleError<'_>>("if ")),
+                value((), tag("unless ")),
+                value((), tag("as long as ")),
+            ))
+            .parse(input)
+        })
+        .is_some()
 }
 
 fn strip_represented_tiered_enters_with_additional_counter_if_pairs(
@@ -7638,15 +7663,18 @@ mod tests {
 onto the battlefield tapped, then shuffle. If you search your library this way, shuffle. \
 If you sang a song the whole time you were searching and shuffling, you may untap that land.";
 
-    /// The past-tense variant of [`EXEMPTED_FIRST_IF`], which no rung lowers: the exemption
-    /// alone (no gate) must still leave the sang-a-song guard reported.
+    /// The past-tense variant of [`EXEMPTED_FIRST_IF`]. No rung lowers it, so the stripper
+    /// must keep the sentence visible and the detector reports it (P3).
     const EXEMPTED_FIRST_IF_PAST_TENSE: &str = "Search your library for a basic land card, put \
 that card onto the battlefield tapped, then shuffle. If you searched your library this way, \
 shuffle. If you sang a song the whole time you were searching and shuffling, you may untap \
 that land.";
 
+    /// P3: an unrepresented guard (past tense) is not stripped, so it is the first `if` the
+    /// detector sees and it carries the rejected guard — the sang-a-song sibling is never
+    /// reached. `parse_named` produces no search gate for the past-tense sentence.
     #[test]
-    fn condition_if_swallow_reports_the_guard_that_survives_the_past_tense_exemption() {
+    fn condition_if_swallow_reports_the_past_tense_search_guard() {
         let parsed = parse_named(
             EXEMPTED_FIRST_IF_PAST_TENSE,
             "Synthetic Search Spell",
@@ -7657,8 +7685,7 @@ that land.";
         assert_eq!(
             warning.gap(),
             Some(&ClauseGap::Condition {
-                guard: "you sang a song the whole time you were searching and shuffling"
-                    .to_string()
+                guard: "you searched your library this way".to_string()
             }),
             "full warning: {warning:?}"
         );
@@ -7683,16 +7710,91 @@ that land.";
         )));
     }
 
+    /// A probe tree carrying the guard the parser lowers for "If you search your library
+    /// this way, …".
+    fn represented_search_gate_evidence() -> UnitEvidence {
+        let gate = r#"{"type":"ScopedPlayerMatches","filter":{"type":"PerformedActionThisWay","relation":{"type":"Controller"},"action":"SearchedLibrary"}}"#;
+        UnitEvidence::from_json_for_test(&format!(r#"{{"abilities":[{{"condition":{gate}}}]}}"#))
+    }
+
+    /// P3: an unrepresented guard sentence stays in the audit text. The sentence is
+    /// Ashiok's Forerunner's printed Oracle text; the UNREPRESENTED state is synthetic — no
+    /// printed card in the committed card data carries the past-tense phrase (a jq scan of
+    /// `client/public/card-data.json` for "If you searched your library this way" returns
+    /// 0), so this row poses the state a chain that did not lower would produce. On `main`
+    /// the sentence was deleted here and the detectors never saw it.
+    #[test]
+    fn unrepresented_search_guard_sentence_is_kept_for_the_detectors() {
+        const ASHIOK_GUARD: &str = "If you search your library this way, shuffle.";
+        let kept = super::strip_represented_search_guard_sentences(
+            ASHIOK_GUARD,
+            &UnitEvidence::from_json_for_test("{}"),
+        );
+        assert_eq!(
+            kept, ASHIOK_GUARD,
+            "an unrepresented guard must stay visible to the detectors"
+        );
+
+        // Positive reach: the same sentence IS removed once the parse represents it, so
+        // the kept result above is the evidence gate, not an always-keep bug.
+        assert_eq!(
+            super::strip_represented_search_guard_sentences(
+                ASHIOK_GUARD,
+                &represented_search_gate_evidence(),
+            ),
+            ""
+        );
+    }
+
+    /// P4: a second guard in the same sentence as the represented search guard still
+    /// reaches the detectors, because the whole sentence is kept when its body carries a
+    /// guard marker.
+    ///
+    /// SYNTHETIC: no printed card puts a second guard in the same sentence as the search
+    /// guard (the class census is empty). The behavior is retained because acceptance #3
+    /// requires the audit not to hide a sibling guard.
+    #[test]
+    fn same_sentence_sibling_guard_survives_the_represented_search_guard() {
+        let lower = "Search your library for a basic land card. If you search your library \
+this way, shuffle if you sang a song the whole time you were searching and shuffling."
+            .to_ascii_lowercase();
+        let kept = super::strip_represented_search_guard_sentences(
+            &lower,
+            &represented_search_gate_evidence(),
+        );
+
+        assert_eq!(
+            swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::If), &kept),
+            Some(ClauseGap::Condition {
+                guard: "you sang a song the whole time you were searching and shuffling"
+                    .to_string()
+            }),
+            "the sibling guard must be the reported gap: {kept:?}"
+        );
+
+        // Positive reach: without the sibling, the same sentence is stripped.
+        let exact = "if you search your library this way, shuffle.";
+        assert_eq!(
+            super::strip_represented_search_guard_sentences(
+                exact,
+                &represented_search_gate_evidence(),
+            ),
+            ""
+        );
+    }
+
     /// A text whose FIRST `if` is exempted reports the guard that survives.
     ///
     /// What this discriminates: the present-tense search sentence is lowered to a `Shuffle`
-    /// gate and `strip_cr_implicit_if_phrases` drops the sentence, so the surviving guard is the
-    /// sang-a-song one. With the old type-agnostic `has_slot("condition")` early return the
-    /// lowered gate would vouch for that guard and no `Condition_If` would be reported. The
-    /// stripping itself is discriminated separately by
-    /// `strip_then_extract_reports_the_surviving_guard`, on the past-tense text. The test
-    /// cannot be satisfied vacuously by an upstream short-circuit, which would give `None`
-    /// rather than the other guard.
+    /// gate and `strip_represented_search_guard_sentences` drops the sentence because this
+    /// unit's parse carries the gate, so the surviving guard is the sang-a-song one. With the
+    /// old type-agnostic `has_slot("condition")` early return the lowered gate would vouch for
+    /// that guard and no `Condition_If` would be reported. The stripping's
+    /// represented/unrepresented split is discriminated by
+    /// `unrepresented_search_guard_sentence_is_kept_for_the_detectors` and
+    /// `same_sentence_sibling_guard_survives_the_represented_search_guard`. The test cannot be
+    /// satisfied vacuously by an upstream short-circuit, which would give `None` rather than
+    /// the other guard.
     #[test]
     fn condition_if_swallow_reports_the_guard_that_survives_the_exemptions() {
         let parsed = parse_named(EXEMPTED_FIRST_IF, "Synthetic Search Spell", &["Sorcery"]);
@@ -7705,59 +7807,6 @@ that land.";
                     .to_string()
             }),
             "full warning: {warning:?}"
-        );
-    }
-
-    /// The exemption's effect on the reported guard, without the parse chain.
-    ///
-    /// Venue B′: it lives here rather than beside the other extractor tests because
-    /// `strip_cr_implicit_if_phrases` is private to this module's parent, and
-    /// `gap_diagnosis` is a sibling that cannot see it. Independent of the detector-level
-    /// test above, which goes
-    /// through the whole `parse_oracle_text` chain and could in principle stop firing
-    /// `Condition_If` on this constructed text.
-    #[test]
-    fn strip_then_extract_reports_the_surviving_guard() {
-        // `swallowed_clause_gap`'s documented precondition is lowercased input — in
-        // production the detector passes `cleaned`/`stripped`, both `to_ascii_lowercase`
-        // outputs. This reproduces that rather than relying on the extractor to
-        // re-lowercase; it must not, and "no defensive re-lowercasing" is the recorded
-        // idiom.
-        //
-        // PAST-TENSE text on purpose: `swallowed_clause_gap` skips guards the condition
-        // ladder accepts, and the ladder lowers the present-tense search guard, so on that
-        // text the pre-strip extraction already names the sang-a-song guard and the
-        // before/after discriminator below would be vacuous. The strip drops both tenses;
-        // only the un-lowered tense still names the search guard pre-strip. The
-        // present-tense F1 regression is the detector-level test
-        // `condition_if_swallow_reports_the_guard_that_survives_the_exemptions`.
-        let lower = EXEMPTED_FIRST_IF_PAST_TENSE.to_ascii_lowercase();
-
-        // `super::`-qualified, NOT imported: this module has no `use super::*` — it opens
-        // a selective `use super::{ … }` list — and the qualified call is the idiom it
-        // already uses to reach the parent-private `detect_dynamic_qty`. No production
-        // visibility change and no import line.
-        let stripped = super::strip_cr_implicit_if_phrases(&lower);
-        let after = swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::If), &stripped);
-        let before = swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::If), &lower);
-
-        // REACH GUARD on the PRE-strip side only. The row's discriminator is that the two
-        // sides DIFFER, and `after` is pinned to a literal below — so a `None` there is
-        // already red. `before` is pinned by nothing, so without this a stripper that
-        // deleted the whole text would satisfy "they differ" for the wrong reason.
-        assert!(
-            before.is_some(),
-            "pre-strip extraction returned None; got {before:?}"
-        );
-        assert_ne!(before, after, "the exemption changed nothing: {before:?}");
-
-        assert_eq!(
-            after,
-            Some(ClauseGap::Condition {
-                guard: "you sang a song the whole time you were searching and shuffling"
-                    .to_string()
-            }),
-            "post-strip guard: {after:?}"
         );
     }
 

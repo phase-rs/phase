@@ -5225,6 +5225,10 @@ fn build_reflexive_pending_trigger(
     // ability, not the mana ability whose resolution created it, so it is not
     // tapped for mana (Shaun & Rebecca, Agents' "When you do, mill two cards").
     ability.context.mana_tap_state = ManaTapState::NotFromTap;
+    // CR 603.12 + CR 608.2c: it is also its own resolution, so a player action the
+    // creating chain performed ("this way") must not satisfy a guard in the reflexive
+    // body. The clone above inherits the creating node's snapshot; drop it.
+    ability.context.performed_actions_this_way.clear();
 
     let source_id = parent.map_or(ability.source_id, |parent| parent.source_id);
     let controller = parent.map_or(ability.controller, |parent| parent.controller);
@@ -5491,6 +5495,9 @@ fn try_materialize_reflexive_trigger_inner(
         )
         .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
         let mut reflexive_clone = reflexive.clone();
+        // CR 603.12 + CR 608.2c: the reflexive ability is its own resolution; the
+        // creating chain's "this way" actions are not its own.
+        reflexive_clone.context.performed_actions_this_way.clear();
         crate::game::ability_utils::assign_selected_slots_in_chain(
             state,
             &mut reflexive_clone,
@@ -5532,7 +5539,10 @@ fn try_materialize_reflexive_trigger_inner(
     )
     .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
 
-    let reflexive_clone = reflexive.clone();
+    let mut reflexive_clone = reflexive.clone();
+    // CR 603.12 + CR 608.2c: a reflexive triggered ability is its own resolution, so
+    // the creating chain's "this way" player actions are not its own.
+    reflexive_clone.context.performed_actions_this_way.clear();
     let trigger_description = reflexive_clone
         .description
         .clone()
@@ -36372,7 +36382,9 @@ pub(crate) fn evaluate_condition(
         // only when the iterated player matches the decline scope. Outside a
         // `player_scope` iteration `scoped_player` is `None` and we fall back
         // to the ability's controller — the canonical
-        // `ScopedPlayer`/`Controller` fallback semantics.
+        // `ScopedPlayer`/`Controller` fallback semantics. A `PerformedActionThisWay`
+        // member is the exception: it names the printed controller, so the filter arm
+        // ignores this candidate (see `scoped_player_matches_filter`).
         AbilityCondition::ScopedPlayerMatches { filter } => {
             let candidate = ability.scoped_player.unwrap_or(ability.controller);
             scoped_player_matches_filter(state, ability, candidate, filter)
@@ -36497,13 +36509,19 @@ fn scoped_player_matches_filter(
         }
         // CR 608.2c + CR 109.5 + CR 701.23a: "if you search your library this way" reads the
         // actions the chain's earlier instruction performed, carried on the ability's context.
+        // The subject is the ability's PRINTED controller, never the per-iteration
+        // `candidate`: inside a `player_scope` iteration or a vote ballot the driver rebinds
+        // `scoped_player` (and sometimes `controller`) to the iterated player, while "you" is
+        // the printed controller (Travel Through Caradhras: each Redhorn ballot searches the
+        // spell controller's library, and the guard asks whether THAT player searched).
+        // Only the `Controller` relation is emitted for this guard.
         PlayerFilter::PerformedActionThisWay { relation, action } => {
-            crate::game::players::matches_relation(state, candidate, controller, *relation)
+            crate::game::players::matches_relation(state, controller, controller, *relation)
                 && ability
                     .context
                     .performed_actions_this_way
                     .iter()
-                    .any(|recorded| *recorded == (candidate, *action))
+                    .any(|recorded| *recorded == (controller, *action))
         }
         // Set-valued / event-context / aggregate variants: not used by
         // decline-tail today. Fail closed (mirrors the
@@ -45123,6 +45141,44 @@ mod tests {
         assert!(pending.ability.condition.is_none());
         assert_eq!(pending.timestamp, 41);
         assert_eq!(state.next_timestamp, 42);
+    }
+
+    /// CR 603.12 + CR 608.2c: the reflexive triggered ability is its own resolution, so the
+    /// creating chain's "this way" player actions must not ride into it (the reflexive builder
+    /// clones the creating node's context).
+    #[test]
+    fn reflexive_construction_does_not_inherit_the_parent_search_record() {
+        use crate::types::events::PlayerActionKind;
+        let mut state = GameState::new_two_player(42);
+        let mut reflexive = reflexive_counter_ability(ObjectId(100));
+        reflexive.record_performed_actions_this_way_recursive(&[(
+            PlayerId(0),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(
+            !reflexive.context.performed_actions_this_way.is_empty(),
+            "reach: the seeded creating-chain record must be present before construction"
+        );
+
+        let pending = build_reflexive_pending_trigger(&mut state, &reflexive, None);
+
+        assert!(
+            pending
+                .ability
+                .context
+                .performed_actions_this_way
+                .is_empty(),
+            "a reflexive resolution must not inherit the creating chain's search record"
+        );
+        assert_eq!(
+            reflexive
+                .context
+                .performed_actions_this_way
+                .as_slice()
+                .len(),
+            1,
+            "the creating ability itself is not mutated"
+        );
     }
 
     #[test]
@@ -73690,10 +73746,10 @@ mod tests {
         }
     }
 
-    /// CR 608.2c + CR 701.23a: `PerformedActionThisWay` in a scoped-player gate reads the actions the
+    /// CR 608.2c + CR 109.5: `PerformedActionThisWay` in a scoped-player gate reads the actions the
     /// chain's own earlier instruction performed, carried on the ability context. The global ledger is
-    /// not enough (a nested top-level chain clears it), the wrong action or player is not a match, and the
-    /// relation to the printed controller is honoured.
+    /// not enough (a nested top-level chain clears it), and the wrong action is not a match. The
+    /// PER-ITERATION candidate is deliberately not consulted: the printed controller is the subject.
     #[test]
     fn scoped_player_matches_performed_action_reads_the_context_snapshot() {
         use crate::types::events::PlayerActionKind;
@@ -73743,7 +73799,7 @@ mod tests {
             PlayerId(0),
             &controller_searched
         ));
-        // Another action, another player, and the Opponent relation do not match.
+        // Another action and the Opponent relation do not match.
         assert!(!scoped_player_matches_filter(
             &state,
             &ability,
@@ -73753,7 +73809,10 @@ mod tests {
                 PlayerActionKind::ShuffledLibrary
             )
         ));
-        assert!(!scoped_player_matches_filter(
+        // CR 109.5: the candidate is the per-iteration player; the printed controller
+        // searched, so the guard is true for the controller's own search even when the
+        // iteration is bound to another player (Travel Through Caradhras's ballot).
+        assert!(scoped_player_matches_filter(
             &state,
             &ability,
             PlayerId(1),
@@ -73765,6 +73824,79 @@ mod tests {
             PlayerId(0),
             &filter(PlayerRelation::Opponent, PlayerActionKind::SearchedLibrary)
         ));
+    }
+
+    /// CR 109.5 + CR 608.2c: the search guard is the PRINTED controller's guard inside a scoped
+    /// iteration.
+    ///
+    /// SYNTHETIC row: no printed card parses to this shape today — Travel Through Caradhras's
+    /// "vote for Redhorn Pass or Mines of Moria" head is `Effect::Unimplemented`, so its
+    /// per-ballot body never reaches the parser. The row pins the shape the vote driver WOULD
+    /// produce (`scoped_player = Some(voter)`, `original_controller = Some(controller)`) and
+    /// the two readings it must distinguish: the controller's own search is true, the voter's
+    /// search alone is false.
+    #[test]
+    fn search_guard_reads_the_printed_controller_inside_a_scoped_iteration() {
+        use crate::types::events::PlayerActionKind;
+        let state = GameState::new_two_player(42);
+        let condition = AbilityCondition::ScopedPlayerMatches {
+            filter: PlayerFilter::PerformedActionThisWay {
+                relation: PlayerRelation::Controller,
+                action: PlayerActionKind::SearchedLibrary,
+            },
+        };
+        let ability = |controller: PlayerId, original_controller: Option<PlayerId>| {
+            let mut ability = build_resolved_from_def(
+                &AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::Shuffle {
+                        target: TargetFilter::Controller,
+                    },
+                ),
+                ObjectId(9100),
+                controller,
+            );
+            ability.scoped_player = Some(PlayerId(1));
+            ability.original_controller = original_controller;
+            ability
+        };
+
+        // The printed controller is P0 while the iteration rebinds `controller` to the voter
+        // P1; `original_controller` keeps the printed authority.
+        let mut searcher = ability(PlayerId(1), Some(PlayerId(0)));
+        searcher.record_performed_actions_this_way_recursive(&[(
+            PlayerId(0),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(
+            evaluate_condition(&condition, &state, &searcher),
+            "the controller's own search must satisfy its guard on another player's ballot"
+        );
+
+        let mut voter_only = ability(PlayerId(1), Some(PlayerId(0)));
+        voter_only.record_performed_actions_this_way_recursive(&[(
+            PlayerId(1),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(
+            !evaluate_condition(&condition, &state, &voter_only),
+            "the voter's search is not the controller's \"this way\" search"
+        );
+
+        // No printed-controller stamp: the ability's `controller` is the authority.
+        let mut no_original = ability(PlayerId(0), None);
+        no_original.record_performed_actions_this_way_recursive(&[(
+            PlayerId(0),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(evaluate_condition(&condition, &state, &no_original));
+
+        let mut no_original_voter = ability(PlayerId(0), None);
+        no_original_voter.record_performed_actions_this_way_recursive(&[(
+            PlayerId(1),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(!evaluate_condition(&condition, &state, &no_original_voter));
     }
 
     /// CR 608.2c: the stamp reaches every node of the local chain (the hand-off clones the parent context,
@@ -73929,10 +74061,29 @@ mod tests {
             PlayerId(0),
             &controller_gate
         ));
-        // The opponent's search does not satisfy the controller-relative gate.
-        assert!(!scoped_player_matches_filter(
+        // CR 109.5: the gate's subject is the PRINTED controller, so it answers true
+        // because P0 searched even when the evaluated candidate is P1. The opponent's
+        // own search alone does not satisfy it.
+        assert!(scoped_player_matches_filter(
             &state,
             &chain,
+            PlayerId(1),
+            &controller_gate
+        ));
+        let mut opponent_only = build_resolved_from_def(
+            &AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Shuffle {
+                    target: TargetFilter::Controller,
+                },
+            ),
+            ObjectId(9003),
+            PlayerId(0),
+        );
+        opponent_only.record_performed_actions_this_way_recursive(&[searched(PlayerId(1))]);
+        assert!(!scoped_player_matches_filter(
+            &state,
+            &opponent_only,
             PlayerId(1),
             &controller_gate
         ));
