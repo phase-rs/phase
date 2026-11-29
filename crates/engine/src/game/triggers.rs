@@ -16964,6 +16964,32 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
     )
 }
 
+/// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
+/// pass itself opened AFTER it placed the announcement's batch — a state-based
+/// action's paused choice (`CommanderZoneChoice`, `ChooseLegend`,
+/// `BattleProtectorChoice`) or a replacement's ordering choice
+/// (`ReplacementChoice`).
+///
+/// CR 704.3 checks state-based actions whenever a player would receive
+/// priority; CR 903.9a makes a commander's zone return one of those actions,
+/// and CR 616.1 makes a replacement order the affected object's controller's
+/// choice. Such a pause is the priority boundary still being resolved, not a
+/// trigger-construction step: the batch is already placed, and the answering
+/// action re-enters the boundary (its pass repeats the state-based actions and
+/// then hands out priority). The durable recipient is construction-batch
+/// scheduling state; leaving it installed across the answering action would
+/// leak it into an unrelated action. Consumed here, the pass's own answer
+/// derives that boundary's priority.
+fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ReplacementChoice { .. }
+    )
+}
+
 /// Close out one reducer action that may have been a trigger-construction step.
 ///
 /// This is the single authority that decides whether a construction wait is
@@ -16988,13 +17014,17 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 ///    recipient retained, and otherwise consume the recipient and return
 ///    `Priority { player }` — never leaving a durable recipient installed across
 ///    an action that returns ordinary priority.
-/// 4. With a recipient and a priority-window intercept prompt — the settled
-///    `Priority` this pass was about to hand out was replaced by a protocol
-///    prompt that IS that window (`PrecastCopyShortcutOffer`, `MiracleReveal`,
-///    `CastOffer`) — consume the recipient and return the prompt. The batch is
-///    already placed, and the prompt's own answer resumes priority for the
-///    player it names (CR 117.3c); a durable recipient left installed across it
-///    would leak into the answering action, which is not a construction step.
+/// 4. With a recipient and a prompt that IS the boundary this pass was about to
+///    hand out — the settled `Priority` was replaced by a protocol prompt
+///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) or the pass
+///    itself paused on a state-based action or replacement choice after
+///    placement (`CommanderZoneChoice`, `ChooseLegend`,
+///    `BattleProtectorChoice`, `ReplacementChoice`) — consume the recipient and
+///    return the prompt. The batch is already placed; the prompt's own answer
+///    re-enters the priority boundary (CR 704.3 + CR 903.9a + CR 616.1, or the
+///    intercept's own window per CR 117.3c). A durable recipient left installed
+///    across it would leak into the answering action, which is not a
+///    construction step.
 /// 5. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
@@ -17022,6 +17052,14 @@ pub(crate) fn finish_trigger_construction_action(
     }
 
     if is_priority_intercept_prompt(&produced) {
+        state.pending_trigger_construction_priority_recipient = None;
+        return produced;
+    }
+
+    // CR 704.3 + CR 903.9a + CR 616.1: the pass's own state-based-action or
+    // replacement pause is the same boundary continuing, not a construction
+    // step; consume the construction-only recipient and surface it unchanged.
+    if is_settlement_pass_prompt(&produced) {
         state.pending_trigger_construction_priority_recipient = None;
         return produced;
     }
@@ -54702,9 +54740,13 @@ pub mod tests {
     }
 
     /// Round-20 audit class (b), "Finisher branch: carrier live, non-`Priority`,
-    /// non-approved wait." The six approved prompts are the closed census of
-    /// what the seven seams can produce, so anything else means a seam was added
-    /// below dispatch. Do not coerce, do not consume, do not invent a recipient.
+    /// non-approved wait." The approved waits are the six construction prompts,
+    /// the three priority-intercept prompts, and the settlement pass's own
+    /// state-based-action/replacement pauses (`is_settlement_pass_prompt`).
+    /// `GameOver` is none of them: production retires the recipient with the
+    /// finished game's trigger scaffolding (`retire_finished_game_triggers`), so
+    /// a `GameOver` reaching a live recipient means a seam was added below
+    /// dispatch. Do not coerce, do not consume, do not invent a recipient.
     #[test]
     #[should_panic(expected = "outside the closed")]
     fn construction_finisher_rejects_a_wait_outside_the_closed_census() {

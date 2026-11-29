@@ -25112,7 +25112,16 @@ mod stage2_injector_tests {
     /// `is_accepted_triggered_mana_pause` admits, for the legacy-save placement predicate's
     /// carrier row (`placement_may_be_under_way_is_each_carrier`). It is `#[cfg(test)]`-only
     /// and mints no production producer; the producer and reader multisets are unchanged,
-    /// so the partition moves from `4 / 9 / 42` to `4 / 9 / 43`.
+    /// so the partition moved from `4 / 9 / 42` to `4 / 9 / 43`.
+    ///
+    /// The r15f delta is three more in-test sites, all in `types/game_state.rs`: the three
+    /// `announcement_in_flight_recipient` accessor tests each park one
+    /// `OptionalEffectChoice` — `a_triggered_mana_pause_on_a_cast_payment_is_an_announcement_at_all_three_prompts`,
+    /// `a_triggered_mana_root_that_is_not_a_cast_payment_is_not_an_announcement`, and
+    /// `a_triggered_mana_parent_or_colour_choice_shape_is_not_an_announcement`. They are
+    /// `#[cfg(test)]`-only: the producer multiset and the reader multiset are byte-identical
+    /// to the previous pin, so no PRODUCER appeared and no production READER moved — only
+    /// the in-test column moved, from 43 to 46 (partition `4 / 9 / 46`).
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_sixth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -25155,7 +25164,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            56,
+            59,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -25163,13 +25172,15 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 43),
+            (4, 9, 46),
             "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
-             readers (including the two optional-subject projection reads), and 43 \
+             readers (including the two optional-subject projection reads), and 46 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
-             constructs each accepted triggered-mana pause (both test-only: neither mints a producer).\n\
+             constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
+             plus the three `announcement_in_flight_recipient` accessor fixtures in \
+             `types/game_state.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -26441,8 +26452,8 @@ mod bounded_offer_conjunct_tests {
 #[cfg(test)]
 mod resolving_carrier_settle_tests {
     use super::{
-        apply, resolving_carrier_parity_is_coherent, resolving_stack_entry_can_settle,
-        settle_resolving_stack_entry_after_continuation_resume,
+        announcement_started_now_controller, apply, resolving_carrier_parity_is_coherent,
+        resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
         take_transition_deferred_probe_for_test,
     };
     use crate::game::zones::create_object;

@@ -5879,12 +5879,22 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
             expiry: None,
         });
 
-    let mut events = Vec::new();
-    let waiting_for =
-        handle_cast_spell(&mut state, PlayerId(0), dragon_id, CardId(301), &mut events)
-            .expect("Dragon spell should cast with Orb mana");
+    // CR 601.2i + CR 603.3b: drive the production cast action. The spell is
+    // announced and its mana-spend trigger fires during payment, but placement
+    // belongs to the action's settlement pass (state-based actions, then the
+    // trigger batch) — the completion function itself no longer places it.
+    let result = apply_as_current(
+        &mut state,
+        GameAction::CastSpell {
+            object_id: dragon_id,
+            card_id: CardId(301),
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Dragon spell should cast with Orb mana");
 
-    assert!(matches!(waiting_for, WaitingFor::Priority { .. }));
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.stack.len(), 2);
     assert_eq!(state.stack.front().unwrap().source_id, dragon_id);
     let trigger_entry = state.stack.back().unwrap();
@@ -5894,14 +5904,16 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
     ));
     assert_eq!(trigger_entry.source_id, orb);
 
-    let spell_cast_pos = events
-            .iter()
-            .position(|event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == dragon_id))
-            .expect("casting pipeline must emit SpellCast");
-    let trigger_push_pos = events
-            .iter()
-            .position(|event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == trigger_entry.id))
-            .expect("trigger must be pushed after cast completion");
+    let spell_cast_pos = result
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == dragon_id))
+        .expect("casting pipeline must emit SpellCast");
+    let trigger_push_pos = result
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == trigger_entry.id))
+        .expect("trigger must be pushed after cast completion");
     assert!(
         trigger_push_pos > spell_cast_pos,
         "mana-spend trigger must not be pushed before the spell is cast"
