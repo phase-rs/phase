@@ -1026,7 +1026,7 @@ mod tests {
         }
 
         assert!(parse_chapter_line(
-            "I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens."
+            "I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."
         )
         .is_none());
     }
@@ -1172,7 +1172,7 @@ mod tests {
         assert!(is_saga_chapter(
             "I Denial — Until your next turn, noncreature spells cost {2} more to cast."
         ));
-        assert!(!is_saga_chapter("I LOVE Squirrels! — Create a token."));
+        assert!(!is_saga_chapter("I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."));
         assert!(!is_saga_chapter("Draw a card."));
     }
 
