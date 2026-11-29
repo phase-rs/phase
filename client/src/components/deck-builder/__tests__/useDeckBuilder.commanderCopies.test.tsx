@@ -487,6 +487,92 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
   });
 });
 
+describe("useDeckBuilder — commander-only compatibility", () => {
+  const ZUR = "Zur the Enchanter";
+  const ZUR_CLAUSE =
+    "Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.";
+  const zurResult: DeckCompatibilityResult = {
+    standard: { compatible: true, reasons: [] },
+    commander: { compatible: true, reasons: [] },
+    bo3_ready: false,
+    unknown_cards: [],
+    selected_format_reasons: [],
+    color_identity: ["W", "U", "B"],
+    color_distribution: [],
+    coverage: {
+      total_unique: 1,
+      supported_unique: 0,
+      unsupported_cards: [
+        {
+          name: ZUR,
+          gaps: ["Misparse:wrong_object"],
+          gap_details: [{ handler: "Misparse:wrong_object", source_text: ZUR_CLAUSE }],
+          entry_names: [ZUR],
+        },
+      ],
+    },
+  };
+
+  beforeEach(() => {
+    candidateQuery.mockReset().mockImplementation(defaultOffers);
+    perName.mockReset().mockImplementation(async (name) => eligible.has(name));
+    companionQuery.mockReset().mockResolvedValue([]);
+    signatureQuery.mockReset().mockResolvedValue({ type: "None" });
+    eligible.clear();
+    partnerCandidates.mockReset();
+    partnerCandidates.mockResolvedValue([]);
+    cardDataCache.clear();
+    localStorage.clear();
+    vi.mocked(evaluateDeckCompatibility).mockReset().mockResolvedValue(zurResult);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  function setup() {
+    return renderHook(() => useDeckBuilder({
+      format: "Commander",
+      onFormatChange: vi.fn(),
+      searchFilters: {} as never,
+    }));
+  }
+
+  it("evaluates compatibility for a pinned commander when main and sideboard are empty", async () => {
+    const { result } = setup();
+
+    await act(async () => {
+      result.current.handleImport({ main: [], sideboard: [], commander: [ZUR] });
+    });
+
+    await waitFor(() => expect(result.current.compatibility).toEqual(zurResult));
+    expect(evaluateDeckCompatibility).toHaveBeenCalledWith(
+      expect.objectContaining({ main: [], sideboard: [], commander: [ZUR] }),
+      { selectedFormat: "Commander" },
+    );
+  });
+
+  it("skips compatibility when both the deck and the commander are empty", async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = setup();
+
+      await act(async () => {
+        result.current.handleImport({ main: [], sideboard: [] });
+      });
+      // Advance past the 300 ms debounce: an absent guard would evaluate here.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(350);
+      });
+
+      expect(evaluateDeckCompatibility).not.toHaveBeenCalled();
+      expect(result.current.compatibility).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("useDeckBuilder — counted Commander inference", () => {
   const plains = [{ name: "Plains", count: 60 }];
   const unmarked = { main: plains, sideboard: [] };

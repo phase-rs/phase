@@ -288,6 +288,7 @@ mod life_and_limb_sylvan_advocate;
 mod life_at_stake_both_choosers_6965;
 mod life_changed_this_turn_quantity;
 mod life_lost_last_turn;
+mod life_total_saturation;
 mod lifeblood_hydra_shared_equal_to_quantity;
 mod light_of_sanction_controlled_source_prevention;
 mod lightning_dart_disjunctive_color_instead;
