@@ -1857,10 +1857,9 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         );
         return;
     }
-    // CR 601.2c + CR 115.1 + CR 800.4a: the rebuilt cursor, not the pre-departure
-    // prompt's actor, owns the next announcement (a departed chooser is skipped).
+    // CR 601.2c + CR 115.1: the rebuilt cursor, not the pre-departure prompt's
+    // actor, owns the next announcement.
     let player = super::ability_utils::prompt_actor_for_selection(
-        state,
         &target_slots,
         selection.current_slot,
         pending_cast.ability.controller,
@@ -1881,16 +1880,17 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     };
 }
 
-/// CR 601.2c + CR 602.2b + CR 115.6 + CR 733.1: settle a rebuilt target walk
-/// that is already complete.
+/// CR 601.2c + CR 602.2b + CR 115.6: settle a rebuilt target walk that is
+/// already complete.
 ///
 /// A departure reconciler cannot propagate an error: the concession that drove
 /// it must stand (CR 104.3a), so an `Err` here cannot roll back the whole action
 /// the way the action boundary rolls back a rejected `ChooseTarget`. The rebuilt
 /// walk has nothing left to answer, so an `Err` cancels the announcement
-/// instead — the same outcome `CancelCast` has at this prompt: undo everything
-/// the partial settlement touched, then return the spell/ability to before it
-/// was proposed and give its controller priority.
+/// instead — an engine-fallback rollback, not a rules-mandated cancellation:
+/// undo everything the partial settlement touched, then return the
+/// spell/ability to before it was proposed and give its controller priority
+/// (the same outcome `CancelCast` has at this prompt).
 fn complete_rebuilt_cast_target_selection(
     state: &mut GameState,
     pending_cast: &PendingCast,

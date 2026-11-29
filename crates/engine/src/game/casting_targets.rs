@@ -521,7 +521,6 @@ pub(crate) fn handle_choose_target(
             // that slot's `chooser`, defaulting to the spell/ability's controller.
             // This is the ONLY place the announcing player flips mid-walk.
             let next_player = prompt_actor_for_selection(
-                state,
                 &target_slots,
                 selection.current_slot,
                 pending.ability.controller,
@@ -541,11 +540,16 @@ pub(crate) fn handle_choose_target(
 }
 
 /// CR 601.2c + CR 602.2b: finish a target declaration whose slot walk has
-/// completed. The single authority for the announcement tail, shared by an
-/// answered final `ChooseTarget` and by a departure rebuild that finds its
-/// rebuilt walk already complete — the spell/ability must be announced,
-/// distributed, paid for, and put on the stack exactly as if the last slot had
-/// just been answered.
+/// completed. Shared by an answered final `ChooseTarget` and by a departure
+/// rebuild that finds its rebuilt walk already complete — the spell/ability must
+/// be announced, distributed, paid for, and put on the stack exactly as if the
+/// last slot had just been answered.
+///
+/// This is NOT the single authority for the announcement tail: the bulk
+/// `SelectTargets` path (`handle_select_targets`) keeps its own copy of the
+/// tail, using the inbound `player` instead of `pending.ability.controller` and
+/// without the activation-path
+/// `drain_deferred_triggers_after_stack_object_announcement`.
 pub(crate) fn complete_cast_target_selection(
     state: &mut GameState,
     pending: PendingCast,
