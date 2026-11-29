@@ -35960,7 +35960,42 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                     .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
     }
 
-    fn visit(value: &Value, path: &str, owns_tap_rider: bool) -> Result<(), String> {
+    /// Where a tap prompt sits, which decides the payment authority it can show.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PromptSite {
+        Unowned,
+        /// A `waiting_for` beside a resolution that parks exactly one tapped-count rider.
+        OwnsTapRider,
+        /// A resolved-rules journal record: it sits beside no live resolution, so only its
+        /// own shape is checked.
+        Recorded,
+    }
+
+    impl PromptSite {
+        fn item(self) -> Self {
+            match self {
+                Self::Recorded => Self::Recorded,
+                Self::Unowned | Self::OwnsTapRider => Self::Unowned,
+            }
+        }
+
+        fn child(self, key: &str, has_local_tap_rider: bool) -> Self {
+            match self {
+                Self::Recorded => Self::Recorded,
+                Self::Unowned | Self::OwnsTapRider if key == "resolved_rules_journal" => {
+                    Self::Recorded
+                }
+                Self::Unowned | Self::OwnsTapRider
+                    if key == "waiting_for" && has_local_tap_rider =>
+                {
+                    Self::OwnsTapRider
+                }
+                Self::Unowned | Self::OwnsTapRider => Self::Unowned,
+            }
+        }
+    }
+
+    fn visit(value: &Value, path: &str, site: PromptSite) -> Result<(), String> {
         match value {
             Value::Object(fields) => {
                 if value["type"] == "PayCost" && value["data"]["kind"]["type"] == "TapCreatures" {
@@ -35969,7 +36004,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                     match data["kind"]["mode"].as_str() {
                         Some("VariableX") if resume == Some("TeamTapPayment") => {}
                         Some("VariableX")
-                            if owns_tap_rider
+                            if site != PromptSite::Unowned
                                 && resume == Some("Resolution")
                                 && data["min_count"].as_u64() == Some(0)
                                 && data["choices"].as_array().is_some_and(|choices| {
@@ -36017,7 +36052,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         visit(
                             child,
                             &format!("{path}.{key}"),
-                            key == "waiting_for" && has_local_tap_rider,
+                            site.child(key, has_local_tap_rider),
                         )?;
                     }
                 }
@@ -36025,7 +36060,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
             Value::Array(items) => {
                 for (index, child) in items.iter().enumerate() {
                     if child.is_array() || child.is_object() {
-                        visit(child, &format!("{path}[{index}]"), false)?;
+                        visit(child, &format!("{path}[{index}]"), site.item())?;
                     }
                 }
             }
@@ -36034,7 +36069,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
         Ok(())
     }
 
-    visit(value, "$", false)
+    visit(value, "$", PromptSite::Unowned)
 }
 
 impl GameStateDecode {

@@ -63,6 +63,19 @@ fn ingest(name: &str, face: Value) -> Result<CardDatabase, serde_json::Error> {
     CardDatabase::from_json_str(&json!({(name.to_lowercase()): face}).to_string())
 }
 
+fn recorded_prompt(state: &mut Value) -> &mut Value {
+    let prompt = state["waiting_for"].clone();
+    state["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|entry| {
+            entry.pointer_mut("/command/PromptTransition/transition/Prompt/resulting")
+        })
+        .find(|resulting| **resulting == prompt)
+        .expect("the journal records the tap X prompt")
+}
+
 fn dockhand_at_tap_prompt(db: &CardDatabase) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -235,7 +248,18 @@ fn battlesphere_historical_resolution_cost_and_checkpoint_allow_underfill() {
             .err()
             .unwrap()
             .to_string()
-            .contains("tap X prompt"));
+            .contains("$.waiting_for: tap X prompt has no compatible payment authority"));
+        let mut malformed_record = raw.clone();
+        recorded_prompt(&mut malformed_record)["data"]["min_count"] = json!(1);
+        let error = serde_json::from_value::<PersistedGameState>(malformed_record)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("$.resolved_rules_journal.entries[")
+                && error.contains("tap X prompt has no compatible payment authority"),
+            "{error}"
+        );
         let mut no_mode = raw.clone();
         no_mode["waiting_for"]["data"]["kind"]
             .as_object_mut()

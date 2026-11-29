@@ -14267,6 +14267,29 @@ pub(crate) mod position_eq_tests {
         assert_eq!(reported(&a, &b), Vec::<String>::new());
     }
 
+    /// CR 701.54a + CR 701.54d: Nazgûl ("When this creature enters, the Ring tempts you."), the
+    /// only creature P0 controls, at the Ring's top tier: one more temptation keeps the level and
+    /// the bearer and moves only the completed-temptation count, which the comparison refuses.
+    #[test]
+    fn a_temptation_at_the_top_tier_differs_in_its_count_alone() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = main_phase();
+        let nazgul = scenario.add_real_card(P0, "Nazgûl", Zone::Battlefield, db);
+        let mut before = scenario.build().state().clone();
+        before
+            .ring_level
+            .insert(P0, crate::game::effects::ring::RING_LEVEL_CAP);
+        before.ring_bearer.insert(P0, Some(nazgul));
+        before.ring_tempt_count.insert(P0, 4);
+        let mut after = before.clone();
+        let tempt = ResolvedAbility::new(Effect::RingTemptsYou, vec![], nazgul, P0);
+        crate::game::effects::ring::resolve(&mut after, &tempt, &mut Vec::new())
+            .expect("the Ring tempts P0");
+        assert_eq!(after.ring_tempt_count[&P0], 5);
+        assert!(!repetition_states_equal(&before, &after));
+        assert_eq!(reported(&before, &after), ["ring_tempt_count"]);
+    }
+
     /// `rendered_eq` decides as the whole renderings do: equal compact renderings, or else equal
     /// canonical ones; a call nested in a rendering decides on its own.
     #[test]
