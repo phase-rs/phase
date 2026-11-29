@@ -416,6 +416,116 @@ fn t3b_the_ordinary_no_target_answer_keeps_the_non_active_casters_priority() {
     assert_stack_entry_has_no_targets(&runner, spell);
 }
 
+/// T4 (U3 discriminator): Doom Blade requires "target nonblack creature" and
+/// P1 owns the only creatures on the battlefield. P1's concession empties that
+/// required declaration, so the rebuilt walk cannot exist at all —
+/// `build_target_slots_for_announcement` returns `Err`, not a non-empty optional
+/// set. The engine-fallback reversal must return the cast: no stack entry, no
+/// dead-object prompt, and P0 holds priority. The Pillar is a non-creature
+/// observer, so it also proves the reversed announcement triggers nothing
+/// (CR 733.1).
+///
+/// Two legal targets are needed to reach the prompt at all: with exactly one,
+/// CR 601.2c auto-selects it and commits the spell without asking. Both remain
+/// P1's, so the departure still removes every legal target of the required
+/// declaration.
+#[test]
+fn t4_a_required_targets_departure_cancels_the_announcement() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let swamp_a = scenario.add_basic_land(P0, ManaColor::Black);
+    let swamp_b = scenario.add_basic_land(P0, ManaColor::Black);
+    let spell = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+    let pillar = scenario
+        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
+        .id();
+    let victim_a = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let victim_b = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&pillar]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: the Pillar's cast trigger parsed from its Oracle text"
+    );
+    let mana_before = runner.state().players[P0.0 as usize].mana_pool.total();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Doom Blade's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let slot = &target_slots[selection.current_slot];
+    assert!(
+        !slot.optional,
+        "REACH: Doom Blade's declaration requires a target, so losing it cannot \
+         rebuild as an optional empty set"
+    );
+    let legal = &slot.legal_targets;
+    assert_eq!(legal.len(), 2, "REACH: a genuine choice: {legal:?}");
+    assert!(legal.contains(&TargetRef::Object(victim_a)));
+    assert!(legal.contains(&TargetRef::Object(victim_b)));
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while Doom Blade announces its target");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_ne!(
+        runner.state().objects[&victim_a].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the targets left the game with their owner"
+    );
+    assert_ne!(
+        runner.state().objects[&victim_b].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the targets left the game with their owner"
+    );
+    assert_priority(&runner, P0);
+    assert!(
+        runner.state().stack.is_empty(),
+        "CR 733.1: the reversed announcement leaves no stack entry: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Hand,
+        "CR 733.1: the card is back in its owner's hand"
+    );
+    assert!(
+        runner.state().pending_cast.is_none(),
+        "the announcement is retired"
+    );
+    assert!(
+        runner.state().cancelled_casts.contains(&spell),
+        "the engine-fallback reversal is the authority that ran"
+    );
+    assert!(!runner.state().objects[&swamp_a].tapped);
+    assert!(!runner.state().objects[&swamp_b].tapped);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].mana_pool.total(),
+        mana_before,
+        "CR 733.1: no mana was consumed by the reversed announcement"
+    );
+    assert_eq!(
+        triggered_count(&runner, pillar),
+        0,
+        "CR 733.1: an undone announcement triggers nothing"
+    );
+}
+
 /// T6 (hostile/precedence): Bloodbraid Elf cascades into A Good Day to Pie
 /// during the cascade resolution. Bloodbraid Elf's mana value is 4, so only
 /// the cascade cast (mana value 2) triggers Pyrostatic Pillar. The announcement

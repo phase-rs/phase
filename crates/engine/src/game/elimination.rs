@@ -1871,10 +1871,11 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
-/// caster's announcement. An ability whose slots cannot be rebuilt (an
-/// unresolved X, or no legal target) keeps the existing prompt; the
-/// zero-legal-target auto-cancel is a separate engine-owner decision. A rebuilt
-/// walk with no slot left to answer completes through
+/// caster's announcement. A rebuild that needs an announced X keeps the existing
+/// prompt (CR 107.1b). A rebuild whose required declaration has no legal target
+/// left cannot exist (CR 601.2c): the announcement is reversed the same way a
+/// `CancelCast` is (CR 733.1). A rebuilt walk with no slot left to answer — every
+/// declaration was optional and lost every target — completes through
 /// `complete_cast_target_selection` rather than publishing a dead prompt.
 fn rebuild_cast_target_selection_prompt_after_departure(
     state: &mut GameState,
@@ -1915,8 +1916,10 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             // live-prompt replay rejects an empty set, but the cast has nothing
             // left to announce; complete it with no targets through the same
             // authority an answered final slot uses.
-            match super::ability_utils::build_target_slots(state, &ability) {
-                Ok(target_slots) if target_slots.is_empty() => {
+            match super::ability_utils::build_target_slots_for_announcement(state, &ability) {
+                Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(target_slots))
+                    if target_slots.is_empty() =>
+                {
                     return complete_rebuilt_cast_target_selection(
                         state,
                         &pending_cast,
@@ -1924,14 +1927,37 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                         events,
                     );
                 }
-                _ => {
+                // CR 107.1b: X is announced before targets (CR 601.2b), so the
+                // prompt survives until the controller chooses it.
+                Ok(super::ability_utils::TargetSlotBuildOutcome::RequiresChosenX) => {
+                    tracing::debug!(
+                        %error,
+                        "cast target prompt awaits a chosen X after a departure"
+                    );
+                }
+                // CR 115.6 + CR 601.2c: a rebuilt set that still holds a slot (an
+                // optional declaration that lost its targets beside a required
+                // one) is answerable, so the live prompt stays.
+                Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(_)) => {
                     tracing::debug!(
                         %error,
                         "cast target prompt could not be rebuilt after a departure"
                     );
-                    return DepartureResume::Settled;
+                }
+                // CR 601.2c + CR 601.2e + CR 733.1: a required declaration lost
+                // every legal target, so no rebuilt set exists and the illegal
+                // cast returns to the moment before it was proposed. Reverse it as
+                // a cancel would and give the caster priority.
+                Err(build_error) => {
+                    tracing::debug!(
+                        %error,
+                        %build_error,
+                        "a required target declaration lost every legal target after a departure"
+                    );
+                    return cancel_after_failed_rebuild(state, &pending_cast, events);
                 }
             }
+            return DepartureResume::Settled;
         }
     };
     // CR 115.6 + CR 603.3d: `build_target_selection_progress_*` auto-skips
@@ -2006,23 +2032,49 @@ fn complete_rebuilt_cast_target_selection(
             );
             *state = snapshot;
             events.truncate(events_start);
-            let player = pending_cast.ability.controller;
-            match super::engine_casting::cancel_pending_cast(state, player, pending_cast, events) {
-                Ok(waiting_for) => state.waiting_for = waiting_for,
-                Err(cancel_error) => {
-                    tracing::debug!(
-                        %cancel_error,
-                        "canceling the incomplete cast after a departure failed"
-                    );
-                    state.waiting_for = WaitingFor::Priority { player };
-                }
-            }
+            return cancel_after_failed_rebuild(state, pending_cast, events);
         }
     }
     // CR 117.5 + CR 704.3 + CR 603.3b: the completion left the caster a plain
     // `Priority`, so the caller still owes the boundary this action's ordinary
     // route performs. CR 104.1 + CR 601.2g: a finished game owes none, and an
     // interactive payment or distribution prompt keeps its own later pass.
+    if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        DepartureResume::AnnouncementTail { events_from }
+    } else {
+        DepartureResume::Settled
+    }
+}
+
+/// CR 601.2c + CR 601.2e + CR 733.1: reverse an announcement whose required
+/// target declaration has no legal target left on the surviving board. CR 601.2c
+/// cannot be satisfied, and CR 601.2e returns an illegal proposal to the moment
+/// before it was made; a departure reconciler cannot propagate the error without
+/// undoing the concession (CR 104.3a), so the cast is reversed with the same
+/// authority a `CancelCast` uses at this prompt: the announcement's placeholder
+/// stack entry is removed, its payments are restored, and the controller
+/// receives priority.
+fn cancel_after_failed_rebuild(
+    state: &mut GameState,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> DepartureResume {
+    // CR 117.5 + CR 704.3 + CR 603.3b: the reversal's own events are the
+    // unclaimed suffix an announcement tail hands to the settlement pipeline.
+    let events_from = events.len();
+    let player = pending_cast.ability.controller;
+    let waiting_for =
+        match super::engine_casting::cancel_pending_cast(state, player, pending_cast, events) {
+            Ok(waiting_for) => waiting_for,
+            Err(cancel_error) => {
+                tracing::debug!(
+                    %cancel_error,
+                    "canceling the incomplete cast after a departure failed"
+                );
+                WaitingFor::Priority { player }
+            }
+        };
+    state.waiting_for = waiting_for;
     if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         DepartureResume::AnnouncementTail { events_from }
     } else {
