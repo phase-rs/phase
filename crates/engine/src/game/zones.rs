@@ -275,8 +275,9 @@ pub(super) fn capture_exit_lki(
         // CR 722.3a + CR 400.7: keep the old object's prepared designation.
         was_prepared: obj.prepared.is_some(),
         // CR 701.54b: captured before the zone pipeline clears the designation.
-        was_ring_bearer: crate::game::effects::ring::ring_bearer_for(state, obj.controller)
-            == Some(object_id),
+        ring_bearer_of: (crate::game::effects::ring::ring_bearer_for(state, obj.controller)
+            == Some(object_id))
+        .then_some(obj.controller),
         intensity: obj.intensity,
         // CR 701.3d: the caller captures these before any attachment sever.
         attachments,

@@ -3648,7 +3648,7 @@ impl GameObject {
             // CR 701.54b: the designation lives in game state, which this
             // object-only snapshot cannot read; the protection matcher reads a
             // departed source's exit snapshot (`zones::capture_exit_lki`), not this.
-            was_ring_bearer: false,
+            ring_bearer_of: None,
             // Empty by construction, NOT by choice: classifying an attachment as
             // Aura/Equipment requires looking each attached object up in `GameState`
             // (see `zones::capture_attachment_snapshot`), and this method has only

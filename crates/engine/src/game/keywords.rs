@@ -1100,7 +1100,7 @@ impl ProtectionSourceRef<'_> {
                 crate::game::effects::ring::ring_bearer_for(state, object.controller)
                     == Some(object.id)
             }
-            Self::Lki(lki) => lki.was_ring_bearer,
+            Self::Lki(lki) => lki.ring_bearer_of.is_some(),
             Self::NameOnly => false,
         }
     }

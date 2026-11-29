@@ -161,7 +161,7 @@ fn reality_shift_manifest_resolves_via_effect_context_object_snapshot() {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
-            was_ring_bearer: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,

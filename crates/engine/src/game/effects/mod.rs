@@ -4938,7 +4938,7 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 // revealed card's "isn't prepared" question fails closed here,
                 // as before this field existed.
                 was_prepared: false,
-                was_ring_bearer: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 // The reveal subject carries no intensity; no reader asks a
@@ -5009,7 +5009,7 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
         // CR 701.54b: a zone-change record carries no Ring-bearer designation;
         // the protection matcher reads the exit snapshot
         // (`zones::capture_exit_lki`), never one rebuilt from a record.
-        was_ring_bearer: false,
+        ring_bearer_of: None,
         // CR 608.2h: The zone-change record already froze the exit-time attachment set
         // (the departure sever unattaches everything the instant the host leaves,
         // CR 701.3d), so carry it through rather than dropping it on the way into the
@@ -46261,7 +46261,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
-                was_ring_bearer: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -50690,7 +50690,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
-                was_ring_bearer: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
