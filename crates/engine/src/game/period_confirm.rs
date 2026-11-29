@@ -4893,8 +4893,11 @@ mod tests {
         let grown = labels(&[&scute, &retreat, &chancery, &scute, &scute]);
         let record = recorded(&small, &[1, 0, 2]);
         assert_eq!(grown_order(&record, &grown), Some(vec![1, 0, 3, 4, 2]));
-        // Larger, with the record's classes, but lacking its second Scute.
+        // A class recorded twice takes its further triggers after its last recorded one.
         let larger = labels(&[&scute, &retreat, &chancery, &scute]);
+        let split = recorded(&larger, &[0, 1, 3, 2]);
+        assert_eq!(grown_order(&split, &grown), Some(vec![0, 1, 3, 4, 2]));
+        // Larger, with the record's classes, but lacking its second Scute.
         let retreats = labels(&[&scute, &retreat, &chancery, &retreat, &retreat]);
         assert_eq!(
             grown_order(&recorded(&larger, &[1, 0, 3, 2]), &retreats),
