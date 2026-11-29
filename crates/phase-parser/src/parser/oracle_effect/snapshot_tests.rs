@@ -1530,7 +1530,7 @@ fn refused_search_pair_expires_at_the_next_source_chunk() {
             std::ops::ControlFlow::Continue(())
         });
         assert!(hand && search && shuffle);
-        // S6: the search keeps its own default delivery, so the named reveal
+        // S6: the search keeps an intrinsic delivery of its own, so the named reveal
         // guard stays refused and never becomes a found-card predicate.
         assert!(
             !has_target_matches_filter_gate(&lowered),
@@ -1547,7 +1547,7 @@ fn refused_search_pair_expires_at_the_next_source_chunk() {
         assert!(matches!(&alternative.disposition, ClauseDisposition::BranchOtherwise { else_def, .. } if matches!(else_def.effect.as_ref(), Effect::Draw { .. })));
         assert!(ir.clauses.iter().any(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. })));
         // S6 reach guard: the revealing search survives lowering, while the refused
-        // guard (the search keeps its own default delivery) never becomes a
+        // guard (the search keeps an intrinsic delivery of its own) never becomes a
         // found-card predicate.
         let lowered = lower_effect_chain_ir(&ir);
         let mut revealing_search = false;
@@ -1953,8 +1953,8 @@ fn refused_search_pair_does_not_escape_its_parse_call() {
         let refused = parse_effect_chain_ir(first, AbilityKind::Spell, &mut ctx);
         assert!(refused.clauses.iter().any(|clause| matches!(&clause.parsed.effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
         // S6 reach guard: the revealing search survives lowering, while the refused
-        // guard (for the Nazahn-guard literal, the search keeps its own default
-        // delivery) never becomes a found-card predicate.
+        // guard (for the Nazahn-guard literal, the search keeps an intrinsic
+        // delivery of its own) never becomes a found-card predicate.
         let refused_def = lower_effect_chain_ir(&refused);
         let mut revealing_search = false;
         let _ = crate::types::ability_visit::visit_ability_def(&refused_def, &mut |effect| {

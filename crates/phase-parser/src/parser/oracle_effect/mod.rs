@@ -52161,7 +52161,7 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
 ///
 /// Shapes that stay on the existing `search_result_condition` refusal: unrecognized
 /// descriptions, non-revealing searches, multi-owner folds, non-delivery bodies,
-/// non-adjacent searches, and searches whose own default delivery is present.
+/// non-adjacent searches, and searches that keep an intrinsic delivery of their own.
 fn search_result_reveal_guard(
     text: &str,
     clauses: &[ClauseIr],
@@ -52172,9 +52172,10 @@ fn search_result_reveal_guard(
         return None;
     };
     // CR 608.2c: `has_conditional_search_result_destination` has suppressed the
-    // search's default delivery, so the guarded put and its Otherwise are the
-    // search's only deliveries. A hand-fold owner, whose default Hand destination
-    // is still present, keeps the refusal.
+    // search's intrinsic delivery, so the guarded put and its Otherwise are the
+    // search's only deliveries. An owner that still carries an intrinsic
+    // `SearchDestination` (the default Hand move, or a move read from a later
+    // sentence) keeps the refusal.
     let owner_clause = clauses.iter().rev().find(|clause| clause.id == *owner)?;
     if !matches!(
         owner_clause.disposition,

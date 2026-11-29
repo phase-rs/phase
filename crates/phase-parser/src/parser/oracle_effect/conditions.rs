@@ -19837,7 +19837,7 @@ mod you_reveal_this_way_tests {
         }
     }
 
-    /// CR 608.2c + CR 201.2: the named description keeps the printed name's case.
+    /// CR 608.2c + CR 201.2a: the description keeps the printed name that the found card's name is compared against.
     #[test]
     fn you_reveal_a_named_card_this_way_reads_the_found_card_name() {
         let typed = found_card_filter("If you reveal a card named Hammer of Nazahn this way")
