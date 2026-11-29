@@ -6973,6 +6973,7 @@ pub(super) fn handle_resolution_choice(
             // predicate the enters-counter capture keys on.
             let replays_enters_counter_capture =
                 crate::game::engine_replacement::is_enters_counter_choice(&branches);
+            let branch_event_start = events.len();
             effects::choose_one_of::resolve_branch(
                 state,
                 effects::choose_one_of::BranchSelection {
@@ -7022,6 +7023,10 @@ pub(super) fn handle_resolution_choice(
             // prompt for each remaining kind (Bribe Taker).
             super::engine::resume_pending_continuation_if_priority(state, events)
                 .expect("a settled branch choice must resume its continuation");
+            // CR 603.2 + CR 603.3: If this answer reaches another prompt, the
+            // next answer has a new event buffer. Park the completed events'
+            // triggers until priority.
+            super::triggers::park_observer_triggers_if_paused(state, events, branch_event_start);
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
         (
