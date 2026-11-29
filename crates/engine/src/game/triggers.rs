@@ -1795,34 +1795,39 @@ fn matching_counter_added_events_by_recipient(
 /// CR 603.2c + CR 608.2c: how finely a counter trigger's firings are split.
 #[derive(Clone, Copy)]
 enum CounterOccurrenceScope {
-    /// "Whenever one or more counters are removed": each instruction's
-    /// simultaneous removals are one event, so a recipient fires once per
-    /// instruction that removed from it.
+    /// "Whenever one or more counters are put on / removed from": each
+    /// instruction's simultaneous placements or removals are one event, so a
+    /// recipient fires once per instruction that changed its counters.
     PerInstruction,
-    /// "When the last [type] counter is removed": the matcher
-    /// reads the live count after the whole batch, so the recipient fires once
-    /// for the batch however many instructions removed counters; only the
-    /// removal that leaves none is "the last".
+    /// "When the last [type] counter is removed" and "for the first time this
+    /// turn": the matcher or the gate reads a whole-batch value (the live count
+    /// after the batch, the per-batch placement ledger), so the recipient fires
+    /// once for the batch however many instructions changed its counters.
     PerBatch,
 }
 
 /// CR 603.2c + CR 608.2c: one occurrence of a batched counter trigger — the
-/// recipient and the instruction that changed its counters. Removals of
-/// different instructions of one resolution are different events and fire
-/// separately; removals of one instruction are simultaneous and fold.
+/// recipient and the instruction that changed its counters. Placements or
+/// removals of different instructions of one resolution are different events
+/// and fire separately; those of one instruction are simultaneous and fold.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CounterOccurrenceKey {
     object_id: ObjectId,
-    /// Batch index at which the removing instruction began. `None` for an
-    /// event with no watched instruction (placements, unscoped removals).
+    /// Batch index at which the placing or removing instruction began. `None`
+    /// for an event with no watched instruction (unscoped placements and
+    /// removals, placements inside a counted repeat).
     instruction_start: Option<usize>,
 }
 
-/// CR 608.2c: the batch index at which the instruction that removed the
-/// counters began, from the removal's own lead (`None` when it carries none).
+/// CR 608.2c: the batch index at which the instruction that put or removed the
+/// counters began, from the event's own lead (`None` when it carries none).
 fn counter_event_instruction_start(index: usize, event: &GameEvent) -> Option<usize> {
     match event {
         GameEvent::CounterRemoved {
+            instruction_lead: Some(lead),
+            ..
+        }
+        | GameEvent::CounterAdded {
             instruction_lead: Some(lead),
             ..
         } => Some(lead.start_index(index)),
@@ -1965,6 +1970,30 @@ fn counter_removal_threshold_fires_once_per_recipient(trig_def: &TriggerDefiniti
             .counter_filter
             .as_ref()
             .is_some_and(|filter| filter.threshold == Some(0))
+}
+
+/// CR 603.2c + CR 603.4: "for the first time this turn" counts placements per
+/// object per batch (`observe_object_counter_placements`), so the batch is the
+/// unit of its gate; splitting it by instruction would let a second
+/// instruction's group read the first time again.
+fn counter_placement_gate_reads_batch_ledger(trig_def: &TriggerDefinition) -> bool {
+    trig_def.mode == TriggerMode::CounterAdded
+        && trig_def.condition.as_ref().is_some_and(|condition| {
+            condition.any_leaf(|leaf| {
+                matches!(leaf, TriggerCondition::FirstTimeObjectCountersAddedThisTurn)
+            })
+        })
+}
+
+/// CR 603.2c + CR 608.2c: how finely a batched counter trigger's firings split.
+fn counter_occurrence_scope(trig_def: &TriggerDefinition) -> CounterOccurrenceScope {
+    if counter_removal_threshold_fires_once_per_recipient(trig_def)
+        || counter_placement_gate_reads_batch_ledger(trig_def)
+    {
+        CounterOccurrenceScope::PerBatch
+    } else {
+        CounterOccurrenceScope::PerInstruction
+    }
 }
 
 /// CR 603.2c: Whether printed quantifiers group simultaneous event records.
@@ -2640,11 +2669,7 @@ fn trigger_firing_groups(
         // recipient fire once; the matcher's live `== 0` gate is the same for
         // every candidate in the batch, so per-candidate matching + fold is
         // exact.
-        let scope = if counter_removal_threshold_fires_once_per_recipient(trig_def) {
-            CounterOccurrenceScope::PerBatch
-        } else {
-            CounterOccurrenceScope::PerInstruction
-        };
+        let scope = counter_occurrence_scope(trig_def);
         let recipients = matching_counter_added_events_by_recipient(
             state,
             event_batch,
@@ -5587,14 +5612,25 @@ impl DepartureWindowObserver {
     }
 
     /// CR 603.2c + CR 603.10: the events this observer sees, in order, as the
-    /// batch its batched triggers group. A counter removal's instruction lead
-    /// is rebased onto the kept list so removals still separate by instruction.
+    /// batch its batched triggers group. A counter placement's or removal's
+    /// instruction lead is rebased onto the kept list so placements and
+    /// removals still separate by instruction.
     fn visible_batch(&self, state: &GameState, events: &[GameEvent]) -> Vec<GameEvent> {
         let kept: Vec<(usize, &GameEvent)> = events
             .iter()
             .enumerate()
             .filter(|(idx, event)| self.sight(state, *idx, event) == WindowSight::Sees)
             .collect();
+        // CR 608.2c: the lead of the event at `orig_idx` (kept at `new_idx`),
+        // counted over the kept events of its instruction only.
+        let rebased =
+            |new_idx: usize, orig_idx: usize, lead: crate::types::game_state::InstructionLead| {
+                let new_start =
+                    kept.partition_point(|(kept_idx, _)| *kept_idx < lead.start_index(orig_idx));
+                Some(crate::types::game_state::InstructionLead(
+                    new_idx - new_start,
+                ))
+            };
         kept.iter()
             .enumerate()
             .map(|(new_idx, (orig_idx, event))| match event {
@@ -5603,18 +5639,25 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
-                } => {
-                    let new_start = kept
-                        .partition_point(|(kept_idx, _)| *kept_idx < lead.start_index(*orig_idx));
-                    GameEvent::CounterRemoved {
-                        object_id: *object_id,
-                        counter_type: counter_type.clone(),
-                        count: *count,
-                        instruction_lead: Some(crate::types::game_state::InstructionLead(
-                            new_idx - new_start,
-                        )),
-                    }
-                }
+                } => GameEvent::CounterRemoved {
+                    object_id: *object_id,
+                    counter_type: counter_type.clone(),
+                    count: *count,
+                    instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                },
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type,
+                    count,
+                    actor,
+                    instruction_lead: Some(lead),
+                } => GameEvent::CounterAdded {
+                    object_id: *object_id,
+                    counter_type: counter_type.clone(),
+                    count: *count,
+                    actor: *actor,
+                    instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                },
                 other => (*other).clone(),
             })
             .collect()
@@ -25657,6 +25700,7 @@ pub mod tests {
                 counter_type: CounterType::Lore,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -25729,6 +25773,7 @@ pub mod tests {
             counter_type: CounterType::Plus1Plus1,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         }
     }
 
@@ -43167,12 +43212,14 @@ pub mod tests {
                 counter_type: CounterType::Lore,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
             },
             GameEvent::CounterAdded {
                 object_id: countered,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
             },
         ];
 
@@ -61725,6 +61772,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -62075,6 +62123,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -62155,6 +62204,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),

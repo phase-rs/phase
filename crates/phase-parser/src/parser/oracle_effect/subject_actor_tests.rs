@@ -519,6 +519,7 @@ fn change_zone_all(destination: Zone) -> Effect {
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),

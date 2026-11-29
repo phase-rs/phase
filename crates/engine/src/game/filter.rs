@@ -11998,7 +11998,7 @@ fn matches_filter_prop(
                 false
             } else {
                 phased_in_attachments(state, obj)
-                    .any(|att| att.card_types.subtypes.iter().any(|s| s == "Aura"))
+                    .any(|att| attachment_kind_matches(att, &AttachmentKind::Aura))
             }
         }
         // CR 301.5 + CR 301.5f: Same reasoning as `EnchantedBy` — source-relative
@@ -12016,7 +12016,7 @@ fn matches_filter_prop(
                 false
             } else {
                 phased_in_attachments(state, obj)
-                    .any(|att| att.card_types.subtypes.iter().any(|s| s == "Equipment"))
+                    .any(|att| attachment_kind_matches(att, &AttachmentKind::Equipment))
             }
         }
         // CR 301.5 + CR 303.4: Inverse of `EnchantedBy`/`EquippedBy` — matches
@@ -12097,42 +12097,21 @@ fn matches_filter_prop(
             kind,
             controller,
             exclude_source,
-        } => phased_in_attachments(state, obj).any(|att| {
+        } => phased_in_attachment_of_kinds(state, obj, std::slice::from_ref(kind)).any(|att| {
             if exclude_source.is_exclude() && att.id == source.id {
-                return false;
-            }
-            let kind_matches = match kind {
-                crate::types::ability::AttachmentKind::Aura => {
-                    att.card_types.subtypes.iter().any(|s| s == "Aura")
-                }
-                crate::types::ability::AttachmentKind::Equipment => {
-                    att.card_types.subtypes.iter().any(|s| s == "Equipment")
-                }
-            };
-            if !kind_matches {
                 return false;
             }
             attachment_controller_matches(controller.as_ref(), att.controller, state, source)
         }),
         // CR 303.4 + CR 301.5: Disjunctive attachment predicate — matches when the
-        // object has at least one attachment whose subtype is in `kinds` and whose
+        // object has at least one attachment whose kind is in `kinds` and whose
         // controller satisfies the optional `ControllerRef`. Generalization of
         // `HasAttachment` to the "enchanted or equipped" compound-subject class.
-        FilterProp::HasAnyAttachmentOf { kinds, controller } => phased_in_attachments(state, obj)
-            .any(|att| {
-                let kind_matches = kinds.iter().any(|kind| match kind {
-                    crate::types::ability::AttachmentKind::Aura => {
-                        att.card_types.subtypes.iter().any(|s| s == "Aura")
-                    }
-                    crate::types::ability::AttachmentKind::Equipment => {
-                        att.card_types.subtypes.iter().any(|s| s == "Equipment")
-                    }
-                });
-                if !kind_matches {
-                    return false;
-                }
+        FilterProp::HasAnyAttachmentOf { kinds, controller } => {
+            phased_in_attachment_of_kinds(state, obj, kinds).any(|att| {
                 attachment_controller_matches(controller.as_ref(), att.controller, state, source)
-            }),
+            })
+        }
         // CR 613.4c: In per-recipient layer contexts, "other" is relative to
         // the affected object. Outside those contexts, it remains source-relative.
         // A shared-quality reference scan binds the compared object as the
@@ -12320,9 +12299,9 @@ fn matches_filter_prop(
         FilterProp::Modified => {
             let has_counter = obj.counters.values().any(|&n| n > 0);
             let has_qualifying_attachment = phased_in_attachments(state, obj).any(|att| {
-                let kind = if att.card_types.subtypes.iter().any(|s| s == "Equipment") {
+                let kind = if attachment_kind_matches(att, &AttachmentKind::Equipment) {
                     AttachmentKind::Equipment
-                } else if att.card_types.subtypes.iter().any(|s| s == "Aura") {
+                } else if attachment_kind_matches(att, &AttachmentKind::Aura) {
                     AttachmentKind::Aura
                 } else {
                     return false;
@@ -12753,7 +12732,11 @@ pub(crate) fn object_has_no_abilities(obj: &GameObject) -> bool {
     obj.keywords.is_empty()
         && obj.abilities.is_empty()
         && obj.trigger_definitions.is_empty()
-        && obj.replacement_definitions.is_empty()
+        // CR 701.19a + CR 611.2c: a resolving Regenerate's shield is a rule
+        // effect on the permanent, not an ability it has.
+        && obj.replacement_definitions.iter_all().all(
+            crate::types::ability::ReplacementDefinition::is_resolution_installed,
+        )
         // CR 109.3 + CR 611.2c: Installed rule effects do not count as abilities.
         && obj.static_definitions.iter_all().all(
             crate::types::ability::StaticDefinition::is_resolution_installed,
@@ -13462,6 +13445,30 @@ pub(crate) fn phased_in_attachments<'a>(
         .iter()
         .filter_map(|id| state.objects.get(id))
         .filter(|att| !att.is_phased_out())
+}
+
+/// CR 303.4b + CR 301.5a: the attachment's own subtype decides the relation — an
+/// Aura enchants, an Equipment equips. Shared predicate for the attachment-of-host
+/// readers in this file and `layers.rs`; other subtype checks elsewhere (e.g.
+/// `zones.rs`) are untouched.
+pub(crate) fn attachment_kind_matches(att: &GameObject, kind: &AttachmentKind) -> bool {
+    let subtype = match kind {
+        AttachmentKind::Aura => "Aura",
+        AttachmentKind::Equipment => "Equipment",
+    };
+    att.card_types.subtypes.iter().any(|s| s == subtype)
+}
+
+/// CR 702.26b: the phased-in attachments of any of `kinds`, the disjunctive form
+/// of [`phased_in_attachments`]. Back-pointer and controller checks stay with the
+/// caller, which owns the predicate's remaining axes.
+pub(crate) fn phased_in_attachment_of_kinds<'a>(
+    state: &'a GameState,
+    host: &'a GameObject,
+    kinds: &'a [AttachmentKind],
+) -> impl Iterator<Item = &'a GameObject> + 'a {
+    phased_in_attachments(state, host)
+        .filter(move |att| kinds.iter().any(|kind| attachment_kind_matches(att, kind)))
 }
 
 /// CR 700.9: Equipment qualifies under any controller (CR 301.5).
@@ -19245,6 +19252,7 @@ mod tests {
         let triggered = add_creature(&mut state, PlayerId(0), "Triggered");
         let replacement = add_creature(&mut state, PlayerId(0), "Replacement");
         let static_ability = add_creature(&mut state, PlayerId(0), "Static");
+        let resolution_replacement = add_creature(&mut state, PlayerId(0), "Resolution Shield");
 
         state
             .objects
@@ -19279,12 +19287,45 @@ mod tests {
             .unwrap()
             .static_definitions
             .push(StaticDefinition::new(StaticMode::Continuous));
+        // CR 701.19a + CR 611.2c: a Regenerate shield created by a resolving
+        // spell is a rule effect on the permanent, not an ability it has, so it
+        // stays in the no-abilities population. Install through the production
+        // authority the Regenerate effect uses (origin `Resolution`, EndOfTurn
+        // expiry).
+        state
+            .objects
+            .get_mut(&resolution_replacement)
+            .unwrap()
+            .install_resolution_replacement(
+                ReplacementDefinition::new(ReplacementEvent::Destroy)
+                    .valid_card(TargetFilter::SelfRef)
+                    .description("Regenerate".to_string())
+                    .regeneration_shield(),
+            );
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::HasNoAbilities]),
         );
 
+        let shield_defs = &state.objects[&resolution_replacement].replacement_definitions;
+        assert_eq!(
+            shield_defs.len(),
+            1,
+            "reach guard: exactly the one installed Regenerate shield"
+        );
+        assert!(
+            shield_defs
+                .iter_all()
+                .all(ReplacementDefinition::is_resolution_installed),
+            "reach guard: the Regenerate shield is installed as a resolution-origin replacement"
+        );
         assert!(matches_target_filter(&state, vanilla, &filter, source));
+        assert!(matches_target_filter(
+            &state,
+            resolution_replacement,
+            &filter,
+            source
+        ));
         assert!(!matches_target_filter(&state, keyworded, &filter, source));
         assert!(!matches_target_filter(&state, activated, &filter, source));
         assert!(!matches_target_filter(&state, triggered, &filter, source));

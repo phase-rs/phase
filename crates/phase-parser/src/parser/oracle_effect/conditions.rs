@@ -4,7 +4,7 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while};
 use nom::character::complete::{char, multispace0, satisfy};
-use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, value, verify};
+use nom::combinator::{all_consuming, eof, map, map_res, opt, peek, recognize, value, verify};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -1778,16 +1778,113 @@ pub(super) fn card_type_condition_as_entry_this_way(
     })
 }
 
+/// CR 614.1c + CR 614.12: parse the distributive two-rider form whose second
+/// type gate was extracted from the clause by `strip_routed_suffix_conditional`.
+/// The returned filters are typed filters, not counter-type or Oracle-text
+/// literals, so the same shape covers any pair of card types and counter kinds.
+pub(super) fn parse_compound_anaphoric_entry_counter_body(
+    cond: &AbilityCondition,
+    body: &str,
+) -> Option<(
+    TargetFilter,
+    CounterType,
+    QuantityExpr,
+    TargetFilter,
+    CounterType,
+    QuantityExpr,
+)> {
+    let second_filter = match cond {
+        AbilityCondition::ZoneChangedThisWay {
+            filter,
+            destination: Some(Zone::Battlefield),
+        } => filter.clone(),
+        _ => card_type_condition_as_entry_this_way(cond).and_then(|condition| {
+            let AbilityCondition::ZoneChangedThisWay { filter, .. } = condition else {
+                return None;
+            };
+            Some(filter)
+        })?,
+    };
+    let lower = body.trim().to_lowercase();
+    nom_parse_lower(&lower, |input| {
+        all_consuming(|input| {
+            let (input, _) =
+                tag::<_, _, OracleError<'_>>("each of them enters with ").parse(input)?;
+            let (input, first_count) = alt((
+                value(
+                    QuantityExpr::Fixed { value: 1 },
+                    tag::<_, _, OracleError<'_>>("an additional "),
+                ),
+                map_res(
+                    terminated(nom_primitives::parse_number, tag(" additional ")),
+                    |count| i32::try_from(count).map(|value| QuantityExpr::Fixed { value }),
+                ),
+            ))
+            .parse(input)?;
+            let (input, first_counter_type) = nom_primitives::parse_counter_type_typed(input)?;
+            let (input, _) = alt((
+                tag::<_, _, OracleError<'_>>(" counter on it"),
+                tag(" counters on it"),
+            ))
+            .parse(input)?;
+            let (input, _) = tag::<_, _, OracleError<'_>>(" if it's a ").parse(input)?;
+            let (input, first_types) = nom_quantity::parse_type_filter_list(input)?;
+            let first_type = match first_types.as_slice() {
+                [type_filter] => type_filter.clone(),
+                many => TypeFilter::AnyOf(many.to_vec()),
+            };
+            let (input, _) = tag::<_, _, OracleError<'_>>(" and ").parse(input)?;
+            let (input, second_count) = alt((
+                value(
+                    QuantityExpr::Fixed { value: 1 },
+                    tag::<_, _, OracleError<'_>>("an additional "),
+                ),
+                map_res(
+                    terminated(nom_primitives::parse_number, tag(" additional ")),
+                    |count| i32::try_from(count).map(|value| QuantityExpr::Fixed { value }),
+                ),
+            ))
+            .parse(input)?;
+            let (input, second_counter_type) = nom_primitives::parse_counter_type_typed(input)?;
+            let (input, _) = alt((
+                tag::<_, _, OracleError<'_>>(" counter on it"),
+                tag(" counters on it"),
+            ))
+            .parse(input)?;
+            let (input, _) = opt(tag::<_, _, OracleError<'_>>(".")).parse(input)?;
+            Ok((
+                input,
+                (
+                    TargetFilter::Typed(TypedFilter::new(first_type)),
+                    first_counter_type,
+                    first_count,
+                    second_filter.clone(),
+                    second_counter_type,
+                    second_count,
+                ),
+            ))
+        })
+        .parse(input)
+    })
+}
+
 /// CR 614.1c + CR 614.12: the typed entry gate for an anaphoric entry-counter rider —
-/// `Some` exactly when `body` is the singular-subject rider (all-consuming, optional
-/// final ".") and `cond` converts through `card_type_condition_as_entry_this_way`.
-/// The distributive plural subject ("each of them enters with …") is not admitted:
-/// no printed rider gates it in a form this conversion represents (Semester's End's
-/// compound creature/planeswalker rider is not consumed whole), so it stays a later gate.
+/// `Some` exactly when `body` is a singular or supported two-rider distributive
+/// entry-counter clause (all-consuming, optional final ".") and `cond` converts
+/// through `card_type_condition_as_entry_this_way`. Longer compound riders remain
+/// visible as unsupported rather than being partially consumed.
 pub(super) fn anaphoric_entry_counter_gate(
     cond: &AbilityCondition,
     body: &str,
 ) -> Option<AbilityCondition> {
+    if let Some((_, _, _, second_filter, _, _)) =
+        parse_compound_anaphoric_entry_counter_body(cond, body)
+    {
+        return Some(AbilityCondition::ZoneChangedThisWay {
+            filter: second_filter,
+            destination: Some(Zone::Battlefield),
+        });
+    }
     nom_parse_lower(&body.trim().to_lowercase(), |i| {
         all_consuming(terminated(
             super::parse_single_moved_object_enters_with_counters,

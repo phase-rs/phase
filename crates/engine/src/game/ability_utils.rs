@@ -322,7 +322,7 @@ pub fn build_resolved_from_def_with_targets(
     // CR 608.2c: Carry the parser-stamped list-slot identity through so a
     // further target slot of one instruction ("destroy target artifact, target
     // creature, ...") continues the instruction its preceding slot began.
-    resolved.instruction_join = def.instruction_join;
+    resolved.instruction_join = Some(def.instruction_join);
     // CR 700.2b + CR 603.3c: Carry the reflexive modal choice + per-mode abilities
     // through so try_materialize_reflexive_trigger can route a gated modal
     // trigger (Caesar) to AbilityModeChoice instead of resolving the modes
@@ -13417,9 +13417,9 @@ fn restamp_chosen_group_targets(ability: &mut ResolvedAbility) {
         let mut targets = node.target_occurrences();
         let mut child = node.sub_ability.as_deref();
         if let Some(next) = child {
-            if next.instruction_join == crate::types::ability::InstructionJoin::ListSlot {
+            if next.instruction_join == Some(crate::types::ability::InstructionJoin::ListSlot) {
                 while let Some(list_slot) = child.filter(|child| {
-                    child.instruction_join == crate::types::ability::InstructionJoin::ListSlot
+                    child.instruction_join == Some(crate::types::ability::InstructionJoin::ListSlot)
                 }) {
                     targets.extend(list_slot.target_occurrences());
                     child = list_slot.sub_ability.as_deref();
@@ -18446,6 +18446,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -26351,6 +26352,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -26392,6 +26394,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),

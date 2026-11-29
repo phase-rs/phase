@@ -6,9 +6,10 @@ use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
-    ControllerRef, Duration, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
-    LibraryPosition, LibraryShuffleMode, OpponentMayScope, QuantityExpr, ResolvedAbility,
-    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
+    EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
+    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -444,6 +445,52 @@ pub(crate) fn resolve_enters_under_player(
     }
 }
 
+/// CR 609.3 + CR 402.3: a mandatory, rider-free hand pick takes what exists.
+///
+/// The printed hand class ("target opponent exiles two cards from their hand")
+/// lets its owner choose from however many cards the hand holds; a one-card
+/// hand still exiles that card (Aim for the Head, Vessel of Malignity, Witness
+/// the End rulings). This predicate is scoped to that mandatory, rider-free
+/// hand-origin exile only. A graveyard origin, an optional pick, an
+/// `optional_for` fan-out, and a rider that reads the pick's own outcome are
+/// outside this change's scope and keep their prior behavior unchanged; saying
+/// nothing about whether that behavior is right. (Egon, God of Death's counted
+/// graveyard exile is a resolution cost, CR 118.12 + CR 118.3, not evidence
+/// about ordinary graveyard-zone moves.)
+fn hand_pick_takes_what_exists(ability: &ResolvedAbility) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            ..
+        }
+    ) || ability.optional
+        || ability.optional_for.is_some()
+    {
+        return false;
+    }
+    let mut rider = ability.sub_ability.as_deref();
+    while let Some(node) = rider {
+        if node.condition.as_ref().is_some_and(reads_preceding_outcome) {
+            return false;
+        }
+        rider = node.sub_ability.as_deref();
+    }
+    true
+}
+
+/// CR 608.2c: "if you do" / "if you can't" riders gate on what the pick
+/// actually performed, so the pick's count cannot be clamped beneath them.
+fn reads_preceding_outcome(condition: &AbilityCondition) -> bool {
+    crate::types::ability::condition_depends_on_effect_performed(condition)
+        || matches!(
+            condition,
+            AbilityCondition::Not { condition }
+                if matches!(condition.as_ref(), AbilityCondition::ZoneChangedThisWay { .. })
+        )
+}
+
 /// CR 608.2c: Resolution-time choices use the resolved legal-cardinality bounds
 /// of the instruction, including a successful zero-card choice.
 fn resolution_choice_cardinality(
@@ -452,6 +499,27 @@ fn resolution_choice_cardinality(
     eligible_count: usize,
     up_to: bool,
 ) -> (usize, usize, bool) {
+    // CR 609.3: a mandatory, rider-free hand pick resolves its count against
+    // the hand's own population, so a short hand takes what exists instead of
+    // erroring out of `resolve_multi_target_bounds`. An unbound quantity (X, a
+    // named choice) keeps the ladder below.
+    if hand_pick_takes_what_exists(ability) {
+        if let Some(spec) = ability.multi_target.as_ref() {
+            if let Ok(bounds) = crate::game::ability_utils::resolve_multi_target_bounds(
+                state,
+                ability,
+                spec,
+                usize::MAX,
+            ) {
+                return (
+                    bounds.max.min(eligible_count),
+                    bounds.min.min(eligible_count),
+                    bounds.min != bounds.max,
+                );
+            }
+        }
+    }
+
     let Some(spec) = ability.multi_target.as_ref() else {
         // CR 608.2d: the singular return from a settled instruction result
         // requires choosing one card when a legal card is available.
@@ -2652,29 +2720,30 @@ impl EntryGateContext {
     /// The entry descriptor of a `ChangeZone` ability; `None` for any other
     /// effect, which keeps the pre-move read.
     fn from_change_zone(state: &GameState, ability: &ResolvedAbility) -> Option<Self> {
-        let Effect::ChangeZone {
-            destination,
-            enters_under,
-            enter_transformed,
-            ..
-        } = &ability.effect
-        else {
-            return None;
+        let (effect_name, destination, enters_under, enter_transformed) = match &ability.effect {
+            Effect::ChangeZone {
+                destination,
+                enters_under,
+                enter_transformed,
+                ..
+            } => ("ChangeZone", *destination, enters_under, *enter_transformed),
+            Effect::ChangeZoneAll {
+                destination,
+                enters_under,
+                ..
+            } => ("ChangeZoneAll", *destination, enters_under, false),
+            _ => return None,
         };
-        let controller_override = match resolve_enters_under_player(
-            state,
-            ability,
-            "ChangeZone",
-            enters_under.as_ref(),
-        ) {
-            Ok(controller_override) => controller_override,
-            // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
-            Err(_) => return None,
-        };
+        let controller_override =
+            match resolve_enters_under_player(state, ability, effect_name, enters_under.as_ref()) {
+                Ok(controller_override) => controller_override,
+                // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
+                Err(_) => return None,
+            };
         Some(Self {
-            destination: *destination,
+            destination,
             controller_override,
-            enter_transformed: *enter_transformed,
+            enter_transformed,
         })
     }
 }
@@ -2759,8 +2828,9 @@ pub(crate) fn resolve_change_zone_member_entries(
 /// Each gate consumer (`enter_with_counters_for_object`, `effective_enter_mods`,
 /// and through them `resolve_change_zone_member_entry`) builds its own
 /// projection, and only when its gate is non-empty, so an entrant costs at most
-/// two projections. No printed card carries both gates on one
-/// entrant, so one shared projection is not threaded through the two call paths.
+/// two projections. Multiple independent gates may apply to the same entrant
+/// (as Semester's End's ruling permits), so one shared projection is not
+/// threaded through the two call paths.
 fn entry_gate_projection(
     state: &GameState,
     obj_id: ObjectId,
@@ -4095,6 +4165,7 @@ pub fn resolve_all(
         enter_tapped,
         enters_attacking,
         enter_with_counters,
+        conditional_enter_with_counters,
         effect_library_position,
         library_shuffle,
         random_order,
@@ -4108,6 +4179,7 @@ pub fn resolve_all(
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile: _,
             library_position,
             library_shuffle,
@@ -4135,6 +4207,7 @@ pub fn resolve_all(
                 *enter_tapped,
                 *enters_attacking,
                 resolved_counters,
+                conditional_enter_with_counters.clone(),
                 library_position.clone(),
                 *library_shuffle,
                 *random_order,
@@ -4444,6 +4517,25 @@ pub fn resolve_all(
         use rand::seq::SliceRandom;
         matching.shuffle(state.rng.draw(RandomDraw::Placement));
     }
+    // CR 603.6a + CR 614.12: resolve every member's entry replacement against
+    // the same pre-event board before the first member moves. The concrete
+    // records are then reused by staged delivery, sequential delivery, and all
+    // pause/resume carriers.
+    let entry_spec = ChangeZoneEntrySpec {
+        entry: EntryGateContext {
+            destination: dest_zone,
+            controller_override: enters_under_player,
+            enter_transformed: false,
+        },
+        source_id: ability.source_id,
+        enter_with_counters: &enter_with_counters,
+        conditional_enter_with_counters: &conditional_enter_with_counters,
+        enter_tapped,
+        enters_attacking,
+        enters_modified_if: None,
+    };
+    let member_entries =
+        resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &matching);
     // CR 701.20d: the members are delivered one at a time, but the instruction
     // reorders the library once; settle reveal retirement for the whole set.
     // A CR 616.1 pause inside the loop hands the operation to the resume
@@ -4488,15 +4580,6 @@ pub fn resolve_all(
             enter_attached_to: None,
             with_entry_effect: with_entry_effect.clone(),
         };
-        let member_entries: Vec<ChangeZoneMemberEntry> = matching
-            .iter()
-            .map(|&object_id| ChangeZoneMemberEntry {
-                object_id,
-                enter_with_counters: enter_with_counters.clone(),
-                enter_tapped,
-                enters_attacking,
-            })
-            .collect();
         let requests = change_zone_member_requests(&ctx, &member_entries);
         let tail = crate::types::game_state::ChangeZoneBatchTail {
             group_id: logical_zone_change_group.logical_group_id,
@@ -4551,6 +4634,7 @@ pub fn resolve_all(
     }
     for (i, obj_id) in matching.iter().enumerate() {
         let obj_id = *obj_id;
+        let member_entry = &member_entries[i];
         // CR 400.3: Each object's actual current zone is the source zone for the
         // move. Single-zone callers pass `origin_zones = [zone]`; multi-zone
         // callers (e.g. "search graveyard, hand, and library") let each object's
@@ -4594,11 +4678,11 @@ pub fn resolve_all(
                 ability.source_id,
                 ability.duration.as_ref(),
                 false,
-                enter_tapped,
-                enters_attacking,
+                member_entry.enter_tapped,
+                member_entry.enters_attacking,
                 crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
                 enters_under_player,
-                &enter_with_counters,
+                &member_entry.enter_with_counters,
                 face_down_profile.as_ref(),
                 ability.context.face_down_in_exile,
                 with_entry_effect.as_deref(),
@@ -4682,17 +4766,9 @@ pub fn resolve_all(
                         paused_current,
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -4751,17 +4827,9 @@ pub fn resolve_all(
                         }),
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -5076,6 +5144,145 @@ mod tests {
         assert_eq!(
             exact_scoped_graveyard_exile_is_infeasible(&state, &ability),
             Some(false)
+        );
+    }
+
+    /// A mandatory resolution-time counted exile from `origin`, shaped like the
+    /// printed class ("exile two cards from their hand/graveyard"): the owner
+    /// chooses from the named zone, `ScopedPlayer` bound to its controller.
+    fn counted_zone_exile_ability(origin: Zone, optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(origin),
+                destination: Zone::Exile,
+                target: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer,
+                    },
+                    FilterProp::InZone { zone: origin },
+                ])),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 3 }));
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        ability.set_scoped_player_recursive(PlayerId(0));
+        ability
+    }
+
+    fn hand_cards(state: &mut GameState, count: usize) -> Vec<ObjectId> {
+        (0..count)
+            .map(|index| {
+                create_object(
+                    state,
+                    CardId(index as u64 + 1),
+                    PlayerId(0),
+                    format!("Hand Card {index}"),
+                    Zone::Hand,
+                )
+            })
+            .collect()
+    }
+
+    /// CR 609.3 + CR 402.3: a mandatory hand pick takes what exists. Three or
+    /// two eligible cards ask for exactly that many; one eligible card takes
+    /// the prompt-free single-eligible shortcut. Reverted, the exact-3 spec
+    /// errors at every population below three and nothing is exiled.
+    #[test]
+    fn counted_mandatory_hand_exile_takes_what_exists() {
+        for (eligible, expected) in [(3, 3), (2, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let cards = hand_cards(&mut state, eligible);
+            let ability = counted_zone_exile_ability(Zone::Hand, false);
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+            let WaitingFor::EffectZoneChoice {
+                player,
+                cards: offered,
+                count,
+                min_count,
+                up_to,
+                zone,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!(
+                    "{eligible} eligible cards must open a hand pick, got {:?}",
+                    state.waiting_for
+                );
+            };
+            assert_eq!(
+                (*player, *count, *min_count, *up_to, *zone),
+                (PlayerId(0), expected, expected, false, Zone::Hand),
+                "{eligible} eligible cards"
+            );
+            let mut offered_now = offered.to_vec();
+            let mut expected_cards = cards.clone();
+            offered_now.sort();
+            expected_cards.sort();
+            assert_eq!(offered_now, expected_cards, "the hand is the whole offer");
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let only = hand_cards(&mut state, 1)[0];
+        let ability = counted_zone_exile_ability(Zone::Hand, false);
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
+            "one eligible card takes the single-eligible shortcut, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(state.objects[&only].zone, Zone::Exile);
+        assert!(!state.cost_payment_failed_flag);
+    }
+
+    /// CR 609.3 + CR 402.3: the clamp predicate is scoped to the mandatory,
+    /// rider-free hand-origin exile. A graveyard origin and the optional and
+    /// outcome-reading rider shapes are outside this change's scope, so each
+    /// row asserts only that [`hand_pick_takes_what_exists`] is false for it,
+    /// not what those shapes should do.
+    #[test]
+    fn hand_pick_clamp_predicate_declines_graveyard_optional_and_rider_shapes() {
+        assert!(
+            hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, false)),
+            "the mandatory hand pick is the clamp's subject"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Graveyard, false)),
+            "a graveyard origin is outside the hand class"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, true)),
+            "an optional hand pick keeps its own offer gate"
+        );
+
+        // Hand with an "if you can't" rider: the rider reads the outcome.
+        let mut ridered = counted_zone_exile_ability(Zone::Hand, false);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+        rider.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Exile),
+            }),
+        });
+        ridered.sub_ability = Some(Box::new(rider));
+        assert!(
+            !hand_pick_takes_what_exists(&ridered),
+            "a rider that reads the pick's outcome keeps its own gate"
         );
     }
 
@@ -6307,6 +6514,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -6920,6 +7128,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -9795,6 +10004,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -9850,6 +10060,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -9944,6 +10155,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10022,6 +10234,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10092,6 +10305,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10170,6 +10384,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10207,6 +10422,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10285,6 +10501,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10393,6 +10610,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -10892,6 +11110,7 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -11310,6 +11529,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
@@ -11372,6 +11592,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
@@ -13224,6 +13445,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13367,6 +13589,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13423,6 +13646,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13535,6 +13759,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13638,6 +13863,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13776,6 +14002,7 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -13991,6 +14218,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14063,6 +14291,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14149,6 +14378,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14227,6 +14457,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile {
                     power: Some(2),
                     toughness: Some(2),
@@ -14314,6 +14545,7 @@ mod tests {
                 enter_tapped: EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14389,6 +14621,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14432,6 +14665,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile::vanilla_2_2()),
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -15209,6 +15443,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -15406,6 +15641,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -15858,6 +16094,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -17663,6 +17900,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -18012,6 +18250,7 @@ mod exile_card_population_tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),

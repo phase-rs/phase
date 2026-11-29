@@ -1235,6 +1235,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             target,
             enters_under,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile,
             origin: _,
             destination: _,
@@ -1253,6 +1254,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                     acc = acc.or(scan_controller_ref(controller));
                 }
                 for (_counter_type, qty) in enter_with_counters {
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+                for (_filter, _counter_type, qty) in conditional_enter_with_counters {
+                    acc = acc.or(scan_target_filter(_filter, target_ctx, mode));
                     acc = acc.or(scan_quantity_expr(qty, mode));
                 }
                 if face_down_profile.is_some() {
@@ -11821,6 +11826,7 @@ mod tests {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),

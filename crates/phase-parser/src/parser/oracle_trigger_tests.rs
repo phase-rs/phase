@@ -3532,20 +3532,37 @@ fn name_sticker_goblin_parses_complete_trigger_and_die_table() {
 #[test]
 fn source_zone_contraction_is_context_gated() {
     assert_eq!(
-        source_zone_contraction_tail("it's on the battlefield and you control a creature", true),
+        source_state_contraction_tail("it's on the battlefield and you control a creature", true),
         Some(" on the battlefield and you control a creature")
     );
     assert_eq!(
-        source_zone_contraction_tail("it’s in your graveyard, return it", true),
+        source_state_contraction_tail("it’s in your graveyard, return it", true),
         Some(" in your graveyard, return it")
     );
     assert_eq!(
-        source_zone_contraction_tail("it on the battlefield", true),
+        source_state_contraction_tail("it on the battlefield", true),
         None
     );
-    assert_eq!(source_zone_contraction_tail("it's a Goblin", true), None);
+    assert_eq!(source_state_contraction_tail("it's a Goblin", true), None);
+    // CR 301.5a + CR 303.4: the attachment-state tails bind only on a self trigger.
+    // A bare "it's equipped" tail is not accepted: its only printed user (Tetsuo,
+    // Imperial Champion) carries a modal whose Equipment aggregate is not yet scoped
+    // to the attached Equipment, so the trigger stays unparsed rather than live.
     assert_eq!(
-        source_zone_contraction_tail("it's on the battlefield", false),
+        source_state_contraction_tail("it's equipped, choose one", true),
+        None
+    );
+    assert_eq!(
+        source_state_contraction_tail("it's enchanted or equipped, create a token", true),
+        Some(" enchanted or equipped, create a token")
+    );
+    assert_eq!(source_state_contraction_tail("it's equipped", false), None);
+    assert_eq!(
+        source_state_contraction_tail("it's enchanting a creature", true),
+        None
+    );
+    assert_eq!(
+        source_state_contraction_tail("it's on the battlefield", false),
         None,
         "event-object trigger contexts must not be retargeted to the source"
     );
@@ -25210,17 +25227,99 @@ fn discard_trigger_rejects_unconsumed_type_qualifier_tail() {
 }
 
 #[test]
-fn discard_trigger_accepts_or_tail_event_branch() {
-    let def = parse_trigger_line(
+fn discard_or_mill_splits_into_two_triggers() {
+    // Lo and Li, Royal Advisors — verbatim printed Oracle text.
+    //
+    // CR 603.1 + CR 603.2: the sentence declares TWO triggered abilities, each
+    // independently evaluated against its own event; CR 701.17a supplies the
+    // mill event. Before `mills` was an event head, the splitter declined and
+    // the whole line parsed as ONE `Discarded` trigger with the mill half
+    // silently dropped — the shape this test replaces pinned through the
+    // single-line entry point, which bypasses the splitter.
+    let triggers = parse_trigger_lines(
         "Whenever an opponent discards a card or mills one or more cards, put a +1/+1 counter on each Advisor you control.",
         "Lo and Li, Royal Advisors",
     );
-    assert_eq!(def.mode, TriggerMode::Discarded);
-    assert!(matches!(
-        def.valid_card,
-        Some(TargetFilter::Typed(TypedFilter { ref type_filters, .. }))
-            if type_filters == &[TypeFilter::Card]
-    ));
+    assert_eq!(
+        triggers.len(),
+        2,
+        "expected two trigger definitions: {triggers:#?}"
+    );
+
+    // First half — "Whenever an opponent discards a card": one firing per
+    // discarded card, so NOT batched. The "one or more" belongs to the mill
+    // half only.
+    let discarded = &triggers[0];
+    assert_eq!(discarded.mode, TriggerMode::Discarded);
+    assert!(
+        !discarded.batched,
+        "the discard half has no \"one or more\""
+    );
+    assert!(
+        matches!(
+            discarded.valid_target,
+            Some(TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            }))
+        ),
+        "discard half must be opponent-scoped, got {:?}",
+        discarded.valid_target
+    );
+    assert!(
+        matches!(
+            discarded.valid_card,
+            Some(TargetFilter::Typed(TypedFilter { ref type_filters, .. }))
+                if type_filters == &[TypeFilter::Card]
+        ),
+        "discard half must carry the printed Card filter, got {:?}",
+        discarded.valid_card
+    );
+
+    // Second half — "Whenever an opponent mills one or more cards": batched
+    // (CR 603.2c: one firing per mill instruction, not per milled card) and
+    // opponent-scoped. The active-voice mill arm binds the scope to the MILLED
+    // CARD (`valid_card.controller == Opponent`: it lives in the milling
+    // opponent's library) and leaves `valid_target` unset — that is the shape
+    // `trigger_matchers::match_milled` reads. Must never be `Unknown`.
+    let milled = &triggers[1];
+    assert_eq!(milled.mode, TriggerMode::Milled);
+    assert!(
+        milled.batched,
+        "\"one or more\" on the mill half stamps batched"
+    );
+    assert_eq!(
+        milled.valid_target, None,
+        "the active-voice mill arm scopes the card, not a target"
+    );
+    assert!(
+        matches!(
+            milled.valid_card,
+            Some(TargetFilter::Typed(TypedFilter {
+                ref type_filters,
+                controller: Some(ControllerRef::Opponent),
+                ..
+            })) if type_filters == &[TypeFilter::Card]
+        ),
+        "mill half must carry the printed Card filter scoped to the opponent's library, got {:?}",
+        milled.valid_card
+    );
+
+    // Both halves share the printed effect.
+    for def in &triggers {
+        let execute = def.execute.as_ref().expect("both halves carry the effect");
+        assert!(
+            matches!(
+                execute.effect.as_ref(),
+                Effect::PutCounterAll {
+                    counter_type: CounterType::Plus1Plus1,
+                    ..
+                }
+            ),
+            "both halves must carry the printed PutCounterAll effect, got {:?}",
+            execute.effect
+        );
+    }
 }
 
 #[test]
@@ -34165,6 +34264,112 @@ fn compound_or_create_or_sacrifice_token() {
     assert_eq!(triggers.len(), 2);
     assert_eq!(triggers[0].mode, TriggerMode::TokenCreated);
     assert_eq!(triggers[1].mode, TriggerMode::Sacrificed);
+}
+
+#[test]
+fn enters_or_specializes_splits_into_changeszone_and_specializes() {
+    // The complete printed class of "When this creature enters or specializes,
+    // …" (corpus census: five cards). Digital-only Specialize is not in the
+    // Comprehensive Rules (absent from both the pinned 2026-09-25 edition and
+    // the 2026-11-06 latest edition); the split itself is the ordinary
+    // CR 603.1 + CR 603.2 reading — two independent trigger events sharing one
+    // effect. Every Oracle text below is verbatim from the card-data export.
+    //
+    // Pre-fix the `enter` arm of `try_parse_event` prefix-matched "enters",
+    // left "s or specializes" unconsumed, and returned a single `ChangesZone`
+    // trigger with the specialize half silently dropped.
+    let printed = [
+        (
+            "Lae'zel, Blessed Warrior",
+            "When this creature enters or specializes, seek a nonland permanent card with mana value 3 or less.",
+        ),
+        (
+            "Lae'zel, Callous Warrior",
+            "When this creature enters or specializes, return up to two target creature cards with total mana value 3 or less from your graveyard to the battlefield.",
+        ),
+        (
+            "Lae'zel, Wrathful Warrior",
+            "When this creature enters or specializes, create two 1/1 white Soldier creature tokens.",
+        ),
+        (
+            "Lae'zel, Illithid Thrall",
+            "When this creature enters or specializes, conjure a duplicate of a random creature card from an opponent's library into your hand. It perpetually gains prismatic.",
+        ),
+        (
+            "Lae'zel, Primal Warrior",
+            "When this creature enters or specializes, other creatures you control and creature cards in your hand perpetually get +1/+1.",
+        ),
+    ];
+
+    for (name, oracle) in printed {
+        let triggers = parse_trigger_lines(oracle, name);
+        assert_eq!(
+            triggers.len(),
+            2,
+            "{name}: \"enters or specializes\" must split into two trigger definitions, got {triggers:#?}"
+        );
+
+        // First half: "When this creature enters" — a self ETB.
+        let enters = &triggers[0];
+        assert_eq!(enters.mode, TriggerMode::ChangesZone, "{name}");
+        assert_eq!(enters.origin, None, "{name}: enters from nowhere");
+        assert_eq!(
+            enters.destination,
+            Some(Zone::Battlefield),
+            "{name}: enters the battlefield"
+        );
+        assert_eq!(
+            enters.valid_card,
+            Some(TargetFilter::SelfRef),
+            "{name}: the entering permanent is the source"
+        );
+
+        // Second half: "specializes" — the self Specialize trigger.
+        let specializes = &triggers[1];
+        assert_eq!(specializes.mode, TriggerMode::Specializes, "{name}");
+        assert_eq!(
+            specializes.valid_card,
+            Some(TargetFilter::SelfRef),
+            "{name}: the specializing permanent is the source"
+        );
+    }
+}
+
+#[test]
+fn specializes_or_attacks_splits_into_specializes_and_attacks() {
+    // Lukamina, Wolf Form — verbatim printed Oracle text. This is the class
+    // effect of admitting `specializes` to the event-head lexicon: the subject
+    // terminator now stops at the FIRST event ("specializes"), so the second
+    // half is a real `Attacks` trigger. Before, the first half's subject span
+    // absorbed "specializes" and the second half re-parsed as a DUPLICATE
+    // `Specializes` ("~ specializes attacks") — the attack leg never fired and
+    // the specialize leg would have fired twice.
+    let triggers = parse_trigger_lines(
+        "Whenever this creature specializes or attacks, create a 2/2 green Wolf creature token.",
+        "Lukamina, Wolf Form",
+    );
+    assert_eq!(triggers.len(), 2, "got {triggers:#?}");
+    assert_eq!(triggers[0].mode, TriggerMode::Specializes);
+    assert_eq!(triggers[0].valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(triggers[1].mode, TriggerMode::Attacks);
+    assert_eq!(triggers[1].valid_card, Some(TargetFilter::SelfRef));
+
+    // Both halves share the printed token effect.
+    for def in &triggers {
+        let execute = def.execute.as_ref().expect("both halves carry the effect");
+        assert!(
+            matches!(
+                execute.effect.as_ref(),
+                Effect::Token {
+                    name,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    ..
+                } if name == "Wolf"
+            ),
+            "both halves must create one Wolf token, got {:?}",
+            execute.effect
+        );
+    }
 }
 
 #[test]
@@ -48455,6 +48660,95 @@ fn or_split_carries_shared_adjunct_to_bare_leg() {
         let legs = parse_trigger_lines(line, name);
         assert_eq!(legs[0].description.as_deref(), Some(first_leg), "{name}");
     }
+}
+
+/// CR 301.5a + CR 303.4 + CR 603.4: on a self trigger, a bare single-state
+/// source-bound "it's enchanted" is hoisted to the trigger condition through
+/// the shared grammar (Krond the Dawn-Clad). A COMPOUND attachment-state gate
+/// ("it's enchanted or equipped", Warchanter Skald) is deliberately not
+/// hoisted: the trigger collector reads attachment state after the resolution
+/// rather than at the event, so the trigger stays unparsed and its body is an
+/// honest `Effect::Unimplemented`.
+///
+/// The Krond half parses the card's FULL printed Oracle text (the
+/// "Flying, vigilance" keyword line plus the trigger), so the hoist is proven
+/// on a real card rather than on a hand-trimmed trigger line; the Skald half
+/// stays on that card's single printed line.
+#[test]
+fn self_trigger_bare_its_attachment_state_hoists_the_intervening_if() {
+    let parsed = parse_oracle_text(
+        "Flying, vigilance\nWhenever Krond attacks, if it's enchanted, exile target permanent.",
+        "Krond the Dawn-Clad",
+        &[],
+        &["Creature".to_string()],
+        &["Archon".to_string()],
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        1,
+        "the full printed text must produce exactly one trigger: {:?}",
+        parsed.triggers
+    );
+    let krond = &parsed.triggers[0];
+    assert_eq!(krond.mode, TriggerMode::Attacks);
+    assert!(
+        matches!(
+            &krond.condition,
+            Some(TriggerCondition::SourceMatchesFilter { filter })
+                if filter_contains_filter_prop(filter, &|prop| matches!(
+                    prop,
+                    FilterProp::HasAttachment { kind, .. } if *kind == AttachmentKind::Aura
+                ))
+        ),
+        "expected an Aura attachment gate, got {:?}",
+        krond.condition
+    );
+    let skald = parse_trigger_line(
+        "Whenever this creature becomes tapped, if it's enchanted or equipped, create a 2/1 red Dwarf Berserker creature token.",
+        "Warchanter Skald",
+    );
+    assert_eq!(skald.mode, TriggerMode::Taps);
+    assert!(
+        skald.condition.is_none(),
+        "the compound attachment-state gate must not hoist: {:?}",
+        skald.condition
+    );
+    // CR 603.4: the unhoisted gate fails the trigger closed instead of firing
+    // on attachment state read after the resolution.
+    assert!(matches!(
+        skald
+            .execute
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::Unimplemented { .. })
+    ));
+}
+
+/// Negative twin: on a trigger whose subject is not the source, "it" names the
+/// event object, so the bare `it's enchanted` must not be rebound to the source:
+/// the intervening-if stays unhoisted and the trigger fails closed (reach guard:
+/// the head parsed as an attack trigger). No printed card has this exact shape
+/// (the nearest, Krond the Dawn-Clad, is a self trigger), so the subject name is a
+/// placeholder: the check is of the shared grammar, not of a card.
+#[test]
+fn non_self_trigger_bare_its_attachment_state_is_not_rebound_to_the_source() {
+    let def = parse_trigger_line(
+        "Whenever a creature you control attacks, if it's enchanted, draw a card.",
+        "Test Subject Of Nothing",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks);
+    assert!(
+        def.condition.is_none(),
+        "a non-self trigger must not bind `it` to the trigger source and must not invent a condition: {:?}",
+        def.condition
+    );
+    // CR 603.4: the unbound guard fails the trigger closed instead of firing unconditionally.
+    assert!(matches!(
+        def.execute
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::Unimplemented { .. })
+    ));
 }
 
 /// CR 608.2c: "Then for each opponent, … that player's graveyard …"

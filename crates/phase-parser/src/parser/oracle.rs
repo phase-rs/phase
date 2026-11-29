@@ -5757,6 +5757,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: Vec::new(),
+        conditional_enter_with_counters: Vec::new(),
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),

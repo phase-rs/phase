@@ -302,6 +302,80 @@ fn compare_population(raw: &Map<String, Value>, populations: &[(&ConfirmedMispar
     }
 }
 
+/// Krond the Dawn-Clad is fenced by its committed row: its `exile target permanent`
+/// uses the shared `TypeFilter::Permanent` matcher, which
+/// rejects a battlefield permanent that lost all types; the shared-predicate fix is
+/// a follow-up. Warchanter Skald's compound "if it's enchanted or equipped" gate
+/// is deliberately not parsed: the trigger collector would read attachment state
+/// after the whole resolution (an effect such as Croaking Curse taps the creature
+/// and then attaches a Role) instead of at the event, contrary to CR 603.4, so
+/// its trigger stays an honest `Effect::Unimplemented` gap exactly as on main and
+/// it needs no committed row. The remaining claimed card, Novice Knight, stays
+/// supported and gap-free.
+/// Sarevok, Deathbringer (a typeless permanent leaving is not counted) keeps its
+/// committed row; its gate stays unparsed (`unclaimed_history_gates_stay_unparsed`),
+/// so its trigger fails closed. Sandstalker Moloch (shared dig path, ticket 359)
+/// keeps its existing unparsed-condition gap with no row: its gate stays unparsed,
+/// so its trigger fails closed too.
+#[test]
+fn intervening_if_unclaimed_cards_stay_unsupported_and_claimed_cards_stay_supported() {
+    let committed = ConfirmedMisparses::committed();
+    for (key, class) in [
+        ("sarevok, deathbringer", MisparseClass::ConditionWrong),
+        ("krond the dawn-clad", MisparseClass::TargetWrong),
+    ] {
+        assert_eq!(committed.class_of(key), Some(class), "committed row: {key}");
+    }
+    let claimed = ["novice knight"];
+    let fenced = [("krond the dawn-clad", MisparseClass::TargetWrong)];
+    for (key, class) in fenced {
+        assert_eq!(
+            fixture()[key]["metadata"]["confirmed_misparse"].clone(),
+            serde_json::to_value(class).unwrap(),
+            "the committed fixture row carries the stamped class: {key}"
+        );
+    }
+    let pool: Map<String, Value> = fenced
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(claimed.iter().copied())
+        .map(|key| (key.to_string(), fixture()[key].clone()))
+        .collect();
+    let before = report(&database(&stamped_export(
+        &pool,
+        &ConfirmedMisparses::empty(),
+    )));
+    let after = report(&database(&stamped_export(&pool, committed)));
+    for (key, class) in fenced {
+        assert!(before[key].supported, "its gate parses on its own: {key}");
+        assert!(
+            !after[key].supported,
+            "unclaimed card must report a gap: {key}"
+        );
+        assert!(
+            handlers(&after[key]).contains(&class.handler()),
+            "typed Misparse gap: {key}"
+        );
+        assert_eq!(
+            serde_json::to_value(&before[key].parse_details).unwrap(),
+            serde_json::to_value(&after[key].parse_details).unwrap(),
+            "the marker changes support, never the parse: {key}"
+        );
+    }
+    for key in claimed {
+        assert_eq!(
+            committed.class_of(key),
+            None,
+            "claimed card has no row: {key}"
+        );
+        assert!(after[key].supported, "claimed card is supported: {key}");
+        assert!(
+            after[key].gap_details.is_empty(),
+            "claimed card is gap-free: {key}"
+        );
+    }
+}
+
 #[test]
 fn confirmed_misparse_fixture_population_and_unlisted_invariance() {
     compare_population(

@@ -1586,6 +1586,15 @@ pub enum GameEvent {
         // actor. Defaults to `PlayerId(0)` on pre-field serialized fixtures.
         #[serde(default)]
         actor: PlayerId,
+        /// CR 608.2c + CR 603.2c: how many events of the instruction that put the
+        /// counters precede this one, so two placements of one resolution that came
+        /// from different instructions are two events ("Whenever you put one or more
+        /// counters on a creature" triggers once for each) while placements of one
+        /// instruction are one simultaneous event. `None` when no watched instruction
+        /// was open at the emit site, or the placement was made inside a counted
+        /// repeat; such placements are indistinguishable and group together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_lead: Option<InstructionLead>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2528,6 +2537,40 @@ mod tests {
             }
             other => panic!("expected AbilityActivated, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn counter_added_instruction_lead_round_trips_and_defaults_for_legacy_events() {
+        let mut event = GameEvent::CounterAdded {
+            object_id: ObjectId(7),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            actor: PlayerId(1),
+            instruction_lead: Some(InstructionLead(0)),
+        };
+        let mut json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["data"]["instruction_lead"], 0);
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(json.clone()).unwrap(),
+            event
+        );
+
+        json["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("instruction_lead");
+        let GameEvent::CounterAdded {
+            instruction_lead, ..
+        } = &mut event
+        else {
+            unreachable!();
+        };
+        *instruction_lead = None;
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(json.clone()).unwrap(),
+            event
+        );
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
     }
 
     #[test]
