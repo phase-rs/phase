@@ -72,6 +72,24 @@ fn counter_count(state: &GameState, object: ObjectId, kind: &CounterType) -> u32
         .unwrap_or(0)
 }
 
+/// The activation is fully done: nothing is left on the stack and the engine is
+/// back at priority for its controller, so the assertions that follow read a
+/// settled board rather than a partially resolved one.
+fn assert_resolution_settled(state: &GameState) {
+    assert!(
+        state.stack.is_empty(),
+        "the resolution must finish at priority with an empty stack, \
+         but the stack still holds {:?}",
+        state.stack
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the resolution must finish at priority with an empty stack, \
+         but the engine is waiting on {:?}",
+        state.waiting_for
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Hostile Hostel
 // ---------------------------------------------------------------------------
@@ -117,6 +135,7 @@ fn hostel_third_soul_counter_removes_counters_transforms_and_untaps() {
         .activate(hostel, ability)
         .pay_with(&[fodder])
         .resolve();
+    assert_resolution_settled(runner.state());
 
     {
         let object = &runner.state().objects[&hostel];
@@ -157,6 +176,7 @@ fn hostel_second_soul_counter_only_adds_a_counter() {
         .activate(hostel, ability)
         .pay_with(&[fodder])
         .resolve();
+    assert_resolution_settled(runner.state());
 
     let object = &runner.state().objects[&hostel];
     assert!(!object.transformed, "two counters are below the threshold");
@@ -237,7 +257,9 @@ fn resolve_activation_answering_scry(
     let mut scry_prompts = 0;
     for _ in 0..20 {
         match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                return scry_prompts;
+            }
             WaitingFor::Priority { .. } => {
                 runner
                     .act(GameAction::PassPriority)
@@ -253,7 +275,10 @@ fn resolve_activation_answering_scry(
             other => panic!("unexpected prompt while resolving Treasure Map: {other:?}"),
         }
     }
-    scry_prompts
+    panic!(
+        "resolve_activation_answering_scry did not return to priority with an empty stack \
+         within its iteration bound"
+    );
 }
 
 /// CR 608.2c + CR 701.22a: with two prior landmark counters, the activation's
@@ -270,6 +295,7 @@ fn treasure_map_third_landmark_counter_transforms_and_makes_treasures() {
         scry_prompts, 1,
         "the seeded library card must force the Scry 1 to prompt"
     );
+    assert_resolution_settled(runner.state());
 
     {
         let object = &runner.state().objects[&map];
@@ -302,6 +328,7 @@ fn treasure_map_second_landmark_counter_does_not_transform() {
         scry_prompts, 1,
         "the seeded library card must force the Scry 1 to prompt"
     );
+    assert_resolution_settled(runner.state());
 
     let object = &runner.state().objects[&map];
     assert!(!object.transformed, "two counters are below the threshold");
@@ -407,7 +434,9 @@ fn resolve_stack_answering_scry(runner: &mut GameRunner) -> usize {
     let mut scry_prompts = 0;
     for _ in 0..24 {
         match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                return scry_prompts;
+            }
             WaitingFor::Priority { .. } => {
                 runner
                     .act(GameAction::PassPriority)
@@ -423,7 +452,10 @@ fn resolve_stack_answering_scry(runner: &mut GameRunner) -> usize {
             other => panic!("unexpected prompt while resolving the activation: {other:?}"),
         }
     }
-    scry_prompts
+    panic!(
+        "resolve_stack_answering_scry did not return to priority with an empty stack \
+         within its iteration bound"
+    );
 }
 
 /// CR 608.2c + CR 400.7 + CR 608.2h + CR 113.7a: the gated body of a Treasure
@@ -494,6 +526,7 @@ fn treasure_map_blinked_in_response_still_reads_the_activated_incarnation() {
         scry_prompts, 1,
         "the seeded library card must force the activation's Scry 1 to prompt"
     );
+    assert_resolution_settled(runner.state());
     assert_eq!(
         treasure_token_count(runner.state()),
         3,
