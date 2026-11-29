@@ -4695,6 +4695,51 @@ fn static_muraganda_petroglyphs() {
         .contains(&ContinuousModification::AddToughness { value: 2 }));
 }
 
+/// CR 113.1 + CR 113.3 + CR 509.1b: Jasmine Boreal of the Seven's static line.
+/// The affected population is this player's creatures with no abilities; the
+/// blocker filter is creatures with abilities, i.e. `Not(HasNoAbilities)` — the
+/// "with abilities" predicate that the type-phrase suffix arm must read.
+#[test]
+fn static_jasmine_boreal_blockers_with_abilities() {
+    let def = parse_static_line(
+        "Creatures you control with no abilities can't be blocked by creatures with abilities.",
+    )
+    .expect("static def");
+    let StaticMode::CantBeBlockedBy { filter } = &def.mode else {
+        panic!("expected CantBeBlockedBy, got {:?}", def.mode);
+    };
+    let TargetFilter::Typed(blocker) = filter else {
+        panic!("expected Typed blocker filter, got {filter:?}");
+    };
+    assert!(
+        blocker.type_filters.contains(&TypeFilter::Creature),
+        "blocker filter must be creatures, got {:?}",
+        blocker.type_filters
+    );
+    assert!(
+        blocker.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Not { prop } if matches!(prop.as_ref(), FilterProp::HasNoAbilities)
+        )),
+        "blocker filter must be Not(HasNoAbilities), got {:?}",
+        blocker.properties
+    );
+    let Some(TargetFilter::Typed(affected)) = &def.affected else {
+        panic!("expected Typed affected filter, got {:?}", def.affected);
+    };
+    assert!(
+        affected.type_filters.contains(&TypeFilter::Creature),
+        "affected must be creatures, got {:?}",
+        affected.type_filters
+    );
+    assert_eq!(affected.controller, Some(ControllerRef::You));
+    assert!(
+        affected.properties.contains(&FilterProp::HasNoAbilities),
+        "affected must be HasNoAbilities, got {:?}",
+        affected.properties
+    );
+}
+
 /// CR 509.1b + CR 609.4 + CR 702.14c: Ur-Drago's landwalk canceller produces
 /// `StaticMode::IgnoreLandwalkForBlocking { qualifier: Some("Swamp") }`.
 #[test]
@@ -30139,6 +30184,46 @@ fn static_cant_pay_life_or_sacrifice_nonland_permanents_emits_cost_locks() {
                 .type_filters
                 .contains(&TypeFilter::Non(Box::new(TypeFilter::Land)))
     )));
+}
+
+/// CR 701.21a + CR 101.2: Quark, Humble Proprietor's printed static line. The
+/// subject is the controller and the object phrase is Treasure tokens; no other
+/// static mode claims the line.
+#[test]
+fn static_cant_sacrifice_treasure_tokens_is_a_player_scoped_prohibition() {
+    let def = parse_static_line("You can't sacrifice Treasure tokens.").unwrap();
+    let StaticMode::CantSacrifice {
+        who: ProhibitionScope::Controller,
+        filter: TargetFilter::Typed(filter),
+    } = &def.mode
+    else {
+        panic!(
+            "expected a controller-scoped CantSacrifice, got {:?}",
+            def.mode
+        );
+    };
+    assert!(filter
+        .type_filters
+        .contains(&TypeFilter::Subtype("Treasure".to_string())));
+    assert!(filter.properties.contains(&FilterProp::Token));
+}
+
+/// CR 701.21a + CR 101.2: the player-scoped prohibition consumes the whole
+/// sentence. Call for Aid's one-shot "You can't sacrifice those creatures this
+/// turn." (an object-scoped transient on a spell, not a static) leaves a
+/// non-empty object phrase, so it is never claimed as `CantSacrifice`. The
+/// positive reach guard is Quark's line parsed in the same test, so the negative
+/// cannot be satisfied by the parser refusing every "can't sacrifice" sentence.
+#[test]
+fn static_cant_sacrifice_prohibition_rejects_the_one_shot_object_phrase() {
+    let quark = parse_static_line("You can't sacrifice Treasure tokens.")
+        .expect("REACH: Quark's line parses");
+    assert!(matches!(quark.mode, StaticMode::CantSacrifice { .. }));
+    assert!(
+        !parse_static_line("You can't sacrifice those creatures this turn.")
+            .is_some_and(|def| matches!(def.mode, StaticMode::CantSacrifice { .. })),
+        "a trailing duration is not part of the barred population"
+    );
 }
 
 #[test]

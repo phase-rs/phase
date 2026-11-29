@@ -4579,7 +4579,6 @@ are outside the detector's class.
 - Safe Passage
 - Scorching Winds
 - Self-Destruct
-- Semester's End
 - Sephiroth, Fabled SOLDIER
 - Serene Sunset
 - Seton's Desire
