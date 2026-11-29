@@ -4425,7 +4425,15 @@ pub(super) fn cast_permission_constraint_allows_cast(
             // combines here and falls back to the chosen-half value for any
             // on-stack caller — correct in both cases. A single-face object's
             // `effective_mana_value()` is identical to `mana_cost.mana_value()`.
-            comparator.evaluate(obj.effective_mana_value() as i32, *value)
+            // CR 709.3a: once a face has been elected for this cast (the
+            // resolution offer projects each face that way), only that face is
+            // evaluated, so its own mana value is the one compared.
+            let mana_value = if obj.cast_face_committed {
+                obj.spell_mana_value()
+            } else {
+                obj.effective_mana_value()
+            };
+            comparator.evaluate(mana_value as i32, *value)
         }
         Some(CastPermissionConstraint::ManaValue { comparator, value }) => {
             let Some(resulting_mv) = resulting_mv else {
