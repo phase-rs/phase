@@ -300,6 +300,7 @@ fn cast_eowyn(scenario: &mut GameScenario) -> ObjectId {
         mana(&[
             ManaType::Colorless,
             ManaType::Colorless,
+            ManaType::Colorless,
             ManaType::Red,
             ManaType::White,
         ]),
@@ -354,6 +355,11 @@ fn eowyn_gives_your_legendary_creatures_protection_from_each_color_of_the_exiled
         .as_legendary()
         .id();
     let commoner = scenario.add_creature(P0, "Nonlegendary ally", 2, 2).id();
+    let latecomer = scenario
+        .add_creature_to_hand(P0, "Late legend", 1, 1)
+        .as_legendary()
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+        .id();
     let victim = scenario
         .add_creature(P1, "Red-green brute", 5, 5)
         .with_color(vec![ManaColor::Red, ManaColor::Green])
@@ -387,29 +393,14 @@ fn eowyn_gives_your_legendary_creatures_protection_from_each_color_of_the_exiled
         "a nonlegendary creature gains nothing: {commoner_kws:?}"
     );
 
-    // CR 611.2c: the affected set is fixed when the effect begins.
-    let latecomer = {
-        let state = runner.state_mut();
-        let id = engine::game::zones::create_object(
-            state,
-            engine::types::CardId(9_001),
-            P0,
-            "Late legend".to_string(),
-            engine::types::Zone::Battlefield,
-        );
-        let obj = state.objects.get_mut(&id).unwrap();
-        obj.card_types
-            .supertypes
-            .push(engine::types::card_type::Supertype::Legendary);
-        obj.card_types
-            .core_types
-            .push(engine::types::card_type::CoreType::Creature);
-        obj.base_card_types = obj.card_types.clone();
-        state.layers_dirty.mark_full();
-        id
-    };
-    runner.advance_until_stack_empty();
-    engine::game::layers::evaluate_layers(runner.state_mut());
+    // CR 611.2c: the affected set is fixed when the effect begins, so a
+    // legendary creature cast afterwards gets nothing.
+    runner.cast(latecomer).resolve();
+    assert_eq!(
+        runner.state().objects[&latecomer].zone,
+        engine::types::Zone::Battlefield,
+        "reach guard: the late legend resolved"
+    );
     assert!(
         !keywords(&runner, latecomer).contains(&protection_from(ManaColor::Red)),
         "a legendary creature that arrives later gets nothing"
@@ -497,6 +488,13 @@ fn samite_elder_grants_your_creatures_protection_from_each_color_of_the_chosen_p
         .with_color(vec![ManaColor::Red, ManaColor::Green])
         .id();
     let opposing = scenario.add_creature(P1, "Opposing creature", 2, 2).id();
+    scenario.with_mana_pool(P0, mana(&[ManaType::Black]));
+    let darkest_hour = scenario
+        .add_spell_to_hand(P0, "Darkest Hour", false)
+        .as_enchantment()
+        .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
+        .from_oracle_text(DARKEST_HOUR_ORACLE)
+        .id();
     let mut runner = scenario.build();
 
     runner
@@ -519,16 +517,16 @@ fn samite_elder_grants_your_creatures_protection_from_each_color_of_the_chosen_p
     assert!(!keywords(&runner, opposing).contains(&protection_from(ManaColor::Red)));
 
     // Samite Elder's ruling: recoloring the permanent later changes nothing.
-    {
-        let state = runner.state_mut();
-        let obj = state.objects.get_mut(&chosen).unwrap();
-        obj.base_color = vec![ManaColor::Blue];
-        state.layers_dirty.mark_full();
-    }
-    engine::game::layers::evaluate_layers(runner.state_mut());
+    runner.cast(darkest_hour).resolve();
+    assert_eq!(
+        runner.state().objects[&chosen].color,
+        vec![ManaColor::Black],
+        "reach guard: Darkest Hour recolored the chosen permanent"
+    );
     let kws = keywords(&runner, elder);
     assert!(kws.contains(&protection_from(ManaColor::Red)), "{kws:?}");
-    assert!(!kws.contains(&protection_from(ManaColor::Blue)), "{kws:?}");
+    assert!(kws.contains(&protection_from(ManaColor::Green)), "{kws:?}");
+    assert!(!kws.contains(&protection_from(ManaColor::Black)), "{kws:?}");
 }
 
 #[test]
