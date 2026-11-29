@@ -388,7 +388,12 @@ fn savage_order_empty_search_grants_indestructible_to_nothing() {
                 "{:?}",
                 board.runner.state().waiting_for
             ),
-            other => unreachable!("{other:?}"),
+            (EmptySearch::CandidateDeclined, None) => {
+                unreachable!("the declined-search board stages a Dinosaur in the library")
+            }
+            (EmptySearch::NoCandidate, Some(_)) => {
+                unreachable!("the candidate-less board stages no Dinosaur")
+            }
         }
         assert_complete(&board.runner);
         let actions = library_actions(&events);
