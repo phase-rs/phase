@@ -24621,6 +24621,12 @@ pub enum Effect {
         /// graveyard to the battlefield. They enter with a finality counter."
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 122.1 + CR 614.1c: Entry-time counters gated on each entering
+        /// object's characteristics during a mass zone move. Each entry is
+        /// `(filter, counter_type, count)` and is resolved independently per
+        /// member, before that member enters the destination zone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditional_enter_with_counters: Vec<(TargetFilter, CounterType, QuantityExpr)>,
         /// CR 708.2a + CR 708.3: when `Some`, each object that enters the
         /// battlefield via this move is turned face down (before entry, CR
         /// 708.3) with these characteristics. `None` = normal face-up entry.
@@ -35624,10 +35630,14 @@ macro_rules! define_effect_quantity_walk {
             }
             Effect::ChangeZoneAll {
                 enter_with_counters,
+                conditional_enter_with_counters,
                 library_position,
                 ..
             } => {
                 for (_, q) in enter_with_counters {
+                    f(q);
+                }
+                for (_, _, q) in conditional_enter_with_counters {
                     f(q);
                 }
                 if let Some(position) = library_position {
@@ -55237,6 +55247,7 @@ mod static_condition_traversal_tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::PerObject,
@@ -55257,6 +55268,7 @@ mod static_condition_traversal_tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,

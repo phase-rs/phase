@@ -129,6 +129,7 @@ mod self_name_of_short_name_rules_words;
 mod self_reveal_hand_activation_cost;
 mod selfless_squire_damage_prevented_trigger;
 mod selfless_squire_furnace_protection_ordering;
+mod semester_s_end_conditional_mass_return;
 mod sensei_golden_tail_5950;
 mod sentinel_sliver_vigilance_grant;
 mod sephiroth_super_nova_transform_emblem_4359;
