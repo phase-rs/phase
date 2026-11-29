@@ -6757,7 +6757,7 @@ pub(crate) fn trigger_apnap_rank(state: &GameState, controller: PlayerId) -> usi
 /// collection order. `collection_order: None` marks a chosen remainder, which
 /// keeps its queued order (stable sort).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct TriggerPlacementKey {
+pub(crate) struct TriggerPlacementKey {
     part: TriggerPlacementPart,
     apnap_rank: usize,
     collection_order: Option<u32>,
@@ -6773,7 +6773,10 @@ impl TriggerPlacementKey {
     }
 }
 
-fn trigger_placement_key(state: &GameState, ctx: &PendingTriggerContext) -> TriggerPlacementKey {
+pub(crate) fn trigger_placement_key(
+    state: &GameState,
+    ctx: &PendingTriggerContext,
+) -> TriggerPlacementKey {
     TriggerPlacementKey {
         part: ctx.placement_part(),
         apnap_rank: trigger_apnap_rank(state, ctx.pending.controller),
@@ -25272,6 +25275,42 @@ pub(super) fn source_context_for_definition<'a>(
     Cow::Owned(stamped)
 }
 
+/// What a triggered ability built from `context` copies from its source: the head's cast zone
+/// and additional-cost payments, then the source and definition down the chain.
+pub(crate) fn stamp_trigger_source(
+    resolved: &mut ResolvedAbility,
+    context: &TriggerSourceContext,
+    definition: Option<&TriggerDefinitionRef>,
+) {
+    // Propagate cast_from_zone from the source object so sub_ability
+    // conditions like "if you cast it from your hand" can evaluate.
+    resolved.context.cast_from_zone = context.cast_from_zone;
+    // CR 702.33d + CR 702.33f: the kicker and additional-cost payments, so
+    // `AbilityCondition::AdditionalCostPaid` evaluates; the legacy bool
+    // answers "if it was kicked".
+    resolved
+        .context
+        .kickers_paid
+        .clone_from(&context.kickers_paid);
+    resolved.context.additional_cost_payment_count = context.additional_cost_payment_count;
+    resolved
+        .context
+        .additional_cost_payments
+        .clone_from(&context.additional_cost_payments);
+    resolved.context.additional_cost_paid = !context.kickers_paid.is_empty()
+        || context.additional_cost_payment_count > 0
+        || !context.additional_cost_payments.is_empty();
+    resolved.set_trigger_source_recursive(context.clone());
+    // CR 400.7 + CR 509.1c: Source-referential force-block instructions
+    // latch their source incarnation as soon as the triggered ability is
+    // instantiated. EventSource remains intentionally unbound until the
+    // individual attack event is attached.
+    resolved.bind_force_block_attacker_recursive(None);
+    if let Some(definition_ref) = definition {
+        resolved.set_trigger_definition_ref_recursive(definition_ref.clone());
+    }
+}
+
 /// Builds a triggered ability exclusively from the source observation that
 /// matched it. The only live reads below are documented game-global event
 /// channels (`announced_source_x` and `active_player`), never a rebind of the
@@ -25299,38 +25338,6 @@ pub(super) fn build_triggered_ability_from_context(
             // built above still needs it pushed down to the links that raise
             // their own prompts.
             resolved.backfill_chain_description();
-        }
-        // Propagate cast_from_zone from the source object so sub_ability
-        // conditions like "if you cast it from your hand" can evaluate.
-        if let Some(zone) = source_context.cast_from_zone {
-            resolved.context.cast_from_zone = Some(zone);
-        }
-        // CR 702.33d + CR 702.33f: Propagate kicker payments from the source
-        // object's `kickers_paid` (set at cast resolution) into the
-        // triggered ability's context so `AbilityCondition::AdditionalCostPaid`
-        // (with kicker variant or multikicker count) can evaluate.
-        if !source_context.kickers_paid.is_empty() {
-            resolved
-                .context
-                .kickers_paid
-                .clone_from(&source_context.kickers_paid);
-            // Maintain the legacy single-bool flag for "if it was kicked"
-            // (no variant, min_count=1) so the default-shape evaluator
-            // remains correct on triggered abilities (the bool reads
-            // `additional_cost_paid` directly per the evaluator contract).
-            resolved.context.additional_cost_paid = true;
-        }
-        if source_context.additional_cost_payment_count > 0 {
-            resolved.context.additional_cost_payment_count =
-                source_context.additional_cost_payment_count;
-            resolved.context.additional_cost_paid = true;
-        }
-        if !source_context.additional_cost_payments.is_empty() {
-            resolved
-                .context
-                .additional_cost_payments
-                .clone_from(&source_context.additional_cost_payments);
-            resolved.context.additional_cost_paid = true;
         }
         // CR 400.7d: an ability of a permanent may reference what was paid to
         // cast the spell that became it. The emerge-sacrificed creature is read
@@ -25391,15 +25398,7 @@ pub(super) fn build_triggered_ability_from_context(
         if matches!(trig_def.mode, TriggerMode::Phase) {
             resolved.set_trigger_bound_player_recursive(state.active_player);
         }
-        resolved.set_trigger_source_recursive(source_context.clone());
-        // CR 400.7 + CR 509.1c: Source-referential force-block instructions
-        // latch their source incarnation as soon as the triggered ability is
-        // instantiated. EventSource remains intentionally unbound until the
-        // individual attack event is attached below.
-        resolved.bind_force_block_attacker_recursive(None);
-        if let Some(definition_ref) = definition_ref {
-            resolved.set_trigger_definition_ref_recursive(definition_ref.clone());
-        }
+        stamp_trigger_source(&mut resolved, source_context, definition_ref);
         resolved
     } else {
         // Trigger with no execute -- use Unimplemented as no-op marker

@@ -749,7 +749,7 @@ pub(crate) fn perform(
                     .next()
                     .map_or(u32::MAX, |boundary| boundary - next)
             }))
-            .min(repetition_budget(state, first, growth));
+            .min(repetition_budget(state, first, growth, None));
         let k = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => k,
             // CR 732.2a: a member that cannot be re-based for any reason but its key or a

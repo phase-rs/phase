@@ -27,6 +27,7 @@ use crate::game::mana_sources::ManaSourceOption;
 use crate::game::period_batch::{
     apply_slice_observing, apply_slice_settling, BatchRefusal, Settles,
 };
+use crate::game::period_confirm::Label as PromptLabel;
 use crate::game::triggers::{
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
@@ -1882,6 +1883,8 @@ pub(crate) enum ReadingSubject {
 /// The sequence a recorded row belongs to, and what a reading of its index reads.
 pub(crate) trait RowSequence {
     const SEQUENCE: Sequence;
+    /// The authority that orders a withdrawal of these rows.
+    const ORDER: ListOrder = ListOrder::Unordered;
 
     /// The subject of a reading of this row's index.
     fn subject(&self) -> ReadingSubject;
@@ -1943,6 +1946,7 @@ impl RowSequence for DelayedTrigger {
 
 impl RowSequence for PendingTriggerContext {
     const SEQUENCE: Sequence = Sequence::DeferredTriggers;
+    const ORDER: ListOrder = ListOrder::Queue;
 
     fn subject(&self) -> ReadingSubject {
         ReadingSubject::Position(
@@ -1976,6 +1980,12 @@ pub(crate) enum Operand<'a> {
     /// CR 705.1 + CR 706.2: a coin flip's or die roll's receipt, whose result and generator span
     /// are the lookahead's draw for the repetition the slice is moved to.
     Receipt(&'a mut ResolvedRandomDrawCommand),
+    /// A list's elements follow, up to its `List`.
+    ListOpen,
+    /// The list whose elements end here.
+    List(ListCarrier<'a>),
+    /// A slot holding what a trigger read from its source, after the slot's own operands.
+    SourceRead(SourceValue<'a>),
 }
 
 /// Who scopes an object operand's name.
@@ -2069,6 +2079,125 @@ fn restore_producer_order(value: &mut impl AdvanceOperands) {
     });
 }
 
+/// The authority that orders a list's elements, declared where the walk visits the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListOrder {
+    /// The deferred trigger queue: the controller's last order answer for the sources it placed,
+    /// else the collection's placement key.
+    Queue,
+    /// An order prompt's triggers, in their queue rows' collection order.
+    Prompt,
+    /// Stack pushes, in push order.
+    Pushed,
+    /// Target lists, in the battlefield scan's order.
+    Battlefield,
+    /// An order answer's indices into its prompt.
+    AnswerIndices,
+    /// No declared authority.
+    Unordered,
+}
+
+/// A walked list, with the authority that orders it.
+pub(crate) struct ListCarrier<'a> {
+    pub(crate) order: ListOrder,
+    pub(crate) list: &'a mut dyn ListEdit,
+}
+
+/// A list's elements, of any type, read and edited by position.
+pub(crate) trait ListEdit {
+    fn element_count(&self) -> usize;
+    fn element(&self, at: usize) -> &dyn std::any::Any;
+    fn element_operands(&mut self, at: usize, f: &mut dyn FnMut(Operand<'_>));
+    /// Keeps the elements `keep` marks, in order.
+    fn retain(&mut self, keep: &[bool]);
+    /// Inserts a copy of the element at `from` before the element at `at`.
+    fn insert_copy(&mut self, at: usize, from: usize);
+    /// The list as indices, for an order answer.
+    fn indices(&mut self) -> Option<&mut Vec<usize>> {
+        None
+    }
+}
+
+/// `ListEdit` for a sequence type with `len`, indexing, `retain` and `insert`.
+macro_rules! sequence_list_edit {
+    ($($sequence:ident)::+) => {
+        impl<T: AdvanceOperands + Clone + 'static> ListEdit for $($sequence)::+<T> {
+            fn element_count(&self) -> usize {
+                self.len()
+            }
+
+            fn element(&self, at: usize) -> &dyn std::any::Any {
+                &self[at]
+            }
+
+            fn element_operands(&mut self, at: usize, mut f: &mut dyn FnMut(Operand<'_>)) {
+                self[at].operands(&mut f);
+            }
+
+            fn retain(&mut self, keep: &[bool]) {
+                let mut keep = keep.iter();
+                $($sequence)::+::retain(self, |_| keep.next().copied().unwrap_or(true));
+            }
+
+            fn insert_copy(&mut self, at: usize, from: usize) {
+                let copy = self[from].clone();
+                self.insert(at, copy);
+            }
+        }
+    };
+}
+
+sequence_list_edit!(Vec);
+sequence_list_edit!(im::Vector);
+
+impl ListEdit for Vec<usize> {
+    fn element_count(&self) -> usize {
+        self.len()
+    }
+
+    fn element(&self, at: usize) -> &dyn std::any::Any {
+        &self[at]
+    }
+
+    fn element_operands(&mut self, _: usize, _: &mut dyn FnMut(Operand<'_>)) {}
+
+    fn retain(&mut self, keep: &[bool]) {
+        let mut keep = keep.iter();
+        Vec::retain(self, |_| keep.next().copied().unwrap_or(true));
+    }
+
+    fn insert_copy(&mut self, at: usize, from: usize) {
+        self.insert(at, self[from]);
+    }
+
+    fn indices(&mut self) -> Option<&mut Vec<usize>> {
+        Some(self)
+    }
+}
+
+/// Walks `list`'s elements between the carrier's operands, `order` its authority.
+fn listed<T: AdvanceOperands + Clone + 'static>(
+    list: &mut Vec<T>,
+    order: ListOrder,
+    f: &mut impl FnMut(Operand<'_>),
+) {
+    f(Operand::ListOpen);
+    list.iter_mut().for_each(|value| value.operands(f));
+    f(Operand::List(ListCarrier { order, list }));
+}
+
+/// A slot holding a value the trigger collection or push read from a trigger's source.
+pub(crate) enum SourceValue<'a> {
+    Context(&'a mut TriggerSourceContext),
+    Definition(&'a mut TriggerDefinitionRef),
+    /// A collected trigger's timestamp: its source's entered turn.
+    EnteredTurn(ObjectId, &'a mut u32),
+    Id(&'a mut ObjectId),
+    Reference(&'a mut ObjectIncarnationRef),
+    /// A triggered ability built from its source's context.
+    Ability(&'a mut ResolvedAbility),
+}
+
 /// The operand-advance authority: every operand a slice record carries, in a fixed order.
 /// Destructuring is exhaustive, so a new field fails to compile until classified; a field bound
 /// `_` is compared whole, so a difference there refuses the delta.
@@ -2084,9 +2213,9 @@ impl<T: AdvanceOperands> AdvanceOperands for Option<T> {
     }
 }
 
-impl<T: AdvanceOperands> AdvanceOperands for Vec<T> {
+impl<T: AdvanceOperands + Clone + 'static> AdvanceOperands for Vec<T> {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
-        self.iter_mut().for_each(|value| value.operands(f));
+        listed(self, ListOrder::Unordered, f);
     }
 }
 
@@ -2162,6 +2291,7 @@ impl AdvanceOperands for TriggerDefinitionRef {
             occurrence: _,
         } = self;
         source.operands(f);
+        f(Operand::SourceRead(SourceValue::Definition(self)));
     }
 }
 
@@ -2727,7 +2857,7 @@ impl AdvanceOperands for ResolvedTokenCreationCommand {
             owner: _,
             entry_timestamp,
             entry_turn: _,
-            body: _,
+            body,
             resulting_tapped: _,
             entry_choices: _,
             resulting_next_object_id,
@@ -2738,6 +2868,13 @@ impl AdvanceOperands for ResolvedTokenCreationCommand {
         f(Operand::Id(Allocator::Timestamp, entry_timestamp));
         f(Operand::Id(Allocator::Object, resulting_next_object_id));
         cause.operands(f);
+        // The body is compared whole; a copy of the trigger's own source names it here.
+        if let crate::types::resolved_commands::ResolvedTokenBody::Copy { copy, .. } = body {
+            f(Operand::SourceRead(SourceValue::Id(&mut copy.source_id)));
+            if let Some(donor) = &mut copy.donor {
+                f(Operand::SourceRead(SourceValue::Reference(donor)));
+            }
+        }
     }
 }
 
@@ -3683,6 +3820,7 @@ impl AdvanceOperands for TriggerSourceContext {
         mana_spent_source_snapshots.operands(f);
         cast_cost_paid_object.operands(f);
         granting_object.operands(f);
+        f(Operand::SourceRead(SourceValue::Context(self)));
     }
 }
 
@@ -3866,14 +4004,22 @@ impl AdvanceOperands for SpellContext {
 impl AdvanceOperands for ResolvedCoinBranches {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { won, lost } = self;
-        won.operands(f);
-        lost.operands(f);
+        for branch in [won, lost].into_iter().flatten() {
+            ability_operands(branch, false, f);
+        }
     }
 }
 
 impl AdvanceOperands for ResolvedAbility {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
-        let Self {
+        ability_operands(self, true, f);
+    }
+}
+
+/// `ability`'s operands; a chain's `head` is the ability built from its trigger's source.
+fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMut(Operand<'_>)) {
+    {
+        let ResolvedAbility {
             effect: _,
             targets,
             declares_chosen_group: _,
@@ -3956,7 +4102,7 @@ impl AdvanceOperands for ResolvedAbility {
             mode_abilities: _,
             parent_target_missing_reason: _,
             control_change_instruction: _,
-        } = self;
+        } = ability;
         targets.operands(f);
         for incarnation in [source_incarnation, announced_source_incarnation]
             .into_iter()
@@ -3982,8 +4128,9 @@ impl AdvanceOperands for ResolvedAbility {
         legacy_selected_target_incarnations.operands(f);
         activation_record.operands(f);
         announced_usage_key.operands(f);
-        sub_ability.operands(f);
-        else_ability.operands(f);
+        for link in [sub_ability, else_ability].into_iter().flatten() {
+            ability_operands(link, false, f);
+        }
         coin_branches.operands(f);
         context.operands(f);
         for (target, portion) in distribution.iter_mut().flatten() {
@@ -3996,6 +4143,9 @@ impl AdvanceOperands for ResolvedAbility {
         effect_context_object.operands(f);
         amassed_army_object.operands(f);
         may_trigger_origin.operands(f);
+    }
+    if head && ability.trigger_source.is_some() {
+        f(Operand::SourceRead(SourceValue::Ability(ability)));
     }
 }
 
@@ -4314,7 +4464,7 @@ impl AdvanceOperands for ReplacementDefinition {
     }
 }
 
-impl<T: AdvanceOperands + RowSequence> AdvanceOperands for ResolvedRowEdit<T> {
+impl<T: AdvanceOperands + RowSequence + Clone + 'static> AdvanceOperands for ResolvedRowEdit<T> {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Append { expected_len, row } => {
@@ -4340,7 +4490,7 @@ impl AdvanceOperands for TrackedSetId {
     }
 }
 
-impl<K: AdvanceOperands> AdvanceOperands for ResolvedKeyEdit<K> {
+impl<K: AdvanceOperands + Clone + 'static> AdvanceOperands for ResolvedKeyEdit<K> {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Consume(key) => key.operands(f),
@@ -4461,12 +4611,16 @@ impl AdvanceOperands for PendingTrigger {
         } = self;
         source_id.operands(f);
         ability.operands(f);
-        // A truncated draw from the timestamp allocator: it advances by its measured stride.
+        // Not an allocator draw: a collected trigger's source entered turn
+        // (`collect_matching_triggers`' `timestamp`), and 0 or the turn number from other producers.
         reading(
             f,
             ReadingSubject::Sequence(Sequence::Timestamps),
             ReadingRef::U32(timestamp),
         );
+        f(Operand::SourceRead(SourceValue::EnteredTurn(
+            *source_id, timestamp,
+        )));
         trigger_event.operands(f);
         may_trigger_origin.operands(f);
     }
@@ -4507,9 +4661,13 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { collection, cause } = self;
         match collection {
-            ResolvedTriggerCollection::DeferPending { contexts } => contexts.operands(f),
+            // CR 603.3b + CR 101.4: a trigger list naming a member's source takes the
+            // collection's or the controller's order.
+            ResolvedTriggerCollection::DeferPending { contexts } => {
+                listed(contexts, ListOrder::Queue, f)
+            }
             ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => {
-                occurrences.operands(f)
+                listed(occurrences, ListOrder::Pushed, f)
             }
             ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)) => {
                 withdrawal.operands(f)
@@ -4557,13 +4715,63 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
     }
 }
 
-impl<T: AdvanceOperands + RowSequence> AdvanceOperands for PositionalWithdrawal<T> {
+impl<T: AdvanceOperands + RowSequence + Clone + 'static> AdvanceOperands
+    for PositionalWithdrawal<T>
+{
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { positions, removed } = self;
         for (position, row) in positions.iter_mut().zip(removed.iter()) {
             reading(f, row.subject(), ReadingRef::Usize(position));
         }
-        removed.operands(f);
+        f(Operand::ListOpen);
+        removed.iter_mut().for_each(|row| row.operands(f));
+        f(Operand::List(ListCarrier {
+            order: T::ORDER,
+            list: self,
+        }));
+    }
+}
+
+/// The `(position, row)` pairs as one list: a position moves with the pairs deleted or inserted
+/// below it, and an inserted row takes its predecessor's position plus one.
+impl<T: AdvanceOperands + Clone + 'static> ListEdit for PositionalWithdrawal<T> {
+    fn element_count(&self) -> usize {
+        self.removed.len()
+    }
+
+    fn element(&self, at: usize) -> &dyn std::any::Any {
+        &self.removed[at]
+    }
+
+    fn element_operands(&mut self, at: usize, mut f: &mut dyn FnMut(Operand<'_>)) {
+        self.removed[at].operands(&mut f);
+    }
+
+    fn retain(&mut self, keep: &[bool]) {
+        let deleted: Vec<usize> = self
+            .positions
+            .iter()
+            .zip(keep)
+            .filter(|(_, kept)| !**kept)
+            .map(|(position, _)| *position)
+            .collect();
+        for position in &mut self.positions {
+            *position -= deleted.iter().filter(|gone| **gone < *position).count();
+        }
+        ListEdit::retain(&mut self.positions, keep);
+        ListEdit::retain(&mut self.removed, keep);
+    }
+
+    fn insert_copy(&mut self, at: usize, from: usize) {
+        let position = at
+            .checked_sub(1)
+            .and_then(|before| self.positions.get(before))
+            .map_or(0, |before| before + 1);
+        self.positions[at..]
+            .iter_mut()
+            .for_each(|later| *later += 1);
+        self.positions.insert(at, position);
+        ListEdit::insert_copy(&mut self.removed, at, from);
     }
 }
 
@@ -4804,9 +5012,7 @@ impl AdvanceOperands for WaitingFor {
             WaitingFor::OrderTriggers {
                 player: _,
                 triggers,
-            } => {
-                triggers.operands(f);
-            }
+            } => listed(triggers, ListOrder::Prompt, f),
             WaitingFor::ReplacementChoice {
                 player: _,
                 candidate_count: _,
@@ -4903,6 +5109,19 @@ impl AdvanceOperands for WaitingFor {
             WaitingFor::ReplacementDecisionOrder { player: _, objects } => {
                 objects.operands(f);
             }
+            WaitingFor::ChooseOneOfBranch {
+                player: _,
+                controller: _,
+                source_id: _,
+                branches: _,
+                branch_descriptions: _,
+                parent_occurrences: _,
+                context: _,
+                continuation: _,
+                replacement_applied: _,
+                remaining_players: _,
+                trigger_context,
+            } => trigger_context.operands(f),
             // CR 732.2a: a shortcut's game choices are the answers; what negotiation offers is taken.
             WaitingFor::LoopShortcut { .. }
             | WaitingFor::RespondToShortcut { .. }
@@ -4956,7 +5175,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::BeholdChoice { .. }
             | WaitingFor::EmpowerJaceChoice { .. }
             | WaitingFor::MemberOrderChoice { .. }
-            | WaitingFor::ChooseOneOfBranch { .. }
             | WaitingFor::ConniveDiscard { .. }
             | WaitingFor::DiscardChoice { .. }
             | WaitingFor::HeroEventChoice { .. }
@@ -5060,6 +5278,13 @@ impl AdvanceOperands for GameAction {
                 mana_type: _,
             } => object_id.operands(f),
             GameAction::ChooseLegend { keep } => keep.operands(f),
+            GameAction::OrderTriggers { order } => {
+                f(Operand::ListOpen);
+                f(Operand::List(ListCarrier {
+                    order: ListOrder::AnswerIndices,
+                    list: order,
+                }));
+            }
             GameAction::PassPriority
             | GameAction::ChooseMeldPair { .. }
             | GameAction::ChooseEntryAttackTarget { .. }
@@ -5092,7 +5317,6 @@ impl AdvanceOperands for GameAction {
             | GameAction::ChooseReplacementAndRemember { .. }
             | GameAction::SetReplacementAutoChoice { .. }
             | GameAction::ChooseEntryController { .. }
-            | GameAction::OrderTriggers { .. }
             | GameAction::OrderCostReductions { .. }
             | GameAction::CancelCast
             | GameAction::Equip { .. }
@@ -5227,8 +5451,18 @@ impl AdvanceOperands for TargetSelectionSlot {
             effect_kind: _,
             effect_detail: _,
         } = self;
-        f(Operand::Offered(legal_targets));
+        offered_targets(legal_targets, f);
     }
+}
+
+/// A target list: its elements are offered, and kept in the battlefield scan's order.
+fn offered_targets(targets: &mut Vec<TargetRef>, f: &mut impl FnMut(Operand<'_>)) {
+    f(Operand::ListOpen);
+    f(Operand::List(ListCarrier {
+        order: ListOrder::Battlefield,
+        list: targets,
+    }));
+    f(Operand::Offered(targets));
 }
 
 impl AdvanceOperands for TargetSelectionProgress {
@@ -5239,7 +5473,7 @@ impl AdvanceOperands for TargetSelectionProgress {
             current_legal_targets,
         } = self;
         selected_slots.operands(f);
-        f(Operand::Offered(current_legal_targets));
+        offered_targets(current_legal_targets, f);
     }
 }
 
@@ -5605,9 +5839,14 @@ impl<T: AdvanceOperands + Clone> AdvanceOperands for Arc<T> {
     }
 }
 
-impl<T: AdvanceOperands + Clone> AdvanceOperands for im::Vector<T> {
+impl<T: AdvanceOperands + Clone + 'static> AdvanceOperands for im::Vector<T> {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        f(Operand::ListOpen);
         self.iter_mut().for_each(|value| value.operands(f));
+        f(Operand::List(ListCarrier {
+            order: ListOrder::Unordered,
+            list: self,
+        }));
     }
 }
 
@@ -5620,11 +5859,12 @@ impl AdvanceOperands for RepetitionSlice {
             spent,
             settles,
         } = self;
-        entries.operands(f);
-        nodes.operands(f);
-        produced.operands(f);
-        spent.operands(f);
-        settles.operands(f);
+        // The slice's own vectors are its journal, not lists of a record.
+        entries.iter_mut().for_each(|value| value.operands(f));
+        nodes.iter_mut().for_each(|value| value.operands(f));
+        produced.iter_mut().for_each(|value| value.operands(f));
+        spent.iter_mut().for_each(|value| value.operands(f));
+        settles.iter_mut().for_each(|value| value.operands(f));
     }
 }
 
@@ -7276,7 +7516,10 @@ fn advance_identities(
         | Operand::Reading(..)
         | Operand::Amount(..)
         | Operand::IdSorted(_)
-        | Operand::Offered(_) => {}
+        | Operand::Offered(_)
+        | Operand::ListOpen
+        | Operand::List(_)
+        | Operand::SourceRead(_) => {}
     });
     let drew_all = draws.is_none_or(|mut rest| rest.next().is_none());
     (represented && drew_all)
@@ -7357,7 +7600,10 @@ fn value_slots(
         | Operand::Incarnation(..)
         | Operand::IdSorted(_)
         | Operand::Offered(_)
-        | Operand::Receipt(_) => {}
+        | Operand::Receipt(_)
+        | Operand::ListOpen
+        | Operand::List(_)
+        | Operand::SourceRead(_) => {}
     });
 }
 
@@ -7439,6 +7685,8 @@ pub enum GrowthLeaf {
     Constant,
     /// Some amount rises by the same increment each repetition.
     Linear,
+    /// CR 707.2: each repetition's run of self-copying triggers is a fixed multiple of the last.
+    SelfMultiplying,
 }
 
 /// The quantity a triggered ability's effect changes a resource by, signed as the recorded amount
@@ -7844,7 +8092,7 @@ impl Measured {
             return None;
         }
         let first = match leaf_of(&self.plan) {
-            GrowthLeaf::Constant => None,
+            GrowthLeaf::Constant | GrowthLeaf::SelfMultiplying => None,
             GrowthLeaf::Linear => {
                 let mut first = Sampler::start(observed, s0);
                 let mut replayed = s0.clone();
@@ -8003,6 +8251,8 @@ enum Stride {
     /// Each repetition is the first member of the certified group its drawn results key,
     /// re-based onto its start.
     Grouped(GroupedDelta),
+    /// Each repetition's run is a fixed multiple of the last (D3′).
+    Multiplying(MultiplyingDelta),
 }
 
 /// The certified groups a grouped delta draws its repetitions from, and the repetition that
@@ -8024,8 +8274,1301 @@ pub fn certify(
     normalize: impl Fn(&GameState) -> GameState,
     holder: PlayerId,
 ) -> Option<CertifiedDelta> {
-    Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {})?
-        .certified(frames, holder)
+    match Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {}) {
+        Some(measured) => measured.certified(frames, holder),
+        None => certify_multiplying(frames, holder),
+    }
+}
+
+/// CR 707.2 + CR 603.2: what one member of a run binds from its trigger's source, as the trigger
+/// collection and push read it: the source context, the definition ref and the trigger index.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MemberBinding {
+    source: TriggerSourceContext,
+    definition: Option<TriggerDefinitionRef>,
+    index: Option<usize>,
+}
+
+impl MemberBinding {
+    fn id(&self) -> ObjectId {
+        self.source.identity.reference.object_id
+    }
+}
+
+/// One member of a slice's run: its push and removal entries, its stack entry and its binding.
+#[derive(Debug, Clone)]
+struct RunMember {
+    push: usize,
+    removal: usize,
+    entry: ObjectId,
+    binding: MemberBinding,
+}
+
+/// CR 707.2 + CR 608.2c: the copies of its own source `ability` creates on `state`, from its
+/// effect or the met `ConditionInstead` swap; `None` for any other ability.
+fn copies_made(state: &GameState, ability: &ResolvedAbility) -> Option<u64> {
+    let effect = match ability.sub_ability.as_deref() {
+        Some(swap)
+            if matches!(&swap.condition, Some(crate::types::ability::AbilityCondition::ConditionInstead { inner })
+                if crate::game::effects::evaluate_condition(inner, state, ability)) =>
+        {
+            &swap.effect
+        }
+        _ => &ability.effect,
+    };
+    match effect {
+        Effect::CopyTokenOf { count, .. }
+            if crate::analysis::resource::copies_own_source(effect) =>
+        {
+            let count =
+                quantity::resolve_quantity(state, count, ability.controller, ability.source_id);
+            u64::try_from(count).ok().filter(|&count| count > 0)
+        }
+        _ => None,
+    }
+}
+
+/// D2: `slice`'s run re-applied from `start`: each removal's copies read where its resolution
+/// begins (CR 405.5, CR 113.7a), with the copies each member makes; `None` unless the copying
+/// removals are one contiguous block of the slice's removals, at least two, making equal copies.
+fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunMember>, u64)> {
+    let removed = |index: usize| match slice.entries.get(index)?.command.as_ref()? {
+        ResolvedRulesCommand::StackRemoval(removal) => match &removal.entry.kind {
+            StackEntryKind::TriggeredAbility { ability, .. } => Some((removal.entry.id, ability)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let might_copy = |ability: &ResolvedAbility| {
+        let copies = crate::analysis::resource::copies_own_source;
+        copies(&ability.effect)
+            || ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(|s| copies(&s.effect))
+    };
+    let removals: Vec<usize> = (0..slice.entries.len())
+        .filter(|&index| removed(index).is_some())
+        .collect();
+    let candidates = removals
+        .iter()
+        .filter(|&&index| removed(index).is_some_and(|(_, ability)| might_copy(ability)))
+        .count();
+    if candidates < 2 {
+        return None;
+    }
+    let mut copies = BTreeMap::new();
+    let mut state = start.clone();
+    let mut next = 0;
+    apply_slice_observing(&mut state, slice, |board| {
+        next += 1;
+        if let Some(made) = removed(next).and_then(|(_, ability)| copies_made(board, ability)) {
+            copies.insert(next, made);
+        }
+    })
+    .ok()?;
+    let run: Vec<usize> = removals
+        .iter()
+        .copied()
+        .skip_while(|index| !copies.contains_key(index))
+        .take_while(|index| copies.contains_key(index))
+        .collect();
+    let made = *copies.get(run.first()?)?;
+    if run.len() < 2 || run.len() != copies.len() || copies.values().any(|&c| c != made) {
+        return None;
+    }
+    let members = run
+        .into_iter()
+        .map(|removal| {
+            let (entry, _) = removed(removal)?;
+            let (push, ability) = slice.entries.iter().enumerate().find_map(|(at, e)| {
+                match e.command.as_ref()? {
+                    ResolvedRulesCommand::StackPush(push) if push.entry.id == entry => {
+                        match &push.entry.kind {
+                            StackEntryKind::TriggeredAbility { ability, .. } => Some((at, ability)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })?;
+            Some(RunMember {
+                push,
+                removal,
+                entry,
+                binding: MemberBinding {
+                    source: ability.trigger_source.clone()?,
+                    definition: ability.trigger_definition_ref.clone(),
+                    index: ability.ability_index,
+                },
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((members, made))
+}
+
+/// A member's parts: its push, and its resolution block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Push,
+    Block,
+}
+
+/// Where a slice's record sits: in the remainder, by remainder entry, or in member `j`'s part
+/// (members counted from 0 in resolution order) at an offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Rest(usize),
+    Member(Part, usize, usize),
+}
+
+/// A unit of a slice's layout: one remainder entry, or one member part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Rest(usize),
+    Member(Part, usize),
+}
+
+impl Place {
+    fn item(self) -> Item {
+        match self {
+            Self::Rest(r) => Item::Rest(r),
+            Self::Member(part, j, _) => Item::Member(part, j),
+        }
+    }
+}
+
+/// The place of each entry, node and settle point of a slice, in order.
+#[derive(Debug, Clone)]
+struct Places {
+    entries: Vec<Place>,
+    nodes: Vec<Place>,
+    settles: Vec<Place>,
+}
+
+impl Places {
+    fn only(&self, keep: impl Fn(&Place) -> bool) -> Self {
+        let only = |places: &[Place]| places.iter().copied().filter(|p| keep(p)).collect();
+        Self {
+            entries: only(&self.entries),
+            nodes: only(&self.nodes),
+            settles: only(&self.settles),
+        }
+    }
+
+    /// `slice`'s records whose place `keep` admits; mana units are no member's part.
+    fn pick(&self, slice: &RepetitionSlice, keep: impl Fn(&Place) -> bool) -> RepetitionSlice {
+        fn picked<T: Clone>(
+            values: &im::Vector<T>,
+            places: &[Place],
+            keep: &impl Fn(&Place) -> bool,
+        ) -> im::Vector<T> {
+            values
+                .iter()
+                .zip(places)
+                .filter(|(_, place)| keep(place))
+                .map(|(value, _)| value.clone())
+                .collect()
+        }
+        RepetitionSlice {
+            entries: picked(&slice.entries, &self.entries, &keep),
+            nodes: picked(&slice.nodes, &self.nodes, &keep),
+            produced: slice.produced.clone(),
+            spent: slice.spent.clone(),
+            settles: picked(&slice.settles, &self.settles, &keep),
+        }
+    }
+}
+
+/// D1′: the remainder's entries with the member parts laid by the authority: CR 405.5, member j's
+/// push directly before member j − 1's, and blocks 2..m in order after member 1's, whose push
+/// lead and block end are the remainder entries `anchors` names.
+fn layout(rest: usize, anchors: (usize, usize), members: usize) -> Vec<Item> {
+    let mut items = Vec::with_capacity(rest + 2 * members);
+    for r in 0..rest {
+        if r == anchors.0 {
+            items.extend((1..members).rev().map(|j| Item::Member(Part::Push, j)));
+        }
+        items.push(Item::Rest(r));
+        if r == anchors.1 {
+            items.extend((1..members).map(|j| Item::Member(Part::Block, j)));
+        }
+    }
+    items
+}
+
+/// A slice partitioned by its run (D1′).
+struct Laid {
+    members: Vec<RunMember>,
+    places: Places,
+    items: Vec<Item>,
+    anchors: (usize, usize),
+}
+
+impl Laid {
+    /// Member j ≥ 2 owns its push and its block, from the priority pass before its removal
+    /// through the pass after its token, each command with the journal entry before it; nodes
+    /// go with their first journal entry, settle points with the entry before them. `None` when
+    /// the parts overlap or the measured layout is not the authority's.
+    fn of(slice: &RepetitionSlice, members: Vec<RunMember>) -> Option<Self> {
+        let n = slice.entries.len();
+        let command = |i: usize| {
+            slice
+                .entries
+                .get(i)
+                .and_then(|entry| entry.command.as_ref())
+        };
+        let pass = |i: usize| matches!(command(i), Some(ResolvedRulesCommand::PromptTransition(_)));
+        let lead = |i: usize| match i.checked_sub(1) {
+            Some(before) if command(before).is_none() => before,
+            _ => i,
+        };
+        let block_end = |removal: usize| {
+            let token = (removal..n)
+                .find(|&i| matches!(command(i), Some(ResolvedRulesCommand::TokenCreation(_))))?;
+            (token..n).find(|&i| pass(i))
+        };
+        let mut owned: Vec<Option<Place>> = vec![None; n];
+        for (j, member) in members.iter().enumerate().skip(1) {
+            let opening = (0..member.removal).rev().find(|&i| pass(i))?;
+            for (part, first, last) in [
+                (Part::Push, lead(member.push), member.push),
+                (Part::Block, lead(opening), block_end(member.removal)?),
+            ] {
+                for (offset, i) in (first..=last).enumerate() {
+                    if owned[i].replace(Place::Member(part, j, offset)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        let mut rest = 0..;
+        let entries: Vec<Place> = owned
+            .into_iter()
+            .map(|place| place.or_else(|| rest.next().map(Place::Rest)))
+            .collect::<Option<_>>()?;
+        let by_ordinal: BTreeMap<u64, Place> = slice
+            .entries
+            .iter()
+            .zip(&entries)
+            .map(|(entry, place)| (entry.ordinal.0, *place))
+            .collect();
+        let nodes = slice
+            .nodes
+            .iter()
+            .map(|node| by_ordinal.get(&node.journal_ordinals.first()?.0).copied())
+            .collect::<Option<_>>()?;
+        let settles = slice
+            .settles
+            .iter()
+            .map(|settle| by_ordinal.get(&settle.0.checked_sub(1)?).copied())
+            .collect::<Option<_>>()?;
+        let rest_of = |i: usize| match entries.get(i)? {
+            Place::Rest(r) => Some(*r),
+            Place::Member(..) => None,
+        };
+        let first = members.first()?;
+        let anchors = (
+            rest_of(lead(first.push))?,
+            rest_of(block_end(first.removal)?)?,
+        );
+        let rest = entries
+            .iter()
+            .filter(|p| matches!(p, Place::Rest(_)))
+            .count();
+        let items = layout(rest, anchors, members.len());
+        let mut measured: Vec<Item> = entries.iter().map(|place| place.item()).collect();
+        measured.dedup();
+        (measured == items).then_some(Self {
+            members,
+            places: Places {
+                entries,
+                nodes,
+                settles,
+            },
+            items,
+            anchors,
+        })
+    }
+}
+
+/// What an operand draws from or indexes: an allocator, or a sequence's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SeqKey {
+    Alloc(Allocator),
+    Len(Sequence),
+}
+
+fn levels(state: &GameState) -> BTreeMap<SeqKey, i128> {
+    use strum::IntoEnumIterator;
+    Allocator::iter()
+        .map(|allocator| (SeqKey::Alloc(allocator), i128::from(allocator.read(state))))
+        .chain(sequence_levels(state))
+        .collect()
+}
+
+fn sequence_levels(state: &GameState) -> impl Iterator<Item = (SeqKey, i128)> + '_ {
+    Sequence::all(state).map(|sequence| (SeqKey::Len(sequence), sequence.len(state) as i128))
+}
+
+fn level<K: Ord>(levels: &BTreeMap<K, i128>, key: K) -> i128 {
+    levels.get(&key).copied().unwrap_or(0)
+}
+
+/// The allocator marks a command records: each names the next value, and draws none.
+fn recorded_marks(entry: &ResolvedCommandJournalEntry) -> Vec<(Allocator, u64)> {
+    match &entry.command {
+        Some(ResolvedRulesCommand::TokenCreation(token)) => {
+            vec![(Allocator::Object, token.resulting_next_object_id)]
+        }
+        Some(ResolvedRulesCommand::CopyCreation(copy)) => {
+            vec![(Allocator::Object, copy.resulting_next_object_id)]
+        }
+        Some(ResolvedRulesCommand::ContinuousEffect(edit)) => match &**edit {
+            ResolvedContinuousEffectEdit::Install(install) => vec![
+                (
+                    Allocator::ContinuousEffect,
+                    install.resulting_next_continuous_effect_id,
+                ),
+                (
+                    Allocator::EndEffectGroup,
+                    install.resulting_next_end_effect_group_id,
+                ),
+                (Allocator::Timestamp, install.resulting_next_timestamp),
+            ],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// A record's operand walk.
+type RecordWalk<'a> = dyn FnMut(&mut dyn FnMut(Operand<'_>)) + 'a;
+
+/// D3′'s law over the measured pair: every sequence's level at the slices' starts, what each
+/// template part adds to it, the window the repetition before `s0` carried, and the place in
+/// slice 1 where each value at or above its start level was first drawn.
+struct Law {
+    starts: [BTreeMap<SeqKey, i128>; 2],
+    added: BTreeMap<(Part, SeqKey), i128>,
+    carried: BTreeMap<SeqKey, i128>,
+    drawn: BTreeMap<(SeqKey, i128), Place>,
+}
+
+impl Law {
+    /// Every sequence advances by R + (m − 1)·M over a repetition of run m; M is the template's
+    /// addition wherever the template adds to the sequence. `None` when the law does not fit.
+    fn of(
+        frames: [&GameState; 3],
+        slice: &RepetitionSlice,
+        laid: &Laid,
+        factor: u64,
+    ) -> Option<Self> {
+        let s0 = frames[0];
+        let starts = frames.map(levels);
+        let mut walk = vec![sequence_levels(s0).collect::<BTreeMap<_, _>>()];
+        apply_slice_observing(&mut s0.clone(), slice, |board| {
+            walk.push(sequence_levels(board).collect());
+        })
+        .ok()?;
+        let mut drawn = BTreeMap::new();
+        for (at, place) in laid.places.entries.iter().enumerate() {
+            for (key, from) in &walk[at] {
+                for value in *from..level(&walk[at + 1], *key) {
+                    drawn.entry((*key, value)).or_insert(*place);
+                }
+            }
+        }
+        // A node draws only its own ordinal; every other value it names an entry drew.
+        let mut first_draws =
+            |record: &mut RecordWalk<'_>, place: Place, marks: &[(Allocator, u64)], node: bool| {
+                record(&mut |operand| {
+                    let (allocator, value) = match operand {
+                        Operand::Id(allocator, value) => (allocator, *value),
+                        Operand::Object(id, _) => (Allocator::Object, id.0),
+                        _ => return,
+                    };
+                    let key = SeqKey::Alloc(allocator);
+                    if (!node || allocator == Allocator::NodeOrdinal)
+                        && !marks.contains(&(allocator, value))
+                        && i128::from(value) >= level(&starts[0], key)
+                    {
+                        drawn.entry((key, i128::from(value))).or_insert(place);
+                    }
+                });
+            };
+        for (entry, place) in slice.entries.iter().zip(&laid.places.entries) {
+            let (marks, mut entry) = (recorded_marks(entry), entry.clone());
+            first_draws(
+                &mut |f| entry.operands(&mut |o| f(o)),
+                *place,
+                &marks,
+                false,
+            );
+        }
+        for (node, place) in slice.nodes.iter().zip(&laid.places.nodes) {
+            let mut node = node.clone();
+            first_draws(&mut |f| node.operands(&mut |o| f(o)), *place, &[], true);
+        }
+        let mut added = BTreeMap::new();
+        for part in [Part::Push, Part::Block] {
+            let at: Vec<usize> = (0..laid.places.entries.len())
+                .filter(|&i| matches!(laid.places.entries[i], Place::Member(p, 1, _) if p == part))
+                .collect();
+            let (first, last) = (*at.first()?, *at.last()?);
+            for (key, from) in &walk[first] {
+                added.insert((part, *key), level(&walk[last + 1], *key) - from);
+            }
+            for ((key, _), place) in &drawn {
+                if matches!(key, SeqKey::Alloc(_))
+                    && matches!(place, Place::Member(p, 1, _) if *p == part)
+                {
+                    *added.entry((part, *key)).or_insert(0) += 1;
+                }
+            }
+        }
+        let factor = i128::from(factor);
+        let m0 = laid.members.len() as i128;
+        let m1 = m0 * factor;
+        let keys: BTreeSet<SeqKey> = starts
+            .iter()
+            .flat_map(|levels| levels.keys().copied())
+            .collect();
+        let mut carried = BTreeMap::new();
+        for key in keys {
+            let d0 = level(&starts[1], key) - level(&starts[0], key);
+            let d1 = level(&starts[2], key) - level(&starts[1], key);
+            let spread = m1 - m0;
+            if (d1 - d0) % spread != 0 || m0 % factor != 0 {
+                return None;
+            }
+            let per = (d1 - d0) / spread;
+            let template = [Part::Push, Part::Block]
+                .iter()
+                .map(|part| added.get(&(*part, key)).copied().unwrap_or(0))
+                .sum::<i128>();
+            if template != 0 && template != per {
+                return None;
+            }
+            let remainder = d0 - (m0 - 1) * per;
+            carried.insert(key, remainder + (m0 / factor - 1) * per);
+        }
+        let [l0, l1, _] = starts;
+        Some(Self {
+            starts: [l0, l1],
+            added,
+            carried,
+            drawn,
+        })
+    }
+
+    /// `footprint` stepped back one repetition by the law: the predecessor of the repetition it
+    /// starts.
+    fn stepped(&self, footprint: &Footprint) -> Option<Footprint> {
+        let mut stepped = footprint.clone();
+        for (allocator, mark) in &mut stepped.marks.numeric {
+            let back = level(&self.carried, SeqKey::Alloc(*allocator));
+            *mark = u64::try_from(i128::from(*mark) - back).ok()?;
+        }
+        for (sequence, len) in &mut stepped.lengths {
+            let back = level(&self.carried, SeqKey::Len(*sequence));
+            *len = usize::try_from(*len as i128 - back).ok()?;
+        }
+        Some(stepped)
+    }
+}
+
+/// D1′'s operand rule, from slice 1's records to slice 2's: a value at or above its sequence's
+/// start level moves by the starts' difference and by what the member parts laid before its
+/// place add, its place being where slice 1 first drew it (a mark, or a value no record draws,
+/// at its own record); one the repetition before `s0` carried moves by the law; an older one
+/// stays. `member` is the slice-2 member slice 1's template part moves to (0: the remainder).
+struct Mover<'a> {
+    law: &'a Law,
+    items: [&'a [Item]; 2],
+    member: usize,
+    renamed: Option<(&'a MemberBinding, &'a MemberBinding)>,
+}
+
+impl Mover<'_> {
+    fn to(&self, place: Place) -> Option<Place> {
+        match place {
+            Place::Rest(r) => Some(Place::Rest(r)),
+            Place::Member(part, 1, offset) if self.member > 0 => {
+                Some(Place::Member(part, self.member, offset))
+            }
+            Place::Member(..) => None,
+        }
+    }
+
+    fn before(&self, side: usize, place: Place, key: SeqKey) -> Option<i128> {
+        let items = self.items[side];
+        let at = items.iter().position(|item| *item == place.item())?;
+        Some(
+            items[..at]
+                .iter()
+                .map(|item| match item {
+                    Item::Member(part, _) => level(&self.law.added, (*part, key)),
+                    Item::Rest(_) => 0,
+                })
+                .sum(),
+        )
+    }
+
+    fn shift(&self, key: SeqKey, from: Place) -> Option<i128> {
+        let [l0, l1] = &self.law.starts;
+        Some(
+            level(l1, key) - level(l0, key) + self.before(1, self.to(from)?, key)?
+                - self.before(0, from, key)?,
+        )
+    }
+
+    fn drawn(&self, key: SeqKey, value: i128, own: Place, mark: bool) -> Option<i128> {
+        let start = level(&self.law.starts[0], key);
+        let carried = level(&self.law.carried, key);
+        if value >= start {
+            let from = match mark {
+                true => own,
+                false => self.law.drawn.get(&(key, value)).copied().unwrap_or(own),
+            };
+            Some(value + self.shift(key, from)?)
+        } else if value >= start - carried {
+            Some(value + carried)
+        } else {
+            Some(value)
+        }
+    }
+
+    /// Moves `record`'s identities and sequence readings; `false` when one cannot move.
+    fn record(
+        &self,
+        record: &mut impl AdvanceOperands,
+        own: Place,
+        marks: &[(Allocator, u64)],
+    ) -> bool {
+        let mut moved = true;
+        record.operands(&mut |operand| {
+            moved &= match operand {
+                Operand::Id(allocator, value) => {
+                    let mark = marks.contains(&(allocator, *value));
+                    self.drawn(SeqKey::Alloc(allocator), i128::from(*value), own, mark)
+                        .and_then(|next| u64::try_from(next).ok())
+                        .map(|next| *value = next)
+                        .is_some()
+                }
+                Operand::Object(id, _) => match self.renamed {
+                    Some((from, to)) if *id == from.id() => {
+                        *id = to.id();
+                        true
+                    }
+                    _ => self
+                        .drawn(
+                            SeqKey::Alloc(Allocator::Object),
+                            i128::from(id.0),
+                            own,
+                            false,
+                        )
+                        .and_then(|next| u64::try_from(next).ok())
+                        .map(|next| id.0 = next)
+                        .is_some(),
+                },
+                Operand::Reading(subject, mut value) => match subject {
+                    ReadingSubject::Sequence(sequence) => self
+                        .drawn(SeqKey::Len(sequence), value.get(), own, false)
+                        .and_then(|next| value.set(next))
+                        .is_some(),
+                    ReadingSubject::Position(sequence, _)
+                    | ReadingSubject::Count(Count::Length(sequence)) => self
+                        .shift(SeqKey::Len(sequence), own)
+                        .and_then(|by| value.set(value.get() + by))
+                        .is_some(),
+                    _ => true,
+                },
+                Operand::Receipt(_) => false,
+                _ => true,
+            };
+        });
+        moved
+    }
+}
+
+/// Which member-bound slots `walk` visits hold `from`'s values, in walk order.
+fn bound_slots(walk: impl FnOnce(&mut dyn FnMut(Operand<'_>)), from: &MemberBinding) -> Vec<bool> {
+    let mut slots = Vec::new();
+    walk(&mut |operand| {
+        if let Operand::SourceRead(slot) = operand {
+            slots.push(match slot {
+                SourceValue::Context(context) => *context == from.source,
+                SourceValue::Definition(definition) => from.definition.as_ref() == Some(definition),
+                SourceValue::EnteredTurn(source, _) => source == from.id(),
+                SourceValue::Id(id) => *id == from.id(),
+                SourceValue::Reference(reference) => *reference == from.source.identity.reference,
+                SourceValue::Ability(ability) => {
+                    ability.trigger_source.as_ref() == Some(&from.source)
+                }
+            });
+        }
+    });
+    slots
+}
+
+/// Writes `to`'s values whole over the member-bound slots `slots` marks, after renaming each
+/// object operand `renamed` pairs and `incarnation`'s source incarnation to `to`'s; `None` when
+/// `to` lacks a value a marked slot holds.
+fn write_bound(
+    walk: impl FnOnce(&mut dyn FnMut(Operand<'_>)),
+    slots: &[bool],
+    to: &MemberBinding,
+    renamed: &[(ObjectId, ObjectId)],
+    incarnation: Option<ObjectId>,
+) -> Option<()> {
+    let mut slots = slots.iter();
+    let mut written = true;
+    walk(&mut |operand| match operand {
+        Operand::Object(id, _) => {
+            if let Some((_, next)) = renamed.iter().find(|(named, _)| named == id) {
+                *id = *next;
+            }
+        }
+        Operand::Incarnation(id, value) if Some(id) == incarnation => {
+            *value = to.source.identity.reference.incarnation;
+        }
+        Operand::SourceRead(slot) if slots.next() == Some(&true) => match slot {
+            SourceValue::Context(context) => *context = to.source.clone(),
+            SourceValue::Definition(definition) => match &to.definition {
+                Some(bound) => *definition = bound.clone(),
+                None => written = false,
+            },
+            // CR 603.3b: a collected trigger's timestamp is its source's entered turn.
+            SourceValue::EnteredTurn(_, turn) => {
+                *turn = to.source.entered_battlefield_turn.unwrap_or(0);
+            }
+            SourceValue::Id(id) => *id = to.id(),
+            SourceValue::Reference(reference) => *reference = to.source.identity.reference,
+            SourceValue::Ability(ability) => {
+                crate::game::triggers::stamp_trigger_source(
+                    ability,
+                    &to.source,
+                    to.definition.as_ref(),
+                );
+                ability.ability_index = to.index;
+            }
+        },
+        _ => {}
+    });
+    written.then_some(())
+}
+
+/// The objects a list's element names at its own level, outside any list it holds.
+fn own_objects(list: &mut dyn ListEdit, at: usize) -> Vec<ObjectId> {
+    let (mut depth, mut ids) = (0usize, Vec::new());
+    list.element_operands(at, &mut |operand| match operand {
+        Operand::ListOpen => depth += 1,
+        Operand::List(_) => depth -= 1,
+        Operand::Object(id, _) if depth == 0 => ids.push(*id),
+        _ => {}
+    });
+    ids
+}
+
+/// D1′: `slice` without members 2..m: their parts deleted, their elements deleted from every
+/// declared list, and each order answer renumbered through its prompt's deletion; `None` when a
+/// list no authority orders holds one.
+fn reduce(slice: &RepetitionSlice, laid: &Laid) -> Option<RepetitionSlice> {
+    let named: Vec<ObjectId> = laid.members[1..]
+        .iter()
+        .flat_map(|member| [member.entry, member.binding.id()])
+        .collect();
+    let mut reduced = laid
+        .places
+        .pick(slice, |place| matches!(place, Place::Rest(_)));
+    let strip = |record: &mut RecordWalk<'_>| {
+        let mut declared = true;
+        let mut prompt: Vec<bool> = Vec::new();
+        record(&mut |operand| {
+            let Operand::List(ListCarrier { order, list }) = operand else {
+                return;
+            };
+            if let Some(indices) = list.indices() {
+                // CR 603.3b: an order answer indexes the prompt walked just before it.
+                if !prompt.is_empty() {
+                    *indices = indices
+                        .iter()
+                        .filter(|&&i| prompt.get(i) == Some(&true))
+                        .map(|&i| prompt[..i].iter().filter(|kept| **kept).count())
+                        .collect();
+                }
+                return;
+            }
+            let keep: Vec<bool> = (0..list.element_count())
+                .map(|at| !own_objects(list, at).iter().any(|id| named.contains(id)))
+                .collect();
+            if order == ListOrder::Prompt {
+                prompt.clone_from(&keep);
+            }
+            if keep.contains(&false) {
+                declared &= order != ListOrder::Unordered;
+                list.retain(&keep);
+            }
+        });
+        declared
+    };
+    let mut declared = true;
+    for entry in reduced.entries.iter_mut() {
+        declared &= strip(&mut |f| entry.operands(&mut |o| f(o)));
+    }
+    for node in reduced.nodes.iter_mut() {
+        declared &= strip(&mut |f| node.operands(&mut |o| f(o)));
+    }
+    declared.then_some(reduced)
+}
+
+/// A list key under a declared authority (D1′).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ListKey {
+    /// CR 603.3b: the chosen remainder, by its rank in the last order answer.
+    Answered(usize),
+    /// CR 603.3b + CR 101.4: the collection's placement key, ties by source id.
+    Collected(crate::game::triggers::TriggerPlacementKey, ObjectId),
+    /// A prompt's trigger, by its queue row's collection key.
+    Prompted(Option<crate::game::triggers::TriggerPlacementKey>, ObjectId),
+    /// A position: the push's journal entry, or the battlefield scan's index.
+    At(usize, u64),
+}
+
+/// Inserts each member's element into the declared lists of a slice's remainder records, in
+/// journal order, where each list's authority puts its source.
+struct Inserter<'a> {
+    frame: &'a GameState,
+    members: Vec<(&'a MemberBinding, ObjectId)>,
+    pushes: BTreeMap<ObjectId, usize>,
+    queued: BTreeMap<ObjectId, crate::game::triggers::TriggerPlacementKey>,
+    answered: Vec<ObjectId>,
+    prompt: Option<(Vec<PromptLabel>, Vec<PromptLabel>, Vec<ObjectId>)>,
+}
+
+impl Inserter<'_> {
+    fn record(&mut self, walk: impl FnOnce(&mut dyn FnMut(Operand<'_>))) -> bool {
+        let mut inserted = true;
+        walk(&mut |operand| {
+            if let Operand::List(ListCarrier { order, list }) = operand {
+                inserted &= self.list(order, list).is_some();
+            }
+        });
+        inserted
+    }
+
+    fn key(&self, order: ListOrder, list: &mut dyn ListEdit, at: usize) -> Option<ListKey> {
+        let ids = own_objects(list, at);
+        if let Some(key) = mutant_key(order, &ids) {
+            return Some(key);
+        }
+        match order {
+            ListOrder::Queue => {
+                let row = list.element(at).downcast_ref::<PendingTriggerContext>()?;
+                let source = row.pending.source_id;
+                Some(match self.answered.iter().position(|id| *id == source) {
+                    Some(rank) if !mutant_ignores_answer() => ListKey::Answered(rank),
+                    _ => ListKey::Collected(
+                        crate::game::triggers::trigger_placement_key(self.frame, row),
+                        source,
+                    ),
+                })
+            }
+            ListOrder::Prompt => {
+                let source = *ids.first()?;
+                Some(ListKey::Prompted(self.queued.get(&source).copied(), source))
+            }
+            ListOrder::Pushed => ids
+                .iter()
+                .find_map(|id| self.pushes.get(id))
+                .map(|&entry| ListKey::At(entry, 0)),
+            // Target lists keep the battlefield scan's order.
+            ListOrder::Battlefield => {
+                let id = *ids.first()?;
+                let battlefield = &self.frame.battlefield;
+                Some(match battlefield.iter().position(|on| *on == id) {
+                    Some(index) => ListKey::At(index, 0),
+                    None => ListKey::At(battlefield.len(), id.0),
+                })
+            }
+            ListOrder::AnswerIndices | ListOrder::Unordered => None,
+        }
+    }
+
+    fn list(&mut self, order: ListOrder, list: &mut dyn ListEdit) -> Option<()> {
+        let summaries = |list: &dyn ListEdit| -> Option<Vec<PendingTriggerSummary>> {
+            (0..list.element_count())
+                .map(|at| list.element(at).downcast_ref().cloned())
+                .collect()
+        };
+        if let Some(indices) = list.indices() {
+            if let Some((reduced, expanded, sources)) = &self.prompt {
+                if expanded.len() != reduced.len() {
+                    let recorded: Vec<PromptLabel> = indices
+                        .iter()
+                        .map(|&i| reduced.get(i).cloned())
+                        .collect::<Option<_>>()?;
+                    *indices = crate::game::period_confirm::grown_order(&recorded, expanded)?;
+                }
+                self.answered = indices
+                    .iter()
+                    .map(|&i| sources.get(i).copied())
+                    .collect::<Option<_>>()?;
+            }
+            return Some(());
+        }
+        let reduced = (order == ListOrder::Prompt)
+            .then(|| summaries(list))
+            .flatten();
+        let (first, first_entry) = self.members[0];
+        // Re-found per member: an earlier member's insertion can shift member 1's element.
+        let base = |list: &mut dyn ListEdit| {
+            (0..list.element_count()).find(|&at| {
+                own_objects(list, at)
+                    .iter()
+                    .any(|id| *id == first.id() || *id == first_entry)
+            })
+        };
+        if order != ListOrder::Unordered {
+            for (j, &(member, entry)) in self.members.iter().enumerate().skip(1) {
+                let Some(base) = base(list) else { break };
+                let last = list.element_count();
+                list.insert_copy(last, base);
+                let slots = bound_slots(|f| list.element_operands(last, f), first);
+                write_bound(
+                    |f| list.element_operands(last, f),
+                    &slots,
+                    member,
+                    &[(first.id(), member.id()), (first_entry, entry)],
+                    Some(first.id()),
+                )?;
+                let at = match mutant_place(list, base, j) {
+                    Some(at) => Some(at),
+                    None => {
+                        let key = self.key(order, list, last)?;
+                        (0..last).find(|&at| self.key(order, list, at).is_some_and(|k| k > key))
+                    }
+                };
+                if let Some(at) = at.filter(|&at| at < last) {
+                    list.insert_copy(at, last);
+                    let mut keep = vec![true; last + 2];
+                    keep[last + 1] = false;
+                    list.retain(&keep);
+                }
+            }
+        }
+        match order {
+            ListOrder::Queue => {
+                for at in 0..list.element_count() {
+                    if let Some(row) = list.element(at).downcast_ref::<PendingTriggerContext>() {
+                        self.queued.entry(row.pending.source_id).or_insert_with(|| {
+                            crate::game::triggers::trigger_placement_key(self.frame, row)
+                        });
+                    }
+                }
+            }
+            ListOrder::Prompt => {
+                let expanded = summaries(list)?;
+                self.prompt = Some((
+                    crate::game::period_confirm::summary_labels(&reduced?),
+                    crate::game::period_confirm::summary_labels(&expanded),
+                    expanded.iter().map(|summary| summary.source_id).collect(),
+                ));
+            }
+            ListOrder::Pushed
+            | ListOrder::Battlefield
+            | ListOrder::AnswerIndices
+            | ListOrder::Unordered => {}
+        }
+        Some(())
+    }
+}
+
+/// Slice 1's run as the template every member of slice 2 is moved from (D1′, D3′).
+struct Template<'a> {
+    law: Law,
+    laid: Laid,
+    /// Member 2's parts of slice 1, and their places.
+    records: RepetitionSlice,
+    places: Places,
+    stepped: Footprint,
+    frames: [&'a GameState; 2],
+}
+
+impl<'a> Template<'a> {
+    fn of(
+        frames: [&'a GameState; 3],
+        slice: &RepetitionSlice,
+        laid: Laid,
+        factor: u64,
+    ) -> Option<Self> {
+        let law = Law::of(frames, slice, &laid, factor)?;
+        let template = |place: &Place| matches!(place, Place::Member(_, 1, _));
+        let stepped = law.stepped(&Footprint::of(frames[0], 0))?;
+        Some(Self {
+            records: laid.places.pick(slice, template),
+            places: laid.places.only(template),
+            law,
+            laid,
+            stepped,
+            frames: [frames[0], frames[1]],
+        })
+    }
+
+    /// `records` at `places` moved to slice 2 by `mover`: identities and sequences by the operand
+    /// rule, every other value by its subject on the two starts (`subject_plan`), and the
+    /// member-bound slots written whole last.
+    fn moved(
+        &self,
+        records: &RepetitionSlice,
+        places: &Places,
+        mover: &Mover<'_>,
+    ) -> Option<RepetitionSlice> {
+        let [s0, s1] = self.frames;
+        let mut moved = records.clone();
+        for (entry, own) in moved.entries.iter_mut().zip(&places.entries) {
+            let marks = recorded_marks(entry);
+            if !mover.record(entry, *own, &marks) {
+                return None;
+            }
+        }
+        for (node, own) in moved.nodes.iter_mut().zip(&places.nodes) {
+            if !mover.record(node, *own, &[]) {
+                return None;
+            }
+        }
+        for (settle, own) in moved.settles.iter_mut().zip(&places.settles) {
+            // A settle point names the ordinal after its entry's.
+            let key = SeqKey::Alloc(Allocator::CommandOrdinal);
+            let entry = mover.drawn(key, i128::from(settle.0) - 1, *own, false)?;
+            settle.0 = u64::try_from(entry + 1).ok()?;
+        }
+        let side = TemplateSide::from_parts(records, s0);
+        if !side.cards.is_empty() || !side.pool.is_empty() {
+            return None;
+        }
+        let (fp0, fp1) = (Footprint::of(s0, 0), Footprint::of(s1, 1));
+        let mut plan = subject_plan(
+            &side,
+            [records, &moved],
+            &side.ids,
+            [&self.stepped, &fp0],
+            [&fp0, &fp1],
+            [s0, s1],
+        )
+        .ok()?;
+        for (step, (_, named)) in plan.iter_mut().zip(&side.slots) {
+            if let Named::Reading(
+                ReadingSubject::Sequence(_)
+                | ReadingSubject::Position(..)
+                | ReadingSubject::Count(Count::Length(_)),
+                _,
+            ) = named
+            {
+                step.by = 0;
+            }
+        }
+        advance_values(&mut moved, &side.ids, &plan, 0).ok()?;
+        if let Some((from, to)) = mover.renamed {
+            let slots = bound_slots(|f| records.clone().operands(&mut |o| f(o)), from);
+            write_bound(|f| moved.operands(&mut |o| f(o)), &slots, to, &[], None)?;
+        }
+        restore_producer_order(&mut moved);
+        Some(moved)
+    }
+
+    /// D1′'s `expand`, `reduce`'s inverse: `remainder` with member j's parts (the template's moved
+    /// to member j and bound to `bindings[j]`) laid by the authority, and member j's element of
+    /// each declared list (member 1's, rebound) inserted where that list's authority puts it.
+    fn expand(
+        &self,
+        remainder: &RepetitionSlice,
+        anchors: (usize, usize),
+        bindings: &[MemberBinding],
+        first_entry: ObjectId,
+    ) -> Option<RepetitionSlice> {
+        let items = layout(remainder.entries.len(), anchors, bindings.len());
+        let template = &self.laid.members.get(1)?.binding;
+        let mut parts = Vec::new();
+        let mut members = vec![(bindings.first()?, first_entry)];
+        for (j, binding) in bindings.iter().enumerate().skip(1) {
+            let mover = Mover {
+                law: &self.law,
+                items: [&self.laid.items, &items],
+                member: j,
+                renamed: Some((template, binding)),
+            };
+            let moved = self.moved(&self.records, &self.places, &mover)?;
+            let to = |places: &[Place]| {
+                places
+                    .iter()
+                    .map(|p| mover.to(*p))
+                    .collect::<Option<Vec<_>>>()
+            };
+            let places = Places {
+                entries: to(&self.places.entries)?,
+                nodes: to(&self.places.nodes)?,
+                settles: to(&self.places.settles)?,
+            };
+            let entry = moved
+                .entries
+                .iter()
+                .find_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::StackPush(push)) => Some(push.entry.id),
+                    _ => None,
+                })?;
+            members.push((binding, entry));
+            parts.push((moved, places));
+        }
+        let index = |place: Place| -> Option<(usize, usize)> {
+            let offset = match place {
+                Place::Member(_, _, offset) => offset,
+                Place::Rest(_) => 0,
+            };
+            Some((items.iter().position(|item| *item == place.item())?, offset))
+        };
+        let mut entries = Vec::new();
+        let rest_of: BTreeMap<u64, usize> = remainder
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(r, entry)| (entry.ordinal.0, r))
+            .collect();
+        for (r, entry) in remainder.entries.iter().enumerate() {
+            entries.push((index(Place::Rest(r))?, true, entry.clone()));
+        }
+        let mut nodes = Vec::new();
+        for node in &remainder.nodes {
+            let r = *rest_of.get(&node.journal_ordinals.first()?.0)?;
+            nodes.push((index(Place::Rest(r))?, true, node.clone()));
+        }
+        let mut settles = Vec::new();
+        for settle in &remainder.settles {
+            let r = *rest_of.get(&settle.0.checked_sub(1)?)?;
+            settles.push((index(Place::Rest(r))?, *settle));
+        }
+        for (moved, places) in &parts {
+            for (entry, place) in moved.entries.iter().zip(&places.entries) {
+                entries.push((index(*place)?, false, entry.clone()));
+            }
+            for (node, place) in moved.nodes.iter().zip(&places.nodes) {
+                nodes.push((index(*place)?, false, node.clone()));
+            }
+            for (settle, place) in moved.settles.iter().zip(&places.settles) {
+                settles.push((index(*place)?, *settle));
+            }
+        }
+        entries.sort_by_key(|(at, _, _)| *at);
+        nodes.sort_by_key(|(at, _, _)| *at);
+        settles.sort_by_key(|(at, _)| *at);
+        let pushes = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, _, entry))| match &entry.command {
+                Some(ResolvedRulesCommand::StackPush(push)) => Some((push.entry.id, at)),
+                _ => None,
+            })
+            .collect();
+        let mut inserter = Inserter {
+            frame: self.frames[1],
+            members,
+            pushes,
+            queued: BTreeMap::new(),
+            answered: Vec::new(),
+            prompt: None,
+        };
+        let mut inserted = true;
+        for (_, rest, entry) in &mut entries {
+            if *rest {
+                inserted &= inserter.record(|f| entry.operands(&mut |o| f(o)));
+            }
+        }
+        for (_, rest, node) in &mut nodes {
+            if *rest {
+                inserted &= inserter.record(|f| node.operands(&mut |o| f(o)));
+            }
+        }
+        inserted.then(|| RepetitionSlice {
+            entries: entries.into_iter().map(|(_, _, entry)| entry).collect(),
+            nodes: nodes.into_iter().map(|(_, _, node)| node).collect(),
+            produced: remainder.produced.clone(),
+            spent: remainder.spent.clone(),
+            settles: settles.into_iter().map(|(_, settle)| settle).collect(),
+        })
+    }
+}
+
+/// CR 707.2 + CR 111.1: how a self-multiplying period's object count grows. The take's first
+/// repetition has run `first`, each run is `factor` times the one before, and a repetition of run
+/// m adds `remainder + member·m` objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectLaw {
+    pub first: u64,
+    pub factor: u64,
+    pub remainder: i64,
+    pub member: i64,
+}
+
+impl ObjectLaw {
+    fn measure(frames: [&GameState; 3], runs: [u64; 2], factor: u64) -> Option<Self> {
+        let count = |state: &GameState| i64::try_from(state.objects.len()).ok();
+        let [c0, c1, c2] = [count(frames[0])?, count(frames[1])?, count(frames[2])?];
+        let (d0, d1) = (c1 - c0, c2 - c1);
+        let [m0, m1] = runs.map(|run| i64::try_from(run).ok());
+        let (m0, m1) = (m0?, m1?);
+        let spread = m1 - m0;
+        if spread <= 0 || (d1 - d0) % spread != 0 {
+            return None;
+        }
+        let member = (d1 - d0) / spread;
+        Some(Self {
+            first: runs[0],
+            factor,
+            remainder: d0 - member * m0,
+            member,
+        })
+    }
+}
+
+/// A multiplying delta's measurements (D3′) that U2a reads.
+#[derive(Debug, Clone)]
+struct MultiplyingDelta {
+    segment: Segment,
+    objects: ObjectLaw,
+}
+
+/// D3′: certifies `frames` as a multiplying pair (CR 707.2). Each slice has one run, the second
+/// `1 + c` times the first (condition 1); slice 1's remainder moved to slice 2 is slice 2's,
+/// offered values taken (condition 2); slice 2 is rebuilt from its remainder by the layout
+/// authority (condition 3); and slice 2 re-applied from `s1` reaches `s2` (condition 4).
+fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<CertifiedDelta> {
+    let [s0, s1, s2] = frames;
+    if !frames.into_iter().all(offers_nothing) {
+        return None;
+    }
+    let (first, second) = (slice_between(s0, s1)?, slice_between(s1, s2)?);
+    let (run0, copies) = predicted_run(s0, &first)?;
+    let (run1, copies1) = predicted_run(s1, &second)?;
+    let factor = copies.checked_add(1)?;
+    let runs = [run0.len() as u64, run1.len() as u64];
+    if copies1 != copies || runs[0].checked_mul(factor)? != runs[1] {
+        return None;
+    }
+    let laid = Laid::of(&second, run1)?;
+    let template = Template::of(frames, &first, Laid::of(&first, run0)?, factor)?;
+    let reduced = [reduce(&first, &template.laid)?, reduce(&second, &laid)?];
+    // Condition 2: member 1 of each slice binds whichever source the order resolves first.
+    let mover = Mover {
+        law: &template.law,
+        items: [&template.laid.items, &laid.items],
+        member: 0,
+        renamed: Some((&template.laid.members[0].binding, &laid.members[0].binding)),
+    };
+    let rest = |place: &Place| matches!(place, Place::Rest(_));
+    let mut moved = template.moved(&reduced[0], &template.laid.places.only(rest), &mover)?;
+    if !take_offered(&mut moved, &reduced[1]) || !position_eq(&moved, &reduced[1]) {
+        return None;
+    }
+    // Condition 3: the layout is certified on the measured slice.
+    let bindings: Vec<MemberBinding> = laid.members.iter().map(|m| m.binding.clone()).collect();
+    let expanded = template.expand(&reduced[1], laid.anchors, &bindings, laid.members[0].entry)?;
+    if !position_eq(&expanded, &second) {
+        return None;
+    }
+    // Condition 4.
+    let watches = gather_watches(frames, &second);
+    let mut sampler = Sampler::start(watches.as_deref().unwrap_or_default(), s1);
+    let mut applied = s1.clone();
+    apply_slice_observing(&mut applied, &second, |state| sampler.sample(state)).ok()?;
+    Marks::of(s1).restore_advanced(&Strides::measure(s1, s2)?, &mut applied)?;
+    if !repetition_states_equal(&applied, s2) {
+        return None;
+    }
+    let objects = ObjectLaw::measure(frames, runs, factor)?;
+    let later = ResourceVector::period(s1, s2);
+    let growth = ResourceVector::delta(&ResourceVector::period(s0, s1), &later);
+    Some(CertifiedDelta {
+        start: Marks::of(s2),
+        start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
+        settles: Settles::AtEachPoint,
+        budget: (later.advanced_by(&growth, 1), growth),
+        stride: Stride::Multiplying(MultiplyingDelta {
+            segment: Segment::measure(frames, holder, watches.as_deref(), sampler, None),
+            objects,
+        }),
+    })
+}
+
+/// P1's placement mutants: a test swaps the layout authority for one of them.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Authority,
+    /// Members as one block directly after member 1's element.
+    AfterMemberOne,
+    /// Each member's element at its id's rank among the list's elements.
+    AscendingId,
+    /// Queue rows by the collection key alone, the order answer unread.
+    CollectionKeyOnly,
+    BattlefieldById,
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PLACEMENT: std::cell::Cell<Placement> = const { std::cell::Cell::new(Placement::Authority) };
+}
+
+/// Sets this thread's placement rule.
+#[cfg(feature = "test-support")]
+pub fn layout_for_tests(placement: Placement) {
+    PLACEMENT.with(|cell| cell.set(placement));
+}
+
+#[cfg(feature = "test-support")]
+fn mutant_key(order: ListOrder, ids: &[ObjectId]) -> Option<ListKey> {
+    let id = ids.first()?.0;
+    match (PLACEMENT.with(std::cell::Cell::get), order) {
+        (Placement::BattlefieldById, ListOrder::Battlefield) => Some(ListKey::At(0, id)),
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+fn mutant_key(_: ListOrder, _: &[ObjectId]) -> Option<ListKey> {
+    None
+}
+
+#[cfg(feature = "test-support")]
+fn mutant_ignores_answer() -> bool {
+    PLACEMENT.with(std::cell::Cell::get) == Placement::CollectionKeyOnly
+}
+
+#[cfg(not(feature = "test-support"))]
+fn mutant_ignores_answer() -> bool {
+    false
+}
+
+#[cfg(feature = "test-support")]
+fn mutant_place(list: &mut dyn ListEdit, base: usize, member: usize) -> Option<usize> {
+    let last = list.element_count() - 1;
+    match PLACEMENT.with(std::cell::Cell::get) {
+        Placement::AfterMemberOne => Some(base + member),
+        Placement::AscendingId => {
+            let id = own_objects(list, last).first().copied();
+            Some(
+                (0..last)
+                    .filter(|&at| own_objects(list, at).first().copied() < id)
+                    .count(),
+            )
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+fn mutant_place(_: &mut dyn ListEdit, _: usize, _: usize) -> Option<usize> {
+    None
 }
 
 /// Condition 2's residual over `frames`: the fields where the first repetition advanced and
@@ -8635,6 +10178,26 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
         } => steady_breakpoint(positional, segment, frame, horizon),
         Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
             .unwrap_or_else(|(repetition, _)| Some(repetition)),
+        Stride::Multiplying(multiplying) => {
+            let segment = &multiplying.segment;
+            // CR 732.1b: a quantity a geometric law moves has no linear margin; any movement is
+            // performed.
+            let still = segment.watches.as_ref().is_some_and(|watches| {
+                watches.iter().all(|watch| {
+                    watch.offsets.iter().flatten().all(|offset| *offset == 0)
+                        && watch
+                            .margins
+                            .iter()
+                            .all(|margin| *margin == watch.margins[0])
+                })
+            }) && segment
+                .loss
+                .seat_life_charge
+                .iter()
+                .chain(&segment.loss.seat_life_charge_growth)
+                .all(|(_, charge)| *charge == 0);
+            (!still && horizon >= 1).then_some(1)
+        }
     }
 }
 
@@ -8692,6 +10255,8 @@ pub(crate) fn apply_to_breakpoint(
                 Err(_) => Batched::Ended(k),
             }
         }
+        // No multiplying repetition is applied; the rest are performed.
+        Stride::Multiplying(_) => Batched::Ended(0),
     }
 }
 
@@ -8784,6 +10349,15 @@ impl CertifiedDelta {
             Stride::Steady { leaf, .. } => *leaf,
             // A grouped delta measures no rise from one member to the next.
             Stride::Grouped(_) => GrowthLeaf::Constant,
+            Stride::Multiplying(_) => GrowthLeaf::SelfMultiplying,
+        }
+    }
+
+    /// D5: a self-multiplying delta's object law.
+    pub(crate) fn object_law(&self) -> Option<ObjectLaw> {
+        match &self.stride {
+            Stride::Multiplying(multiplying) => Some(multiplying.objects),
+            Stride::Steady { .. } | Stride::Grouped(_) => None,
         }
     }
 
@@ -8833,6 +10407,7 @@ impl CertifiedDelta {
                 repetition: grouped.repetition,
                 member: None,
             }),
+            Stride::Multiplying(_) => Advancing(Next::Multiplying),
         }
     }
 }
@@ -8862,6 +10437,8 @@ enum Next<'a> {
         /// The member last advanced: its group and its positional cards at its start.
         member: Option<(Rc<CertifiedGroup>, Vec<Positional>)>,
     },
+    /// A multiplying delta, whose repetitions are not advanced.
+    Multiplying,
 }
 
 impl Advancing<'_> {
@@ -8947,6 +10524,7 @@ impl Advancing<'_> {
                 *member = Some((group, positional));
                 Ok(slice)
             }
+            Next::Multiplying => Err(BatchRefusal::Unrepresentable),
         }
     }
 
@@ -8955,6 +10533,7 @@ impl Advancing<'_> {
         match &self.0 {
             Next::Steady { strides, .. } => Some(strides),
             Next::Grouped { member, .. } => member.as_ref().map(|(group, _)| &group.strides),
+            Next::Multiplying => None,
         }
     }
 
@@ -8965,13 +10544,14 @@ impl Advancing<'_> {
             Next::Grouped { member, .. } => member
                 .as_ref()
                 .map_or(&[][..], |(_, positional)| positional.as_slice()),
+            Next::Multiplying => &[],
         }
     }
 
     /// Whether the last advanced member's group regime holds on `state`; a steady delta has none.
     pub(crate) fn regime_holds(&self, state: &GameState) -> bool {
         match &self.0 {
-            Next::Steady { .. } => true,
+            Next::Steady { .. } | Next::Multiplying => true,
             Next::Grouped { member, .. } => member
                 .as_ref()
                 .is_none_or(|(group, _)| group.regime_holds(state)),
@@ -9524,12 +11104,16 @@ struct TemplateSide {
 
 impl TemplateSide {
     fn of(template: &Member) -> Self {
-        let (cards, start_rows) = positional_cards(&template.slice, &template.start);
+        Self::from_parts(&template.slice, &template.start)
+    }
+
+    fn from_parts(slice: &RepetitionSlice, start: &GameState) -> Self {
+        let (cards, start_rows) = positional_cards(slice, start);
         let ids = library_ids(&cards);
         Self {
-            pool: pool_positional(&template.slice, &template.start),
+            pool: pool_positional(slice, start),
             prefix: source_prefix(&start_rows, &cards),
-            slots: named_slots(&template.slice, &ids),
+            slots: named_slots(slice, &ids),
             cards,
             ids,
         }
@@ -9975,6 +11559,16 @@ pub fn grouped_rebase_for_tests(
     .map(|(slice, _)| slice)
 }
 
+/// `certify`'s leaf on `frames` and its object law.
+#[cfg(feature = "test-support")]
+pub fn certified_leaf_for_tests(
+    frames: [&GameState; 3],
+    normalize: impl Fn(&GameState) -> GameState,
+    holder: PlayerId,
+) -> Option<(GrowthLeaf, Option<ObjectLaw>)> {
+    certify(frames, normalize, holder).map(|delta| (delta.leaf(), delta.object_law()))
+}
+
 /// What certification measured on edited frames, for rows that check its conditions apart.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10086,6 +11680,53 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
+
+    /// K4: a multiplying delta applies nothing, and is performed from its first repetition
+    /// unless every watched margin and every life charge stays still.
+    #[test]
+    fn a_multiplying_delta_performs_any_moving_quantity() {
+        let frame = GameState::new_two_player(7);
+        let watch = |offset| SampledWatch {
+            comparator: Comparator::GT,
+            margins: [3, 3, 3],
+            offsets: vec![[0, offset]],
+        };
+        let delta = |watches: Option<Vec<SampledWatch>>, charge| CertifiedDelta {
+            start: Marks::of(&frame),
+            start_lengths: JournalLengths::of(&frame.resolved_rules_journal),
+            settles: Settles::AtEachPoint,
+            budget: Default::default(),
+            stride: Stride::Multiplying(MultiplyingDelta {
+                segment: Segment {
+                    holder: PlayerId(0),
+                    loss: PeriodicDelta {
+                        seat_life_charge: vec![(PlayerId(1), charge)],
+                        ..Default::default()
+                    },
+                    watches,
+                },
+                objects: ObjectLaw {
+                    first: 2,
+                    factor: 2,
+                    remainder: 0,
+                    member: 1,
+                },
+            }),
+        };
+        let deltas = [
+            (delta(Some(vec![watch(0)]), 0), None),
+            (delta(Some(vec![watch(1)]), 0), Some(1)),
+            (delta(Some(vec![watch(0)]), 2), Some(1)),
+            (delta(None, 0), Some(1)),
+        ];
+        for (delta, breakpoint) in &deltas {
+            assert_eq!(first_breakpoint(delta, &frame, 10), *breakpoint);
+            assert_eq!(
+                apply_to_breakpoint(delta, &mut frame.clone(), 10),
+                Batched::Ended(0)
+            );
+        }
+    }
 
     /// CR 732.2a: what a prompt offers is taken from the second repetition, not advanced, and a
     /// prompt that offers anything is not one a repetition boundary may hold.
@@ -10221,7 +11862,12 @@ mod tests {
                 Operand::CardSnapshotEnd(record) => {
                     format!("CardSnapshotEnd({})", record.object_id.0)
                 }
-                Operand::IdSorted(_) | Operand::Offered(_) | Operand::Receipt(_) => return,
+                Operand::IdSorted(_)
+                | Operand::Offered(_)
+                | Operand::Receipt(_)
+                | Operand::ListOpen
+                | Operand::List(_)
+                | Operand::SourceRead(_) => return,
             })
         });
         out
@@ -10525,7 +12171,10 @@ mod tests {
                 | Operand::CardSnapshotEnd(_)
                 | Operand::IdSorted(_)
                 | Operand::Offered(_)
-                | Operand::Receipt(_) => {}
+                | Operand::Receipt(_)
+                | Operand::ListOpen
+                | Operand::List(_)
+                | Operand::SourceRead(_) => {}
             };
             commands.0.operands(&mut advance);
             commands.1.operands(&mut advance);
@@ -10600,7 +12249,10 @@ mod tests {
             | Operand::CardSnapshotEnd(_)
             | Operand::IdSorted(_)
             | Operand::Offered(_)
-            | Operand::Receipt(_) => {}
+            | Operand::Receipt(_)
+            | Operand::ListOpen
+            | Operand::List(_)
+            | Operand::SourceRead(_) => {}
         });
         let edits: Vec<ResolvedContinuousEffectEdit> = slice
             .entries

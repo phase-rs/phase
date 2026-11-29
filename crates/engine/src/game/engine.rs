@@ -4085,7 +4085,7 @@ fn bounded_offer_tail(
     // keeps "the ceiling is what SOME legal declaration may specify" true and keeps
     // `deliverable_capacity >= iteration_count` true by construction rather than by luck.
     let measured_bound = own.capacity_count().max(witness_bound);
-    let budget = repetition_budget(state, &periodic.delta, &periodic.growth);
+    let budget = repetition_budget(state, &periodic.delta, &periodic.growth, None);
 
     // (8) The certificate. `build_cert`'s only use of the pair is `board_delta`, a comparand read.
     let milled: Option<BTreeMap<PlayerId, i64>> = periodic.instructed_mills.as_ref().map(|mills| {
@@ -5486,18 +5486,37 @@ fn build_shortcut_schema(
     build_shortcut_schema_within(points, iteration_count, threshold, MAX_SHORTCUT_CYCLES)
 }
 
+/// CR 732.2a: a shortcut's count has no rule bound; this is the engine's per-dispatch object limit.
+pub(crate) const MAX_OBJECT_GROWTH: usize = 16_000;
+
 /// The most repetitions, at most `MAX_SHORTCUT_CYCLES`, across which every seat's life total stays
 /// representable, when the next repetition gains `first` and each later one gains `growth` more
-/// than the one before. An engine limit: CR 119.3 sets no maximum life total.
+/// than the one before, and, under `objects`, the objects created stay within
+/// `MAX_OBJECT_GROWTH`. An engine limit: CR 119.3 sets no maximum life total.
 #[expect(clippy::disallowed_methods, reason = "loop bound")]
 pub(crate) fn repetition_budget(
     state: &GameState,
     first: &crate::analysis::resource::ResourceVector,
     growth: &crate::analysis::resource::ResourceVector,
+    objects: Option<crate::analysis::repetition_delta::ObjectLaw>,
 ) -> u32 {
     let rate = |vector: &crate::analysis::resource::ResourceVector, seat| {
         vector.life.get(&seat).copied().unwrap_or(0)
     };
+    // CR 707.2: repetition r of a self-multiplying period creates R + O·first·factor^r objects.
+    let ceiling = objects.map_or(MAX_SHORTCUT_CYCLES, |law| {
+        let (mut total, mut run) = (0i64, i64::try_from(law.first).unwrap_or(i64::MAX));
+        let factor = i64::try_from(law.factor).unwrap_or(i64::MAX);
+        let limit = i64::try_from(MAX_OBJECT_GROWTH).unwrap_or(i64::MAX);
+        (0..MAX_SHORTCUT_CYCLES)
+            .find(|_| {
+                total = total
+                    .saturating_add(law.remainder.saturating_add(law.member.saturating_mul(run)));
+                run = run.saturating_mul(factor);
+                total > limit
+            })
+            .unwrap_or(MAX_SHORTCUT_CYCLES)
+    });
     state
         .players
         .iter()
@@ -5514,6 +5533,7 @@ pub(crate) fn repetition_budget(
         })
         .min()
         .unwrap_or(MAX_SHORTCUT_CYCLES)
+        .min(ceiling)
 }
 
 /// [`build_shortcut_schema`] with the capacity also held to `budget` repetitions.
@@ -7344,6 +7364,7 @@ fn try_offer_object_growth_shortcut(
             state,
             &confirmation.delta.advanced_by(&confirmation.growth, -1),
             &confirmation.growth,
+            confirmation.multiplying,
         ),
     );
     super::play_trace::note_offered(state, span);
@@ -11108,7 +11129,6 @@ fn run_auto_pass_loop(
     // (hundreds of thousands of objects). The iteration cap below is the
     // sustained-growth backstop; these deltas catch heavy-per-iteration loops.
     const MAX_EVENT_GROWTH: usize = 50_000;
-    const MAX_OBJECT_GROWTH: usize = 16_000;
     let events_baseline = result.events.len();
     let objects_baseline = state.objects.len();
 
@@ -22209,16 +22229,43 @@ mod repetition_budget_tests {
         }
     }
 
+    /// B1: k doubling repetitions from a run of one create 2^k − 1 objects, and 2^13 − 1 is the
+    /// last total within the ceiling.
+    #[test]
+    fn repetition_budget_holds_a_doubling_run_under_the_object_ceiling() {
+        let state = GameState::new_two_player(7);
+        let law = crate::analysis::repetition_delta::ObjectLaw {
+            first: 1,
+            factor: 2,
+            remainder: 0,
+            member: 1,
+        };
+        assert_eq!(
+            repetition_budget(&state, &gains(0), &gains(0), Some(law)),
+            13
+        );
+        assert_eq!(
+            repetition_budget(&state, &gains(0), &gains(0), None),
+            MAX_SHORTCUT_CYCLES
+        );
+    }
+
     #[test]
     fn repetition_budget_reads_the_life_series() {
         let mut state = GameState::new_two_player(7);
         state.players[0].life = i32::MAX - 399;
-        assert_eq!(repetition_budget(&state, &gains(2), &gains(1)), 26);
-        assert_eq!(repetition_budget(&state, &gains(3), &gains(1)), 25);
-        assert_eq!(repetition_budget(&state, &gains(2), &gains(0)), 399 / 2);
-        assert_eq!(repetition_budget(&state, &gains(400), &gains(-400)), 0);
+        assert_eq!(repetition_budget(&state, &gains(2), &gains(1), None), 26);
+        assert_eq!(repetition_budget(&state, &gains(3), &gains(1), None), 25);
         assert_eq!(
-            repetition_budget(&state, &gains(0), &gains(0)),
+            repetition_budget(&state, &gains(2), &gains(0), None),
+            399 / 2
+        );
+        assert_eq!(
+            repetition_budget(&state, &gains(400), &gains(-400), None),
+            0
+        );
+        assert_eq!(
+            repetition_budget(&state, &gains(0), &gains(0), None),
             MAX_SHORTCUT_CYCLES
         );
     }

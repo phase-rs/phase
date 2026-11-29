@@ -449,6 +449,9 @@ pub(crate) struct Confirmation {
     /// measured it on the replayed frames (CR 704.5a), or a spend period's as the counting replay
     /// performed it; `None` on the unbounded road.
     pub(crate) bounded: Option<BoundedOfferParts>,
+    /// CR 707.2: the object law of a self-multiplying period's certified delta, which bounds its
+    /// offer; `None` for every other period.
+    pub(crate) multiplying: Option<crate::analysis::repetition_delta::ObjectLaw>,
 }
 
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
@@ -1460,6 +1463,18 @@ pub(crate) fn point_labels(replay: &GameState) -> Option<Vec<Label>> {
     Some(ranked(occurrences))
 }
 
+/// CR 603.3b: the labels of an ordering prompt's `triggers`, in prompt order.
+pub(crate) fn summary_labels(
+    triggers: &[crate::types::game_state::PendingTriggerSummary],
+) -> Vec<Label> {
+    ranked(
+        triggers
+            .iter()
+            .map(|summary| Occurrence::of(&summary.source_name, Some(&summary.description)))
+            .collect(),
+    )
+}
+
 /// CR 603.3b: the triggers `order` places at the ordering prompt at `state`, in the order it
 /// places them.
 pub(crate) fn ordered_labels(state: &GameState, order: &[usize]) -> Option<Vec<Label>> {
@@ -1471,7 +1486,7 @@ pub(crate) fn ordered_labels(state: &GameState, order: &[usize]) -> Option<Vec<L
 /// of the same classes, the prompt indices that place the recorded triggers as the record did,
 /// each further trigger directly after the last recorded one of its class, in prompt order.
 /// `None` at any other prompt, which the recorded indices answer.
-fn grown_order(recorded: &[Label], prompt: &[Label]) -> Option<Vec<usize>> {
+pub(crate) fn grown_order(recorded: &[Label], prompt: &[Label]) -> Option<Vec<usize>> {
     fn classes(labels: &[Label]) -> BTreeSet<&Occurrence> {
         labels.iter().map(|(class, _)| class).collect()
     }
@@ -2993,6 +3008,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     }
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
+    let mut multiplying = None;
     let (delta, departure, bounded, growth, counted_by) = match (sign, second) {
         (Err(refusal), _) => return Err(refusal),
         (Ok(PeriodSign::Unbounded(_)), _)
@@ -3003,6 +3019,20 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         (Ok(PeriodSign::Unbounded(unbounded)), _) => {
             let (delta, departure) = *unbounded;
+            // CR 732.2a: a self-multiplying period is offered only with its law certified.
+            if derived_fodder_class(&s_n, &s_n1)
+                .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
+            {
+                multiplying = Some(
+                    crate::analysis::repetition_delta::certify(
+                        [&s_n, &s_n1, current],
+                        |state| normalize_period_frame(state, &items, &Written::NONE),
+                        holder,
+                    )
+                    .and_then(|certified| certified.object_law())
+                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
+                );
+            }
             (delta, departure, None, growth, CountedBy::Threshold)
         }
         // CR 704.5a + CR 732.2a: a loss period may be repeated only up to the threshold crossings
@@ -3209,6 +3239,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded,
+        multiplying,
     })
 }
 
@@ -3245,6 +3276,7 @@ fn counted_confirmation(
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded: Some(parts),
+        multiplying: None,
     }
 }
 

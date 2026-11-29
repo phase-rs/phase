@@ -6,6 +6,10 @@
 //! landfall triggers each Scute and Retreat, Chancery's entry trigger returns Chancery, Retreat
 //! untaps the Gardener, and each Scute makes a copy of itself at six or more lands.
 
+use engine::analysis::decision_template::IterationCount;
+use engine::analysis::repetition_delta::{
+    certified_leaf_for_tests, layout_for_tests, GrowthLeaf, ObjectLaw, Placement,
+};
 use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
 use engine::game::engine::certify_object_growth_frames_for_tests;
 use engine::game::perf_counters::{reset_take_cost, take_cost_records};
@@ -37,6 +41,9 @@ enum Order {
     ScuteFirst,
     /// The first Scute trigger at the bottom and the rest on top, Chancery's return between.
     Split,
+    /// The period replay's answer to a `Printed` record (CR 603.3b): every further Scute trigger
+    /// directly after the first.
+    Grown,
 }
 
 impl Order {
@@ -51,6 +58,13 @@ impl Order {
                 .chain(scutes[1..].iter().copied())
                 .collect(),
             Order::Split => (0..names.len()).collect(),
+            Order::Grown => (0..names.len())
+                .filter(|&i| names[i] != SCUTE || Some(&i) == scutes.first())
+                .flat_map(|i| match scutes.first() {
+                    Some(&first) if i == first => scutes.clone(),
+                    _ => vec![i],
+                })
+                .collect(),
         }
     }
 }
@@ -62,10 +76,35 @@ struct Board {
 }
 
 fn board(scutes: usize, forests: usize, extra: &[&str], mode: LoopDetectionMode) -> Board {
+    built(Setup::G, scutes, forests, extra, mode)
+}
+
+/// Which variant of board G is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setup {
+    G,
+    /// Gc: Azorius Chancery created first, so its id is below every other card's.
+    ChanceryFirst,
+    /// Gb: Scute Swarm created first in hand and cast with three Forests before the loop, so its
+    /// id is below Budoka Gardener's while its battlefield place follows the Gardener's.
+    ScuteCast,
+}
+
+fn built(
+    setup: Setup,
+    scutes: usize,
+    forests: usize,
+    extra: &[&str],
+    mode: LoopDetectionMode,
+) -> Board {
     let db = shared_card_db().expect("the integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    for _ in 0..scutes {
+    let early_chancery = (setup == Setup::ChanceryFirst)
+        .then(|| scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db));
+    let cast =
+        (setup == Setup::ScuteCast).then(|| scenario.add_real_card(P0, SCUTE, Zone::Hand, db));
+    for _ in 0..scutes - usize::from(cast.is_some()) {
         scenario.add_real_card(P0, SCUTE, Zone::Battlefield, db);
     }
     scenario.add_real_card(P0, "Retreat to Coralhelm", Zone::Battlefield, db);
@@ -76,9 +115,27 @@ fn board(scutes: usize, forests: usize, extra: &[&str], mode: LoopDetectionMode)
     for _ in 0..forests {
         scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
     }
-    let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
+    let chancery = early_chancery
+        .unwrap_or_else(|| scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db));
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = mode;
+    if let Some(scute) = cast {
+        let card_id = runner.state().objects[&scute].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: scute,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Scute Swarm is cast");
+        while !runner.state().stack.is_empty() {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the cast resolves");
+        }
+        assert!(runner.state().battlefield.contains(&scute));
+    }
     Board {
         runner,
         gardener,
@@ -189,9 +246,27 @@ fn refusals(state: &GameState) -> Vec<OfferRefusal> {
         .collect()
 }
 
+/// The offered count, or `None` when nothing is offered.
+fn offered_count(state: &GameState) -> Option<IterationCount> {
+    match &state.waiting_for {
+        WaitingFor::LoopShortcut { schema, .. } => Some(schema.iteration_count.clone()),
+        _ => None,
+    }
+}
+
 /// Frames after each of `count` repetitions driven with detection off.
 fn frames(scutes: usize, forests: usize, order: Order, count: usize) -> Vec<GameState> {
-    let mut board = board(scutes, forests, &[], LoopDetectionMode::Off);
+    setup_frames(Setup::G, scutes, forests, order, count)
+}
+
+fn setup_frames(
+    setup: Setup,
+    scutes: usize,
+    forests: usize,
+    order: Order,
+    count: usize,
+) -> Vec<GameState> {
+    let mut board = built(setup, scutes, forests, &[], LoopDetectionMode::Off);
     (0..count)
         .map(|_| {
             assert_eq!(board.repetition(order), Stop::Priority);
@@ -279,19 +354,27 @@ fn the_take_of_a_self_multiplying_loop_performs_every_repetition() {
     }
 }
 
-/// O4 at this tip: a split first order (CR 603.3b) is still offered, and its take makes every copy.
+/// O4: a split first order (CR 603.3b) leaves a repetition two runs of Scute triggers, which no
+/// multiplying law certifies, so it is not offered; the identity order on the same board is,
+/// at the count its four Scutes' copies fit under the object ceiling: 4(2^k − 1) ≤ 16 000.
 #[test]
-fn a_split_first_order_is_offered_and_taken() {
-    let mut g2 = board(2, 6, &[], LoopDetectionMode::Interactive);
-    assert_eq!(
-        g2.repetition(Order::Split),
-        Stop::Offer,
-        "{:?}",
-        refusals(g2.state())
+fn a_split_first_order_is_refused_and_the_identity_order_offered() {
+    let mut split = board(2, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(split.repetition(Order::Split), Stop::Priority);
+    assert_eq!(named(split.state(), SCUTE), 4);
+    let refused = refusals(split.state());
+    assert!(
+        refused.contains(&OfferRefusal::UncertifiedMultiplier),
+        "{refused:?}"
     );
-    assert_eq!(named(g2.state(), SCUTE), 4);
-    take_recorded(g2.runner.state_mut(), 3);
-    assert_eq!(named(g2.state(), SCUTE), 4 * 2usize.pow(3));
+
+    let mut identity = board(2, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(identity.repetition(Order::Printed), Stop::Offer);
+    assert_eq!(named(identity.state(), SCUTE), 4);
+    assert_eq!(
+        offered_count(identity.state()),
+        Some(IterationCount::Fixed(11))
+    );
 }
 
 /// O5: a self-multiplying period the counting replay would count is refused; the refusal is the
@@ -330,4 +413,114 @@ fn the_cover_admits_self_copies_of_one_class_only() {
     let verdict =
         certify_object_growth_frames_for_tests([&mixed[0], &mixed[1], &mixed[2]], &[], P0);
     assert!(!verdict.certifies(), "{verdict:?}");
+}
+
+/// The leaf and object law `certify` gives three consecutive repetition starts.
+fn leaf(frames: &[GameState]) -> Option<(GrowthLeaf, Option<ObjectLaw>)> {
+    certified_leaf_for_tests([&frames[0], &frames[1], &frames[2]], GameState::clone, P0)
+}
+
+/// CR 707.2: each copy carries the landfall trigger, so a repetition whose run is two Scute
+/// triggers is followed by one of four. Every Scute is a token copy but the first, and each
+/// repetition adds one object per copy.
+const DOUBLING: ObjectLaw = ObjectLaw {
+    first: 2,
+    factor: 2,
+    remainder: 0,
+    member: 1,
+};
+
+/// L1: the multiplying pair certifies on boards G, Gc and Gb, whose trigger lists put the members
+/// in collection, answer and battlefield order; G4's Scute never copies, so its pair is steady.
+#[test]
+fn a_doubling_pair_certifies_self_multiplying() {
+    for setup in [Setup::G, Setup::ChanceryFirst, Setup::ScuteCast] {
+        let frames = setup_frames(setup, 1, 6, Order::Grown, 3);
+        assert_eq!(
+            (named(&frames[0], SCUTE), named(&frames[1], SCUTE)),
+            (2, 4),
+            "{setup:?}"
+        );
+        assert_eq!(
+            leaf(&frames),
+            Some((GrowthLeaf::SelfMultiplying, Some(DOUBLING))),
+            "{setup:?}"
+        );
+    }
+    let g4 = frames(1, 4, Order::Printed, 3);
+    assert_eq!(named(&g4[2], SCUTE), 1);
+    let steady = leaf(&g4).expect("G4's pair certifies");
+    assert!(
+        matches!(steady, (GrowthLeaf::Constant | GrowthLeaf::Linear, None)),
+        "{steady:?}"
+    );
+}
+
+/// P1: condition 3 certifies the layout on the measured slice, so only the ordering authorities
+/// rebuild every board's lists; each mutant rule misplaces some board's members.
+#[test]
+fn only_the_ordering_authorities_lay_out_the_members() {
+    let boards = [
+        ("G", setup_frames(Setup::G, 1, 6, Order::Grown, 3)),
+        (
+            "Gc",
+            setup_frames(Setup::ChanceryFirst, 1, 6, Order::Grown, 3),
+        ),
+        ("G5", setup_frames(Setup::G, 1, 5, Order::ScuteFirst, 3)),
+        ("Gb", setup_frames(Setup::ScuteCast, 1, 6, Order::Grown, 3)),
+    ];
+    let certifies = |placement, board: &str| {
+        layout_for_tests(placement);
+        let frames = &boards
+            .iter()
+            .find(|(name, _)| *name == board)
+            .expect("a board")
+            .1;
+        let leafed = leaf(frames).map(|(leaf, _)| leaf);
+        layout_for_tests(Placement::Authority);
+        leafed == Some(GrowthLeaf::SelfMultiplying)
+    };
+    for (board, _) in &boards {
+        assert!(certifies(Placement::Authority, board), "{board}");
+    }
+    for (placement, board) in [
+        (Placement::AfterMemberOne, "G"),
+        (Placement::AscendingId, "Gc"),
+        (Placement::CollectionKeyOnly, "G5"),
+        (Placement::BattlefieldById, "Gb"),
+    ] {
+        assert!(!certifies(placement, board), "{placement:?} on {board}");
+    }
+}
+
+/// K1 + O3: the offer carries the doubling law, so its count is the ceiling's: with two Scutes
+/// at the offer, 2(2^k − 1) ≤ 16 000 gives 12, on G, Gc, Gb and G5 Scute-first. G4 and G5
+/// Chancery-first make no copy, so their counts stay the shortcut's.
+#[test]
+fn a_self_multiplying_offer_is_counted_under_the_object_ceiling() {
+    for (setup, forests, order) in [
+        (Setup::G, 6, Order::Printed),
+        (Setup::ChanceryFirst, 6, Order::Printed),
+        (Setup::ScuteCast, 6, Order::Printed),
+        (Setup::G, 5, Order::ScuteFirst),
+    ] {
+        let mut board = built(setup, 1, forests, &[], LoopDetectionMode::Interactive);
+        assert_eq!(board.repetition(order), Stop::Offer, "{setup:?} {forests}");
+        assert_eq!(named(board.state(), SCUTE), 2);
+        assert_eq!(
+            offered_count(board.state()),
+            Some(IterationCount::Fixed(12)),
+            "{setup:?} {forests}"
+        );
+    }
+    for (forests, order) in [(4, Order::Printed), (5, Order::Printed)] {
+        let mut board = board(1, forests, &[], LoopDetectionMode::Interactive);
+        assert_eq!(board.repetition(order), Stop::Offer);
+        assert_eq!(named(board.state(), SCUTE), 1);
+        assert_eq!(
+            offered_count(board.state()),
+            Some(IterationCount::Fixed(1000)),
+            "{forests}"
+        );
+    }
 }
