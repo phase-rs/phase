@@ -1,6 +1,6 @@
 //! CR 701.23a + CR 701.24a + CR 608.2c: "If you search your library this way, shuffle."
 //!
-//! The 41 cards of the class search a zone set that includes the library ("your library and/or
+//! The 39 cards of the class search a zone set that includes the library ("your library and/or
 //! graveyard", "your graveyard, hand, and/or library", ...) and then shuffle only if the library
 //! was searched. Three cards outside that class (Chandra's Firemaw, Elspeth's Devotee and
 //! Chandra's Outburst) share the identical chain and keep their shuffle when the library is
@@ -8,13 +8,18 @@
 //! library search, so no shuffle. Every ability-bearing card is built from its verbatim MTGJSON
 //! Oracle text and driven through the production cast / activate / trigger path; the found card is
 //! a real printed card loaded from the card database by name, a textless filler, or the printed
-//! Rune of Sustenance / Arachnus Web where the found card's own text matters. Not asserted: a
+//! Rune of Sustenance where the found card's own text matters. Not asserted: a
 //! shuffle after a graveyard or hand find with the library searchable. The engine pools the zones
 //! into one search and has no action for the printed zone election (CR 608.2d: the player announces
-//! the choice while applying the effect), so the 41
+//! the choice while applying the effect), so the 39
 //! cards keep their `confirmed-misparses.toml` rows and stay unsupported; this file proves the
-//! guard, not the election. For the three peers, as for the 41 cards, a graveyard-only election is
+//! guard, not the election. For the three peers, as for the 39 cards, a graveyard-only election is
 //! not proven here; they are not claimed beyond their existing coverage status.
+//!
+//! Dark Supplicant and Arachnus Spinner are not claimed: their printed found cards are Scion of
+//! Darkness and Arachnus Web, which the committed card data does not faithfully parse
+//! (`confirmed-misparses.toml`: `dropped_qualifier` for Scion of Darkness, `wrong_object` for
+//! Arachnus Web).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -50,10 +55,8 @@ enum Flow {
     TargetsPlayer,
     TargetsTapped,
     Gate,
-    Supplicant,
     Sanctum,
     LastLight,
-    Spinner,
 }
 
 #[derive(Clone, Copy)]
@@ -67,7 +70,9 @@ enum Found {
         subtypes: &'static [&'static str],
         mv: u32,
     },
-    Printed(&'static str),
+    /// The printed Rune of Sustenance, built from its own Oracle text. It is the
+    /// only printed find: an Aura that can attach to the searching permanent.
+    Printed,
     /// A printed card with its own text: type line, power/toughness and cost from MTGJSON.
     Oracle {
         name: &'static str,
@@ -145,7 +150,7 @@ Equip {2}"####,
         generic: 3,
         shards: &[],
         flow: Flow::Cast,
-        found: Found::Printed("Rune of Sustenance"),
+        found: Found::Printed,
         variants: &["G", "H", "L", "GM"],
     },
     Spec {
@@ -240,7 +245,7 @@ You may pay {1} rather than pay the mana cost for Rune spells you cast."####,
         generic: 2,
         shards: &[ManaCostShard::White],
         flow: Flow::Cast,
-        found: Found::Printed("Rune of Sustenance"),
+        found: Found::Printed,
         variants: &["G", "L", "GM"],
     },
     Spec {
@@ -254,18 +259,6 @@ You may pay {1} rather than pay the mana cost for Rune spells you cast."####,
         flow: Flow::Cast,
         found: Found::Named("Oko, the Trickster"),
         variants: &["G", "L", "GM"],
-    },
-    Spec {
-        name: "Dark Supplicant",
-        oracle: r####"{T}, Sacrifice three Clerics: Search your graveyard, hand, and/or library for a card named Scion of Darkness and put it onto the battlefield. If you search your library this way, shuffle."####,
-        kind: Kind::Creature(1, 1),
-        subtypes: &["Human", "Cleric"],
-        legendary: false,
-        generic: 0,
-        shards: &[ManaCostShard::Black],
-        flow: Flow::Supplicant,
-        found: Found::Named("Scion of Darkness"),
-        variants: &["G", "H", "L", "GM"],
     },
     Spec {
         name: "Sorin's Guide",
@@ -439,7 +432,7 @@ Creatures you control get +1/+1."####,
         generic: 6,
         shards: &[ManaCostShard::White],
         flow: Flow::Cast,
-        found: Found::Printed("Arachnus Web"),
+        found: Found::Printed,
         variants: &["G", "H", "L", "GM"],
     },
     Spec {
@@ -453,19 +446,6 @@ When this creature enters, you may search your library and/or graveyard for a ca
         shards: &[ManaCostShard::Green, ManaCostShard::Green],
         flow: Flow::Cast,
         found: Found::Named("Vivien, Nature's Avenger"),
-        variants: &["G", "L", "GM"],
-    },
-    Spec {
-        name: "Arachnus Spinner",
-        oracle: r####"Reach
-Tap an untapped Spider you control: Search your graveyard and/or library for a card named Arachnus Web and put it onto the battlefield attached to target creature. If you search your library this way, shuffle."####,
-        kind: Kind::Creature(5, 7),
-        subtypes: &["Spider"],
-        legendary: false,
-        generic: 5,
-        shards: &[ManaCostShard::Green],
-        flow: Flow::Spinner,
-        found: Found::Printed("Arachnus Web"),
         variants: &["G", "L", "GM"],
     },
     Spec {
@@ -711,12 +691,6 @@ When this Aura enters, draw a card.
 As long as enchanted permanent is a creature, it has lifelink.
 As long as enchanted permanent is an Equipment, it has "Equipped creature has lifelink.""####,
 );
-const WEB: (&str, &str) = (
-    "Arachnus Web",
-    r####"Enchant creature
-Enchanted creature can't attack or block, and its activated abilities can't be activated.
-At the beginning of the end step, if enchanted creature's power is 4 or greater, destroy this Aura."####,
-);
 const GDK: &str = r####"Flying
 As Glorious Dragon-Kin enters the battlefield, choose a color.
 Artifact creatures and Dragons you control have protection from the chosen color."####;
@@ -807,21 +781,11 @@ fn add_found(scn: &mut GameScenario, f: Found) -> ObjectId {
                 .with_mana_cost(printed_cost(generic, shards))
                 .id(),
         },
-        Found::Printed(n) => {
-            if n == RUNE.0 {
-                scn.add_enchantment_to_hand_from_oracle(P0, RUNE.0, RUNE.1)
-                    .with_subtypes(vec!["Aura", "Rune"])
-                    .with_mana_cost(printed_cost(1, &[ManaCostShard::White]))
-                    .id()
-            } else if n == WEB.0 {
-                scn.add_enchantment_to_hand_from_oracle(P0, WEB.0, WEB.1)
-                    .with_subtypes(vec!["Aura"])
-                    .with_mana_cost(printed_cost(2, &[ManaCostShard::Green]))
-                    .id()
-            } else {
-                unreachable!("only Rune of Sustenance and Arachnus Web are printed finds")
-            }
-        }
+        Found::Printed => scn
+            .add_enchantment_to_hand_from_oracle(P0, RUNE.0, RUNE.1)
+            .with_subtypes(vec!["Aura", "Rune"])
+            .with_mana_cost(printed_cost(1, &[ManaCostShard::White]))
+            .id(),
     }
 }
 
@@ -1097,12 +1061,9 @@ fn run_case_deciding(spec: &Spec, variant: &str, accept: bool, restore_at_choice
                     (vec![t], false)
                 }
                 Flow::Cast => (vec![], false),
-                Flow::PW1
-                | Flow::Gate
-                | Flow::Supplicant
-                | Flow::Sanctum
-                | Flow::LastLight
-                | Flow::Spinner => unreachable!("started below, not cast"),
+                Flow::PW1 | Flow::Gate | Flow::Sanctum | Flow::LastLight => {
+                    unreachable!("started below, not cast")
+                }
             };
             (id, Start::Cast { targets, player })
         }
@@ -1142,49 +1103,6 @@ fn run_case_deciding(spec: &Spec, variant: &str, accept: bool, restore_at_choice
                 },
             )
         }
-        Flow::Supplicant => {
-            let Kind::Creature(p, t) = spec.kind else {
-                unreachable!()
-            };
-            let id = scn
-                .add_creature_from_oracle(P0, spec.name, p, t, spec.oracle)
-                .with_subtypes(spec.subtypes.to_vec())
-                .id();
-            let c1 = scn
-                .add_creature(P0, "Cleric Filler One", 1, 1)
-                .with_subtypes(vec!["Cleric"])
-                .id();
-            let c2 = scn
-                .add_creature(P0, "Cleric Filler Two", 1, 1)
-                .with_subtypes(vec!["Cleric"])
-                .id();
-            (
-                id,
-                Start::Activate {
-                    idx: 0,
-                    targets: vec![],
-                    pay: vec![id, c1, c2],
-                },
-            )
-        }
-        Flow::Spinner => {
-            let Kind::Creature(p, t) = spec.kind else {
-                unreachable!()
-            };
-            let id = scn
-                .add_creature_from_oracle(P0, spec.name, p, t, spec.oracle)
-                .with_subtypes(spec.subtypes.to_vec())
-                .id();
-            let target = scn.add_creature(P0, "Aura Host", 2, 2).id();
-            (
-                id,
-                Start::Activate {
-                    idx: 0,
-                    targets: vec![target],
-                    pay: vec![id],
-                },
-            )
-        }
         Flow::Sanctum => {
             let id = scn
                 .add_enchantment_from_oracle(P0, spec.name, spec.oracle)
@@ -1198,10 +1116,15 @@ fn run_case_deciding(spec: &Spec, variant: &str, accept: bool, restore_at_choice
                 .add_enchantment_from_oracle(P0, spec.name, spec.oracle)
                 .id();
             scn.with_counter(id, CounterType::Generic("quest".to_string()), 5);
-            let mountain = scn
-                .add_land_to_hand(P0, "Mountain")
-                .with_subtypes(vec!["Mountain"])
-                .id();
+            // The real printed Mountain carries the Basic supertype; a hand-built
+            // "Mountain" lacks it and would not trigger "Whenever a Mountain you
+            // control enters".
+            let mountain = scn.add_real_card(
+                P0,
+                "Mountain",
+                Zone::Hand,
+                shared_card_db().expect("integration card fixture"),
+            );
             (id, Start::PlayLand(mountain))
         }
     };

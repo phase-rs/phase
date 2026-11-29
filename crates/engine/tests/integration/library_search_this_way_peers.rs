@@ -11,29 +11,29 @@
 //! find with no library search, so neither `SearchedLibrary` nor
 //! `ShuffledLibrary` is emitted.
 //!
-//! Unlucky Cabbage Merchant is cast from hand with its printed mana cost, its
-//! ETB makes a Food, and the Food's own "{2}, {T}, Sacrifice this token: You
-//! gain 3 life." is activated through the production activation pipeline so the
-//! "Whenever you sacrifice a Food, you may search your library for a basic land
-//! card..." trigger parks an `OptionalEffectChoice`. Accepting searches the
-//! library, puts the land onto the battlefield tapped and moves the Merchant to
-//! its owner's library; declining leaves it on the battlefield and performs no
-//! search. With a printed Mindlock Orb the accepted may-search cannot search the
-//! library, so the guarded put-on-bottom does not run and the Merchant stays. A
-//! save/restore at the parked choice (`PersistedGameState`) must produce the
-//! same outcome.
+//! SYNTHETIC cabbage merchant: the cast/trigger/guard rows build a fictional
+//! "Fictional Cabbage Merchant" from inline Oracle text
+//! (`SYNTHETIC_CABBAGE_ORACLE`), not from card data. The text mirrors Unlucky
+//! Cabbage Merchant's printed ability minus the trailing "then shuffle" the
+//! parser cannot yet express, and the object keeps that card's printed {1}{G}
+//! cost and Human Citizen type line so the production cast flow still runs. The
+//! synthetic merchant is cast from hand, its ETB makes a Food, and the Food's
+//! own "{2}, {T}, Sacrifice this token: You gain 3 life." is activated through
+//! the production activation pipeline so the "Whenever you sacrifice a Food, you
+//! may search your library for a basic land card..." trigger parks an
+//! `OptionalEffectChoice`. Accepting searches the library, puts the land onto the
+//! battlefield tapped and moves the merchant to its owner's library; declining
+//! leaves it on the battlefield and performs no search. With a printed Mindlock
+//! Orb the accepted may-search cannot search the library, so the guarded
+//! put-on-bottom does not run and the merchant stays. A save/restore at the
+//! parked choice (`PersistedGameState`) must produce the same outcome.
 //!
-//! Cabbage gap: the committed card data parses the printed "then shuffle" as an
-//! unparsed tail (`confirmed_misparse: missing_effect`), and the guard lands on
-//! the `PutAtLibraryPosition` clause instead (see the parser test
-//! `unlucky_cabbage_merchant_guard_lands_on_the_put_on_bottom_clause`). The rows
-//! therefore pin the guarded put-on-bottom as a move of the Merchant to its
-//! owner's library, and witness the optional search; they do not assert the
-//! final library order, and the accept rows cannot assert a `ShuffledLibrary`
-//! because the printed tail is unparsed. Under CR 608.2c / CR 701.24a the bottom
-//! placement precedes the shuffle, and that shuffle is missing from the card
-//! data here (the card stays unsupported). The no-search rows assert zero
-//! `ShuffledLibrary`.
+//! Unlucky Cabbage Merchant is NOT claimed here: its printed "then shuffle" is
+//! unparsed (`confirmed_misparse: missing_effect`), so these rows prove the guard
+//! and the optional search on the synthetic text, not the real card's ability.
+//! They do not assert the final library order, and the accept rows cannot assert
+//! a `ShuffledLibrary`. Under CR 608.2c / CR 701.24a the bottom placement
+//! precedes the shuffle; the no-search rows assert zero `ShuffledLibrary`.
 //!
 //! Guidelight Pathmaker is cast from hand with its printed {4}{W}{U}, so its ETB
 //! may-search arrives through the production cast/trigger pipeline. A found
@@ -53,14 +53,21 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
 const SAGA_NAME: &str = "The Hunger Tide Rises";
-const CABBAGE_NAME: &str = "Unlucky Cabbage Merchant";
+
+/// SYNTHETIC: a fictional card name; no card in the data has this name.
+const SYNTHETIC_CABBAGE_NAME: &str = "Fictional Cabbage Merchant";
+
+/// SYNTHETIC: Unlucky Cabbage Merchant's printed text minus the trailing
+/// "then shuffle" the parser cannot yet express. The real card is not claimed.
+const SYNTHETIC_CABBAGE_ORACLE: &str = r####"When this creature enters, create a Food token. (It's an artifact with "{2}, {T}, Sacrifice this token: You gain 3 life.")
+Whenever you sacrifice a Food, you may search your library for a basic land card and put it onto the battlefield tapped. If you search your library this way, put this creature on the bottom of its owner's library."####;
 
 /// The controller's `action` events in an ordered event log.
 fn count_action(events: &[GameEvent], action: PlayerActionKind) -> usize {
@@ -372,7 +379,7 @@ fn hunger_tide_chapter_iv_muzzled_graveyard_find_does_not_shuffle() {
     );
 }
 
-// ────────────────────────── Unlucky Cabbage Merchant ─────────────────────────
+// ─────────────────────── Synthetic cabbage merchant ─────────────────────────
 
 fn mana_pool() -> Vec<ManaUnit> {
     let mut units = Vec::new();
@@ -443,7 +450,7 @@ fn round_trip(runner: &GameRunner) -> GameRunner {
 }
 
 #[derive(Debug)]
-struct CabbageObs {
+struct MerchantObs {
     optional_offered: bool,
     /// Some(true/false) once the engine accepted the decision action.
     decision: Option<bool>,
@@ -467,7 +474,7 @@ fn answer_search_and_settle(
     runner: &mut GameRunner,
     events: &mut Vec<GameEvent>,
     forests: &[ObjectId],
-    obs: &mut CabbageObs,
+    obs: &mut MerchantObs,
 ) {
     for _ in 0..32 {
         let waiting = runner.state().waiting_for.clone();
@@ -505,11 +512,32 @@ fn answer_search_and_settle(
     panic!("the search continuation did not settle");
 }
 
-fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> CabbageObs {
+fn run_synthetic_merchant_case(
+    accept: bool,
+    restore_at_optional: bool,
+    muzzled: bool,
+) -> MerchantObs {
     let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let merchant = scenario.add_real_card(P0, CABBAGE_NAME, Zone::Hand, db);
+    // SYNTHETIC: fictional card built from inline Oracle text. The text mirrors
+    // Unlucky Cabbage Merchant's printed ability minus the unparsed trailing
+    // "then shuffle"; the printed {1}{G} cost and Human Citizen type line are
+    // kept so the production cast flow still runs.
+    let merchant = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            SYNTHETIC_CABBAGE_NAME,
+            2,
+            2,
+            SYNTHETIC_CABBAGE_ORACLE,
+        )
+        .with_subtypes(vec!["Human", "Citizen"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
     let mut forests = Vec::new();
     for _ in 0..3 {
         forests.push(scenario.add_real_card(P0, "Forest", Zone::Library, db));
@@ -521,27 +549,27 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
     let mut runner = scenario.build();
     let mut events = Vec::new();
 
-    // Cast the printed card through the production cast pipeline; the pool pays
-    // its {1}{G}. The ETB trigger then makes the printed Food token.
+    // Cast the synthetic card through the production cast pipeline; the pool
+    // pays its modeled {1}{G}. The ETB trigger then makes the Food token.
     let cast = runner.cast(merchant).resolve();
     events.extend_from_slice(cast.events());
     assert!(
         matches!(cast.final_waiting_for(), WaitingFor::Priority { .. }),
-        "the Merchant spell resolves to priority: {:?}",
+        "the synthetic merchant spell resolves to priority: {:?}",
         cast.final_waiting_for()
     );
     settle_to_priority(&mut runner, &mut events);
     assert_eq!(
         runner.state().objects[&merchant].zone,
         Zone::Battlefield,
-        "the cast Merchant is on the battlefield"
+        "the cast synthetic merchant is on the battlefield"
     );
     let food = food_on_battlefield(&runner);
 
     // The Food's printed "{2}, {T}, Sacrifice this token: You gain 3 life." is
     // ability 0 of the predefined token. The sacrifice is an object cost paid
     // through `.pay_with`, and the {2} comes from the pool. Paying it triggers
-    // the Merchant's "you may search", which parks for the decision.
+    // the merchant's "you may search", which parks for the decision.
     let activation = runner
         .activate(food, 0)
         .pay_with(&[food])
@@ -554,11 +582,11 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
     );
     assert!(
         optional_offered,
-        "the sacrificed Food must offer the Merchant's may-search: {:?}",
+        "the sacrificed Food must offer the synthetic merchant's may-search: {:?}",
         activation.final_waiting_for()
     );
 
-    let mut obs = CabbageObs {
+    let mut obs = MerchantObs {
         optional_offered,
         decision: None,
         search_offered: false,
@@ -637,8 +665,8 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
 }
 
 #[test]
-fn unlucky_cabbage_merchant_search_puts_the_land_and_moves_to_library() {
-    let o = run_cabbage_case(true, false, false);
+fn synthetic_cabbage_merchant_search_puts_the_land_and_moves_to_library() {
+    let o = run_synthetic_merchant_case(true, false, false);
     assert!(
         o.optional_offered,
         "reach guard: the Food sacrifice offered the may-search"
@@ -656,11 +684,12 @@ fn unlucky_cabbage_merchant_search_puts_the_land_and_moves_to_library() {
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Library),
-        "the searched Merchant moves to its owner's library: {o:?}"
+        "the searched synthetic merchant moves to its owner's library: {o:?}"
     );
     // The guarded put-on-bottom is asserted as the one battlefield-to-library
-    // move; final order is not asserted (the printed "then shuffle" tail is
-    // unparsed, and CR 608.2c / CR 701.24a put the bottom placement before it).
+    // move; final order is not asserted (the synthetic text omits the printed
+    // "then shuffle" tail the parser cannot express, and CR 608.2c / CR 701.24a
+    // put the bottom placement before it).
     assert_eq!(
         o.merchant_to_library, 1,
         "exactly one battlefield-to-library move: {o:?}"
@@ -669,14 +698,14 @@ fn unlucky_cabbage_merchant_search_puts_the_land_and_moves_to_library() {
         o.searched >= 1,
         "CR 701.23a: the library was searched: {o:?}"
     );
-    // The printed "then shuffle" is an unparsed tail in the committed card data
-    // (`missing_effect`), so this row cannot assert a ShuffledLibrary.
+    // The synthetic text ends at the bottom placement, so this row cannot
+    // assert a ShuffledLibrary; the real card's printed shuffle is unparsed.
     assert!(o.completed, "the game finished at priority: {o:?}");
 }
 
 #[test]
-fn unlucky_cabbage_merchant_declining_the_may_search_keeps_it_and_does_not_search() {
-    let o = run_cabbage_case(false, false, false);
+fn synthetic_cabbage_merchant_declining_the_may_search_keeps_it_and_does_not_search() {
+    let o = run_synthetic_merchant_case(false, false, false);
     assert!(
         o.optional_offered,
         "reach guard: the Food sacrifice offered the may-search"
@@ -688,7 +717,7 @@ fn unlucky_cabbage_merchant_declining_the_may_search_keeps_it_and_does_not_searc
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Battlefield),
-        "CR 608.2c: a declined may-search leaves the Merchant on the battlefield: {o:?}"
+        "CR 608.2c: a declined may-search leaves the synthetic merchant on the battlefield: {o:?}"
     );
     assert_eq!(
         o.merchant_to_library, 0,
@@ -703,14 +732,14 @@ fn unlucky_cabbage_merchant_declining_the_may_search_keeps_it_and_does_not_searc
 }
 
 #[test]
-fn unlucky_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
+fn synthetic_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
     // CR 701.23a + CR 608.2c: the printed Mindlock Orb ("Players can't search
     // libraries.") makes the card's "If you search your library this way" false.
     // The accepted may-search cannot search the library, so the guarded
-    // PutAtLibraryPosition does not run and the Merchant stays on the
-    // battlefield. This is the Cabbage row that discriminates the gate: with
-    // the guard reverted, the accepted no-search would still bottom it.
-    let o = run_cabbage_case(true, false, true);
+    // PutAtLibraryPosition does not run and the synthetic merchant stays on the
+    // battlefield. This row discriminates the gate: with the guard reverted, the
+    // accepted no-search would still bottom it.
+    let o = run_synthetic_merchant_case(true, false, true);
     assert!(
         o.optional_offered,
         "reach guard: the may-search was offered: {o:?}"
@@ -731,7 +760,7 @@ fn unlucky_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Battlefield),
-        "CR 608.2c: the gate keeps the Merchant on the battlefield: {o:?}"
+        "CR 608.2c: the gate keeps the synthetic merchant on the battlefield: {o:?}"
     );
     assert_eq!(
         o.merchant_to_library, 0,
@@ -749,8 +778,8 @@ fn unlucky_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
 }
 
 #[test]
-fn unlucky_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outcome() {
-    let o = run_cabbage_case(true, true, false);
+fn synthetic_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outcome() {
+    let o = run_synthetic_merchant_case(true, true, false);
     assert!(
         o.optional_offered,
         "reach guard: the Food sacrifice offered the may-search"
@@ -768,7 +797,7 @@ fn unlucky_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outc
     assert_eq!(
         o.merchant_zone,
         Some(Zone::Library),
-        "the restored search still moves the Merchant to its library: {o:?}"
+        "the restored search still moves the synthetic merchant to its library: {o:?}"
     );
     assert_eq!(
         o.merchant_to_library, 1,
