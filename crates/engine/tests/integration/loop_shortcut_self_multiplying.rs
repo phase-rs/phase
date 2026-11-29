@@ -524,3 +524,18 @@ fn a_self_multiplying_offer_is_counted_under_the_object_ceiling() {
         );
     }
 }
+
+/// K1 under Doubling Season: each Scute trigger makes two copies (CR 614.1a), read off the slice,
+/// so with three Scutes at the offer, 3(3^k − 1) ≤ 16 000 gives 7.
+#[test]
+fn a_doubled_self_copy_is_counted_from_the_copies_it_made() {
+    let mut board = board(1, 6, &["Doubling Season"], LoopDetectionMode::Interactive);
+    assert_eq!(
+        board.repetition(Order::Printed),
+        Stop::Offer,
+        "{:?}",
+        refusals(board.state())
+    );
+    assert_eq!(named(board.state(), SCUTE), 3);
+    assert_eq!(offered_count(board.state()), Some(IterationCount::Fixed(7)));
+}

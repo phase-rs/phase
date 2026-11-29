@@ -2189,7 +2189,6 @@ fn listed<T: AdvanceOperands + Clone + 'static>(
 
 /// A slot holding a value the trigger collection or push read from a trigger's source.
 pub(crate) enum SourceValue<'a> {
-    Context(&'a mut TriggerSourceContext),
     Definition(&'a mut TriggerDefinitionRef),
     /// A collected trigger's timestamp: its source's entered turn.
     EnteredTurn(ObjectId, &'a mut u32),
@@ -3821,7 +3820,6 @@ impl AdvanceOperands for TriggerSourceContext {
         mana_spent_source_snapshots.operands(f);
         cast_cost_paid_object.operands(f);
         granting_object.operands(f);
-        f(Operand::SourceRead(SourceValue::Context(self)));
     }
 }
 
@@ -8305,9 +8303,9 @@ struct RunMember {
     binding: MemberBinding,
 }
 
-/// CR 707.2 + CR 608.2c: the copies of its own source `ability` creates on `state`, from its
-/// effect or the met `ConditionInstead` swap; `None` for any other ability.
-fn copies_made(state: &GameState, ability: &ResolvedAbility) -> Option<u64> {
+/// CR 707.2 + CR 608.2c: whether `ability` copies its own source on `state`, by its effect or
+/// the met `ConditionInstead` swap.
+fn copies_own_source_on(state: &GameState, ability: &ResolvedAbility) -> bool {
     let effect = match ability.sub_ability.as_deref() {
         Some(swap)
             if matches!(&swap.condition, Some(crate::types::ability::AbilityCondition::ConditionInstead { inner })
@@ -8317,21 +8315,22 @@ fn copies_made(state: &GameState, ability: &ResolvedAbility) -> Option<u64> {
         }
         _ => &ability.effect,
     };
-    match effect {
-        Effect::CopyTokenOf { count, .. }
-            if crate::analysis::resource::copies_own_source(effect) =>
-        {
-            let count =
-                quantity::resolve_quantity(state, count, ability.controller, ability.source_id);
-            u64::try_from(count).ok().filter(|&count| count > 0)
-        }
-        _ => None,
-    }
+    crate::analysis::resource::copies_own_source(effect)
 }
 
-/// D2: `slice`'s run re-applied from `start`: each removal's copies read where its resolution
-/// begins (CR 405.5, CR 113.7a), with the copies each member makes; `None` unless the copying
-/// removals are one contiguous block of the slice's removals, at least two, making equal copies.
+/// Where the resolution removed at `removal` ends: the priority pass after its first token.
+fn block_end(slice: &RepetitionSlice, removal: usize) -> Option<usize> {
+    let command = |i: usize| slice.entries.get(i).and_then(|e| e.command.as_ref());
+    let n = slice.entries.len();
+    let token = (removal..n)
+        .find(|&i| matches!(command(i), Some(ResolvedRulesCommand::TokenCreation(_))))?;
+    (token..n).find(|&i| matches!(command(i), Some(ResolvedRulesCommand::PromptTransition(_))))
+}
+
+/// D2: `slice`'s run re-applied from `start`: the removals copying their own source where their
+/// resolution begins (CR 405.5, CR 113.7a), with the copies each member's block records; `None`
+/// unless those removals are one contiguous block of the slice's removals, at least two, whose
+/// blocks record equal, nonzero copies.
 fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunMember>, u64)> {
     let removed = |index: usize| match slice.entries.get(index)?.command.as_ref()? {
         ResolvedRulesCommand::StackRemoval(removal) => match &removal.entry.kind {
@@ -8358,24 +8357,34 @@ fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunM
     if candidates < 2 {
         return None;
     }
-    let mut copies = BTreeMap::new();
+    let mut copying = BTreeSet::new();
     let mut state = start.clone();
     let mut next = 0;
     apply_slice_observing(&mut state, slice, |board| {
         next += 1;
-        if let Some(made) = removed(next).and_then(|(_, ability)| copies_made(board, ability)) {
-            copies.insert(next, made);
+        if removed(next).is_some_and(|(_, ability)| copies_own_source_on(board, ability)) {
+            copying.insert(next);
         }
     })
     .ok()?;
     let run: Vec<usize> = removals
         .iter()
         .copied()
-        .skip_while(|index| !copies.contains_key(index))
-        .take_while(|index| copies.contains_key(index))
+        .skip_while(|index| !copying.contains(index))
+        .take_while(|index| copying.contains(index))
         .collect();
-    let made = *copies.get(run.first()?)?;
-    if run.len() < 2 || run.len() != copies.len() || copies.values().any(|&c| c != made) {
+    // CR 614.1a: a member's copies are the copy tokens its block records, after replacements.
+    let copies = |removal: usize| {
+        let block = slice.entries.iter().take(block_end(slice, removal)? + 1);
+        let made = block.skip(removal).filter(|entry| {
+            matches!(&entry.command, Some(ResolvedRulesCommand::TokenCreation(token))
+                if matches!(token.body, crate::types::resolved_commands::ResolvedTokenBody::Copy { .. }))
+        });
+        Some(made.count() as u64)
+    };
+    let made = copies(*run.first()?)?;
+    let unequal = run.iter().any(|&removal| copies(removal) != Some(made));
+    if made == 0 || run.len() < 2 || run.len() != copying.len() || unequal {
         return None;
     }
     let members = run
@@ -8524,17 +8533,16 @@ impl Laid {
             Some(before) if command(before).is_none() => before,
             _ => i,
         };
-        let block_end = |removal: usize| {
-            let token = (removal..n)
-                .find(|&i| matches!(command(i), Some(ResolvedRulesCommand::TokenCreation(_))))?;
-            (token..n).find(|&i| pass(i))
-        };
         let mut owned: Vec<Option<Place>> = vec![None; n];
         for (j, member) in members.iter().enumerate().skip(1) {
             let opening = (0..member.removal).rev().find(|&i| pass(i))?;
             for (part, first, last) in [
                 (Part::Push, lead(member.push), member.push),
-                (Part::Block, lead(opening), block_end(member.removal)?),
+                (
+                    Part::Block,
+                    lead(opening),
+                    block_end(slice, member.removal)?,
+                ),
             ] {
                 for (offset, i) in (first..=last).enumerate() {
                     if owned[i].replace(Place::Member(part, j, offset)).is_some() {
@@ -8571,7 +8579,7 @@ impl Laid {
         let first = members.first()?;
         let anchors = (
             rest_of(lead(first.push))?,
-            rest_of(block_end(first.removal)?)?,
+            rest_of(block_end(slice, first.removal)?)?,
         );
         let rest = entries
             .iter()
@@ -8899,7 +8907,6 @@ fn bound_slots(walk: impl FnOnce(&mut dyn FnMut(Operand<'_>)), from: &MemberBind
     walk(&mut |operand| {
         if let Operand::SourceRead(slot) = operand {
             slots.push(match slot {
-                SourceValue::Context(context) => *context == from.source,
                 SourceValue::Definition(definition) => from.definition.as_ref() == Some(definition),
                 SourceValue::EnteredTurn(source, _) => source == from.id(),
                 SourceValue::Id(id) => *id == from.id(),
@@ -8935,12 +8942,11 @@ fn write_bound(
             *value = to.source.identity.reference.incarnation;
         }
         Operand::SourceRead(slot) if slots.next() == Some(&true) => match slot {
-            SourceValue::Context(context) => *context = to.source.clone(),
             SourceValue::Definition(definition) => match &to.definition {
                 Some(bound) => *definition = bound.clone(),
                 None => written = false,
             },
-            // CR 603.3b: a collected trigger's timestamp is its source's entered turn.
+            // A collected trigger's timestamp is its source's entered turn (`collect_matching_triggers`).
             SourceValue::EnteredTurn(_, turn) => {
                 *turn = to.source.entered_battlefield_turn.unwrap_or(0);
             }
