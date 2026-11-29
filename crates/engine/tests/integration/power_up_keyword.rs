@@ -745,10 +745,11 @@ fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
     );
 }
 
-/// CR 500.7 + CR 514.2 + CR 602.5: Kang's "during that turn, power-up abilities
-/// can't be activated" scopes the prohibition to the GRANTED EXTRA TURN ONLY. The
-/// restriction is bound (`UntilEndOfGrantedTurn`) to the extra turn the same
-/// resolution granted when Kang resolves on turn N; it stays DORMANT for the rest
+/// CR 500.7 + CR 514.2 + CR 602.5: the synthetic extra-turn source's "during
+/// that turn, power-up abilities can't be activated" scopes the prohibition to
+/// the GRANTED EXTRA TURN ONLY. The restriction is bound
+/// (`UntilEndOfGrantedTurn`) to the extra turn the same resolution granted when
+/// the synthetic source resolves on turn N; it stays DORMANT for the rest
 /// of turn N (the bound id is not the turn in progress), blocks power-up
 /// throughout that granted turn, then is pruned at its cleanup.
 ///
@@ -763,13 +764,14 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    let kang = scenario
+    // Synthetic: no printed card is needed for this lifecycle check; the printed Kang witnesses are the two tests below.
+    let source = scenario
         .add_creature_from_oracle(
             P0,
-            "Kang",
+            "Synthetic Extra-Turn Source",
             3,
             3,
-            "Power-up — {1}: Put a +1/+1 counter on Kang. Take an extra turn after this one. \
+            "Power-up — {1}: Put a +1/+1 counter on this creature. Take an extra turn after this one. \
              During that turn, power-up abilities can't be activated.",
         )
         .id();
@@ -807,10 +809,10 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
         .id();
 
     // CR 104.3c / 704.5c: stock both libraries so neither player decks out (and
-    // ends the game) while this test advances P0 through Kang's granted extra turn
-    // and on to P0's following turn — the multi-turn advance crosses several draw
-    // steps, which would otherwise trigger a draw-from-empty loss before the
-    // post-expiry assertion is reached.
+    // ends the game) while this test advances P0 through the synthetic source's
+    // granted extra turn and on to P0's following turn — the multi-turn advance
+    // crosses several draw steps, which would otherwise trigger a draw-from-empty
+    // loss before the post-expiry assertion is reached.
     for _ in 0..10 {
         scenario.add_card_to_library_top(P0, "Forest");
         scenario.add_card_to_library_top(P1, "Forest");
@@ -820,21 +822,22 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     assert_eq!(
         runner.state().active_player,
         P0,
-        "Kang's controller must be the active player for the extra-turn test"
+        "the synthetic source's controller must be the active player for the \
+         extra-turn test"
     );
-    let kang_idx = power_up_index(&runner, kang);
+    let source_idx = power_up_index(&runner, source);
 
     refill_colorless(&mut runner, P0, 1);
-    runner.activate(kang, kang_idx).resolve();
+    runner.activate(source, source_idx).resolve();
     runner.advance_until_stack_empty();
 
     let creation_turn = runner.state().turn_number;
 
-    // Kang granted P0 an extra turn and added a power-up-scoped prohibition
-    // bound to that turn.
+    // The synthetic source granted P0 an extra turn and added a power-up-scoped
+    // prohibition bound to that turn.
     assert!(
         runner.state().extra_turns.iter().any(|et| et.player == P0),
-        "Kang must grant its controller an extra turn"
+        "the synthetic source must grant its controller an extra turn"
     );
     let granted_id = runner.state().extra_turns[0].id;
     let prohibition_is_bound = runner.state().restrictions.iter().any(|r| {
@@ -852,8 +855,9 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     });
     assert!(
         prohibition_is_bound,
-        "Kang must bind its power-up prohibition to the extra turn this \
-         resolution granted (UntilEndOfGrantedTurn), not to a turn-start marker"
+        "the synthetic source must bind its power-up prohibition to the extra \
+         turn this resolution granted (UntilEndOfGrantedTurn), not to a \
+         turn-start marker"
     );
 
     // === Step 1 (revert-failing): on the creation turn the prohibition is
@@ -868,8 +872,9 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     });
     assert!(
         creation_turn_attempt.is_ok(),
-        "power-up must remain legal on the CREATION turn — Kang's prohibition is \
-         scoped to the extra turn only (bound to that turn, not yet in force)"
+        "power-up must remain legal on the CREATION turn — the synthetic \
+         source's prohibition is scoped to the extra turn only (bound to that \
+         turn, not yet in force)"
     );
     runner.advance_until_stack_empty();
 
@@ -879,7 +884,7 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     assert_eq!(
         runner.state().active_player,
         P0,
-        "the turn after Kang's must be P0's granted extra turn"
+        "the turn after the synthetic source's must be P0's granted extra turn"
     );
     let hero2_idx = power_up_index(&runner, hero2);
     refill_colorless(&mut runner, P0, 1);
@@ -944,7 +949,8 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     });
     assert!(
         post_expiry_attempt.is_ok(),
-        "power-up must be legal again once Kang's prohibition has expired"
+        "power-up must be legal again once the synthetic source's prohibition \
+         has expired"
     );
 }
 
