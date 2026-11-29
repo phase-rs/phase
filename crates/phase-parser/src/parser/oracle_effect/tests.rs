@@ -112103,3 +112103,186 @@ fn mill_cast_from_among_them_preserves_linked_hideaway_cast() {
     };
     assert_eq!(*target, TargetFilter::ExiledBySource);
 }
+
+/// The ability and its sub-ability chain, in resolution order.
+fn sub_ability_chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(def), |def| def.sub_ability.as_deref()).collect()
+}
+
+/// The search, its delivery and its closing shuffle that precede the grant on
+/// the found card (CR 701.23a + CR 400.7j + CR 701.24a).
+fn assert_search_delivery_shuffle(chain: &[&AbilityDefinition]) {
+    let [search, delivery, shuffle, ..] = chain else {
+        panic!("search, delivery and shuffle precede the grant: {chain:?}");
+    };
+    assert!(
+        matches!(*search.effect, Effect::SearchLibrary { .. }),
+        "{:?}",
+        search.effect
+    );
+    assert!(
+        matches!(
+            *delivery.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "{:?}",
+        delivery.effect
+    );
+    assert!(
+        delivery.forward_result,
+        "the delivery forwards the found card"
+    );
+    assert!(
+        matches!(
+            *shuffle.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ),
+        "{:?}",
+        shuffle.effect
+    );
+}
+
+/// SHAPE: CR 608.2c + CR 701.24a — Savage Order's "It" after the search's
+/// closing shuffle names the found Dinosaur, not the spell.
+#[test]
+fn savage_order_grant_binds_the_found_dinosaur() {
+    use crate::types::ability::{
+        AdditionalCost, Comparator, ContinuousModification, Duration, FilterProp, PlayerScope,
+        PtStat, SacrificeRequirement, TypeFilter,
+    };
+    let parsed = parse_oracle_text(
+        "As an additional cost to cast this spell, sacrifice a creature with power 4 or greater.\nSearch your library for a Dinosaur creature card, put it onto the battlefield, then shuffle. It gains indestructible until your next turn.",
+        "Savage Order",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(outer_gap_names(&parsed).is_empty(), "{parsed:#?}");
+    // CR 118.8 + CR 701.21a: exactly one creature with power 4 or greater.
+    let Some(AdditionalCost::Required(AbilityCost::Sacrifice(sacrifice))) = &parsed.additional_cost
+    else {
+        panic!("a required sacrifice cost: {:?}", parsed.additional_cost);
+    };
+    assert!(matches!(
+        sacrifice.requirement,
+        SacrificeRequirement::Count { count: 1 }
+    ));
+    let TargetFilter::Typed(filter) = &sacrifice.target else {
+        panic!("a typed sacrifice filter: {:?}", sacrifice.target);
+    };
+    assert_eq!(filter.type_filters, vec![TypeFilter::Creature]);
+    assert!(matches!(
+        filter.properties.as_slice(),
+        [FilterProp::PtComparison {
+            stat: PtStat::Power,
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value: 4 },
+            ..
+        }]
+    ));
+
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("one spell ability: {:?}", parsed.abilities);
+    };
+    let chain = sub_ability_chain(spell);
+    assert_eq!(chain.len(), 4, "{chain:?}");
+    assert_search_delivery_shuffle(&chain);
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        target: Some(TargetFilter::ParentTarget),
+        ..
+    } = &*chain[3].effect
+    else {
+        panic!("a grant targeting the found card: {:?}", chain[3].effect);
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("one granted static: {static_abilities:?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(
+        grant.modifications,
+        vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Indestructible
+        }]
+    );
+    // CR 611.2a: the grant lasts until the caster's next turn.
+    assert_eq!(
+        *duration,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller
+        })
+    );
+}
+
+/// SHAPE: CR 608.2c + CR 701.24a — Nahiri, the Harbinger's −8 "It gains
+/// haste" names the found card; the delayed return keeps its `ParentTarget`.
+#[test]
+fn nahiri_ultimate_haste_binds_the_found_card() {
+    use crate::types::ability::{ContinuousModification, DelayedTriggerCondition};
+    let parsed = parse_oracle_text(
+        "[+2]: You may discard a card. If you do, draw a card.\n[−2]: Exile target enchantment, tapped artifact, or tapped creature.\n[−8]: Search your library for an artifact or creature card, put it onto the battlefield, then shuffle. It gains haste. Return it to your hand at the beginning of the next end step.",
+        "Nahiri, the Harbinger",
+        &[],
+        &["Legendary".to_string(), "Planeswalker".to_string()],
+        &["Nahiri".to_string()],
+    );
+    assert!(outer_gap_names(&parsed).is_empty(), "{parsed:#?}");
+    let ultimate = &parsed.abilities[2];
+    assert!(matches!(
+        ultimate.cost,
+        Some(AbilityCost::Loyalty { amount: -8 })
+    ));
+    let chain = sub_ability_chain(ultimate);
+    assert_eq!(chain.len(), 5, "{chain:?}");
+    assert_search_delivery_shuffle(&chain);
+    // The targeted grant shape that Sneak Attack's and Through the Breach's
+    // "That creature gains haste" also lower to.
+    let Effect::GenericEffect {
+        static_abilities,
+        target: Some(TargetFilter::ParentTarget),
+        ..
+    } = &*chain[3].effect
+    else {
+        panic!("a grant targeting the found card: {:?}", chain[3].effect);
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("one granted static: {static_abilities:?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(
+        grant.modifications,
+        vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Haste
+        }]
+    );
+    // CR 603.7c: the delayed return still names the found card.
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+        effect: delayed,
+        uses_tracked_set: false,
+    } = &*chain[4].effect
+    else {
+        panic!("the delayed end-step return: {:?}", chain[4].effect);
+    };
+    assert!(
+        matches!(
+            *delayed.effect,
+            Effect::Bounce {
+                target: TargetFilter::ParentTarget,
+                destination: None,
+                ..
+            }
+        ),
+        "{:?}",
+        delayed.effect
+    );
+}

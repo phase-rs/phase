@@ -63011,6 +63011,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             AbilityPinSlot::NotedManaPayment => {
                 ability.noted_mana_payment = Some(NotedManaPayment {
                     types: Vec::new(),
+                    mana_spent_source_snapshots: Vec::new(),
                     source_incarnation: named,
                 })
             }

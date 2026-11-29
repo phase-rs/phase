@@ -10915,8 +10915,10 @@ pub(super) fn push_ability_entry(
     // to hold a stale value between activations.
     if let Some(obj) = state.objects.get_mut(&source_id) {
         if !obj.mana_spent_to_activate.is_empty() {
+            let spend = std::mem::take(&mut obj.mana_spent_to_activate);
             let payment = NotedManaPayment {
-                types: std::mem::take(&mut obj.mana_spent_to_activate),
+                types: spend.types,
+                mana_spent_source_snapshots: spend.mana_spent_source_snapshots,
                 source_incarnation: obj.incarnation,
             };
             resolved.set_noted_mana_payment_recursive(payment);
