@@ -34,10 +34,20 @@
 //! placement precedes the shuffle, and that shuffle is missing from the card
 //! data here (the card stays unsupported). The no-search rows assert zero
 //! `ShuffledLibrary`.
+//!
+//! Guidelight Pathmaker is cast from hand with its printed {4}{W}{U}, so its ETB
+//! may-search arrives through the production cast/trigger pipeline. A found
+//! artifact with mana value 2 or less enters the battlefield; one with mana
+//! value 3 or more takes the printed else-branch to hand; both branches shuffle
+//! exactly once after the search. Declining the may-search searches and shuffles
+//! nothing. A printed Mindlock Orb leaves the accepted may-search unable to
+//! search the library, so neither the search record nor the guarded shuffle
+//! exists.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -769,4 +779,310 @@ fn unlucky_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outc
         "CR 701.23a: the restored search still searches the library: {o:?}"
     );
     assert!(o.completed, "the game finished at priority: {o:?}");
+}
+
+// ─────────────────────────── Guidelight Pathmaker ────────────────────────────
+
+const PATHMAKER_NAME: &str = "Guidelight Pathmaker";
+const PATHMAKER_SMALL_ARTIFACT: &str = "Ornithopter";
+const PATHMAKER_LARGE_ARTIFACT: &str = "Darksteel Ingot";
+
+/// The printed {4}{W}{U} paid from the scenario pool.
+fn pathmaker_mana_pool() -> Vec<ManaUnit> {
+    let mut units = Vec::new();
+    for _ in 0..4 {
+        units.push(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    units.push(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
+    units.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    units
+}
+
+/// Cast the printed Vehicle from hand (CR 601) and pass priority until its ETB
+/// may-search parks at `OptionalEffectChoice` (CR 603.2 + CR 608.2d).
+fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    runner.cast(pathmaker).commit();
+    for _ in 0..16 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ) {
+            return events;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "unexpected prompt before the ETB may-search: {:?}",
+            runner.state().waiting_for
+        );
+        let result = runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve the Vehicle and its ETB");
+        events.extend(result.events);
+    }
+    panic!("the ETB may-search did not park at OptionalEffectChoice");
+}
+
+#[derive(Debug)]
+struct PathmakerObs {
+    optional_offered: bool,
+    search_offered: bool,
+    searched: usize,
+    shuffles: usize,
+    search_before_shuffle: bool,
+    /// The accepted trigger executed its `SearchLibrary` instruction (the
+    /// reach guard for a muzzled negative).
+    search_effect_resolved: bool,
+    found_zone: Option<Zone>,
+    completed: bool,
+}
+
+fn run_pathmaker_case(found_name: &str, accept: bool, muzzled: bool) -> PathmakerObs {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pathmaker = scenario.add_real_card(P0, PATHMAKER_NAME, Zone::Hand, db);
+    let found = scenario.add_real_card(P0, found_name, Zone::Library, db);
+    if muzzled {
+        scenario.add_real_card(P1, "Mindlock Orb", Zone::Battlefield, db);
+    }
+    scenario.with_mana_pool(P0, pathmaker_mana_pool());
+    let mut runner = scenario.build();
+
+    let mut events = cast_pathmaker_to_may_search(&mut runner, pathmaker);
+    let optional_offered = matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    );
+    assert!(
+        optional_offered,
+        "reach guard: the printed ETB must offer the may-search, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let mut search_offered = false;
+    if accept {
+        let result = runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the may-search");
+        events.extend(result.events);
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::SearchChoice { player, cards, .. } => {
+                    assert_eq!(player, P0);
+                    assert!(
+                        cards.contains(&found),
+                        "the library artifact must be a legal search pick, got {cards:?}"
+                    );
+                    search_offered = true;
+                    let result = runner
+                        .act(GameAction::SelectCards { cards: vec![found] })
+                        .expect("the search pick resolves the destination and guard");
+                    events.extend(result.events);
+                }
+                WaitingFor::Priority { .. } => {
+                    if runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty()
+                    {
+                        break;
+                    }
+                    let result = runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority after the search");
+                    events.extend(result.events);
+                }
+                other => panic!("unexpected prompt after accepting the may-search: {other:?}"),
+            }
+        }
+    } else {
+        let result = runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline the may-search");
+        events.extend(result.events);
+        settle_to_priority(&mut runner, &mut events);
+    }
+
+    let searched = count_action(&events, PlayerActionKind::SearchedLibrary);
+    let shuffles = count_action(&events, PlayerActionKind::ShuffledLibrary);
+    let search_before_shuffle = matches!(
+        (
+            first_action_index(&events, PlayerActionKind::SearchedLibrary),
+            first_action_index(&events, PlayerActionKind::ShuffledLibrary),
+        ),
+        (Some(search_at), Some(shuffle_at)) if search_at < shuffle_at
+    );
+    let search_effect_resolved = events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::SearchLibrary,
+                source_id,
+                ..
+            } if *source_id == pathmaker
+        )
+    });
+
+    PathmakerObs {
+        optional_offered,
+        search_offered,
+        searched,
+        shuffles,
+        search_before_shuffle,
+        search_effect_resolved,
+        found_zone: runner.state().objects.get(&found).map(|obj| obj.zone),
+        completed: runner.state().stack.is_empty()
+            && runner.state().resolution_stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+    }
+}
+
+/// (1) A printed artifact with mana value 2 or less enters the battlefield, and
+/// exactly one library search precedes exactly one guarded shuffle.
+#[test]
+fn guidelight_pathmaker_search_puts_a_cheap_artifact_onto_the_battlefield_and_shuffles_once() {
+    let o = run_pathmaker_case(PATHMAKER_SMALL_ARTIFACT, true, false);
+    assert!(
+        o.optional_offered,
+        "reach guard: the ETB may-search was offered: {o:?}"
+    );
+    assert!(
+        o.search_offered,
+        "reach guard: the accepted search offered the artifact: {o:?}"
+    );
+    assert_eq!(
+        o.found_zone,
+        Some(Zone::Battlefield),
+        "CR 608.2c: a mana value 2-or-less artifact enters the battlefield: {o:?}"
+    );
+    assert!(
+        o.completed,
+        "the trigger resolves to an empty stack at priority: {o:?}"
+    );
+    assert_eq!(
+        o.searched, 1,
+        "CR 701.23a: exactly one library search is recorded: {o:?}"
+    );
+    assert_eq!(
+        o.shuffles, 1,
+        "CR 701.24a: exactly one guarded shuffle: {o:?}"
+    );
+    assert!(
+        o.search_before_shuffle,
+        "the search precedes the guarded shuffle (CR 608.2c): {o:?}"
+    );
+}
+
+/// (2) A printed artifact with mana value 3 or more takes the printed else
+/// branch to hand, and the else branch still shuffles exactly once.
+///
+/// Discriminating: if the parsed guard sentence (its `Shuffle` sub-ability) is
+/// not stamped into `else_ability` — the committed fixture's
+/// `/triggers/0/execute/sub_ability/else_ability/sub_ability` — the hand branch
+/// reaches no `Shuffle` node, so this row's one-shuffle assertion fails even
+/// though the search happened.
+#[test]
+fn guidelight_pathmaker_search_moves_an_expensive_artifact_to_hand_and_the_else_branch_shuffles_once(
+) {
+    let o = run_pathmaker_case(PATHMAKER_LARGE_ARTIFACT, true, false);
+    assert!(
+        o.optional_offered,
+        "reach guard: the ETB may-search was offered: {o:?}"
+    );
+    assert!(
+        o.search_offered,
+        "reach guard: the accepted search offered the artifact: {o:?}"
+    );
+    assert_eq!(
+        o.found_zone,
+        Some(Zone::Hand),
+        "CR 608.2c: a mana value 3-or-more artifact takes the else branch to hand: {o:?}"
+    );
+    assert!(
+        o.completed,
+        "the trigger resolves to an empty stack at priority: {o:?}"
+    );
+    assert_eq!(
+        o.searched, 1,
+        "CR 701.23a: exactly one library search is recorded: {o:?}"
+    );
+    assert_eq!(
+        o.shuffles, 1,
+        "the else-branch shuffle is reached through else_ability: {o:?}"
+    );
+    assert!(
+        o.search_before_shuffle,
+        "the search precedes the guarded shuffle (CR 608.2c): {o:?}"
+    );
+}
+
+/// (3) Declining the optional search: no search, no shuffle, completion.
+#[test]
+fn guidelight_pathmaker_declining_the_may_search_does_not_search_or_shuffle() {
+    let o = run_pathmaker_case(PATHMAKER_SMALL_ARTIFACT, false, false);
+    assert!(
+        o.optional_offered,
+        "reach guard: the ETB may-search was offered: {o:?}"
+    );
+    assert!(
+        o.completed,
+        "CR 608.2d: the decline settles to priority: {o:?}"
+    );
+    assert!(
+        !o.search_offered,
+        "the declined may-search offers no pick: {o:?}"
+    );
+    assert!(
+        !o.search_effect_resolved,
+        "the declined trigger runs no SearchLibrary instruction: {o:?}"
+    );
+    assert_eq!(o.searched, 0, "CR 701.23a: no search: {o:?}");
+    assert_eq!(
+        o.shuffles, 0,
+        "CR 701.24a + CR 608.2c: no search this way, no shuffle: {o:?}"
+    );
+    assert_eq!(
+        o.found_zone,
+        Some(Zone::Library),
+        "no destination moved the card: {o:?}"
+    );
+}
+
+/// (4) Printed Mindlock Orb removes the library from the search, so the
+/// accepted may-search searches nothing and its guarded shuffle does not run.
+#[test]
+fn guidelight_pathmaker_muzzled_search_does_not_shuffle() {
+    let o = run_pathmaker_case(PATHMAKER_SMALL_ARTIFACT, true, true);
+    assert!(
+        o.optional_offered,
+        "reach guard: the ETB may-search was offered: {o:?}"
+    );
+    assert!(
+        o.completed,
+        "the muzzled trigger settles to priority: {o:?}"
+    );
+    assert!(
+        !o.search_offered,
+        "CR 701.23a: Mindlock Orb removes the library, so no pick is offered: {o:?}"
+    );
+    assert!(
+        o.search_effect_resolved,
+        "reach guard: the accepted search instruction ran and was muzzled: {o:?}"
+    );
+    assert_eq!(
+        o.searched, 0,
+        "CR 701.23a: Mindlock Orb prevents the library search: {o:?}"
+    );
+    assert_eq!(
+        o.shuffles, 0,
+        "CR 701.24a + CR 608.2c: no search this way, no shuffle: {o:?}"
+    );
+    assert_eq!(
+        o.found_zone,
+        Some(Zone::Library),
+        "no branch moved the found card: {o:?}"
+    );
 }
