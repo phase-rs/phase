@@ -33089,11 +33089,13 @@ declare_game_state! {
     /// CR 117.3c + CR 117.5 + CR 605.4a: The player who must receive priority
     /// once a settled trigger batch finishes announcing, when that player is not
     /// the active player. Installed by the settled-Priority convergence wrapper
-    /// from its own exhaustively validated `WaitingFor::Priority { player }`, and
-    /// by the ordinary pass of a priority-window action taken by a non-active
-    /// player (CR 117.3c); in both cases it is retained across every
-    /// trigger-construction prompt and consumed by the construction finisher
-    /// once the whole construction/deferred tail is exhausted.
+    /// from its own exhaustively validated `WaitingFor::Priority { player }`, by
+    /// the announcement settlement wrapper for the announcer it owes
+    /// (CR 117.3c), by the ordinary pass of a priority-window action taken by a
+    /// non-active player, and by an inline ordering return that preempted a
+    /// completion's own `Priority` (CR 603.3b); in every case it is retained
+    /// across each trigger-construction prompt and consumed by the construction
+    /// finisher once the whole construction/deferred tail is exhausted.
     ///
     /// Deliberately **not** part of `resolution_completion_can_settle`: that
     /// predicate gates `can_drain_deferred_triggers`, so a carrier inside it
@@ -38160,6 +38162,56 @@ impl GameState {
             .into_iter()
             .filter(|owner| self.pending_cast_owner_active_at_prompt(*owner))
             .find_map(|owner| self.pending_cast_at(owner))
+    }
+
+    /// CR 601.2 + CR 602.2b + CR 605.4a + CR 117.3c: the announcer whose cast,
+    /// activation, or activated keyword action is still in flight at the
+    /// current prompt, if any. Narrower than [`Self::withholds_priority`]:
+    /// standalone mana abilities, special actions, the `OrderTriggers` stash,
+    /// and a triggered-mana fixed point whose outer root is not a cast payment
+    /// are not announcements.
+    pub(crate) fn announcement_in_flight_recipient(&self) -> Option<PlayerId> {
+        // The prompt-embedded / typed cost-root / external carrier that
+        // continues this prompt; already the eligibility authority.
+        if let Some(pending) = self.active_cast_announcement() {
+            return Some(pending.ability.controller);
+        }
+        // CR 602.2b + CR 616.1: a loyalty activation cost paused on its
+        // replacement. `pending_cast_at(CostMove)` is None for this variant, so
+        // it must be read from the typed root (mirrors
+        // `PendingCostMoveResume::withholds_priority`).
+        if let Some(PendingCostMoveResume::LoyaltyActivation { player, .. }) =
+            self.pending_cost_move_resume.as_ref()
+        {
+            if self.cost_root_child_prompt_open() {
+                return Some(*player);
+            }
+        }
+        // CR 605.4a + CR 601.2i: a triggered mana ability that paused
+        // mid-payment of a cast/activation. Only the three readiness-aware
+        // prompts are classified; `RepeatDecision` / `ReplacementChoice` and
+        // the `Parent` / `ColorChoice` shapes are not settlement routes.
+        if let Some(resume) = self.pending_triggered_mana_resume.as_deref() {
+            if matches!(
+                self.waiting_for,
+                WaitingFor::ChooseManaColor { .. }
+                    | WaitingFor::OptionalEffectChoice { .. }
+                    | WaitingFor::OpponentMayChoice { .. }
+            ) {
+                if let ManaTriggerFixedPointResume::Root { resume, .. } = &resume.outer_resume {
+                    match resume.as_ref() {
+                        ManaAbilityResume::FinalizePendingManaPayment { player } => {
+                            return Some(*player)
+                        }
+                        ManaAbilityResume::PhyrexianCastPayment { caster, .. } => {
+                            return Some(*caster)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Whether `owner`'s `PendingCast` belongs to the announcement the current

@@ -2084,15 +2084,27 @@ fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
 
     assert_eq!(runner.state().players[P2.0 as usize].life, 0);
     assert_trigger_prompt_placeholder(&runner, kaervek);
-    assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .any(|entry| entry.source_id == spell),
-        "REACH: the completed Snuff Out is on the stack: {:?}",
-        runner.state().stack
-    );
+    // Reach guard: Kaervek's placed trigger proves the completion's `SpellCast`
+    // event happened. Kaervek is placed above the spell; once the 0-life caster
+    // has left (CR 704.5a), CR 800.4a takes that caster's own Snuff Out with
+    // them, so the spell is present only while the caster is still in the game.
+    let stack = &runner.state().stack;
+    let spell_index = stack.iter().position(|entry| entry.id == spell);
+    let Some(trigger_index) = stack.iter().position(|entry| {
+        entry.source_id == kaervek && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+    }) else {
+        panic!("REACH: the completion's cast event reached Kaervek: {stack:?}");
+    };
+    match spell_index {
+        Some(spell_index) => assert!(
+            spell_index < trigger_index,
+            "CR 603.3b: Kaervek's trigger is placed above the completed Snuff Out: {stack:?}"
+        ),
+        None => assert!(
+            runner.state().players[P2.0 as usize].is_eliminated,
+            "CR 800.4a: the caster's spell leaves the game only with that caster: {stack:?}"
+        ),
+    }
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(target)),

@@ -16891,6 +16891,31 @@ pub(crate) fn preserve_trigger_construction_priority_recipient(
     state.pending_trigger_construction_priority_recipient = Some(player);
 }
 
+/// CR 117.3c + CR 603.3b: an inline ordering prompt preempted a completed
+/// announcement's own Priority. Install the announcer as the construction
+/// recipient before returning the prompt, so the ordering answer's finisher
+/// drains the announcement's deferred tail and hands the announcer priority.
+/// No-op when the stashed resume is not that announcer's Priority (the
+/// announcement is still mid-payment, or this prompt is not a completion's).
+pub(crate) fn retain_announcement_recipient_across_order_prompt(
+    state: &mut GameState,
+    announcer: Option<PlayerId>,
+    resume: &crate::types::game_state::WaitingFor,
+) {
+    let (
+        Some(player),
+        crate::types::game_state::WaitingFor::Priority {
+            player: resume_player,
+        },
+    ) = (announcer, resume)
+    else {
+        return;
+    };
+    if *resume_player == player {
+        preserve_trigger_construction_priority_recipient(state, player);
+    }
+}
+
 /// The closed census of trigger-construction prompts that may be returned to a
 /// player while a construction priority recipient stays installed.
 ///

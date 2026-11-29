@@ -5,10 +5,11 @@
 //! it completes, state-based actions run, its triggers are placed with their
 //! choices, and the player who cast it receives priority — not the active seat.
 //!
-//! Row E1 drives the `CastingVariantChoice` prompt (Mulldrifter's evoke) with a
-//! Kaervek the Merciless observer controlled by the active player. Kaervek's
-//! targeted trigger is the observable that the completion's placement happened;
-//! the durable trigger-construction recipient is where the owed seat is carried.
+//! Row E1 drives the `AlternativeCastChoice` prompt (Mulldrifter's evoke, the
+//! engine's two-slot printed-vs-alternative decision) with a Kaervek the
+//! Merciless observer controlled by the active player. Kaervek's targeted
+//! trigger is the observable that the completion's placement happened; the
+//! durable trigger-construction recipient is where the owed seat is carried.
 //!
 //! Oracle text below is verbatim from `data/mtgjson/AtomicCards.json`.
 //! Head state (cf09ef8cda): RED on the recipient — the completion-side drain
@@ -17,8 +18,10 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::game_state::{
+    AlternativeCastKeyword, CastPaymentMode, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -64,7 +67,7 @@ fn triggered_count(runner: &GameRunner, source: ObjectId) -> usize {
 }
 
 /// E1 (non-active pre-announcement spell completion): P1 casts Mulldrifter
-/// through the evoke `CastingVariantChoice` while P0's Kaervek watches.
+/// through the evoke `AlternativeCastChoice` while P0's Kaervek watches.
 ///
 /// CR 601.2i + CR 702.74a (evoke's alternative cost is announced as part of
 /// casting) + CR 117.3c: P1 had priority when casting, so P1 receives priority
@@ -111,19 +114,25 @@ fn e1_evoke_variant_completion_owes_the_non_active_caster_priority() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("P1 announces Mulldrifter through the flash permission");
-    let WaitingFor::CastingVariantChoice { options, .. } = runner.state().waiting_for.clone()
+    // CR 118.9 + CR 702.74a: Mulldrifter's evoke is offered as the engine's
+    // two-slot printed-vs-alternative decision, not as a `CastingVariantChoice`
+    // menu.
+    let WaitingFor::AlternativeCastChoice { keyword, .. } = runner.state().waiting_for.clone()
     else {
         panic!(
-            "REACH: Mulldrifter offers its evoke variant, got {:?}",
+            "REACH: Mulldrifter offers its evoke alternative, got {:?}",
             runner.state().waiting_for
         );
     };
-    let evoke = options
-        .iter()
-        .position(|option| option.variant == CastingVariant::Evoke)
-        .expect("REACH: the evoke option is offered");
+    assert_eq!(
+        keyword,
+        AlternativeCastKeyword::Evoke,
+        "REACH: the offered alternative cost is evoke"
+    );
     runner
-        .act(GameAction::ChooseCastingVariant { index: evoke })
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
         .expect("P1 announces the evoke alternative cost");
 
     // Reach guard: the completed announcement triggered Kaervek and its

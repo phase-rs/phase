@@ -17232,6 +17232,71 @@ pub(crate) fn current_resolution_cast_permission_index(
     .then_some(CastingPermissionIndex(index))
 }
 
+/// CR 608.2g: whether this in-flight cast was granted by a resolving effect.
+/// The authority is the cast-during-resolution permission — an
+/// `ExileWithAltCost` carrying `resolution_cleanup: Some(_)`, the same
+/// predicate `evaluate_cascade_constraint_with_resulting_mv` uses to
+/// distinguish a during-resolution cast from a standing grant (which carries
+/// `None`). The index survives the constraint check: the evaluation re-homes a
+/// neutral permission with the same cleanup at the same index until the stack
+/// move removes it.
+pub(crate) fn resolution_cast_is_in_flight(state: &GameState, pending: &PendingCast) -> bool {
+    let Some(object) = state.objects.get(&pending.object_id) else {
+        return false;
+    };
+    let is_resolution = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::ExileWithAltCost {
+                resolution_cleanup: Some(_),
+                ..
+            },
+        )
+    };
+    match pending.casting_permission_index {
+        Some(CastingPermissionIndex(index)) => object
+            .casting_permissions
+            .get(index)
+            .is_some_and(is_resolution),
+        // A pre-index legacy pending: only a permission granted to this caster
+        // can be the one supporting this cast.
+        None => object.casting_permissions.iter().any(|permission| {
+            is_resolution(permission)
+                && matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        granted_to: Some(grantee),
+                        ..
+                    } if *grantee == pending.ability.controller,
+                )
+        }),
+    }
+}
+
+/// CR 608.2g: whether this action's announcement, if any, was granted by a
+/// resolving effect, so it must not hand the announcer priority afterwards.
+/// Never raw carrier presence: a finished carrier can stay installed across a
+/// genuine priority window (Kitt Kanto + Shock), where the cast is an ordinary
+/// priority-window announcement and the owed seat does apply.
+pub(crate) fn announcement_resolution_live(state: &GameState, waiting_for: &WaitingFor) -> bool {
+    state.pending_resolution_completion.is_some()
+        || state
+            .active_cast_announcement()
+            .is_some_and(|pending| resolution_cast_is_in_flight(state, pending))
+        || matches!(
+            waiting_for,
+            WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                ..
+            } if current_resolution_cast_permission_index(
+                state, *player, *object_id, *card_id
+            )
+            .is_some()
+        )
+}
+
 /// Consume exactly the resolution-owned permission that authenticated a
 /// pre-announcement modal choice or an in-flight pending cast.  This is never
 /// a compatible-permission search: an index, card identity, grantee, and the

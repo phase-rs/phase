@@ -4119,12 +4119,12 @@ fn a_completed_non_active_casters_cast_trigger_returns_priority_to_the_caster() 
     );
 }
 
-/// F5-A (active-caster regression) — the active caster supplies no recipient:
-/// P0 controls Bothersome Quasit and casts Opt, so the prompt carries nothing
-/// and P2's concession at the goad prompt settles at P0, the active-player
-/// baseline.
+/// F5-A (active-caster regression) — the active caster keeps its own seat:
+/// P0 controls Bothersome Quasit and casts Opt, so the settlement wrapper
+/// installs P0 as the construction recipient (the same player the active-player
+/// baseline would name), and P2's concession at the goad prompt settles at P0.
 #[test]
-fn an_active_casters_cast_trigger_keeps_the_active_player_baseline() {
+fn an_active_casters_cast_trigger_returns_priority_to_the_caster() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, quasit, opt, victims) = bothersome_quasit_board(db, P0, P2);
 
@@ -4132,8 +4132,9 @@ fn an_active_casters_cast_trigger_keeps_the_active_player_baseline() {
     assert_quasit_goad_prompt(&runner, P0, victims);
     assert_eq!(
         construction_recipient(&runner),
-        None,
-        "an active caster supplies no recipient: the active-player baseline is correct"
+        Some(P0),
+        "CR 117.3c + CR 603.3b: the recipient is the announcer; an active \
+         announcer's seat coincides with the active-player baseline"
     );
 
     concede(&mut runner, P2);

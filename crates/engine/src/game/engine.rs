@@ -3338,6 +3338,7 @@ fn settle_owed_boundary_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     scan_from: usize,
+    owed: Option<PlayerId>,
 ) {
     let mut resumed = Vec::new();
     if let Err(error) = resume_pending_continuation_if_priority(state, &mut resumed) {
@@ -3349,14 +3350,30 @@ fn settle_owed_boundary_after_departure(
     }
     events.append(&mut resumed);
     let provisional = state.waiting_for.clone();
-    match super::engine_priority::run_post_action_pipeline_from(
-        state,
-        events,
-        scan_from,
-        &provisional,
-        false,
-        false,
-    ) {
+    // CR 117.3c + CR 117.5 + CR 704.3 + CR 603.3b: a departure-completed
+    // announcement settles through the same one sequence — SBAs, one placement
+    // batch, then the announcer's seat (CR 800.4a re-points a departed one).
+    let settled = if let Some(owed) = owed {
+        super::engine_priority::run_post_action_pipeline_after_announcement(
+            state,
+            events,
+            scan_from,
+            &provisional,
+            false,
+            false,
+            owed,
+        )
+    } else {
+        super::engine_priority::run_post_action_pipeline_from(
+            state,
+            events,
+            scan_from,
+            &provisional,
+            false,
+            false,
+        )
+    };
+    match settled {
         Ok(settled) => sync_waiting_for(state, &settled),
         Err(error) => {
             tracing::error!(%error, "the owed boundary after a departure did not settle");
@@ -3417,7 +3434,12 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
             sba::check_state_based_actions_reporting_departure(state, &mut result.events);
         match resume {
             super::elimination::DepartureResume::ResolutionTail => {
-                settle_owed_boundary_after_departure(state, &mut result.events, departure_start);
+                settle_owed_boundary_after_departure(
+                    state,
+                    &mut result.events,
+                    departure_start,
+                    None,
+                );
             }
             // CR 117.5 + CR 704.3 + CR 603.3b: an announcement completion owes
             // the same boundary from its own unclaimed start. It cannot occur on
@@ -3427,7 +3449,7 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
             // Handled explicitly rather than with a wildcard so a future producer
             // cannot silently lose the pass.
             super::elimination::DepartureResume::AnnouncementTail { events_from } => {
-                settle_owed_boundary_after_departure(state, &mut result.events, events_from);
+                settle_owed_boundary_after_departure(state, &mut result.events, events_from, None);
             }
             // CR 603.3 + CR 117.5: nothing was resumed, so no pipeline follows the
             // loss on this route; the abilities the departure triggered and queued
@@ -12609,6 +12631,12 @@ fn apply_action(
     // boundary is settled through the post-action pipeline
     // (`settle_owed_boundary_after_departure`).
     if let GameAction::Concede { player_id } = action {
+        // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
+        // captured before the departure mutates any carrier. A resolution-time
+        // cast never owed it in the first place.
+        let departure_owed = state
+            .announcement_in_flight_recipient()
+            .filter(|_| !casting::announcement_resolution_live(state, &state.waiting_for));
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
         // completed before the first prompt) is not re-executed under the
@@ -12624,7 +12652,7 @@ fn apply_action(
         // (CR 704.3), then the triggered abilities the departure queued together
         // with the resumed ones (CR 603.3b).
         if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
-            settle_owed_boundary_after_departure(state, &mut events, scan_from);
+            settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
         }
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
@@ -13036,10 +13064,15 @@ pub(super) fn auto_advance_settling_deferral(
 /// (d) the action is one of the ordinary priority actions with a direct
 ///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
 ///
-/// The multi-step-cast gap is deliberate: a cast whose last step ran under
-/// `TargetSelection`/`ManaPayment`/`ChooseXValue` no longer satisfies (b), so it
-/// supplies no actor and keeps the active-player baseline. A durable cast-origin
-/// discriminator is the deferred fix.
+/// A cast or activation whose last step ran under
+/// `TargetSelection`/`ManaPayment`/`ChooseXValue` does not satisfy (b), so it
+/// supplies no actor here; the announcement settlement wrapper
+/// (`engine_priority::run_post_action_pipeline_after_announcement`) owns that
+/// seat instead. This gate still serves every action that appends no
+/// `Spell`/`ActivatedAbility`/`KeywordAction` entry — a mana-ability activation
+/// is the concrete witness (`ActivateAbility` with a mana ability pushes
+/// nothing), alongside `Transform`, `TurnFaceUp`, `UnlockRoomDoor`,
+/// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_waiting: &WaitingFor,
@@ -13086,6 +13119,34 @@ fn ordinary_priority_actor(
     .then_some(actor)
 }
 
+/// CR 117.3c + CR 601.2i + CR 602.2b + CR 702.122a: the controller of the
+/// spell, activated ability, or activated keyword action this action just
+/// announced, read from the stack entry it appended — never from the produced
+/// `Priority` (which may already have been overwritten to the active seat). A
+/// land play, a special action, or a prompt that did not complete adds no such
+/// entry.
+fn announcement_started_now_controller(
+    stack: &im::Vector<StackEntry>,
+    stack_len_before: usize,
+    pre_action_waiting: &WaitingFor,
+    resolution_live: bool,
+) -> Option<PlayerId> {
+    let started_here = matches!(pre_action_waiting, WaitingFor::Priority { .. })
+        || (pre_action_waiting.chooses_play_before_announcement() && !resolution_live);
+    if !started_here {
+        return None;
+    }
+    stack
+        .iter()
+        .skip(stack_len_before)
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. } => Some(entry.controller),
+            _ => None,
+        })
+}
+
 fn apply_non_priority_pass_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -13101,6 +13162,13 @@ fn apply_non_priority_pass_action(
     // consumes the action and before any arm mutates the pre-action state. Only
     // an action taken as the priority holder can hand that holder priority back.
     let pre_action_waiting = state.waiting_for.clone();
+    // CR 117.3c + CR 117.5 + CR 601.2i + CR 602.2b: the announcement this
+    // action continues, captured before the match mutates any carrier, and
+    // whether that announcement was granted by a resolving effect (CR 608.2g).
+    // `started_now` reads the stack depth this action began from.
+    let pre_announcer = state.announcement_in_flight_recipient();
+    let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
+    let stack_len_before = state.stack.len();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -14881,6 +14949,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             // CR 603.2c: For a `Priority` resume the post-action pipeline WOULD
@@ -15277,6 +15350,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             wf
@@ -15854,6 +15932,11 @@ fn apply_non_priority_pass_action(
                 if let Some(order_wf) =
                     super::triggers::preserve_order_triggers_resume(state, wf.clone())
                 {
+                    super::triggers::retain_announcement_recipient_across_order_prompt(
+                        state,
+                        pre_announcer,
+                        &wf,
+                    );
                     return Ok(ActionResult::applied(events, order_wf));
                 }
                 wf
@@ -15889,6 +15972,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, waiting_for.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &waiting_for,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             waiting_for
@@ -15950,6 +16038,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             wf
@@ -18244,6 +18337,27 @@ fn apply_non_priority_pass_action(
         // still the only placement that beats the SBA pass. Same gate as that boundary call, one
         // authority; keeping it here also avoids two full pipeline passes per settling action.
         effects::token::realize_settled_token_battlefield_entry(state, &mut events);
+        // CR 117.3c + CR 601.2i + CR 602.2b: the announcement's own object, not any
+        // trigger the pass appended. The nine
+        // `chooses_play_before_announcement` prompts are cast/activation steps
+        // with no `PendingCast`; they are "started here" only when the answer
+        // appends the announcement's own entry. A resolution-owned prompt is
+        // excluded (CR 608.2g), and a land face pushes nothing.
+        let started_now_controller = announcement_started_now_controller(
+            &state.stack,
+            stack_len_before,
+            &pre_action_waiting,
+            resolution_live,
+        );
+        let announcer = pre_announcer.or(started_now_controller);
+        let owed = if announcer.is_some() && !resolution_live {
+            match &waiting_for {
+                WaitingFor::Priority { player } => Some(*player),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let wf = if let Some(carrier) = completed_resolution {
             engine_priority::run_post_action_pipeline_after_resumed_resolution(
                 state,
@@ -18253,6 +18367,24 @@ fn apply_non_priority_pass_action(
                 triggers_processed_inline,
                 skip_deferred_trigger_drain,
                 carrier,
+            )?
+        } else if let Some(owed) = owed {
+            // CR 117.3c + CR 601.2i + CR 602.2b: a completion hands priority
+            // to the player who announced, never to the active seat. A route
+            // that produces the wrong player is a defect in its anchor, not a
+            // reason to relax this assertion.
+            debug_assert!(
+                announcer.is_none_or(|announcer| announcer == owed),
+                "a completion produced priority for {owed:?}, not its announcer {announcer:?}",
+            );
+            engine_priority::run_post_action_pipeline_after_announcement(
+                state,
+                &mut events,
+                0,
+                &waiting_for,
+                triggers_processed_inline,
+                skip_deferred_trigger_drain,
+                owed,
             )?
         } else {
             // CR 117.3c + CR 117.5: an ordinary priority action taken by a

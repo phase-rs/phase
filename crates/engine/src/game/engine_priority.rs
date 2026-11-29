@@ -204,6 +204,62 @@ pub(crate) fn run_post_action_pipeline_from_settled_priority(
     ))
 }
 
+/// CR 117.3c + CR 117.5 + CR 704.3 + CR 603.3b: settle a completed announcement.
+/// State-based actions run, then the announcement's triggers are placed as one
+/// batch with their choices, then the announcer receives priority (re-pointed
+/// by CR 800.4a when they have left the game).
+///
+/// The drain policy excludes the announced-cast batch, preserving the collector,
+/// origin, and stamp the completion-side post-drain pass had: the queue still
+/// holds the announcement's own `SpellCast` context. The finisher runs exactly
+/// once per reducer action here, at the outermost return, so a durable recipient
+/// installed across an ordering prompt cannot survive the action (Round-20).
+pub(crate) fn run_post_action_pipeline_after_announcement(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+    default_wf: &WaitingFor,
+    skip_trigger_scan: bool,
+    skip_deferred_trigger_drain: bool,
+    owed: PlayerId,
+) -> Result<WaitingFor, EngineError> {
+    // CR 800.4a: a departed announcer cannot hold the seat; the same authority
+    // the pass uses for every named recipient re-points it to the next living
+    // player in turn order.
+    let owed = priority_recipient_after_departure(state, Some(owed));
+    triggers::preserve_trigger_construction_priority_recipient(state, owed);
+    let produced = run_post_action_pipeline_from_with_policy(
+        state,
+        events,
+        event_start,
+        default_wf,
+        skip_trigger_scan,
+        if skip_deferred_trigger_drain {
+            DeferredTriggerDrainPolicy::Skip
+        } else {
+            DeferredTriggerDrainPolicy::ExcludesAnnouncedCasts
+        },
+        Some(owed),
+        SpellFinalPartBoundary::AtPassTop,
+        None,
+        None,
+        None,
+    )?;
+    let produced = triggers::finish_trigger_construction_action(state, events, produced);
+    // Invariant as the negation of the drain gate, not a hand list.
+    debug_assert!(
+        !matches!(produced, WaitingFor::Priority { .. })
+            || state.deferred_triggers.is_empty()
+            || !triggers::can_drain_deferred_triggers(
+                state,
+                DeferredTriggerDrainPolicy::ExcludesAnnouncedCasts,
+            ),
+        "an announcement settlement returned Priority with a placeable queue: {:?}",
+        state.deferred_triggers,
+    );
+    Ok(produced)
+}
+
 /// CR 608.2n + CR 117.5: the pass pipeline after `stack::resolve_top`'s net
 /// ran a resolution's final part in this pass. Identical to
 /// `run_post_action_pipeline` except that the final part ran before the pass
@@ -919,10 +975,10 @@ fn run_post_action_pipeline_core(
 
     if state.stack.len() > stack_before {
         // CR 117.3b + CR 117.5 + CR 800.4j: no prompt opened, so this is the
-        // ordinary stack-growth exit. Use only the pre-existing carried
-        // recipient; the ordinary priority-window actor does not widen this
-        // exit, which falls back to the active seat through
-        // `priority_recipient_after_departure`.
+        // ordinary stack-growth exit. Use only the carried recipient — the
+        // announcement settlement wrapper supplies the announcer there; the
+        // ordinary priority-window actor does not widen this exit, which falls
+        // back to the active seat through `priority_recipient_after_departure`.
         let outgoing = flush_pending_priority_intercepts(
             state,
             WaitingFor::Priority {
