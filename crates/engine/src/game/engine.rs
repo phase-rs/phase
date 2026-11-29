@@ -19313,6 +19313,16 @@ pub(super) fn begin_pending_trigger_target_selection(
     // This is what a reflexive min-0 "fights up to one" reaches when it has no
     // legal opposing creature; the mandatory host that precedes it never reaches
     // here because its slot build fails (`No legal targets available`).
+    //
+    // Guarded by `novel_nunchaku_without_a_legal_host_removes_the_trigger`
+    // (`crates/engine/tests/integration/luxior_ignited_zero_target_attach.rs`):
+    // remove this early finish and that test panics with an index out of bounds
+    // at the `TriggerTargetSelection` drive arm's
+    // `target_slots[selection.current_slot]` (scenario.rs:4005) instead of
+    // resolving. The same file's
+    // `novel_nunchaku_reflexive_fight_still_prompts_with_a_legal_opponent` pins
+    // the other side: a slot that still has a legal target must still prompt, so
+    // the finish must fire only when the cursor is at or past the slot count.
     if selection.current_slot >= target_slots.len() {
         let mut completed = ability.clone();
         // The assignment recomputes each spec's legality, so re-establish the

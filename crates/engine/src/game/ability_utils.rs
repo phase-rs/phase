@@ -13829,7 +13829,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         ..
     } = &ability.effect
     {
-        if ability.optional_targeting {
+        if ability.targeting_is_optional() {
             0
         } else {
             move_counter_stack_target_filters(source, target, *selection)
@@ -13852,7 +13852,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         paired_subject_slot_filters(&ability.effect).count()
     };
     let damage_replacement_targets = if ability.target_choice_timing == TargetChoiceTiming::Stack
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
     {
         damage_replacement_target_roles(&ability.effect).map_or(0, |roles| roles.len())
     } else {
@@ -13889,7 +13889,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
     let mana_extra_roles = mana_multi_role(&ability.effect)
         .filter(|_| {
             ability.target_choice_timing == TargetChoiceTiming::Stack
-                && !ability.optional_targeting
+                && !ability.targeting_is_optional()
                 && ability.multi_target.is_none()
         })
         .map_or(0, |role| {
@@ -13948,7 +13948,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         && !one_sided_fight_source_supplies_quantity_creature(&ability.effect)
         && mana_multi_role(&ability.effect).is_none()
         && paired_subject_filters(&ability.effect).is_none()
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
     {
         1
     } else {
@@ -13959,7 +13959,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         && effect_needs_parent_target_combat_relation_slot(&ability.effect)
         && mana_multi_role(&ability.effect).is_none()
         && paired_subject_filters(&ability.effect).is_none()
-        && !ability.optional_targeting
+        && !ability.targeting_is_optional()
     {
         1
     } else {
@@ -13980,7 +13980,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
             .filter(|spec| spec.max.is_some())
         {
             resolve_multi_target_min(state, ability, spec)
-        } else if ability.optional_targeting {
+        } else if ability.targeting_is_optional() {
             0
         } else {
             1

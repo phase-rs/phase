@@ -762,6 +762,135 @@ fn novel_nunchaku_without_a_legal_host_removes_the_trigger() {
     let chosen = chosen_runner.cast(nunchaku).target_object(mine).resolve();
     assert_eq!(attached_object(&chosen, nunchaku), Some(mine));
 }
+
+#[test]
+fn novel_nunchaku_reflexive_fight_still_prompts_with_a_legal_opponent() {
+    // CR 603.3d + CR 115.6: the reflexive "fights up to one target creature an
+    // opponent controls" has a live slot with a legal target, so its
+    // announcement MUST prompt. The completed-walk early finish in
+    // `begin_pending_trigger_target_selection` (`current_slot >=
+    // target_slots.len()`) only applies when the walk ran past the end; here it
+    // stops on slot 0 of 1, so the prompt must survive. The sibling test above
+    // covers the no-legal-target board, where the same finish is required.
+    //
+    // The board gives P0 TWO creatures on purpose: with a single legal host,
+    // `prepare_trigger_targets` auto-announces the mandatory host through
+    // `auto_select_targets_for_ability` (exactly one legal complete assignment),
+    // so the first `TriggerTargetSelection` would already be the reflexive
+    // fight and the host prompt this test drives would never appear. Two legal
+    // hosts make the host slot a real choice (CR 601.2c announcement).
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nunchaku = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let host = scenario.add_creature(P0, "Chosen Host", 3, 3).id();
+    let second_host = scenario.add_creature(P0, "Second Host", 2, 2).id();
+    let opponent = scenario.add_creature(P1, "Opposing Creature", 2, 2).id();
+    let mut runner = scenario.build();
+    grant_priority(&mut runner, P0);
+
+    // Commit the cast, then drive by hand: `resolve()` would auto-decline the
+    // optional fight slot, hiding the prompt this test exists to pin.
+    drop(runner.cast(nunchaku).commit());
+    let mut events = Vec::new();
+
+    // First prompt: the mandatory ETB Attach host ("target creature you
+    // control"), answered with the legal host.
+    advance_to_attach_trigger_prompt(&mut runner, &mut events);
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the ETB Attach trigger must prompt for its host, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let host_slot = &target_slots[selection.current_slot];
+    assert!(
+        host_slot.legal_targets.contains(&TargetRef::Object(host))
+            && host_slot
+                .legal_targets
+                .contains(&TargetRef::Object(second_host)),
+        "both creatures P0 controls must be offered by the Attach trigger host slot, got {:?}",
+        host_slot.legal_targets
+    );
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(host)),
+            })
+            .expect("the mandatory host must be answerable")
+            .events,
+    );
+
+    // Second prompt: the "When you do" reflexive fight. Its one printed target
+    // is optional ("up to one") and the opponent creature is legal.
+    advance_to_attach_trigger_prompt(&mut runner, &mut events);
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the reflexive fight trigger must prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1, "one printed fight target");
+    assert_eq!(
+        selection.current_slot, 0,
+        "the walk must stop on the live fight slot, not past it"
+    );
+    let fight_slot = &target_slots[selection.current_slot];
+    assert!(
+        fight_slot.optional,
+        "the fight target is \"up to one\", so its slot must be declinable"
+    );
+    assert!(
+        fight_slot
+            .legal_targets
+            .contains(&TargetRef::Object(opponent)),
+        "the opposing creature must be a legal fight target, got {:?}",
+        fight_slot.legal_targets
+    );
+    assert_eq!(
+        attached_object_by_state(&runner, nunchaku),
+        Some(host),
+        "the Attach resolved before the reflexive trigger prompted"
+    );
+
+    // Answer the legal fight target: the trigger advances to the stack and its
+    // fight instruction resolves (the resolution delta this file asserts on).
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(opponent)),
+            })
+            .expect("the legal fight target must be acceptable")
+            .events,
+    );
+    finish_pending_trigger(&mut runner, &mut events);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::Fight,
+                ..
+            }
+        )),
+        "the answered fight must resolve: {events:?}"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
 // ---------------------------------------------------------------------------
 // Serene Remembrance — the compound-shuffle second subject
 // ---------------------------------------------------------------------------
