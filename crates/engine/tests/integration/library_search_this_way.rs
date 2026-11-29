@@ -1116,9 +1116,8 @@ fn run_case_deciding(spec: &Spec, variant: &str, accept: bool, restore_at_choice
                 .add_enchantment_from_oracle(P0, spec.name, spec.oracle)
                 .id();
             scn.with_counter(id, CounterType::Generic("quest".to_string()), 5);
-            // The real printed Mountain carries the Basic supertype; a hand-built
-            // "Mountain" lacks it and would not trigger "Whenever a Mountain you
-            // control enters".
+            // The real printed Mountain carries the Mountain land subtype (CR 305.6); a hand-built
+            // card without it would not trigger "Whenever a Mountain you control enters".
             let mountain = scn.add_real_card(
                 P0,
                 "Mountain",
