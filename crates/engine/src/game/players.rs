@@ -2264,11 +2264,12 @@ mod tests {
             "Unattributed".into(),
             Zone::Exile,
         );
+        // Synthetic object: this name is fictional, not a real card.
         let granted = create_object(
             &mut state,
             CardId(5),
             PlayerId(1),
-            "Granted".into(),
+            "Synthetic Granted Exile".into(),
             Zone::Exile,
         );
         let incarnation = state.objects[&source].incarnation;
