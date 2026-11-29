@@ -374,11 +374,15 @@ pub fn player_is_legal_target(
     player_is_legal_target_with_source_name(state, player, source_id, source_controller, None)
 }
 
-/// CR 113.7a + CR 608.2h: the characteristics a targeting source contributes
-/// to protection (CR 702.16b). A trigger reads the exact source that put it on
-/// the stack: live while it is still that object, otherwise its last known
-/// information as it left (a dies trigger's source, which may have been a
-/// Ring-bearer). Every other source is read live.
+/// CR 113.7a + CR 608.2b + CR 608.2h: the characteristics a targeting source
+/// contributes to protection (CR 702.16b). A trigger reads the exact source
+/// that put it on the stack: live while it is still that object, otherwise its
+/// last known information as it left (a dies trigger's source, which may have
+/// been a Ring-bearer). An activated ability reads the incarnation that
+/// activated it the same way, so a source that left before the resolution
+/// recheck answers from its exit snapshot (Royal Assassin chosen as a
+/// Ring-bearer, then killed in response). A source with no recorded epoch, or
+/// one that left a zone that records no last known information, is read live.
 fn source_projection_characteristics<'a>(
     state: &'a GameState,
     target_ctx: &'a super::filter::FilterContext,
@@ -401,10 +405,31 @@ fn source_projection_characteristics<'a>(
                 .unwrap_or(&latched.lki),
             )
         }
-        None => state
-            .objects
-            .get(&source_id)
-            .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+        None => {
+            let activated = target_ctx
+                .ability
+                .and_then(|ability| {
+                    ability
+                        .announced_source_incarnation
+                        .or(ability.source_incarnation)
+                })
+                .map(|incarnation| {
+                    crate::game::keywords::protection_source(
+                        state,
+                        Some(source_id),
+                        Some(incarnation),
+                    )
+                });
+            match activated {
+                Some(source @ (ProtectionSourceRef::Live(_) | ProtectionSourceRef::Lki(_))) => {
+                    source
+                }
+                Some(ProtectionSourceRef::NameOnly) | None => state
+                    .objects
+                    .get(&source_id)
+                    .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+            }
+        }
     }
 }
 

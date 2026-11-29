@@ -31,6 +31,9 @@ const SYNCHRONIZED_CHARGE_ORACLE: &str = "Distribute two +1/+1 counters among on
 const GOBLIN_ARSONIST_ORACLE: &str =
     "When this creature dies, you may have it deal 1 damage to any target.";
 const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
+const ROYAL_ASSASSIN_ORACLE: &str = "{T}: Destroy target tapped creature.";
+const DREADFUL_AS_THE_STORM_ORACLE: &str =
+    "Target creature has base power and toughness 5/5 until end of turn. The Ring tempts you.";
 
 fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
     types
@@ -633,4 +636,125 @@ fn a_dead_ring_bearers_trigger_cannot_target_a_wraith() {
     );
     assert!(offered.contains(&TargetRef::Object(bystander)));
     assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
+}
+
+/// Pass priority once for whoever holds it.
+fn pass(runner: &mut GameRunner) {
+    runner.act(GameAction::PassPriority).expect("pass priority");
+}
+
+#[test]
+fn a_ring_bearer_that_leaves_before_its_activation_resolves_cannot_destroy_a_wraith() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.with_mana_pool(
+        P1,
+        mana(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Red,
+        ]),
+    );
+    let lord = add_lord(&mut scenario, P0);
+    let assassin = scenario
+        .add_creature_from_oracle(P1, "Royal Assassin", 1, 1, ROYAL_ASSASSIN_ORACLE)
+        .with_color(vec![ManaColor::Black])
+        .id();
+    let dreadful = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Dreadful as the Storm",
+            true,
+            DREADFUL_AS_THE_STORM_ORACLE,
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
+        .id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shock", true, SHOCK_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .id();
+    scenario.add_card_to_library_top(P1, "Island");
+    let mut runner = scenario.build();
+    // Fixture: Lord of the Nazgûl attacked this turn and stays tapped.
+    runner.state_mut().objects.get_mut(&lord).unwrap().tapped = true;
+
+    // P0 passes; P1 activates Royal Assassin at Lord while the Assassin is no
+    // Ring-bearer, so the target is legal (CR 601.2c).
+    pass(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: assassin,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P1 activates Royal Assassin");
+    // Lord is the only tapped creature, so the engine may announce it as the
+    // sole legal target without a prompt.
+    if let WaitingFor::TargetSelection { target_slots, .. } = runner.state().waiting_for.clone() {
+        assert!(target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Object(lord)));
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(lord)],
+            })
+            .expect("target the tapped Lord");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the activation is on the stack"
+    );
+
+    // In response, Dreadful as the Storm makes the tapped Assassin P1's Ring-bearer.
+    runner.cast(dreadful).target_objects(&[lord]).commit();
+    pass(&mut runner);
+    pass(&mut runner);
+    // The Assassin is P1's only creature, so the temptation may choose it
+    // without a prompt (CR 701.54a).
+    if let WaitingFor::ChooseRingBearer { player, candidates } = runner.state().waiting_for.clone()
+    {
+        assert_eq!(player, P1);
+        assert!(candidates.contains(&assassin));
+        runner
+            .act(GameAction::ChooseRingBearer { target: assassin })
+            .expect("choose the Assassin as Ring-bearer");
+    }
+    assert_eq!(
+        runner.state().ring_bearer.get(&P1).copied().flatten(),
+        Some(assassin),
+        "reach guard: the Assassin is P1's Ring-bearer"
+    );
+
+    // Then Shock kills the Assassin while its activation waits on the stack.
+    pass(&mut runner);
+    runner.cast(shock).target_objects(&[assassin]).commit();
+    pass(&mut runner);
+    pass(&mut runner);
+    assert_eq!(
+        runner.state().objects[&assassin].zone,
+        engine::types::Zone::Graveyard,
+        "reach guard: Shock killed the Ring-bearer"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the activation is still waiting"
+    );
+
+    // CR 608.2b + CR 702.16b: on resolution the departed source is read as it
+    // last existed, a Ring-bearer, so Lord is an illegal target.
+    pass(&mut runner);
+    pass(&mut runner);
+    assert_eq!(
+        runner.state().objects[&lord].zone,
+        engine::types::Zone::Battlefield,
+        "Lord of the Nazgûl survives the departed Ring-bearer's activation"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
