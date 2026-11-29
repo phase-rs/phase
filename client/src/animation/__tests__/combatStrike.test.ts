@@ -8,6 +8,7 @@ import {
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import {
   COMBAT_STRIKE_BANDS,
+  FIXED_SLAM,
   combatStrikeDurationBonusMs,
   combatStrikeBandForEvent,
   combatStrikeBandForPower,
@@ -17,7 +18,7 @@ import { compileStepsToBeats } from "../compileStepsToBeats";
 import { normalizeEvents } from "../eventNormalizer";
 import {
   CARD_SLAM_FLIGHT_MS,
-  CARD_SLAM_RETURN_MS,
+  CARD_SLAM_TOTAL_MS,
   EVENT_DURATIONS,
   impactDelayMsForAnimationEvent,
   lifeChangeImpactDelayMs,
@@ -52,9 +53,7 @@ function lifeChanged(amount = -2, newTotal = 18): GameEvent {
 }
 
 function durationFor(band: CombatStrikeBand): number {
-  return EVENT_DURATIONS.DamageDealt
-    + (band.flightMs - CARD_SLAM_FLIGHT_MS)
-    + (band.returnMs - CARD_SLAM_RETURN_MS);
+  return EVENT_DURATIONS.DamageDealt + band.flightMs + band.returnMs - CARD_SLAM_TOTAL_MS;
 }
 
 describe("combat strike bands", () => {
@@ -70,6 +69,11 @@ describe("combat strike bands", () => {
     [20, COMBAT_STRIKE_BANDS.colossal],
   ])("power %s selects its band", (power, expected) => {
     expect(combatStrikeBandForPower(power)).toEqual(expected);
+  });
+
+  it("keeps the unbanded slam's fixed impact and 500 ms total", () => {
+    expect(FIXED_SLAM.flightMs).toBe(CARD_SLAM_FLIGHT_MS);
+    expect(FIXED_SLAM.flightMs + FIXED_SLAM.returnMs).toBe(500);
   });
 
   it("is only for combat DamageDealt with a pre-event state", () => {
@@ -108,7 +112,7 @@ describe("normalizeEvents combat strike timing", () => {
     expect(effect.duration).toBe(durationFor(band));
     expect(steps[0].duration).toBe(durationFor(band));
     expect(effect.duration - EVENT_DURATIONS.DamageDealt).toBe(
-      (band.flightMs - CARD_SLAM_FLIGHT_MS) + (band.returnMs - CARD_SLAM_RETURN_MS),
+      band.flightMs + band.returnMs - CARD_SLAM_TOTAL_MS,
     );
     expect(impactDelayMsForAnimationEvent(effect.event, null, effect.strikeBand)).toBe(band.flightMs);
     expect(compileStepsToBeats(steps)[0].impactAtMs).toBe(band.flightMs);

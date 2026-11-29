@@ -61,6 +61,27 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
+  // The consent dialog is the prompt; calling it priority, or naming the
+  // representative as who is awaited (CR 723.5), would both be wrong.
+  it.each([
+    ["the representative", { seat: 0 }, false],
+    ["another seat", { seat: 1 }, false],
+    ["a spectator", { seat: 0, spectate: true }, false],
+    ["the client holding the answers", { seat: 1 }, true],
+  ])("shows %s no status line for the consent prompt", (_who, viewer, answers) => {
+    setup({
+      ...viewer,
+      waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
+    });
+    useGameStore.setState({
+      legalActions: answers
+        ? [{ type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } }]
+        : [],
+    });
+    render(<TurnStatusLine />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("announces the local player's own priority with the phase reason", () => {
     setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 0 } }, state: { active_player: 0 } });
     render(<TurnStatusLine />);
