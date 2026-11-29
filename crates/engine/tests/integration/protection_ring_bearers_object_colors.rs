@@ -8,8 +8,9 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -25,6 +26,7 @@ const WUMPUS_ORACLE: &str =
     "{B}: Thrashing Wumpus deals 1 damage to each creature and each player.";
 const PYROMANCER_ORACLE: &str = "{T}: Prodigal Pyromancer deals 1 damage to any target.";
 const BIRTHDAY_ESCAPE_ORACLE: &str = "Draw a card. The Ring tempts you.";
+const ACT_OF_TREASON_ORACLE: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
 const DARKEST_HOUR_ORACLE: &str = "All creatures are black.";
 const SYNCHRONIZED_CHARGE_ORACLE: &str = "Distribute two +1/+1 counters among one or two target creatures you control. Creatures you control with counters on them gain vigilance and trample until end of turn.";
 
@@ -187,59 +189,108 @@ fn damage_from_your_own_ring_bearer_to_wraiths_is_prevented() {
     );
 }
 
+/// Whether `pinger`'s "{T}: deals 1 damage to any target" may target `wraith`
+/// now. Probes the activation's target prompt and restores the state.
+fn may_target(runner: &mut GameRunner, pinger: ObjectId, wraith: ObjectId) -> bool {
+    let snapshot = runner.state().clone();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pinger,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Prodigal Pyromancer");
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Player(P1)),
+        "reach guard: the prompt offers the usual targets"
+    );
+    let legal = target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(wraith));
+    *runner.state_mut() = snapshot;
+    legal
+}
+
 #[test]
-fn a_ring_bearers_ability_cannot_target_a_wraith_once_it_bears_the_ring() {
+fn a_ring_bearers_ability_cannot_target_a_wraith_while_it_bears_the_ring() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(&[ManaType::Blue]));
+    scenario.with_mana_pool(P0, mana(&[ManaType::Blue, ManaType::Blue]));
     add_lord(&mut scenario, P0);
     let wraith = add_wraith(&mut scenario, P0);
     let pyromancer = scenario
         .add_creature_from_oracle(P0, "Prodigal Pyromancer", 1, 1, PYROMANCER_ORACLE)
         .with_color(vec![ManaColor::Red])
         .id();
+    let successor = scenario.add_creature(P0, "Next Ring-bearer", 2, 2).id();
     scenario.add_card_to_library_top(P0, "Island");
-    let escape = add_birthday_escape(&mut scenario, P0);
+    scenario.add_card_to_library_top(P0, "Island");
+    let first_escape = add_birthday_escape(&mut scenario, P0);
+    let second_escape = add_birthday_escape(&mut scenario, P0);
     let mut runner = scenario.build();
 
-    let wraith_is_legal_target = |runner: &mut GameRunner| -> bool {
-        let snapshot = runner.state().clone();
-        runner
-            .act(GameAction::ActivateAbility {
-                source_id: pyromancer,
-                ability_index: 0,
-                payment_mode: Default::default(),
-            })
-            .expect("activate Prodigal Pyromancer");
-        let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
-            panic!(
-                "expected a target prompt, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert!(
-            target_slots[0]
-                .legal_targets
-                .contains(&TargetRef::Player(P1)),
-            "reach guard: the prompt offers the usual targets"
-        );
-        let legal = target_slots[0]
-            .legal_targets
-            .contains(&TargetRef::Object(wraith));
-        *runner.state_mut() = snapshot;
-        legal
-    };
-
     assert!(
-        wraith_is_legal_target(&mut runner),
+        may_target(&mut runner, pyromancer, wraith),
         "before the Ring tempts, the Pyromancer may target the Wraith"
     );
-    tempt_onto(&mut runner, escape, pyromancer);
+    tempt_onto(&mut runner, first_escape, pyromancer);
     // CR 702.16b: no abilities from a source with the stated quality may
     // target a permanent with protection.
     assert!(
-        !wraith_is_legal_target(&mut runner),
+        !may_target(&mut runner, pyromancer, wraith),
         "a Ring-bearer's ability must not target a Wraith"
+    );
+    // CR 701.54a: the designation lasts only until another creature becomes
+    // that player's Ring-bearer.
+    tempt_onto(&mut runner, second_escape, successor);
+    assert!(
+        may_target(&mut runner, pyromancer, wraith),
+        "the former Ring-bearer may target the Wraith again"
+    );
+}
+
+#[test]
+fn a_stolen_ring_bearer_is_no_longer_a_ring_bearer() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Colorless, ManaType::Colorless, ManaType::Red]),
+    );
+    add_lord(&mut scenario, P0);
+    let wraith = add_wraith(&mut scenario, P0);
+    let pyromancer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PYROMANCER_ORACLE)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let treason = scenario
+        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    let mut runner = scenario.build();
+    // Fixture: P1's Ring-bearer designation (CR 701.54a), as a temptation sets it.
+    runner.state_mut().ring_bearer.insert(P1, Some(pyromancer));
+
+    runner.cast(treason).target_objects(&[pyromancer]).resolve();
+
+    assert_eq!(
+        runner.state().objects[&pyromancer].controller,
+        P0,
+        "reach guard: Act of Treason took control"
+    );
+    // CR 701.54a: a Ring-bearer stops being one when another player gains
+    // control of it, so its ability (now P0's, with haste) may target the Wraith.
+    assert!(
+        may_target(&mut runner, pyromancer, wraith),
+        "the stolen creature is no Ring-bearer for anyone"
     );
 }
 
@@ -263,23 +314,30 @@ fn cast_eowyn(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-/// Cast Éowyn, target `victim` with her enters trigger, and resolve it.
-fn resolve_eowyn(runner: &mut GameRunner, eowyn: ObjectId, victim: ObjectId) {
+/// Cast Éowyn, target `victim` with her enters trigger, and resolve it,
+/// returning the events of the resolution.
+fn resolve_eowyn(runner: &mut GameRunner, eowyn: ObjectId, victim: ObjectId) -> Vec<GameEvent> {
     runner.cast(eowyn).commit();
+    let mut events = Vec::new();
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
             WaitingFor::TargetSelection { target_slots, .. } => {
                 assert!(target_slots[0]
                     .legal_targets
                     .contains(&TargetRef::Object(victim)));
-                runner
+                let result = runner
                     .act(GameAction::SelectTargets {
                         targets: vec![TargetRef::Object(victim)],
                     })
                     .expect("target the creature with greater power");
+                events.extend(result.events);
             }
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
-            WaitingFor::Priority { .. } => runner.advance_until_stack_empty(),
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
+            WaitingFor::Priority { .. } => events.extend(
+                runner
+                    .pass_holding_team()
+                    .expect("pass priority to resolve the stack"),
+            ),
             other => panic!("unexpected prompt while resolving Éowyn: {other:?}"),
         }
     }
@@ -399,12 +457,22 @@ fn eowyn_exiling_a_colorless_creature_grants_no_protection() {
     let mut runner = scenario.build();
     let effects_before = runner.state().transient_continuous_effects.len();
 
-    resolve_eowyn(&mut runner, eowyn, victim);
+    let events = resolve_eowyn(&mut runner, eowyn, victim);
 
     assert_eq!(
         runner.state().objects[&victim].zone,
         engine::types::Zone::Exile,
         "reach guard: the exile happened"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::GenericEffect,
+                ..
+            }
+        )),
+        "reach guard: the protection grant itself resolved"
     );
     assert!(!keywords(&runner, eowyn)
         .iter()

@@ -1811,9 +1811,27 @@ fn latch_referent_color_protection(
     let Some(&id) = ids.first() else {
         return Vec::new();
     };
-    let pin = ability.occurrence_pin_for(id).map(|pin| pin.incarnation);
-    crate::game::keywords::protection_source(state, Some(id), pin)
-        .colors()
+    let colors = match ability.occurrence_pin_for(id) {
+        // A targeted referent: the incarnation announced for it, live while it
+        // is still that object, else its exit snapshot.
+        Some(pin) => {
+            crate::game::keywords::protection_source(state, Some(id), Some(pin.incarnation))
+                .colors()
+        }
+        // An unpinned referent (a forwarded result) is read live only while it
+        // is still on the battlefield; once gone, from its last known colors.
+        None => match state.objects.get(&id) {
+            Some(object) if object.zone == crate::types::zones::Zone::Battlefield => {
+                object.effective_colors()
+            }
+            _ => state
+                .lki_cache
+                .get(&id)
+                .map(|lki| lki.colors.clone())
+                .unwrap_or_default(),
+        },
+    };
+    colors
         .into_iter()
         .map(|color| ContinuousModification::AddKeyword {
             keyword: crate::types::keywords::Keyword::Protection(

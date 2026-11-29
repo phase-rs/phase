@@ -4152,7 +4152,11 @@ fn parse_protection_color_set(s: &str) -> Option<ProtectionColorSet> {
 /// permanent's colors" — the colors of the object the enclosing ability
 /// already refers to, bound to the parent target. "That spell" and "its" are
 /// left untyped: they name a triggering spell or the protected object itself,
-/// which this referent does not cover.
+/// which this referent does not cover. The demonstrative names an object
+/// an earlier instruction of the same ability chose, so the quality only
+/// appears inside a resolving effect, where it is latched
+/// (`effects::effect::snapshot_transient_modifications`); no printed static
+/// has such an antecedent.
 fn parse_protection_referent_colors(s: &str) -> Option<ProtectionColorSet> {
     type E<'a> = nom::error::Error<&'a str>;
 
@@ -5959,6 +5963,7 @@ mod tests {
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
             MatchedProtectionQuality::ChosenName(0),
             MatchedProtectionQuality::ChosenName(u64::MAX),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let (discriminant, minor) = quality.replacement_rid_parts();
             assert_eq!(
@@ -5968,7 +5973,11 @@ mod tests {
             );
         }
         assert_eq!(
-            MatchedProtectionQuality::from_replacement_parts(10, 0),
+            MatchedProtectionQuality::from_replacement_parts(11, 0),
+            None
+        );
+        assert_eq!(
+            MatchedProtectionQuality::from_replacement_parts(10, 1),
             None
         );
         assert_eq!(MatchedProtectionQuality::from_replacement_parts(0, 5), None);

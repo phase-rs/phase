@@ -27773,6 +27773,7 @@ mod tests {
             MatchedProtectionQuality::ChosenName(u64::MAX),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let rid = protection_replacement_id(quality);
             assert_eq!(
@@ -27805,6 +27806,17 @@ mod tests {
             }),
             None,
             "sentinel source with an out-of-range Color minor is foreign"
+        );
+        assert_eq!(
+            protection_quality_from_rid(ReplacementId {
+                source: ObjectId(
+                    crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_BASE
+                        + crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_COUNT,
+                ),
+                index: 0,
+            }),
+            None,
+            "the first source past the sentinel range is foreign"
         );
     }
 
