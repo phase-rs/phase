@@ -17,13 +17,16 @@
 //! declined pass is still followed by the repeat check (the loop predicate
 //! decides, a decline is not a special loop end).
 //!
-//! Every row drives the parsed trigger body through `resolve_ability_chain` at
-//! depth 0 (the call the stack resolver makes) and answers the real
-//! `GameAction`s. Rows C9, C11, C12 and C13 graft a synthetic instrument or
-//! branch onto the body (labelled at each row); every other row is the printed
-//! card unchanged. The guard rows assert only that a shuffle happens iff a
-//! search happened this way (at least once / none), not how many shuffles run
-//! or where in the repeat body they land.
+//! The direct-body rows C1-C13 drive the parsed trigger body through
+//! `resolve_ability_chain` at depth 0 (the call the stack resolver makes) and
+//! answer the real `GameAction`s. Rows C9, C11, C12 and C13 graft a synthetic
+//! instrument or branch onto the body (labelled at each row); every other
+//! direct-body row is the printed card unchanged. The shuffle-guard rows
+//! (`claim_jumper_shuffle_happens_iff_a_search_happened_this_way`) instead run
+//! the printed card through its real cast and ETB trigger (`real_claim_jumper`)
+//! and assert only that a shuffle happens iff a search happened this way (at
+//! least once / none), not how many shuffles run or where in the repeat body
+//! they land (ticket 362).
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
@@ -154,13 +157,11 @@ enum Graft {
     DeclineScry,
 }
 
-#[derive(Debug)]
 struct Outcome {
     plains: usize,
     trace: String,
     life_gained: i32,
     idle: bool,
-    shuffles: usize,
 }
 
 /// CR 701.24a: count the controller's library shuffles in an ordered event log.
@@ -181,10 +182,9 @@ fn count_shuffles(events: &[GameEvent]) -> usize {
 
 /// Drive every parked choice: answer each `OptionalEffectChoice` from `answers`
 /// (`'A'` accept / `'D'` decline; the last character repeats), select nothing at
-/// a scry and the first legal card at each search. Every action's events are
-/// appended to `events`, so a shuffle emitted by a parked continuation is seen.
-/// Returns the ordered prompt trace (`O` optional, `S` search, `Y` scry).
-fn drive(runner: &mut GameRunner, answers: &str, events: &mut Vec<GameEvent>) -> String {
+/// a scry and the first legal card at each search. Returns the ordered prompt
+/// trace (`O` optional, `S` search, `Y` scry).
+fn drive(runner: &mut GameRunner, answers: &str) -> String {
     let answers: Vec<char> = answers.chars().collect();
     let mut asked = 0usize;
     let mut trace = String::new();
@@ -213,10 +213,9 @@ fn drive(runner: &mut GameRunner, answers: &str, events: &mut Vec<GameEvent>) ->
         };
         match action {
             Some(a) => {
-                let result = runner
+                runner
                     .act(a)
                     .expect("search/optional/scry choice should resolve");
-                events.extend(result.events);
             }
             None => return trace,
         }
@@ -324,8 +323,7 @@ fn run(
     let life_before = runner.state().players[0].life;
     let mut events = Vec::new();
     resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0).unwrap();
-    let trace = drive(&mut runner, answers, &mut events);
-    let shuffles = count_shuffles(&events);
+    let trace = drive(&mut runner, answers);
     let state = runner.state();
     Outcome {
         plains: plains_on_battlefield(state),
@@ -333,7 +331,6 @@ fn run(
         life_gained: state.players[0].life - life_before,
         idle: state.resolution_stack.is_empty()
             && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        shuffles,
     }
 }
 
@@ -411,26 +408,41 @@ fn claim_jumper_decline_then_accept_fetches_one_plains() {
 #[test]
 fn claim_jumper_shuffle_happens_iff_a_search_happened_this_way() {
     // CR 701.23a + CR 701.24a: "If you search your library this way, shuffle."
-    // The shuffle is gated on the controller's SearchedLibrary action, so it
-    // must survive the repeat/park boundary and must not fire when every
-    // optional search was declined. Count and placement are not asserted
-    // (shuffle placement inside the repeat body is a pre-existing issue,
-    // ticket 362).
-    let o = prompted(2, 3, "AD");
-    assert_outcome(&o, 1, "OSO", "search on pass 1, decline on pass 2");
-    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
-
-    let o = prompted(2, 3, "DA");
-    assert_outcome(&o, 1, "OOS", "decline on pass 1, search on pass 2");
-    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
-
-    let o = prompted(2, 3, "DD");
-    assert_outcome(&o, 0, "OO", "both passes declined");
-    assert_eq!(o.shuffles, 0, "no search this way, no shuffle: {o:?}");
-
-    let o = prompted(2, 3, "AA");
-    assert_outcome(&o, 2, "OSOS", "search on both passes");
-    assert!(o.shuffles >= 1, "a search this way shuffles: {o:?}");
+    // These rows run the printed card through its real cast and ETB trigger
+    // (`real_claim_jumper`), not the parsed body. The shuffle is gated on the
+    // controller's SearchedLibrary action, so it must survive the repeat/park
+    // boundary and must not fire when every optional search was declined. Count
+    // and placement are not asserted (shuffle placement inside the repeat body
+    // is a pre-existing issue, ticket 362).
+    for (answers, expected_trace, plains, shuffles_expected) in [
+        ("AD", "OSO", 1, true),
+        ("DA", "OOS", 1, true),
+        ("DD", "OO", 0, false),
+        ("AA", "OSOS", 2, true),
+    ] {
+        let (mut runner, source, mut events) =
+            real_claim_jumper(2, &["Plains", "Plains", "Plains"]);
+        let trace = drive_real_claim_jumper(&mut runner, source, answers, &mut events);
+        assert_eq!(trace, expected_trace, "{answers}: ordered prompt trace");
+        assert_eq!(
+            plains_on_battlefield(runner.state()),
+            plains,
+            "{answers}: Plains on the battlefield"
+        );
+        let shuffles = count_shuffles(&events);
+        if shuffles_expected {
+            assert!(
+                shuffles >= 1,
+                "{answers}: a search this way shuffles: {events:?}"
+            );
+        } else {
+            assert_eq!(
+                shuffles, 0,
+                "{answers}: no search this way, no shuffle: {events:?}"
+            );
+        }
+        assert_claim_idle(&runner);
+    }
 }
 
 #[test]
@@ -659,7 +671,27 @@ fn claim_jumper_decline_branch_that_pauses_is_resumed_then_the_repeat_check_runs
 // Production ETB consumers; the direct-body rows above supplement these
 // with synthetic cap/tail/decline instruments. Regenerate the compressed
 // integration CardDB fixture from the fresh production export with its generator.
-fn real_claim_jumper(opponent_lands: usize, library: &[&str]) -> (GameRunner, ObjectId) {
+/// Pass priority until the top of the stack resolves, returning every action's
+/// events (`GameRunner::resolve_top` discards them).
+fn resolve_top_collecting(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let initial_stack_len = runner.state().stack.len();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        if runner.state().stack.len() < initial_stack_len {
+            break;
+        }
+        match runner.act(GameAction::PassPriority) {
+            Ok(result) => events.extend(result.events),
+            Err(_) => break,
+        }
+    }
+    events
+}
+
+fn real_claim_jumper(
+    opponent_lands: usize,
+    library: &[&str],
+) -> (GameRunner, ObjectId, Vec<GameEvent>) {
     let db = shared_card_db().expect("production repeat fixtures must load");
     assert_eq!(
         db.get_face_by_name("Claim Jumper")
@@ -685,22 +717,29 @@ fn real_claim_jumper(opponent_lands: usize, library: &[&str]) -> (GameRunner, Ob
     );
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    runner.cast(source).commit();
-    runner.act(GameAction::PassPriority).unwrap();
-    runner.act(GameAction::PassPriority).unwrap();
+    let mut events = Vec::new();
+    events.extend_from_slice(runner.cast(source).commit().events());
+    for _ in 0..2 {
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority to resolve the cast")
+                .events,
+        );
+    }
     assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
     if opponent_lands > 0 {
         // CR 603.4: the actual entry satisfied the intervening-if clause.
         assert_eq!(runner.state().stack.len(), 1);
         assert_eq!(runner.state().stack.last().unwrap().source_id, source);
-        runner.resolve_top();
+        events.extend(resolve_top_collecting(&mut runner));
     } else {
         assert!(
             runner.state().stack.is_empty(),
             "equal counts prevent the ETB trigger"
         );
     }
-    (runner, source)
+    (runner, source, events)
 }
 
 fn assert_claim_prompt(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoChoiceKey {
@@ -729,6 +768,54 @@ fn assert_claim_idle(runner: &GameRunner) {
     assert!(runner.state().resolution_stack.is_empty());
 }
 
+/// Answer the production ETB trigger for `answers` (`A` accept / `D` decline),
+/// asserting every optional offer is the live Claim Jumper trigger and selecting
+/// the first legal Plains. Appends every action's events and returns the ordered
+/// prompt trace (`O` optional, `S` search).
+fn drive_real_claim_jumper(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    answers: &str,
+    events: &mut Vec<GameEvent>,
+) -> String {
+    let key = assert_claim_prompt(runner, source);
+    let mut trace = String::new();
+    for answer in answers.chars() {
+        assert_eq!(
+            assert_claim_prompt(runner, source),
+            key,
+            "both passes retain the same trigger origin"
+        );
+        trace.push('O');
+        let result = runner
+            .act(GameAction::DecideOptionalEffect {
+                accept: answer == 'A',
+            })
+            .unwrap();
+        events.extend(result.events);
+        if answer == 'A' {
+            let chosen = match &runner.state().waiting_for {
+                WaitingFor::SearchChoice { player, cards, .. } => {
+                    assert_eq!(*player, P0);
+                    assert!(!cards.is_empty());
+                    cards[0]
+                }
+                other => panic!("an accepted search must pause: {other:?}"),
+            };
+            trace.push('S');
+            let result = runner
+                .act(GameAction::SelectCards {
+                    cards: vec![chosen],
+                })
+                .unwrap();
+            events.extend(result.events);
+            assert_eq!(runner.state().objects[&chosen].zone, Zone::Battlefield);
+            assert!(runner.state().objects[&chosen].tapped);
+        }
+    }
+    trace
+}
+
 #[test]
 fn claim_jumper_real_etb_once_cap_and_decline_matrix() {
     for (answers, expected_trace, plains) in [
@@ -737,7 +824,7 @@ fn claim_jumper_real_etb_once_cap_and_decline_matrix() {
         ("DA", "OOS", 1),
         ("DD", "OO", 0),
     ] {
-        let (mut runner, source) = real_claim_jumper(4, &["Plains", "Plains", "Plains"]);
+        let (mut runner, source, _) = real_claim_jumper(4, &["Plains", "Plains", "Plains"]);
         let key = assert_claim_prompt(&runner, source);
         let mut trace = String::new();
         for answer in answers.chars() {
@@ -777,12 +864,11 @@ fn claim_jumper_real_etb_once_cap_and_decline_matrix() {
         assert_eq!(plains_on_battlefield(runner.state()), plains);
         assert_claim_idle(&runner);
     }
-    let (mut equality, _) = real_claim_jumper(1, &["Plains", "Plains"]);
-    let mut equality_events = Vec::new();
-    assert_eq!(drive(&mut equality, "A", &mut equality_events), "OS");
+    let (mut equality, _, _) = real_claim_jumper(1, &["Plains", "Plains"]);
+    assert_eq!(drive(&mut equality, "A"), "OS");
     assert_eq!(plains_on_battlefield(equality.state()), 1);
     assert_claim_idle(&equality);
-    let (equal_initially, _) = real_claim_jumper(0, &["Plains", "Plains"]);
+    let (equal_initially, _, _) = real_claim_jumper(0, &["Plains", "Plains"]);
     assert_eq!(plains_on_battlefield(equal_initially.state()), 0);
     assert_claim_idle(&equal_initially);
 }
@@ -790,7 +876,7 @@ fn claim_jumper_real_etb_once_cap_and_decline_matrix() {
 #[test]
 fn claim_jumper_real_etb_empty_search_still_checks_repeat_and_cap() {
     for library in [vec![], vec!["Shock"], vec!["Plains", "Plains"]] {
-        let (mut runner, source) = real_claim_jumper(4, &library);
+        let (mut runner, source, _) = real_claim_jumper(4, &library);
         for _ in 0..2 {
             assert_claim_prompt(&runner, source);
             runner
@@ -818,7 +904,7 @@ fn claim_jumper_real_etb_empty_search_still_checks_repeat_and_cap() {
 
 #[test]
 fn claim_jumper_real_etb_remembered_decline_reused_within_trigger() {
-    let (mut runner, source) = real_claim_jumper(4, &["Plains", "Plains", "Plains"]);
+    let (mut runner, source, _) = real_claim_jumper(4, &["Plains", "Plains", "Plains"]);
     let key = assert_claim_prompt(&runner, source);
     assert_eq!(
         runner.state().players[0].library.len(),

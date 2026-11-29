@@ -266,8 +266,9 @@ fn hunger_tide_case(found: Zone, muzzled: bool) -> (GameRunner, HungerOutcome, O
     scenario.with_library_top(P0, &COVER);
     scenario.with_library_top(P1, &COVER);
     let mut runner = scenario.build();
-    // The Saga entered through the production zone pipeline (CR 714.2b adds its
-    // first lore counter); park it at three so the next counter fires chapter IV.
+    // The Saga entered through the production zone pipeline (CR 714.3a, a
+    // CR 614.1c replacement, adds its first lore counter); park it at three so
+    // the next counter fires chapter IV.
     runner
         .state_mut()
         .objects
@@ -441,6 +442,8 @@ struct CabbageObs {
     land_tapped: bool,
     /// Basic lands that moved from the library to the battlefield.
     library_lands_entered: usize,
+    /// The Merchant is the last element of P0's library (index 0 is the top).
+    merchant_is_bottom: bool,
     completed: bool,
 }
 
@@ -554,6 +557,7 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
         land_zone: None,
         land_tapped: false,
         library_lands_entered: 0,
+        merchant_is_bottom: false,
         completed: false,
     };
 
@@ -609,6 +613,8 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
         }
     }
     obs.merchant_zone = runner.state().objects.get(&merchant).map(|obj| obj.zone);
+    obs.merchant_is_bottom =
+        runner.state().players[0].library.iter().last().copied() == Some(merchant);
     if let Some(land) = obs.land {
         let obj = &runner.state().objects[&land];
         obs.land_zone = Some(obj.zone);
@@ -645,6 +651,10 @@ fn unlucky_cabbage_merchant_search_puts_the_land_and_bottoms_itself() {
     assert_eq!(
         o.merchant_to_library, 1,
         "exactly one battlefield-to-library move: {o:?}"
+    );
+    assert!(
+        o.merchant_is_bottom,
+        "the Merchant is the bottom card of P0's library: {o:?}"
     );
     assert!(
         o.searched >= 1,
@@ -754,6 +764,10 @@ fn unlucky_cabbage_merchant_round_trip_at_the_optional_choice_preserves_the_outc
     assert_eq!(
         o.merchant_to_library, 1,
         "exactly one battlefield-to-library move: {o:?}"
+    );
+    assert!(
+        o.merchant_is_bottom,
+        "the Merchant is the bottom card of P0's library after restore: {o:?}"
     );
     assert!(
         o.searched >= 1,
