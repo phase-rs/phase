@@ -1,0 +1,209 @@
+//! CR 115.6 + CR 601.2c: "N damage to <target> and M damage to up to one
+//! target <Y>" lets the second target be skipped, and a skipped second target
+//! damages nothing.
+
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::{ObjectId, TargetRef};
+
+const TRICK_SHOT: &str =
+    "Trick Shot deals 6 damage to target creature and 2 damage to up to one other target creature token.";
+const FIREWHEELER: &str = "When this creature enters, it deals 2 damage to target opponent and 2 damage to up to one target creature or planeswalker.";
+
+fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
+    types
+        .iter()
+        .map(|&kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+fn answer_targets(runner: &mut GameRunner, answers: &[Option<TargetRef>]) {
+    for target in answers.iter().cloned() {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+            ),
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget { target })
+            .expect("target answer accepted");
+    }
+}
+
+fn trick_shot_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let giant = scenario
+        .add_creature(P1, "Seven-toughness creature", 7, 7)
+        .id();
+    let token = scenario.add_creature(P1, "Soldier", 3, 3).id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Trick Shot", true, TRICK_SHOT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{R}"))
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&token).unwrap().is_token = true;
+    (runner, giant, token, spell)
+}
+
+#[test]
+fn trick_shot_hits_the_token_it_chose() {
+    let (mut runner, giant, token, spell) = trick_shot_board();
+    runner.cast(spell).target_objects(&[giant, token]).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&giant].damage_marked, 6);
+    assert_eq!(runner.state().objects[&token].damage_marked, 2);
+}
+
+#[test]
+fn trick_shot_with_no_second_target_damages_only_the_first() {
+    let (mut runner, giant, token, spell) = trick_shot_board();
+    // The builder answers the optional second slot with no target once its
+    // listed objects run out.
+    runner.cast(spell).target_object(giant).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&giant].damage_marked, 6);
+    assert_eq!(runner.state().objects[&token].damage_marked, 0);
+}
+
+/// The second segment must not fall back to the first segment's player.
+#[test]
+fn firewheeler_with_no_second_target_damages_only_the_opponent() {
+    for choose_creature in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Red,
+            ]),
+        );
+        let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let firewheeler = scenario
+            .add_creature_to_hand_from_oracle(P0, "Rakdos Firewheeler", 4, 3, FIREWHEELER)
+            .with_mana_cost(parse_mtgjson_mana_cost("{B}{B}{R}{R}"))
+            .id();
+        let mut runner = scenario.build();
+        let life = runner.state().players[1].life;
+        runner.cast(firewheeler).commit();
+        runner.advance_until_stack_empty();
+        let second = choose_creature.then_some(TargetRef::Object(bear));
+        answer_targets(&mut runner, &[Some(TargetRef::Player(P1)), second]);
+        runner.advance_until_stack_empty();
+
+        assert_eq!(
+            runner.state().players[1].life,
+            life - 2,
+            "{choose_creature}"
+        );
+        let bear_damage = runner
+            .state()
+            .objects
+            .get(&bear)
+            .map(|bear| bear.damage_marked);
+        if choose_creature {
+            assert!(
+                runner.state().players[1].graveyard.contains(&bear),
+                "2 damage kills the Bears"
+            );
+        } else {
+            assert_eq!(bear_damage, Some(0));
+        }
+    }
+}
+
+const DRAKUSETH: &str = "Flying\nWhenever Drakuseth attacks, Drakuseth deals 4 damage to any target and 3 damage to each of up to two other targets.";
+
+fn drakuseth_attacks(
+    answers: impl Fn(ObjectId, ObjectId) -> Vec<Option<TargetRef>>,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakuseth = scenario
+        .add_creature(P0, "Drakuseth, Maw of Flames", 7, 7)
+        .as_legendary()
+        .with_subtypes(vec!["Dragon"])
+        .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
+        .id();
+    let wurm = scenario.add_creature(P1, "Craw Wurm", 6, 6).id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 4, 4).id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
+        .unwrap();
+    answer_targets(&mut runner, &answers(wurm, giant));
+    runner.advance_until_stack_empty();
+    (runner, wurm, giant)
+}
+
+/// CR 115.3 + CR 601.2c: 4 to one target, then 3 to each of up to two other
+/// targets.
+#[test]
+fn drakuseth_damages_up_to_two_other_targets() {
+    let (runner, wurm, giant) = drakuseth_attacks(|wurm, giant| {
+        vec![
+            Some(TargetRef::Player(P1)),
+            Some(TargetRef::Object(wurm)),
+            Some(TargetRef::Object(giant)),
+        ]
+    });
+    assert_eq!(runner.state().players[1].life, 20 - 4);
+    assert_eq!(runner.state().objects[&wurm].damage_marked, 3);
+    assert_eq!(runner.state().objects[&giant].damage_marked, 3);
+}
+
+/// With no other targets, only the first target is dealt damage.
+#[test]
+fn drakuseth_with_no_other_targets_damages_only_the_first() {
+    let (runner, wurm, giant) =
+        drakuseth_attacks(|wurm, _| vec![Some(TargetRef::Object(wurm)), None]);
+    assert_eq!(runner.state().players[1].life, 20);
+    assert_eq!(runner.state().objects[&wurm].damage_marked, 4);
+    assert_eq!(runner.state().objects[&giant].damage_marked, 0);
+}
+
+/// CR 115.3: "other" — the first target can't be chosen again.
+#[test]
+fn drakuseth_other_targets_exclude_the_first_target() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakuseth = scenario
+        .add_creature(P0, "Drakuseth, Maw of Flames", 7, 7)
+        .as_legendary()
+        .with_subtypes(vec!["Dragon"])
+        .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
+        .id();
+    let wurm = scenario.add_creature(P1, "Craw Wurm", 6, 6).id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
+        .unwrap();
+    answer_targets(&mut runner, &[Some(TargetRef::Object(wurm))]);
+    assert!(runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(wurm)),
+        })
+        .is_err());
+}
