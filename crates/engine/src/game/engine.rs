@@ -128,10 +128,9 @@ pub enum EngineError {
         player: PlayerId,
         pending: Box<crate::types::game_state::PendingCast>,
     },
-    /// A life, player-counter or energy change in this action proved
-    /// unrepresentable (the final amount, the life total, the per-turn
-    /// gained/lost counter, or the counter/energy total does not fit the
-    /// engine's `i32`/`u32` storage). Representability is an engine limit, not
+    /// A player-counter or energy change in this action proved
+    /// unrepresentable (the final amount or the counter/energy total does not
+    /// fit the engine's `u32` storage). Representability is an engine limit, not
     /// a game rule; the action boundary rejects the whole action and restores
     /// its pre-action snapshot rather than silently skipping the change.
     #[error("Player-resource change is not representable for player {player:?}")]
@@ -1428,7 +1427,7 @@ fn close_ingress_window(
     window.and_then(|window| window.failed_player)
 }
 
-/// The player whose life, player-counter or energy change inside the current
+/// The player whose player-counter or energy change inside the current
 /// action proved unrepresentable, if any. An open ingress window records the first failure;
 /// the enclosing action boundary turns it into a rejection and restores its
 /// pre-action snapshot.
@@ -1606,7 +1605,7 @@ fn apply_action_boundary_core(
     // A player-resource change this action resolves must be representable: open
     // the ingress window after transient cleanup (which clears any prior window)
     // and close it before returning a `RawActionApplication`. Every ordinary
-    // life, player-counter and energy settlement records a failure here instead of silently treating the
+    // player-counter and energy settlement records a failure here instead of silently treating the
     // change as zero, so the boundary rejects the whole action atomically.
     state.ingress_life_window = Some(crate::types::game_state::IngressLifeWindow::default());
     // CR 601.2c + CR 602.2b + CR 603.2: the live announcement's trigger
@@ -5430,8 +5429,10 @@ fn build_shortcut_schema(
     build_shortcut_schema_within(points, iteration_count, threshold, MAX_SHORTCUT_CYCLES)
 }
 
-/// The most repetitions of `delta` every seat's life total stays representable across. An engine
-/// limit: CR 119.3 sets no maximum life total.
+/// The most repetitions of `delta` that keep every seat's own life field at or below `i32::MAX`,
+/// so outside a shared-life format an offered count lands exactly; a shared team total (CR 810.4)
+/// can reach the cap sooner, and a life total saturates there. An engine limit: CR 119.3 sets no
+/// maximum life total.
 fn repetition_budget(state: &GameState, delta: &crate::analysis::resource::ResourceVector) -> u32 {
     state
         .players
@@ -10896,8 +10897,8 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
 /// Auto-pass loop: when a player has an auto-pass flag and receives priority,
 /// automatically pass for them until the goal condition is met or interrupted.
 ///
-/// Returns the typed action-ingress life failure when a pass settled a life
-/// change the engine cannot represent: the caller restores its boundary
+/// Returns the typed action-ingress failure when a pass settled a player-counter
+/// or energy change the engine cannot represent: the caller restores its boundary
 /// snapshot and rejects the action. Every other error keeps the established
 /// policy (restore the iteration checkpoint and stop the drive).
 fn run_auto_pass_loop(
@@ -12588,7 +12589,7 @@ fn apply_action(
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
         // 104.3a: the departure itself must survive a fallible payment recovery,
-        // so a recovery that fails, records an unrepresentable life change, or
+        // so a recovery that fails, records an unrepresentable player-counter or energy change, or
         // would leave a checkpoint that does not describe the departed board
         // (its seats, or a parked prompt naming an object that left) returns to
         // the departure and retires the payment.
