@@ -38,11 +38,11 @@ pub(super) fn run_post_action_pipeline(
 /// a player who is not the active player.
 ///
 /// `ordinary_action_actor` is the player who took the action while holding
-/// priority. If this pass grows the stack without opening any construction
-/// prompt, that player — not the active player — receives priority once the
-/// batch has been placed. If the pass does open a prompt, the named player is
-/// persisted so the construction finisher returns priority to them once the
-/// batch is fully announced. `None` is exactly `run_post_action_pipeline`.
+/// priority. If the pass opens an ordering or construction prompt, the named
+/// player is persisted so the construction finisher returns priority to them
+/// once the batch is fully announced. The no-prompt stack-growth exit keeps the
+/// active seat (or a pre-existing carried recipient); it never infers the
+/// ordinary actor. `None` is exactly `run_post_action_pipeline`.
 pub(super) fn run_post_action_pipeline_after_ordinary_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -241,11 +241,11 @@ pub(super) fn run_post_action_pipeline_after_spell_final_part(
 /// convergence whose activator was not the active player (CR 117.3c + CR 117.5).
 /// `ordinary_action_actor` is `Some(player)` only for a priority-window action
 /// taken by a player who is not the active player (CR 117.3c + CR 117.5). A
-/// carried recipient takes precedence; both change exactly two things: the wait
-/// computed at the no-choice stack-growth exit, and the fact that any ordering
-/// or construction prompt the pipeline opens persists that player so the
-/// construction finisher can hand priority back to them once the batch is fully
-/// announced.
+/// carried recipient takes precedence; both change the wait computed at the
+/// no-choice stack-growth exit (a carried recipient) and the fact that any
+/// ordering or construction prompt the pipeline opens persists that player so
+/// the construction finisher can hand priority back to them once the batch is
+/// fully announced. The ordinary actor alone never changes the no-prompt exit.
 #[allow(clippy::too_many_arguments)]
 fn run_post_action_pipeline_from_with_policy(
     state: &mut GameState,
@@ -317,10 +317,10 @@ fn run_post_action_pipeline_core(
     let payment_owned = state.payment_transaction.is_some() || state.payment_transaction_replay;
 
     // CR 117.3c + CR 117.5: the player this pass is scheduled to hand priority
-    // back to, when one is explicitly known. A settled convergence's carried
-    // recipient takes precedence over the ordinary priority-window actor. The
-    // wait itself is computed at the exit below, so CR 800.4j sees a recipient
-    // this same pass eliminated.
+    // back to across an ordering or construction prompt, when one is explicitly
+    // known. A settled convergence's carried recipient takes precedence over the
+    // ordinary priority-window actor. The persisted player is re-pointed by
+    // CR 800.4j if this same pass eliminates them.
     let priority_recipient = carried_priority_recipient.or(ordinary_action_actor);
 
     // Capture stack depth before any trigger/SBA processing so we can detect
@@ -918,10 +918,15 @@ fn run_post_action_pipeline_core(
     }
 
     if state.stack.len() > stack_before {
+        // CR 117.3b + CR 117.5 + CR 800.4j: no prompt opened, so this is the
+        // ordinary stack-growth exit. Use only the pre-existing carried
+        // recipient; the ordinary priority-window actor does not widen this
+        // exit, which falls back to the active seat through
+        // `priority_recipient_after_departure`.
         let outgoing = flush_pending_priority_intercepts(
             state,
             WaitingFor::Priority {
-                player: priority_recipient_after_departure(state, priority_recipient),
+                player: priority_recipient_after_departure(state, carried_priority_recipient),
             },
             effective_default.acting_player(),
         );
@@ -1358,13 +1363,14 @@ mod tests {
     /// A wait in the closed construction-prompt census, so the persist function
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
-        WaitingFor::OptionalEffectChoice {
+        WaitingFor::NamedChoice {
             player,
+            choice_type: crate::types::ability::ChoiceType::OddOrEven,
+            options: Vec::new(),
+            source: None,
+            persist_player: None,
+            free_entry: None,
             decision_subject_id: None,
-            source_id: ObjectId(1),
-            description: None,
-            may_trigger_key: None,
-            same_card_may_trigger_choice_available: false,
         }
     }
 

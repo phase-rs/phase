@@ -19253,10 +19253,21 @@ pub(super) fn begin_pending_trigger_target_selection(
 ///
 /// Preconditions: `waiting_for` is `TriggerTargetSelection`, the construction
 /// cursor names the topmost stack entry, and the pending trigger is present.
-/// Returns `false` (leaving the prompt untouched) when any precondition fails
-/// or the ability's slots cannot be rebuilt at all; the caller owns the
-/// removal fallback in that case.
-pub(super) fn rebuild_pending_trigger_target_selection_prompt(state: &mut GameState) -> bool {
+///
+/// A rebuilt walk that has no slot left to announce completes the construction
+/// instead of installing a prompt. That is a legal outcome, not a failure: every
+/// remaining declaration was an optional "up to N" slot that lost its legal
+/// targets, so CR 115.6 announces no target for it and CR 603.3d leaves nothing
+/// to choose. Completion goes through
+/// [`engine_stack::complete_trigger_target_selection`], the same authority the
+/// answered final `ChooseTarget` uses. Returns `true` when the prompt was
+/// rebuilt or the trigger was completed; `false` (leaving the prompt untouched)
+/// when a precondition fails or the ability's slots cannot be rebuilt at all,
+/// and the caller owns the removal fallback in that case.
+pub(super) fn rebuild_pending_trigger_target_selection_prompt(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> bool {
     let WaitingFor::TriggerTargetSelection {
         target_constraints,
         selection,
@@ -19313,16 +19324,32 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(state: &mut GameSt
         .cloned();
     let entry_slots = entry_ability
         .map(|entry_ability| super::ability_utils::build_target_slots(state, &entry_ability));
-    let rebuilt = super::ability_utils::rebuild_target_selection_progress(
-        state,
-        &ability,
-        &target_constraints,
-        &selected_prefix,
-    );
+    // CR 601.2c + CR 115.6: build the post-departure slot set once. An empty set
+    // is not a rebuild failure here — every declaration that lost its legal
+    // targets was optional, so the trigger announces no target and is complete.
+    let rebuilt = match super::ability_utils::build_target_slots(state, &ability) {
+        Ok(target_slots) if target_slots.is_empty() => Ok((target_slots, None)),
+        Ok(target_slots) => super::ability_utils::rebuild_target_selection_progress_for_slots(
+            state,
+            &ability,
+            &target_slots,
+            &target_constraints,
+            &selected_prefix,
+        )
+        .map(|selection| (target_slots, Some(selection))),
+        Err(error) => Err(error),
+    };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
 
     let (target_slots, selection) = match rebuilt {
-        Ok(pair) => pair,
+        Ok((target_slots, Some(selection))) => (target_slots, selection),
+        Ok((target_slots, None)) => {
+            debug_assert!(
+                target_slots.is_empty(),
+                "a rebuilt prompt needs a selection to offer"
+            );
+            return complete_departed_trigger_target_step(state, &[], events);
+        }
         Err(error) => {
             tracing::debug!(
                 %error,
@@ -19336,6 +19363,14 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(state: &mut GameSt
             "pending trigger target prompt rebuild: stack entry slots differ from the \
              pending trigger's; offering the pending trigger's slots"
         );
+    }
+    // CR 115.6 + CR 603.3d: `build_target_selection_progress_for_ability`
+    // auto-skips optional slots that lost every legal target. When that walk
+    // reaches past the last slot there is nothing to offer; complete with the
+    // skipped (declined) slots through the answered-final-prompt authority
+    // instead of installing a prompt no `ChooseTarget` can advance.
+    if selection.current_slot >= target_slots.len() {
+        return complete_departed_trigger_target_step(state, &selection.selected_slots, events);
     }
     // CR 700.2 / CR 601.2b: per-slot mode labels are display-only and parallel
     // to the slots; keep them only when the rebuilt set still has that shape.
@@ -19358,6 +19393,33 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(state: &mut GameSt
     *prompt_labels = mode_labels;
     *prompt_selection = selection;
     true
+}
+
+/// CR 601.2c + CR 603.3d + CR 115.6: finish a departed trigger's target step
+/// through the same authority an answered final `ChooseTarget` uses. The caller
+/// has already established that no target slot remains to answer (empty rebuilt
+/// set, or every remaining optional slot was auto-skipped, or an optional
+/// declaration lost every legal target), so the selected vector carries only
+/// declined (or no) slots — the trigger goes on the stack with no targets
+/// rather than being removed by the CR 603.3d removal fallback.
+pub(super) fn complete_departed_trigger_target_step(
+    state: &mut GameState,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match super::engine_stack::complete_trigger_target_selection(state, selected_slots, events) {
+        Ok(waiting_for) => {
+            state.waiting_for = waiting_for;
+            true
+        }
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "pending trigger target step could not complete after a departure"
+            );
+            false
+        }
+    }
 }
 
 /// CR 604.2 + CR 110.4: If a land was played from the graveyard via a

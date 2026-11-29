@@ -2176,7 +2176,13 @@ pub(crate) fn rebuild_target_selection_progress(
 }
 
 /// `rebuild_target_selection_progress` with the slot set already in hand.
-fn rebuild_target_selection_progress_for_slots(
+///
+/// The empty-slot rejection is this helper's contract for a *live* prompt (see
+/// `rebuild_target_selection_rejects_an_empty_slot_set`). A departure caller
+/// that already knows the missing slots are optional accepts an empty set as
+/// "nothing left to announce" and completes the trigger instead of prompting;
+/// it therefore checks the built slot set before calling this helper.
+pub(crate) fn rebuild_target_selection_progress_for_slots(
     state: &GameState,
     ability: &ResolvedAbility,
     target_slots: &[TargetSelectionSlot],
@@ -5653,14 +5659,15 @@ fn collect_target_slots_inner(
             // cast (Malamet Battle Glyph).
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            let optional = ability.optional_targeting;
+            if legal_targets.is_empty() && !optional {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional,
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,

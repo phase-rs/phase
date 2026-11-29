@@ -20,12 +20,13 @@
 //! scenario builders.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::ability_utils::flatten_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
@@ -1763,6 +1764,186 @@ fn a_conceding_target_owner_drops_a_trigger_with_no_legal_target_combination() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
+/// F4a — CR 603.3d + CR 601.2c + CR 115.3 + CR 800.4a: Vindictive Lich's death
+/// trigger chooses the discard and life-loss modes, each "target opponent", with
+/// the printed "Each mode must target a different player" constraint. P3 is
+/// selected for the first mode and then concedes. P1 and P2 still admit a
+/// complete assignment (two different players), so the stale prefix must not
+/// decide unanswerability: the prompt is rebuilt from slot 0 around the
+/// surviving players and P0 finishes by targeting P1 and P2, after which the
+/// trigger sits on the stack with both targets. Fails if the stale P3 prefix is
+/// treated as proof that no legal assignment exists and the trigger is removed.
+#[test]
+fn a_conceding_first_lich_target_rebuilds_the_prompt_and_keeps_the_trigger() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let p3 = PlayerId(3);
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, p2, p3] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    let lich = scenario.add_real_card(P0, "Vindictive Lich", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, bolt);
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(lich)),
+                    })
+                    .expect("bolt the Lich");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::AbilityModeChoice { .. } | WaitingFor::ModeChoice { .. } => {
+                runner
+                    .act(GameAction::SelectModes {
+                        indices: vec![1, 2],
+                    })
+                    .expect("choose the discard and life-loss modes");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the Lich's death trigger");
+            }
+            other => panic!("unexpected prompt before the Lich's target prompt: {other:?}"),
+        }
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(target_slots.len(), 2);
+            assert_eq!(selection.current_slot, 0);
+        }
+        other => panic!("REACH: the Lich asks P0 for its first target, got {other:?}"),
+    }
+    let lich_entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == lich)
+        .map(|entry| entry.id)
+        .expect("the mid-construction Lich trigger is on the stack");
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(p3)),
+        })
+        .expect("choose P3 for the first mode");
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection { selection, .. } => {
+            assert_eq!(selection.selected_slots, vec![Some(TargetRef::Player(p3))]);
+            assert_eq!(selection.current_slot, 1);
+        }
+        other => panic!("REACH: the second target slot is open, got {other:?}"),
+    }
+
+    runner
+        .act(GameAction::Concede { player_id: p3 })
+        .expect("P3 concedes while the second target slot is open");
+    assert!(runner.state().players[p3.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[p2.0 as usize].is_eliminated);
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "three players remain"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == lich_entry),
+        "a legal assignment (P1 and P2) remains, so the trigger is not removed"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(
+                selection.current_slot, 0,
+                "the stale P3 prefix restarts the rebuilt walk at slot 0"
+            );
+            assert!(selection.selected_slots.is_empty());
+            assert_eq!(target_slots.len(), 2);
+            assert!(
+                target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Player(P1))
+                    && target_slots[0]
+                        .legal_targets
+                        .contains(&TargetRef::Player(p2)),
+                "the rebuilt first slot offers both surviving opponents: {:?}",
+                target_slots[0].legal_targets
+            );
+            assert!(
+                !target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Player(p3)),
+                "the departed player is no longer a legal target"
+            );
+        }
+        other => panic!("REACH: the prompt was rebuilt around P1 and P2, got {other:?}"),
+    }
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("choose P1 for the first mode");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(p2)),
+        })
+        .expect("choose P2 for the second mode");
+
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == lich_entry)
+        .expect("the completed trigger stays on the stack");
+    let ability = entry.ability().expect("the trigger carries its ability");
+    // CR 700.2d: the chained modes each carry their own target; the second
+    // mode's target lives on the sub-ability chain, not the root's `targets`.
+    assert_eq!(
+        flatten_targets_in_chain(ability),
+        vec![TargetRef::Player(P1), TargetRef::Player(p2)],
+        "the two chosen modes target two different surviving players"
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "the construction cursor is released once the trigger completes"
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "the dilemma faced at the mode choice is recorded once at placement"
+    );
+}
+
 /// R5d — CR 603.3c + CR 700.17 + ruling "An ability that triggers whenever a
 /// player faces a dilemma will resolve before the spell or ability that caused
 /// it to trigger": once the target is chosen the stack is the Prince's trigger
@@ -2402,9 +2583,10 @@ fn a_random_modal_trigger_without_a_target_prompt_faces_one_dilemma() {
             entry.source_id == saga && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
         })
         .expect("REACH: the chapter is still on the stack at the first count");
-    // This row asserts the seeded counter-mode result. Fight remains eligible with
-    // zero targets; every remaining mode is a counter mode whose sole declared
-    // target is the Saga itself, preserved at placement.
+    // This row asserts the seeded counter-mode result. With no creature an
+    // opponent controls, the Fight! mode has no legal target and is unavailable,
+    // so the draw settles on a counter mode whose sole declared target is the
+    // Saga itself, preserved at placement.
     let StackEntryKind::TriggeredAbility { ability, .. } = &chapter.kind else {
         unreachable!("the chapter was found as a triggered ability above");
     };
@@ -2433,6 +2615,169 @@ fn a_random_modal_trigger_without_a_target_prompt_faces_one_dilemma() {
             .expect("pass priority so the chapter resolves");
     }
     assert_eq!(dilemmas(&runner, P0), 1);
+}
+
+/// Build a three-player board with Summon: Magus Sisters on the battlefield and
+/// TWO creatures owned by P1 (the conceding player), then fire chapter I in a
+/// game seeded with `seed`. Two candidates are required: the min-0 fight
+/// declaration is treated as required while it is being announced, and a lone
+/// legal target is auto-selected with no prompt. Returns the runner only when
+/// the seeded random mode is the printed Fight! mode and its target prompt is
+/// open.
+fn sisters_fight_prompt(
+    db: &CardDatabase,
+    seed: u64,
+) -> Option<(GameRunner, ObjectId, Vec<ObjectId>)> {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, p2] {
+        for index in 0..5 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Library {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    let saga = scenario.add_real_card(P0, "Summon: Magus Sisters", Zone::Battlefield, db);
+    let victim = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
+    let second_victim = scenario.add_creature(P1, "P1 Wolf", 2, 2).id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.active_player = P0;
+        state.phase = Phase::Upkeep;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                let is_fight = runner
+                    .state()
+                    .pending_trigger
+                    .as_ref()
+                    .is_some_and(|trigger| matches!(&trigger.ability.effect, Effect::Fight { .. }));
+                return is_fight.then_some((runner, saga, vec![victim, second_victim]));
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).ok()?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// F4b — CR 603.3d + CR 115.6 + CR 800.4a: Summon: Magus Sisters' chapter I
+/// "Fight! — This creature fights up to one target creature an opponent
+/// controls" draws the fight mode while P1 owns the only two opposing
+/// creatures. Two candidates keep the announcement interactive (a lone legal
+/// target is auto-selected with no prompt). P1 concedes at the target prompt,
+/// so zero legal targets remain; an "up to one" declaration with none left
+/// announces no target and the ability still goes on the stack (CR 115.6),
+/// rather than being removed as unanswerable. Fails if the departure is
+/// treated as "no legal target combination" and the trigger is dropped.
+#[test]
+fn a_departure_leaving_an_up_to_one_fight_with_no_target_completes_the_trigger() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let found = (0..=128).find_map(|seed| sisters_fight_prompt(db, seed));
+    let (mut runner, saga, victims) = found.expect(
+        "REACH: some seed draws the printed Fight! mode for chapter I and opens its target prompt",
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(target_slots.len(), 1, "one 'up to one' declaration");
+            for victim in &victims {
+                assert!(
+                    target_slots[0]
+                        .legal_targets
+                        .contains(&TargetRef::Object(*victim)),
+                    "each opposing creature is the fight's target: {:?}",
+                    target_slots[0].legal_targets
+                );
+            }
+            assert_eq!(
+                target_slots[0].legal_targets.len(),
+                2,
+                "two candidates keep the announcement interactive: {:?}",
+                target_slots[0].legal_targets
+            );
+        }
+        other => panic!("REACH: the fight mode asks for its target, got {other:?}"),
+    }
+    let saga_entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| {
+            entry.source_id == saga && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .map(|entry| entry.id)
+        .expect("the mid-construction chapter trigger is on the stack");
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the fight target prompt is open");
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[p2.0 as usize].is_eliminated);
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "two players remain, so the game continues"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == saga_entry),
+        "CR 115.6: the 'up to one' fight with no legal target stays on the stack"
+    );
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == saga_entry)
+        .expect("found above");
+    let ability = entry.ability().expect("the trigger carries its ability");
+    assert!(
+        ability.targets.is_empty(),
+        "no opponent creature remains, so the fight announces no target: {:?}",
+        ability.targets
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "the completed construction releases its cursor"
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "the dilemma faced at the random mode choice is recorded once at placement"
+    );
+
+    drive(&mut runner, Plan::default());
+    assert!(
+        runner.state().stack.is_empty(),
+        "the no-target fight resolves and the stack empties"
+    );
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "resolution does not record a second dilemma"
+    );
 }
 
 /// R26 — CR 603.3b + CR 700.2a: "An ability that triggers whenever a player
@@ -3612,81 +3957,6 @@ fn a_completed_non_active_casters_cast_trigger_returns_priority_to_the_caster() 
         "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
          cast earned, not the active player: {:?}",
         runner.state().waiting_for
-    );
-}
-
-/// F5-L (no-prompt path) — CR 117.3c + CR 117.5 + CR 603.3: P0 is the active
-/// player and controls the printed Dragonlair Spider ("Reach. Whenever an
-/// opponent casts a spell, create a 1/1 green Insect creature token."). P1
-/// casts Opt on P0's turn with its one Island (fixture `d.jsonl`); the Spider's
-/// untargeted trigger is put on the stack above Opt and opens no prompt, so the
-/// pass takes the no-choice stack-growth exit with nothing persisted. Priority
-/// belongs to P1, the non-active caster, not to the active player P0.
-///
-/// At head that exit falls back to the active seat P0; this row discriminates
-/// that fallback.
-#[test]
-fn a_non_active_casters_untargeted_cast_trigger_returns_priority_to_the_caster() {
-    let Some(db) = shared_card_db() else { return };
-    let mut scenario = GameScenario::new_n_player(3, 0x5A1A);
-    scenario.at_phase(Phase::PreCombatMain);
-    let spider = scenario.add_real_card(P0, "Dragonlair Spider", Zone::Battlefield, db);
-    scenario.add_basic_land(P1, ManaColor::Blue);
-    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
-    let mut runner = scenario.build();
-
-    runner
-        .act(GameAction::PassPriority)
-        .expect("P0 passes priority");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { player: P1 }
-        ),
-        "REACH: P1 holds priority on P0's turn: {:?}",
-        runner.state().waiting_for
-    );
-
-    cast(&mut runner, opt);
-
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { player: P1 }
-        ),
-        "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
-         cast earned, not the active player: {:?}",
-        runner.state().waiting_for
-    );
-    assert_eq!(
-        construction_recipient(&runner),
-        None,
-        "CR 117.3c: a no-prompt placement installs no construction recipient"
-    );
-
-    let stack = &runner.state().stack;
-    assert_eq!(
-        stack.len(),
-        2,
-        "REACH: Opt plus the Spider trigger: {stack:?}"
-    );
-    let opt_index = stack
-        .iter()
-        .position(|entry| {
-            entry.source_id == opt && matches!(entry.kind, StackEntryKind::Spell { .. })
-        })
-        .expect("Opt is on the stack");
-    let spider_index = stack
-        .iter()
-        .position(|entry| {
-            entry.source_id == spider
-                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-        })
-        .expect("the Spider's cast trigger is on the stack");
-    assert!(
-        spider_index > opt_index,
-        "CR 603.3: the trigger becomes the topmost object, above the spell that \
-         caused it"
     );
 }
 

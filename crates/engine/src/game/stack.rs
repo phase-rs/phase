@@ -1443,10 +1443,14 @@ pub(super) fn top_pending_trigger_has_no_legal_required_targets(
 ///
 /// The constraints come from the live prompt, which
 /// `begin_pending_trigger_target_selection`/`handle_triggered_mode_choice` built
-/// from the trigger's own `target_constraints` and mode set; the already-chosen
-/// prefix in `selection` is honored, so a partly answered prompt is judged on
-/// what remains. With no live prompt (a stale construction cursor), the pending
-/// trigger's constraints and an empty prefix are used.
+/// from the trigger's own `target_constraints` and mode set. A prefix that still
+/// extends to a complete assignment is honored, so a partly answered prompt is
+/// judged on what remains; a prefix that no longer extends (a target left the
+/// game, or a cross-target constraint can no longer be met) falls back to the
+/// rebuilt state's empty-prefix question, exactly as
+/// `rebuild_target_selection_progress` restarts the walk at slot 0. With no live
+/// prompt (a stale construction cursor), the pending trigger's constraints and
+/// an empty prefix are used.
 fn pending_trigger_prompt_has_no_legal_target_assignment(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1473,17 +1477,29 @@ fn pending_trigger_prompt_has_no_legal_target_assignment(
     };
     // The slots were just rebuilt from the entry's ability, so legality is read
     // from the post-departure board rather than the slot sets captured when the
-    // prompt opened. A prefix that no longer fits is inconsistent prompt data,
-    // not proof that the prompt is unanswerable — never drop the trigger on it.
-    if selected_prefix.len() > slots.len() {
+    // prompt opened. A stale prefix must not decide unanswerability: the prompt
+    // rebuild (`rebuild_target_selection_progress`) restarts at slot 0 when the
+    // prefix no longer validates, so this predicate must ask the same question.
+    // Try the prefix first (it preserves the chooser's already-decided slots);
+    // only when no completion extends it does the rebuilt state decide. A
+    // prefix longer than the rebuilt slot list cannot extend anything and is
+    // likewise judged from the empty prefix.
+    if !selected_prefix.is_empty()
+        && super::ability_utils::has_legal_target_assignment_extending(
+            state,
+            ability,
+            slots,
+            &constraints,
+            &selected_prefix,
+        )
+    {
         return false;
     }
-    !super::ability_utils::has_legal_target_assignment_extending(
+    !super::ability_utils::has_legal_target_assignment_for_ability(
         state,
         ability,
         slots,
         &constraints,
-        &selected_prefix,
     )
 }
 

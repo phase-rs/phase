@@ -1255,7 +1255,7 @@ pub(crate) fn eliminate_players(
         // every reconciler and before the dead-actor repoint below; the drain at
         // the end of this function then places the dilemma observers queued at
         // its mode choice (CR 603.3b).
-        drop_unanswerable_pending_trigger_target_prompt_after_departure(state);
+        drop_unanswerable_pending_trigger_target_prompt_after_departure(state, events);
         // CR 601.2c + CR 800.4a: a cast still announcing targets has the same
         // problem when the departure changed its legal set (a permanent
         // reverted to its owner's control, or one left the game). Rebuild the
@@ -1666,17 +1666,25 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
     state.deferred_triggers = super::triggers::retire_departed_controller_contexts(state, deferred);
 }
 
-/// CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06; the repo's
-/// pinned edition predates it): a targeted modal trigger still choosing its
-/// targets is being put on the stack, so a departure that leaves no legal
-/// complete assignment for its required targets leaves nothing to choose and the
-/// ability is simply removed from the stack. Its mode choice already faced its dilemma and
-/// its observers were matched and queued at that point (CR 603.2), so the
-/// surviving chooser's per-turn history keeps it — placement never records it
-/// (mirrors `abandon_pending_casts`). Releasing the construction cursors also
-/// unblocks `drain_or_clear_deferred_triggers_after_elimination`, which places
-/// those queued observers before the next priority (CR 603.3b).
-fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut GameState) {
+/// CR 603.3d + CR 115.6 + CR 800.4a + CR 700.17 (edition effective 2026-11-06;
+/// the repo's pinned edition predates it): a targeted modal trigger still
+/// choosing its targets is being put on the stack. A departure that leaves no
+/// legal complete assignment for a REQUIRED target leaves nothing to choose and
+/// the ability is simply removed from the stack. A declaration that permits
+/// zero targets ("up to N", including a min-0 `multi_target`) instead announces
+/// no target and stays on the stack (CR 115.6), completed through the same
+/// finisher an answered final prompt uses. Its mode choice already faced its
+/// dilemma and its observers were matched and queued at that point (CR 603.2),
+/// so the surviving chooser's per-turn history keeps one record — placement
+/// records it for the completed trigger, and the removal fallback records it
+/// for a dropped ability (mirrors `abandon_pending_casts`). Releasing the
+/// construction cursors also unblocks
+/// `drain_or_clear_deferred_triggers_after_elimination`, which places those
+/// queued observers before the next priority (CR 603.3b).
+fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
     let WaitingFor::TriggerTargetSelection { .. } = &state.waiting_for else {
         return;
     };
@@ -1686,13 +1694,30 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(state: &mut G
     // CR 603.3d: only the topmost in-construction entry is the ability being
     // put on the stack; the helper returns false if another path already took
     // it or if a legal complete assignment for its required targets remains.
-    if !super::stack::top_pending_trigger_has_no_legal_required_targets(state, entry_id) {
+    if super::stack::top_pending_trigger_has_no_legal_required_targets(state, entry_id) {
+        // CR 115.6 + CR 603.3d: a declaration that permits zero targets
+        // (ability-wide "up to one", or a min-0 `multi_target` such as
+        // "fights up to one target creature", Summon: Magus Sisters) that lost
+        // every legal target while being put on the stack announces no target
+        // and stays on the stack. Only a REQUIRED slot with no legal target is
+        // unanswerable and falls through to the removal below.
+        let optional = state
+            .pending_trigger
+            .as_ref()
+            .is_some_and(|trigger| trigger.ability.targeting_is_optional());
+        if optional && super::engine::complete_departed_trigger_target_step(state, &[], events) {
+            return;
+        }
+    } else {
         // CR 601.2c + CR 603.3d + CR 800.4a: a legal complete assignment still
         // exists, but the live prompt still offers the pre-departure legal set.
         // Rebuild its slots and replayed prefix from the current board so the
-        // chooser is not left with a dead target list. A prompt that cannot be
-        // rebuilt at all falls through to the removal below.
-        if super::engine::rebuild_pending_trigger_target_selection_prompt(state) {
+        // chooser is not left with a dead target list. The rebuild also completes
+        // the step when the departure left no target to announce (an "up to N"
+        // declaration with zero legal targets), in which case the trigger stays
+        // on the stack and the same `true` return applies. A prompt that cannot
+        // be rebuilt at all falls through to the removal below.
+        if super::engine::rebuild_pending_trigger_target_selection_prompt(state, events) {
             return;
         }
         tracing::debug!(
