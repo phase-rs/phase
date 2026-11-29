@@ -34387,16 +34387,18 @@ pub(crate) fn inherited_parent_occurrences(
         return Vec::new();
     }
     let has_independent_target_slot = sub_has_independent_object_target_slot(sub);
+    // CR 115.6 + CR 601.2c: zero targets is a legal choice for an "up to N"
+    // slot, and a child that made it targets nothing. A declined "and 2 damage
+    // to up to one target creature" (Rakdos Firewheeler) must not fall back to
+    // the first segment's "target opponent".
+    let declined_own_optional_slot =
+        has_independent_target_slot && sub.targets.is_empty() && sub.targeting_is_optional();
     parent
         .target_occurrences()
         .into_iter()
-        // CR 115.6 + CR 601.2c: a child with its own target slot owns its
-        // targets, even when zero were chosen for an "up to N" slot. A declined
-        // "and 2 damage to up to one target creature" (Rakdos Firewheeler) must
-        // not fall back to the first segment's "target opponent".
         .filter(|(target_ref, _)| match target_ref {
             TargetRef::Player(_) => {
-                sub.declares_chosen_group.is_none() && !has_independent_target_slot
+                sub.declares_chosen_group.is_none() && !declined_own_optional_slot
             }
             TargetRef::Object(_) => !has_independent_target_slot,
         })
