@@ -28944,8 +28944,9 @@ mod protection_quality_tests {
     }
 
     /// The production entry point: the printed non-Spirit keyword line (fenced)
-    /// and Spare from Evil's granted fragment both keep the raw quality, without
-    /// leaving an `Unimplemented` gap on either card.
+    /// and a granted non-Human fragment both keep the raw quality, without
+    /// leaving an `Unimplemented` gap in either case. The granted case's card
+    /// name is a neutral label, not a fixture lookup.
     #[test]
     fn oracle_text_keeps_the_quality_fence() {
         use crate::types::ability::{AbilityDefinition, ContinuousModification, Effect};
@@ -28993,7 +28994,7 @@ mod protection_quality_tests {
 
         let spare = crate::parser::parse_oracle_text(
             "Creatures you control gain protection from non-Human creatures until end of turn.",
-            "Spare from Evil",
+            "Fenced Protection Spell",
             &[],
             &strings(&["Instant"]),
             &[],
@@ -29029,7 +29030,7 @@ mod protection_quality_tests {
             vec![Keyword::Protection(ProtectionTarget::CardType(
                 "non-human creatures".to_string()
             ))],
-            "Spare from Evil's embedded grant must stay the raw quality (the fence)"
+            "the embedded grant must stay the raw quality (the fence)"
         );
     }
 }

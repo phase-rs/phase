@@ -16,8 +16,8 @@
 //! have; a subtype is the worse case because a continuous effect (Changeling
 //! plus Maskwood Nexus) can give a hidden-zone card the type and the live read
 //! then honours it. They keep the raw quality, so coverage flags them instead of
-//! claiming a protection the matcher cannot evaluate. The same fence keeps Spare
-//! from Evil's GRANTED "non-Human creatures" quality raw.
+//! claiming a protection the matcher cannot evaluate. The same fence keeps a
+//! GRANTED "non-Human creatures" quality raw.
 //!
 //! The Ronom Hulk witnesses drive the public actions of printed cards from the
 //! committed card fixture (`add_real_card`). Declared attackers and the engine's
@@ -196,7 +196,7 @@ fn ronom_hulk_refuses_snow_blockers() {
     assert_protection_from_blockers(
         "Ronom Hulk",
         "Grizzly Bears",
-        &[("Icehide Troll", false), ("Grizzly Bears", true)],
+        &[("Goblin Rimerunner", false), ("Grizzly Bears", true)],
     );
 }
 
@@ -221,15 +221,16 @@ fn damage_marked_on_blocker(attacker_name: &str, blocker_name: &str) -> u32 {
 #[test]
 fn ronom_hulk_takes_no_combat_damage_from_a_snow_creature() {
     // CR 702.16e: damage that would be dealt to a permanent by a source with the
-    // quality is prevented. Icehide Troll is a Snow Creature; Grizzly Bears is the
-    // control that the same blocker does take damage from a creature without it.
+    // quality is prevented. Goblin Rimerunner is a printed Snow creature;
+    // Grizzly Bears is the control that the same blocker does take damage from
+    // a creature without it.
     assert_eq!(
         damage_marked_on_blocker("Grizzly Bears", "Ronom Hulk"),
         2,
         "control: an ordinary 2/2 attacker deals its damage to the blocking Hulk"
     );
     assert_eq!(
-        damage_marked_on_blocker("Icehide Troll", "Ronom Hulk"),
+        damage_marked_on_blocker("Goblin Rimerunner", "Ronom Hulk"),
         0,
         "protection from snow prevents the snow attacker's combat damage"
     );

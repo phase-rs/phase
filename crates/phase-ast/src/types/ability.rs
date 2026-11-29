@@ -30695,7 +30695,7 @@ impl TypedFilter {
                 | ControllerRef::ParentTargetController
                 | ControllerRef::EventTargetController
                 | ControllerRef::ParentTargetOwner
-                | ControllerRef::DefendingPlayer
+                | ControllerRef::DefendingPlayer { .. }
                 | ControllerRef::ChosenPlayer { .. }
                 | ControllerRef::DeclaredPlayer { .. }
                 | ControllerRef::SourceChosenPlayer

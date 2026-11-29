@@ -29935,9 +29935,9 @@ mod typed_protection_fence_tests {
     }
 
     /// The printed card whose quality is a typed object description the matcher
-    /// reads from the source is no longer flagged. Spare from Evil's granted
-    /// quality and the hidden-zone-fragile printed qualities are FENCED
-    /// (asserted below).
+    /// reads from the source is no longer flagged. A granted quality and the
+    /// hidden-zone-fragile printed qualities are FENCED (asserted below); the
+    /// granted case carries a neutral label because the name is only a label.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
         use crate::types::card_type::Supertype;
@@ -29979,13 +29979,13 @@ mod typed_protection_fence_tests {
                 "{name}: a lowered typed protection quality must not be flagged inert"
             );
         }
-        // CR 702.16a + CR 400.7 + CR 608.2h: Spare from Evil's granted
-        // "non-Human creatures" quality is FENCED — the parser's hidden-zone
-        // fence keeps it raw, so coverage keeps flagging it instead of claiming
-        // a protection the matcher cannot read from a source that never sat on
-        // the battlefield and left no exit last-known information.
+        // CR 702.16a + CR 400.7 + CR 608.2h: a granted "non-Human creatures"
+        // quality is FENCED — the parser's hidden-zone fence keeps it raw, so
+        // coverage keeps flagging it instead of claiming a protection the
+        // matcher cannot read from a source that never sat on the battlefield
+        // and left no exit last-known information.
         let spare = parsed_face(
-            "Spare from Evil",
+            "Fenced Protection Spell",
             "Creatures you control gain protection from non-Human creatures until end of turn.",
             &[],
             &["Instant"],
@@ -30015,7 +30015,7 @@ mod typed_protection_fence_tests {
         }
         assert!(
             fenced_granted,
-            "Spare from Evil must keep the raw non-Human quality (the fence)"
+            "the fenced grant must keep the raw non-Human quality"
         );
         assert!(
             features_of(&spare).contains_key(TAG),
@@ -30036,7 +30036,7 @@ mod typed_protection_fence_tests {
         );
         // Reach guard: a quality that stays raw text is still flagged.
         let features = features_of(&parsed_face(
-            "Devoted Caretaker",
+            "Fenced Spell-Scoped Grant",
             "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
             &[],
             &["Creature"],

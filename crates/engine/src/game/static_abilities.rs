@@ -2471,6 +2471,43 @@ pub fn all_preventing_player_protection_qualities(
     all_matching_player_protections(state, player_id, source, source_incarnation, source_name)
 }
 
+/// CR 108.4a + CR 109.4 + CR 702.16k: the controller a hidden-zone source
+/// stands behind. A card outside the battlefield and stack has no controller
+/// (CR 109.4), so anything asking for it uses the owner (CR 108.4a); CR
+/// 702.16k independently gives "protection from [a player]" reach over every
+/// object that player owns and no other player controls, which an owner read
+/// satisfies for a discarded channel card in a graveyard. For a channeled
+/// card the activator is its owner, so the owner equals the ability's
+/// controller here; other routes (a stolen card discarded as a cost) are out
+/// of scope.
+///
+/// CR 400.7 + CR 608.2h: applies only to the fail-closed name-only read — a
+/// pinned incarnation with no live match and no exit last-known information,
+/// and no latched name. `zones::apply_zone_exit_cleanup` records an exit
+/// snapshot for every departure from Battlefield, Exile, Stack, and Graveyard
+/// (zones.rs:417-431), so `NameOnly` with a live storage object of a different
+/// incarnation means the pinned incarnation left a hidden zone (hand or
+/// library) and never had a controller. The live storage object must not be on
+/// the battlefield or stack: there it is a real source of its own, not a
+/// hidden-zone stand-in for the pinned incarnation, so the zone check is
+/// belt-and-braces behind the missing-record predicate.
+fn hidden_zone_source_owner(
+    state: &GameState,
+    source: Option<ObjectId>,
+    source_ref: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+) -> Option<PlayerId> {
+    if !matches!(
+        source_ref,
+        crate::game::keywords::ProtectionSourceRef::NameOnly
+    ) || source_name.is_some()
+    {
+        return None;
+    }
+    let object = state.objects.get(&source?)?;
+    (!matches!(object.zone, Zone::Battlefield | Zone::Stack)).then_some(object.owner)
+}
+
 /// Collecting authority behind the single-match fns: every resolved
 /// quality, `Everything` first, then granting statics in scan order,
 /// deduplicated. CR 702.16i: a player-level opponent protection emits the
@@ -2503,6 +2540,10 @@ fn all_matching_player_protections(
     // A departed source must never silently lose name protection (Runed Halo
     // over a dead Clone keeps stopping that name).
     let source_ref = crate::game::keywords::protection_source(state, source, source_incarnation);
+    // CR 108.4a + CR 109.4 + CR 702.16k: resolved once for both the transient
+    // and static arms below, so a hidden-zone source answers the same
+    // controller on every path.
+    let hidden_zone_owner = hidden_zone_source_owner(state, source, source_ref, source_name);
     // CR 702.16b + CR 702.16e: resolution-created "you gain protection from
     // [quality]" (Seht's Tiger, Faith's Shield) and "protection from that
     // player" (Eon Frolicker) are player-bound transient grants, not
@@ -2531,15 +2572,19 @@ fn all_matching_player_protections(
                 } => quality,
                 _ => continue,
             };
-            if let Some(resolved) = crate::game::keywords::matching_protection_quality(
-                quality,
-                crate::game::keywords::ProtectionBearer::Player {
-                    state,
-                    id: player_id,
-                },
-                source_ref,
-                source_name,
-            ) {
+            if let Some(resolved) =
+                crate::game::keywords::matching_protection_quality_with_controller(
+                    quality,
+                    crate::game::keywords::ProtectionBearer::Player {
+                        state,
+                        id: player_id,
+                    },
+                    Some(source_ref),
+                    source_name,
+                    hidden_zone_owner.or_else(|| source_ref.controller()),
+                )
+                .map(crate::game::keywords::ProtectionMatch::prevention_key)
+            {
                 if !out.contains(&resolved) {
                     out.push(resolved);
                 }
@@ -2611,11 +2656,14 @@ fn all_matching_player_protections(
                 // player(s) control. CR 702.16i + CR 102.3: "each of your
                 // opponents" excludes teammates.
                 ProtectionTarget::FromPlayer(scope) => {
-                    // CR 608.2h: live controller, else last-known; unknown fails closed.
+                    // CR 608.2h: live controller, else last-known. CR 108.4a +
+                    // CR 109.4 + CR 702.16k: a hidden-zone source has no
+                    // controller and its owner answers; otherwise unknown
+                    // fails closed.
                     let controller = match source_ref {
                         ProtectionSourceRef::Live(object) => Some(object.controller),
                         ProtectionSourceRef::Lki(lki) => Some(lki.controller),
-                        ProtectionSourceRef::NameOnly => None,
+                        ProtectionSourceRef::NameOnly => hidden_zone_owner,
                     };
                     controller.and_then(|controller| match scope {
                         // CR 702.16i: "protection from each of your opponents"
@@ -4599,6 +4647,135 @@ mod tests {
         assert!(
             qualities(teammate_source).is_empty(),
             "a 2HG teammate is not an opponent"
+        );
+    }
+
+    /// CR 108.4a + CR 109.4 + CR 702.16k: a channeled card discarded from hand
+    /// has no controller, so its owner supplies the "protection from [a player]"
+    /// match. The announced incarnation no longer matches the graveyard object
+    /// and no exit last-known information survives — the fail-closed
+    /// `NameOnly` shape.
+    #[test]
+    fn hidden_zone_source_owner_answers_player_protection() {
+        use crate::types::keywords::{MatchedProtectionQuality, ProtectionTarget};
+
+        let mut state = setup();
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Opponent-Protection Grantor".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(
+                    ControllerRef::Opponent,
+                )))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+        // Synthetic: a bare card object standing in for a channeled card whose
+        // announced (hand) incarnation left no exit record behind.
+        let discarded = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic Discarded Channel Card".to_string(),
+            Zone::Graveyard,
+        );
+        let announced = state.objects[&discarded].incarnation;
+        let qualities = |state: &GameState, source_name: Option<&str>| {
+            all_preventing_player_protection_qualities(
+                state,
+                PlayerId(0),
+                Some(discarded),
+                Some(announced + 1),
+                source_name,
+            )
+        };
+
+        assert_eq!(
+            qualities(&state, None),
+            vec![MatchedProtectionQuality::Player(PlayerId(1))],
+            "CR 108.4a + CR 702.16k: the discarded card's owner is its source player"
+        );
+        assert!(
+            qualities(&state, Some("Ghost-Lit Raider")).is_empty(),
+            "a latched source name is not the fail-closed shape; no owner fallback"
+        );
+
+        // CR 400.7: an object now on the battlefield is a real source of its
+        // own, not a hidden-zone stand-in for the announced incarnation.
+        state.objects.get_mut(&discarded).unwrap().zone = Zone::Battlefield;
+        assert!(
+            qualities(&state, None).is_empty(),
+            "a live battlefield object of a later incarnation gets no owner fallback"
+        );
+    }
+
+    /// CR 400.7 + CR 608.2h: a stolen permanent that died answers through the
+    /// exit last-known information's controller, never the owner. The `Lki`
+    /// arm is the authority for a departed source; the hidden-zone owner
+    /// fallback must not reach it.
+    #[test]
+    fn dead_stolen_permanent_answers_from_lki_controller_not_owner() {
+        use crate::types::keywords::{
+            MatchedProtectionQuality, ProtectionPlayerScope, ProtectionTarget,
+        };
+
+        let mut state = setup();
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Opponent-Protection Grantor".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(
+                    ControllerRef::You,
+                )))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+        // Owned by P1, but stolen and controlled by P0 while it was on the
+        // battlefield.
+        let stolen = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic Stolen Permanent".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&stolen).unwrap().controller = PlayerId(0);
+        let dead_incarnation = state.objects[&stolen].incarnation;
+        crate::game::zones::move_to_zone(&mut state, stolen, Zone::Graveyard, &mut Vec::new());
+
+        let qualities = all_preventing_player_protection_qualities(
+            &state,
+            PlayerId(0),
+            Some(stolen),
+            Some(dead_incarnation),
+            None,
+        );
+        assert_eq!(
+            qualities,
+            vec![MatchedProtectionQuality::FromPlayer(
+                ProtectionPlayerScope::You
+            )],
+            "CR 608.2h: the dead permanent's LKI controller (P0) answers; its owner (P1) does not"
         );
     }
 

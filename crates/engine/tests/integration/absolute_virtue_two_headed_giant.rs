@@ -22,7 +22,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::ProtectionTarget;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
@@ -43,9 +43,18 @@ fn board() -> GameScenario {
     sc
 }
 
-/// Absolute Virtue under `player`, from the real card's Oracle text.
+/// Absolute Virtue under `player`, with its printed characteristics: legendary
+/// Avatar Warrior, {6}{W}{W}, 8/8, Flying, "can't be countered", and the
+/// printed protection-from-opponents ability. Built rather than looked up, so
+/// the test needs no fixture row; the Oracle text is the pinned printing's.
 fn absolute_virtue(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
     sc.add_creature(player, "Absolute Virtue", 8, 8)
+        .as_legendary()
+        .with_subtypes(vec!["Avatar", "Warrior"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White, ManaCostShard::White],
+            generic: 6,
+        })
         .from_oracle_text_with_keywords(&["Flying"], ABSOLUTE_VIRTUE)
         .id()
 }
@@ -505,5 +514,104 @@ fn two_attackers_from_one_opponent_are_one_prevention_application() {
         counters_on(&runner, squire),
         3,
         "one trigger of 2, plus 1 from Hardened Scales"
+    );
+}
+
+/// CR 108.4a + CR 109.4 + CR 702.16k: Ghost-Lit Raider's Channel cost discards
+/// it from hand, so when its damage resolves the source has no controller and
+/// no exit last-known information survives — the fail-closed read. Vassal's
+/// Duty redirects 1 of the 4 damage to the protected player P0; the discarded
+/// card's owner is the activator P2, an opponent, so P0's protection prevents
+/// the redirected point. The remaining 3 damage stays on the legendary
+/// creature.
+#[test]
+fn redirected_channel_damage_from_a_discarded_card_is_prevented() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut sc = board();
+    let virtue = absolute_virtue(&mut sc, P0);
+    let duty = sc.add_real_card(P0, "Vassal's Duty", Zone::Battlefield, db);
+    let raider = sc.add_real_card(P2, "Ghost-Lit Raider", Zone::Hand, db);
+    // Vassal's Duty costs {1}; the Channel ability costs {3}{R}.
+    sc.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+    );
+    sc.with_mana_pool(
+        P2,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = build_layered(sc);
+
+    let virtue_obj = &runner.state().objects[&virtue];
+    assert!(
+        virtue_obj
+            .base_static_definitions
+            .iter()
+            .any(|definition| matches!(
+                &definition.mode,
+                StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(ControllerRef::Opponent))
+            )),
+        "reach guard: Absolute Virtue parses its player protection"
+    );
+    assert!(
+        matches!(
+            &*runner.state().objects[&duty].abilities[0].effect,
+            Effect::CreateDamageReplacement { .. }
+        ),
+        "reach guard: Vassal's Duty parses its redirection ability"
+    );
+    let channel = runner.state().objects[&raider]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.activation_zone == Some(Zone::Hand)
+                && matches!(&*ability.effect, Effect::DealDamage { .. })
+        })
+        .expect("reach guard: Ghost-Lit Raider's Channel ability parsed");
+
+    // CR 601.2h + CR 602.2b: install the redirect before the damage is dealt.
+    runner.activate(duty, 0).target_object(virtue).resolve();
+    settle(&mut runner);
+
+    // CR 400.7: the announced (hand) incarnation, captured before the discard.
+    let announced = runner.state().objects[&raider].incarnation;
+    pass_priority_to(&mut runner, P2);
+    let life_before = team_life_total(runner.state(), P0);
+    runner
+        .activate(raider, channel)
+        .target_object(virtue)
+        .resolve();
+    settle(&mut runner);
+
+    assert_eq!(
+        runner.state().objects[&raider].zone,
+        Zone::Graveyard,
+        "reach guard: the Channel cost discarded the card"
+    );
+    assert_ne!(
+        runner.state().objects[&raider].incarnation,
+        announced,
+        "CR 400.7: the discard made a new object at the same id"
+    );
+    assert!(
+        runner
+            .state()
+            .lki_by_incarnation
+            .get(&raider)
+            .is_none_or(|history| !history.contains_key(&announced)),
+        "reach guard: a hidden-zone departure records no exit LKI for the announced incarnation"
+    );
+    assert_eq!(
+        runner.state().objects[&virtue].damage_marked,
+        3,
+        "reach guard: the redirect took 1 of the 4 damage; 3 stays on the creature"
+    );
+    assert_eq!(
+        team_life_total(runner.state(), P0),
+        life_before,
+        "CR 702.16e: the discarded channel card's owner is an opponent, so the \
+         redirected point is prevented"
     );
 }

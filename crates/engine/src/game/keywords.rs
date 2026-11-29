@@ -1229,7 +1229,7 @@ pub(crate) fn protection_quality_matches(
 
 /// A successful match can borrow its key inputs; legality only needs to know
 /// it matched. Prevention converts it to a stable, serializable key.
-enum ProtectionMatch<'a> {
+pub(crate) enum ProtectionMatch<'a> {
     Key(MatchedProtectionQuality),
     ChosenName(&'a str),
     CardSubtype(&'a str),
@@ -1237,7 +1237,7 @@ enum ProtectionMatch<'a> {
 }
 
 impl ProtectionMatch<'_> {
-    fn prevention_key(self) -> MatchedProtectionQuality {
+    pub(crate) fn prevention_key(self) -> MatchedProtectionQuality {
         match self {
             Self::Key(key) => key,
             Self::ChosenName(name) => {
@@ -1279,7 +1279,7 @@ pub fn matching_protection_quality(
 
 // CR 702.16k: targeting can supply the stack ability's controller even when
 // its source changed controller or no source characteristics are available.
-fn matching_protection_quality_with_controller<'a>(
+pub(crate) fn matching_protection_quality_with_controller<'a>(
     protection: &'a ProtectionTarget,
     bearer: ProtectionBearer<'a>,
     source: Option<ProtectionSourceRef<'_>>,
