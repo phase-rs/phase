@@ -354,15 +354,29 @@ fn replay_decided_picks(
     accepted
 }
 
+/// CR 800.4g: the controller's single choosable opponent, when a departed
+/// announcing opponent's replacement is unambiguous. With two or more
+/// choosable opponents the controller must choose the replacement, so no
+/// single answer can be recorded from here.
+pub(crate) fn unambiguous_announcer_replacement(
+    state: &GameState,
+    controller: PlayerId,
+) -> Option<PlayerId> {
+    match choosable_opponents(state, controller).as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
 /// CR 800.4g + CR 601.2c + CR 115.1: re-elect the announcer of every
 /// "of an opponent's choice" target group that still owns an undecided slot and
 /// whose recorded announcer has left the game (or was never recorded). The
 /// controller of the object chooses another opponent; when exactly one
 /// choosable opponent remains there is no decision, so that opponent is
 /// recorded directly. With two or more the announcer is cleared: the copy walk
-/// re-raises the announcing-opponent election, while a cast prompt has no
-/// election step here and its rebuilt slot falls back to the first living
-/// opponent.
+/// re-raises the announcing-opponent election. The cast reconciler calls this
+/// only when [`unambiguous_announcer_replacement`] answers, so it never clears
+/// a live cast prompt's announcer.
 ///
 /// `decided_slots` is the number of leading slots already answered: a group
 /// whose slots are all decided is not re-asked. The copy walk passes its
@@ -405,10 +419,7 @@ pub(crate) fn reelect_departed_announcers(
     if unanswered.is_empty() {
         return Ok(());
     }
-    let replacement = match choosable_opponents(state, ability.controller).as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    };
+    let replacement = unambiguous_announcer_replacement(state, ability.controller);
     for path in unanswered {
         if let Some(link) = super::super::ability_utils::node_at_mut(ability, &path) {
             link.context.announcing_opponent = replacement;

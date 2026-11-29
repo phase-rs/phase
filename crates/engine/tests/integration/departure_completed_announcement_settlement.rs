@@ -34,6 +34,7 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 const MU_ORACLE: &str = "[+1]: Until your next turn, up to one target creature gets -5/-0.\n[−3]: Return up to two target creatures to their owners' hands.\n[−7]: Creatures you control with flying get +5/+5 until end of turn.";
 const AJANI_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
@@ -44,6 +45,23 @@ fn three_player_game() -> GameScenario {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
     for player in [P0, P1, P2] {
+        for index in 0..4 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Filler {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    scenario
+}
+
+/// The same harness as [`three_player_game`], with a fourth seat so that two
+/// opponents survive a departure.
+fn four_player_game() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, P3] {
         for index in 0..4 {
             scenario.add_spell_to_library_top(
                 player,
@@ -651,6 +669,106 @@ fn t5_a_departed_announcer_is_re_elected_to_the_surviving_opponent() {
     assert!(
         legal.contains(&TargetRef::Object(p2_land_b)),
         "P2's second land is the live legal target: {legal:?}"
+    );
+}
+
+/// T5b (CR 800.4g narrowing): P0 elects P1 as the announcing opponent of
+/// Volcanic Offering's opponent-choice groups, then P1 concedes while
+/// announcing the land slot. Two opponents (P2 and P3) survive, so CR 800.4g
+/// leaves the replacement to P0 ("the controller of the object chooses another
+/// player ... that player chooses another opponent if possible"). The cast
+/// reconciler cannot raise `ChooseAnnouncingOpponent` here, so it must not
+/// silently hand the declaration to the first opponent in seat order: the
+/// prompt is left as the departure found it and the dead-actor repoint drops it
+/// to priority, exactly as the base branch does. Documented limitation;
+/// follow-up: surface the announcing-opponent election for a pending cast.
+#[test]
+fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = four_player_game();
+    // Volcanic Offering is {4}{R}.
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    // Slot 0 must name a target that survives P1's departure, so P2 owns it.
+    let p2_land_a = nonbasic_land(&mut scenario, P2, "P2 Land A");
+    let _p2_land_b = nonbasic_land(&mut scenario, P2, "P2 Land B");
+    // Legal targets for the "target creature you don't control" slots, so the
+    // spell is offerable and the walk stays coherent after P1 leaves.
+    for name in ["P2 Creature A", "P2 Creature B"] {
+        let _ = scenario.add_creature(P2, name, 2, 2).id();
+    }
+    let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+
+    for group in ["land", "creature"] {
+        let WaitingFor::ChooseAnnouncingOpponent {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "REACH: expected the {group} announcing-opponent election, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0, "the controller elects ({group})");
+        assert!(
+            candidates.contains(&P1) && candidates.contains(&P2) && candidates.contains(&P3),
+            "REACH: three opponents are choosable ({group}): {candidates:?}"
+        );
+        runner
+            .act(GameAction::ChooseAnnouncingOpponent { opponent: P1 })
+            .expect("P0 elects P1 as the announcing opponent");
+    }
+
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P0,
+        "REACH: slot 0 is the controller's to announce"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(p2_land_a)),
+        })
+        .expect("P0 announces P2's first land");
+
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P1,
+        "REACH: slot 1 is the elected opponent's to announce"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while announcing slot 1");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P3.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+
+    // CR 800.4g: two choosable opponents remain, so the controller must pick
+    // the replacement. The cast route cannot ask, so the prompt is not rebuilt
+    // for either of them; the dead-actor repoint settles it to priority and the
+    // announcement is dropped. This is the documented limitation, not a silent
+    // hand-off to P2.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player } if *player == P2
+        ),
+        "CR 800.4g: two surviving opponents must not be narrowed silently; \
+         got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().waiting_for.pending_cast_ref().is_none(),
+        "the dropped announcement keeps no prompt-owned cast"
     );
 }
 
