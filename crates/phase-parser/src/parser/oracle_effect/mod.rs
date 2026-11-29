@@ -32506,7 +32506,14 @@ fn search_closed_by_shuffle(clauses: &[ClauseIr], index: usize) -> Option<usize>
         .iter()
         .map_while(|clause| match &clause.disposition {
             ClauseDisposition::Continue { continuation } => Some(continuation.as_ref()),
-            _ => None,
+            ClauseDisposition::Emit { .. }
+            | ClauseDisposition::Absorb { .. }
+            | ClauseDisposition::BranchOtherwise { .. }
+            | ClauseDisposition::ReplicatePerKeyword { .. }
+            | ClauseDisposition::ModifyPrior { .. }
+            | ClauseDisposition::ReplaceMeaning { .. }
+            | ClauseDisposition::FoldSearchIntoElse { .. }
+            | ClauseDisposition::DrawnThisTurnFollowup { .. } => None,
         })
         .flatten()
         .collect();
