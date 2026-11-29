@@ -6046,8 +6046,19 @@ pub(super) fn handle_resolution_choice(
                     frame.pending.chain.context.optional_effect_performed = true;
                 }
             }
+            let events_before_resume = events.len();
             super::engine::resume_pending_continuation_if_priority(state, events)
                 .expect("a settled reveal choice must resume its continuation");
+            // CR 603.2 + CR 603.3: A later answer has a new event buffer.
+            // Queue completed instructions' triggers for the next priority boundary.
+            // An accepted as-enters reveal leaves collection to its entry owner.
+            if !decline_runs_continuation && state.game_end.is_none() {
+                super::triggers::park_observer_triggers_if_paused(
+                    state,
+                    events,
+                    events_before_resume,
+                );
+            }
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
         (
