@@ -9401,6 +9401,15 @@ pub(crate) fn extract_optional_target_multi_target(
     ) {
         return None;
     }
+    first_target_optional_count(text)
+}
+
+/// CR 115.6 + CR 601.2c: the optional count ("up to N", "any number of") that
+/// governs the FIRST target phrase in `text`, whatever the effect. A quantifier
+/// on a later target phrase ("2 damage to target opponent and 2 damage to up to
+/// one target creature") declines. The effect-kind gate lives in
+/// [`extract_optional_target_multi_target`].
+pub(crate) fn first_target_optional_count(text: &str) -> Option<MultiTargetSpec> {
     let masked = nom_primitives::mask_double_quoted_spans_preserving_len(text);
     let lower = masked.to_ascii_lowercase();
     let (before, (), _) = nom_primitives::scan_preceded(lower.as_str(), |input| {

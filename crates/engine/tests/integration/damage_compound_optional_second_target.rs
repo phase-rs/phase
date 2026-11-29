@@ -207,3 +207,34 @@ fn drakuseth_other_targets_exclude_the_first_target() {
         })
         .is_err());
 }
+
+/// CR 115.6: only the second target is optional; "target opponent" can't be
+/// skipped.
+#[test]
+fn firewheeler_opponent_target_is_mandatory() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Red,
+        ]),
+    );
+    let firewheeler = scenario
+        .add_creature_to_hand_from_oracle(P0, "Rakdos Firewheeler", 4, 3, FIREWHEELER)
+        .with_mana_cost(parse_mtgjson_mana_cost("{B}{B}{R}{R}"))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(firewheeler).commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    assert!(runner
+        .act(GameAction::ChooseTarget { target: None })
+        .is_err());
+}
