@@ -585,6 +585,7 @@ face = [
   { key = "drover of the swine", class = "dropped_qualifier", clauses = ["Conjure a card of your choice from the Three Pigs spellbook onto the battlefield.", "Return up to three target Boar creature cards with different names from your graveyard to the battlefield."] },
   { key = "druid class", class = "missing_effect", clauses = ["When this Class becomes level 3, target land you control becomes a creature with haste and \"This creature's power and toughness are each equal to the number of lands you control.\""] },
   { key = "druidic ritual", class = "missing_effect", clauses = ["Then return up to one creature card and up to one land card from your graveyard to your hand."] },
+  { key = "dryad militant", class = "wrong_object", clauses = ["If an instant or sorcery card would be put into a graveyard from anywhere, exile it instead."] },
   { key = "dual nature", class = "dropped_qualifier", clauses = ["When this enchantment leaves the battlefield, exile all tokens created with this enchantment."] },
   { key = "duct crawler", class = "dropped_qualifier", clauses = ["{1}{R}: Target creature can't block this creature this turn."] },
   { key = "duelist's flame", class = "missing_effect", clauses = ["Exile up to one nonland card from among them", "and put the rest on the bottom of your library in a random order."] },

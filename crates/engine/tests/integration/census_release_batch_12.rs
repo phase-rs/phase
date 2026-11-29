@@ -1,5 +1,5 @@
-//! Runtime witnesses for the two `wrong_object` rows released in batch 12:
-//! Dryad Militant and Nine-Ringed Bo.
+//! Runtime witness for the one `wrong_object` row released in batch 12:
+//! Nine-Ringed Bo.
 //!
 //! Examined-but-fenced cards keep their rows: Bramblewood Paragon's and Oona's
 //! Blackguard's "each other ... creature you control enters with an additional
@@ -16,7 +16,10 @@
 //! Pupils, and Kumano, Master Yamabushi share the self-damage-watch
 //! replacement whose earlier rider a blinked source's new incarnation inherits;
 //! and Kumano's Blessing's host trading with its blocker leaves the blocker to
-//! die instead of being exiled.
+//! die instead of being exiled. Dryad Militant's exile rider misses a countered
+//! Adventure spell (Counterspell on Bonecrusher Giant's Stomp): the spell goes
+//! to the graveyard instead because `counter.rs` restores the creature face
+//! before the Moved replacement is consulted.
 //!
 //! Every card, filler included, is the printed card loaded through
 //! `add_real_card`; the scenarios supply only the starting board and a mana
@@ -118,43 +121,6 @@ fn cast_at(r: &mut GameRunner, spell: ObjectId, target: ObjectId) {
     settled(r);
 }
 
-// Choose the spell's player target and resolve it.
-fn cast_at_player(r: &mut GameRunner, spell: ObjectId, player: PlayerId) {
-    r.cast(spell).target_player(player).resolve();
-    settled(r);
-}
-
-// ---- Dryad Militant: an instant or sorcery card put into a graveyard from
-// anywhere is exiled instead. CR 614.1a: an effect that uses "instead" is a
-// replacement effect. ----
-
-#[test]
-fn dryad_militant_exiles_milled_instants_and_its_own_sorcery_but_keeps_creature_cards() {
-    let mut s = table();
-    let dryad = card(&mut s, P0, "Dryad Militant", Zone::Battlefield);
-    let shock = card(&mut s, P0, "Shock", Zone::Library);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    let tome = card(&mut s, P0, "Tome Scour", Zone::Hand);
-    let mut r = s.build();
-
-    cast_at_player(&mut r, tome, P0);
-
-    assert!(r.state().players[P0.0 as usize].library.is_empty());
-    // CR 701.17a: milling puts that many cards from the top of the library
-    // into the graveyard; the replacement redirects the instant card.
-    assert_eq!(zone(&r, shock), Zone::Exile);
-    // Creature-card control in the same scenario: only instants and sorceries
-    // are redirected.
-    assert_eq!(zone(&r, bears), Zone::Graveyard);
-    // CR 608.2n: the sorcery is put into its owner's graveyard as the final
-    // part of its own resolution; Dryad Militant replaces that move too.
-    assert_eq!(zone(&r, tome), Zone::Exile);
-    assert_eq!(zone(&r, dryad), Zone::Battlefield);
-}
-
 // ---- Nine-Ringed Bo: "{T}: This artifact deals 1 damage to target Spirit
 // creature. If that creature would die this turn, exile it instead."
 // CR 700.4: "dies" means put into a graveyard from the battlefield; CR 614.1a:
@@ -187,15 +153,16 @@ fn nine_ringed_bo_exiles_the_targeted_spirit_and_burn_kills() {
 #[test]
 fn nine_ringed_bo_exiles_the_targeted_spirit_and_not_another_creature() {
     // The rider is bound to the creature the Bo targeted and damaged, not to
-    // every Spirit that dies this turn: the bystander is an untargeted Spirit
-    // of the same name -- printed 2/2, exactly like the targeted Kami -- and
-    // it is killed here in the same turn. It still reaches the graveyard,
-    // while the pinged Kami's later death is exiled. Neither the creature type
-    // nor the name can be what the rider follows; only the declared target is.
+    // every Spirit its controller controls: the bystander is an untargeted
+    // Spirit of the same name under the same controller -- printed 2/2,
+    // exactly like the targeted Kami -- and it is killed here in the same
+    // turn. It still reaches the graveyard, while the pinged Kami's later
+    // death is exiled. Neither the creature type, the name, nor the controller
+    // can be what the rider follows; only the declared target is.
     let mut s = table();
     let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
     let targeted_kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let bystander_kami = card(&mut s, P1, "Kami of Ancient Law", Zone::Battlefield);
+    let bystander_kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
     let first = card(&mut s, P0, "Shock", Zone::Hand);
     let second = card(&mut s, P0, "Shock", Zone::Hand);
     let mut r = s.build();
@@ -206,8 +173,9 @@ fn nine_ringed_bo_exiles_the_targeted_spirit_and_not_another_creature() {
     // toughness 2), so the later death is one the rider has to cover.
     assert_eq!(damage_marked(&r, targeted_kami), 1);
     assert_eq!(zone(&r, targeted_kami), Zone::Battlefield);
-    // The bystander is a Spirit of the same name, so a rider installed on the
-    // creature type or the name would cover it too; it takes no Bo damage.
+    // The bystander is a Spirit of the same name under the same controller, so
+    // a rider installed on the creature type, the name, or the controller would
+    // cover it too; it takes no Bo damage.
     assert_eq!(damage_marked(&r, bystander_kami), 0);
     assert_eq!(zone(&r, bystander_kami), Zone::Battlefield);
 
