@@ -12104,10 +12104,9 @@ mod tests {
     /// the parser could not type attacked with no regard for that gate. The fallback
     /// now routes through `unenforceable_gate_marker`, whose `Not(Unrecognized)`
     /// reads FALSE while coverage still reports the clause as an unimplemented gap.
-    /// Novice Knight is no longer an instance: its gate now parses to a typed
-    /// condition (pinned by `novice_knight_leading_condition_form_parses_the_attachment_gate`),
-    /// so this fixture hand-builds the marker on a Novice-Knight-named carrier instead
-    /// of parsing the card.
+    /// The fixture hand-builds the marker on a synthetic carrier rather than naming
+    /// a real card: a real card's name must never label a hand-built object, and no
+    /// printed card's unparseable gate is what this row checks.
     ///
     /// This is the RUNTIME half of that fix: a condition shape alone does not
     /// establish that the declaration is actually refused.
@@ -12119,7 +12118,7 @@ mod tests {
     fn unsupported_trailing_gate_on_the_defender_permission_fails_closed() {
         let mut state = setup_multiplayer_combat(3);
         dp_seed_attacked(&mut state, PlayerId(1), PlayerId(0));
-        let wall = dp_create_defender(&mut state, PlayerId(0), "Novice Knight");
+        let wall = dp_create_defender(&mut state, PlayerId(0), "Test Gated Defender");
         dp_push_static(
             &mut state,
             wall,
