@@ -664,7 +664,7 @@ fn murder_and_imprint(runner: &mut GameRunner, murder: ObjectId, victim: ObjectI
 fn mimic_vat_imprint_returns_only_the_previously_exiled_card() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // CR 301.1: Mimic Vat is a printed noncreature artifact, {3}.
+    // Mimic Vat is a printed noncreature artifact, {3} (card data).
     let vat = scenario
         .add_artifact_from_oracle(P0, "Mimic Vat", MIMIC_VAT)
         .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
@@ -758,7 +758,7 @@ control.";
 fn mirror_of_life_trapping_returns_the_earlier_creature_not_the_one_just_exiled() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // CR 301.1: Mirror of Life Trapping is a printed noncreature artifact, {4}.
+    // Mirror of Life Trapping is a printed noncreature artifact, {4} (card data).
     let mirror = scenario
         .add_artifact_from_oracle(P0, "Mirror of Life Trapping", MIRROR_OF_LIFE_TRAPPING)
         .with_mana_cost(parse_mtgjson_mana_cost("{4}"))
@@ -878,7 +878,7 @@ fn cycle_until(runner: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) -> u
 fn moonring_mirror_upkeep_returns_the_earlier_hand_exile_not_the_one_just_exiled() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // CR 301.1: Moonring Mirror is a printed noncreature artifact, {5}.
+    // Moonring Mirror is a printed noncreature artifact, {5} (card data).
     let mirror = scenario
         .add_artifact_from_oracle(P0, "Moonring Mirror", MOONRING_MIRROR)
         .with_mana_cost(parse_mtgjson_mana_cost("{5}"))
