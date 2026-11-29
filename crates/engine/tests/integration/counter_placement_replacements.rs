@@ -666,3 +666,50 @@ fn vorinclex_doubles_counters_you_move_and_halves_counters_an_opponent_moves() {
         "half of three, rounded down"
     );
 }
+
+const MELIRAS_KEEPERS_ORACLE: &str = "This creature can't have counters put on it.";
+
+/// CR 122.5 + CR 614.6: an opponent's otherwise legal one-counter Bioshift under
+/// Halving Season is modified to "remove one, put half of one (rounded down) —
+/// zero"; the modified event still happens, so the counter leaves the donor and
+/// none arrives. A move onto a creature that can't have counters put on it
+/// (Melira's Keepers) is impossible from the start and removes nothing.
+#[test]
+fn halving_a_moved_counter_to_zero_still_removes_it_from_the_donor() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Halving Season", HALVING_SEASON_ORACLE);
+    let (their_donor, their_recipient) = add_bioshift_pair(&mut scenario, P1, 2);
+    let keepers = scenario
+        .add_creature_from_oracle(P1, "Melira's Keepers", 4, 4, MELIRAS_KEEPERS_ORACLE)
+        .id();
+    let halved_shift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Bioshift", true, BIOSHIFT_ORACLE)
+        .id();
+    let prohibited_shift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Bioshift", true, BIOSHIFT_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    pass_priority_to_opponent(&mut runner);
+    bioshift(&mut runner, halved_shift, their_donor, their_recipient, 1);
+    assert_eq!(
+        counters(&runner, their_donor, &CounterType::Plus1Plus1),
+        1,
+        "CR 614.6: the modified move still removes the one counter"
+    );
+    assert_eq!(
+        counters(&runner, their_recipient, &CounterType::Plus1Plus1),
+        0,
+        "half of one, rounded down"
+    );
+
+    pass_priority_to_opponent(&mut runner);
+    bioshift(&mut runner, prohibited_shift, their_donor, keepers, 1);
+    assert_eq!(
+        counters(&runner, their_donor, &CounterType::Plus1Plus1),
+        1,
+        "CR 122.5: a move whose placement is prohibited removes nothing"
+    );
+    assert_eq!(counters(&runner, keepers, &CounterType::Plus1Plus1), 0);
+}
