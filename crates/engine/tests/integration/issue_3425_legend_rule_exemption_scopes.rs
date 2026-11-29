@@ -377,8 +377,9 @@ fn hall_of_echoes_copy_and_exemption_expire_together_in_cleanup() {
             )
         }));
 
-    // CR 514.2 + CR 704.5j: when the exemption ends, Hall has already returned
-    // to its land characteristics and the two permanents remain on the battlefield.
+    // CR 514.2 + CR 704.5j: the copy and the exemption end simultaneously.
+    // When state-based actions are checked, Hall is a land again and both
+    // permanents remain on the battlefield.
     let state = runner.state();
     assert_eq!(state.turn_number, previous_turn + 1);
     assert_eq!(state.phase, Phase::Upkeep);
