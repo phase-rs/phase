@@ -3058,7 +3058,6 @@ pub(super) fn exile_cast_pays_printed_mana_cost(
         | CastingPermission::AdventureCreature
         | CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => false,
@@ -4223,9 +4222,6 @@ fn has_exile_cast_permission(
     play_from_exile_route
         || obj.casting_permissions.iter().any(|p| match p {
             crate::types::ability::CastingPermission::AdventureCreature => obj.owner == player,
-            crate::types::ability::CastingPermission::ExileWithEnergyCost => {
-                !alt_rider && obj.owner == player
-            }
             crate::types::ability::CastingPermission::ExileWithAltCost {
                 cost_provenance, ..
             } => {
@@ -4337,7 +4333,6 @@ pub fn has_potentially_authorizing_object_cast_permission(
             .iter()
             .any(|permission| match permission {
                 CastingPermission::AdventureCreature
-                | CastingPermission::ExileWithEnergyCost
                 | CastingPermission::WarpExile { .. }
                 | CastingPermission::Plotted { .. }
                 | CastingPermission::Foretold { .. } => obj.owner == player,
@@ -4694,8 +4689,7 @@ pub(super) fn cast_has_elected_alternative_cost(
             *cost_provenance == crate::types::ability::ExileGrantCostProvenance::Alternative
                 && !matches!(cost, ManaCost::SelfManaCost)
         }
-        CastingPermission::ExileWithEnergyCost
-        | CastingPermission::WarpExile { .. }
+        CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => true,
         CastingPermission::AdventureCreature
@@ -4755,7 +4749,6 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
             // normal-cost grant this predicate reads.
             crate::types::ability::CastingPermission::AdventureCreature
             | crate::types::ability::CastingPermission::PlayFromExile { .. }
-            | crate::types::ability::CastingPermission::ExileWithEnergyCost
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
             | crate::types::ability::CastingPermission::Plotted { .. }
@@ -5515,7 +5508,6 @@ fn selected_permission_cast_cost_modifier<'a>(
         // exile casting methods carry no rider slot, so `cast_cost_modifier()`
         // above has already returned `None` for them.
         CastingPermission::AdventureCreature
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => false,
@@ -10780,26 +10772,6 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
-    // CR 107.14: ExileWithEnergyCost — zero mana cost, energy paid as additional cost.
-    //
-    // CR 118.9a: this scan reads every attached permission, not the elected
-    // one (an energy permission is never electable — see
-    // `exile_alt_cost_permission_supports_cast`), so it must not answer for a
-    // cast that brings its own independent alternative cost. Such a cast is
-    // authorized by a normal-cost grant (`has_exile_cast_permission` rejects
-    // the energy permission as rider authority) and owes the rider's cost, not
-    // a free one borrowed from a route it never took.
-    let energy_cost_from_exile = if obj.zone == Zone::Exile && !alt_rider_variant {
-        obj.casting_permissions.iter().any(|p| {
-            matches!(
-                p,
-                crate::types::ability::CastingPermission::ExileWithEnergyCost
-            )
-        })
-    } else {
-        false
-    };
-
     // Warp: when casting from hand with Keyword::Warp, use the warp mana cost.
     let warp_cost = if obj.zone == Zone::Hand {
         obj.keywords.iter().find_map(|k| match k {
@@ -10959,9 +10931,24 @@ fn prepare_spell_cast_announced_inner(
     // `Effect::CastFromZone` to a cast-variant override field.
     // CR 702.62a: Suspend cast detection. Reads the effective off-zone keyword
     // set so Suspend granted at runtime by Jhoira of the Ghitu / The Tenth Doctor
-    // (CR 604.1) is recognized alongside printed Suspend.
+    // (CR 604.1) is recognized alongside printed Suspend. Only the card's own
+    // last-counter trigger casts it this way: that cast's resolution permission
+    // is sourced by the card itself. Another resolution cast of a suspended card
+    // (Cascade, Discover, Amped Raptor's energy) is not suspend's cast, so its
+    // creature doesn't gain suspend's haste.
     let is_suspend_cast = obj.zone == Zone::Exile
         && alt_cost_from_exile.is_some()
+        && casting_permission_index
+            .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index))
+            .is_none_or(|permission| {
+                !matches!(
+                    permission,
+                    crate::types::ability::CastingPermission::ExileWithAltCost {
+                        resolution_cleanup: Some(cleanup),
+                        ..
+                    } if cleanup.source_id != object_id
+                )
+            })
         && super::keywords::object_has_effective_keyword_kind(
             state,
             object_id,
@@ -11383,7 +11370,6 @@ fn prepare_spell_cast_announced_inner(
             CastingMode::Actual => variant_override.is_none(),
         };
 
-    // CR 118.9: Energy replaces mana cost entirely when casting with ExileWithEnergyCost.
     // CR 702.34a: Non-mana flashback costs use NoCost for mana (cost is paid separately).
     // CR 702.190a: sneak_cost only applies when the caster actually elected
     // the Sneak path (variant_override == Some(Sneak{..})). Otherwise a GY
@@ -11583,8 +11569,7 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
-    let mut mana_cost = if energy_cost_from_exile
-        || hand_cast_free
+    let mut mana_cost = if hand_cast_free
         || next_spell_without_paying
         || is_hand_permission_variant
         || is_exile_permission_free_cast
@@ -16584,6 +16569,51 @@ fn resolution_spell_face_choice_available(obj: &crate::game::game_object::GameOb
             }))
 }
 
+/// CR 118.3 + CR 118.9: whether `player` can pay the non-mana alternative cost
+/// the indexed resolution permission substitutes, for a spell of
+/// `spell_mana_value`. A permission with no such cost passes.
+fn resolution_alternative_cost_payable(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    permission_index: CastingPermissionIndex,
+    spell_mana_value: u32,
+) -> bool {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return false;
+    };
+    match obj.casting_permissions.get(permission_index.0) {
+        Some(CastingPermission::ExileWithAltCost {
+            alt_ability_cost: Some(cost),
+            ..
+        }) => super::costs::can_pay(
+            state,
+            player,
+            object_id,
+            &super::casting_costs::concretize_spell_mana_value_cost(cost, spell_mana_value),
+            &super::costs::PaymentScope::Activation {
+                excluded_sources: &std::collections::HashSet::new(),
+                ability_index: None,
+            },
+        ),
+        // A resolution cast always elects an `ExileWithAltCost`; one without a
+        // non-mana alternative pays mana, which the cast itself judges.
+        Some(
+            CastingPermission::ExileWithAltCost {
+                alt_ability_cost: None,
+                ..
+            }
+            | CastingPermission::AdventureCreature
+            | CastingPermission::PlayFromExile { .. }
+            | CastingPermission::ExileWithAltAbilityCost { .. }
+            | CastingPermission::WarpExile { .. }
+            | CastingPermission::Plotted { .. }
+            | CastingPermission::Foretold { .. },
+        ) => true,
+        None => false,
+    }
+}
+
 /// The legal spell faces of a card under one frozen resolution-time policy.
 /// `back` is false for single-face cards, spell/land MDFCs, and land/land
 /// cards; no land face can become a resolution cast candidate.
@@ -16889,20 +16919,62 @@ pub(crate) fn resolution_spell_face_admission(
     object_id: ObjectId,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
 ) -> ResolutionSpellFaceLegality {
+    let [front, back] = map_prospective_spell_faces(state, object_id, |projected, object, zone| {
+        let context = super::filter::FilterContext::from_source_with_controller(
+            policy.source_id,
+            policy.controller,
+        );
+        super::filter::matches_target_filter_for_zone(
+            projected,
+            object_id,
+            zone,
+            &policy.filter,
+            &context,
+        ) && cast_permission_constraint_allows_cast(
+            projected,
+            object,
+            &policy.constraint,
+            Some(object.spell_mana_value()),
+        )
+    });
+    ResolutionSpellFaceLegality {
+        front: front.unwrap_or(false),
+        back: back.unwrap_or(false),
+    }
+}
+
+/// CR 709.3a + CR 712.11b: the mana value of each spell face a resolution cast
+/// could elect for `object_id`. Only the elected face is cast, so a cost that
+/// reads the spell's mana value is judged per face, never by the combined
+/// off-stack value of a split card (CR 709.4b), and an aftermath half outside a
+/// graveyard is not a face at all (CR 702.127a).
+pub(crate) fn resolution_spell_face_mana_values(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Vec<u32> {
+    map_prospective_spell_faces(state, object_id, |_, object, _| object.spell_mana_value())
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Run `read` on each prospective spell face of `object_id` (front, then the
+/// back of a split card or modal double-faced card), each projected on its own
+/// clone with that face chosen. A face that isn't available, that is an
+/// aftermath half outside a graveyard (CR 702.127a), or that can't enter the
+/// cast path yields `None`.
+fn map_prospective_spell_faces<T>(
+    state: &GameState,
+    object_id: ObjectId,
+    mut read: impl FnMut(&GameState, &crate::game::game_object::GameObject, Zone) -> T,
+) -> [Option<T>; 2] {
     let Some(original) = state.objects.get(&object_id) else {
-        return ResolutionSpellFaceLegality {
-            front: false,
-            back: false,
-        };
+        return [None, None];
     };
     let may_choose_back = resolution_spell_face_choice_available(original);
-    let mut admission = ResolutionSpellFaceLegality {
-        front: false,
-        back: false,
-    };
-    for back_face in [false, true] {
+    [false, true].map(|back_face| {
         if back_face && !may_choose_back {
-            continue;
+            return None;
         }
         let mut projected = state.clone();
         let zone = {
@@ -16924,38 +16996,14 @@ pub(crate) fn resolution_spell_face_admission(
                 KeywordKind::Aftermath,
             )
         {
-            continue;
+            return None;
         }
         let object = projected
             .objects
             .get(&object_id)
             .expect("projected object persists");
-        if !object_may_enter_cast_path(object) {
-            continue;
-        }
-        let context = super::filter::FilterContext::from_source_with_controller(
-            policy.source_id,
-            policy.controller,
-        );
-        let allowed = super::filter::matches_target_filter_for_zone(
-            &projected,
-            object_id,
-            zone,
-            &policy.filter,
-            &context,
-        ) && cast_permission_constraint_allows_cast(
-            &projected,
-            object,
-            &policy.constraint,
-            Some(object.spell_mana_value()),
-        );
-        if back_face {
-            admission.back = allowed;
-        } else {
-            admission.front = allowed;
-        }
-    }
-    admission
+        object_may_enter_cast_path(object).then(|| read(&projected, object, zone))
+    })
 }
 
 /// Project each independently castable spell face through the exact temporary
@@ -17134,6 +17182,15 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 object,
                 &policy.constraint,
                 Some(object.spell_mana_value()),
+            )
+            // CR 709.3a + CR 118.3: only this face is cast, so the alternative
+            // cost it would pay is judged at this face's mana value.
+            && resolution_alternative_cost_payable(
+                &projected,
+                player,
+                object_id,
+                permission_index,
+                object.spell_mana_value(),
             )
             && {
                 #[cfg(test)]
@@ -19741,11 +19798,11 @@ fn install_resolution_cast_permission(
     // `FullCost` charges the elected face's live printed cost (`SelfManaCost`)
     // and pauses for manual payment so the caster can spend mana; the any-type
     // concession, when present, rides the grant (Quistis Trepe, Tinybones the
-    // Pickpocket). `AlternativeMana` charges a specific explicit mana cost
-    // borrowed from a keyword (The Face of Boe's suspend cost) and pauses for
-    // manual payment at that cost rather than the elected face's printed cost.
+    // Pickpocket). `Alternative` substitutes an alternative cost (CR 118.9): a
+    // keyword-borrowed mana cost (The Face of Boe's suspend cost) or a non-mana
+    // cost (Amped Raptor's energy), both on `Auto` payment.
     // CR 118.9a: `FullCost` restates the card's own printed cost — a normal
-    // cast; `Free` / `AlternativeMana` substitute it (alternative costs).
+    // cast; `Free` / `Alternative` substitute it (alternative costs).
     let cost_provenance = if matches!(
         &request.cost,
         crate::types::ability::ResolutionCastCost::FullCost { .. }
@@ -19759,6 +19816,7 @@ fn install_resolution_cast_permission(
     // the permission's cost — that is the card's own printed cost, restated —
     // and is added to the prepared cast's base below, where a Fuse cast adds
     // its second half.
+    let mut alt_ability_cost = None;
     let (perm_cost, mana_spend_permission, payment_mode, additional_cost) = match &request.cost {
         crate::types::ability::ResolutionCastCost::Free => {
             (ManaCost::zero(), None, CastPaymentMode::Auto, None)
@@ -19780,8 +19838,14 @@ fn install_resolution_cast_permission(
         // keyword cost. `Auto` payment drains the pool for the keyword cost
         // automatically during resolution, matching Suspend's last-counter cast
         // semantics (the triggering player's pool already has the mana).
-        crate::types::ability::ResolutionCastCost::AlternativeMana { cost } => {
-            (cost.clone(), None, CastPaymentMode::Auto, None)
+        crate::types::ability::ResolutionCastCost::Alternative {
+            cost: AbilityCost::Mana { cost },
+        } => (cost.clone(), None, CastPaymentMode::Auto, None),
+        // CR 118.9 + CR 601.2h: a non-mana alternative cost replaces the mana
+        // cost entirely; the cast pays it through the additional-cost authority.
+        crate::types::ability::ResolutionCastCost::Alternative { cost } => {
+            alt_ability_cost = Some(Box::new(cost.clone()));
+            (ManaCost::zero(), None, CastPaymentMode::Auto, None)
         }
     };
     let Some(object) = state.objects.get_mut(&hit_card) else {
@@ -19812,6 +19876,7 @@ fn install_resolution_cast_permission(
             enters_with_modifications: request.enters_with_modifications.clone(),
             mana_spend_permission,
             cast_cost_modifier: None,
+            alt_ability_cost,
         });
     Ok(ResolutionCastPermission {
         index,
@@ -19836,8 +19901,9 @@ fn install_resolution_cast_permission(
 /// forwards the any-type-mana concession onto the grant, and pauses on `Manual`
 /// payment so the caster spends mana (Quistis Trepe, Tinybones the Pickpocket —
 /// CR 609.4b);
-/// `AlternativeMana { cost }` stamps an explicit keyword-borrowed mana cost and
-/// drains the pool on `Auto` payment at that cost (The Face of Boe — CR 118.9). The
+/// `Alternative { cost }` stamps a keyword-borrowed mana cost (The Face of Boe)
+/// or zeroes the mana cost and carries a non-mana cost (Amped Raptor), paid on
+/// `Auto` (CR 118.9). The
 /// returned `WaitingFor` falls through
 /// `run_post_action_pipeline` normally, which fires the hit's own cast-triggers
 /// (CR 702.85a, etc.) and returns priority to the active player — satisfying CR
@@ -39866,6 +39932,7 @@ mod castable_zone_authority_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
 
         let mut ungranteed = bare.clone();
@@ -39903,6 +39970,7 @@ mod castable_zone_authority_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         }];
 
         assert!(
@@ -40091,6 +40159,7 @@ mod castable_zone_authority_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
 
         assert!(
@@ -40318,6 +40387,7 @@ mod castable_zone_authority_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
 
         let land_id = card(&mut state, 1, PlayerId(0), Zone::Graveyard);
@@ -40453,6 +40523,7 @@ mod castable_zone_authority_tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        alt_ability_cost: None,
                     }];
                 }
                 let non_land = state.objects[&id].clone();
@@ -41943,6 +42014,7 @@ mod selected_impulse_authority_tests {
                     enters_with_counter: None,
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 },
                 free,
             ]);

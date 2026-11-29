@@ -391,14 +391,16 @@ pub enum ResolutionCastCost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         additional_cost: Option<crate::types::mana::ManaCost>,
     },
-    /// CR 118.9 + CR 702.62a: Cast paying a specific alternative mana cost
-    /// borrowed from a keyword (e.g., The Face of Boe's suspend cost). The
-    /// mana cost is explicit (not `SelfManaCost`) and payment is `Auto` so the
-    /// pool is drained automatically during resolution (the triggering player's
-    /// pool already holds the keyword cost before the trigger resolves). `None`
-    /// from `effective_keyword_mana_cost` aborts before this is constructed
-    /// (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
-    AlternativeMana { cost: crate::types::mana::ManaCost },
+    /// CR 118.9: Cast paying an alternative cost instead of the mana cost, with
+    /// `Auto` payment. A mana alternative (`AbilityCost::Mana`) is borrowed from
+    /// a keyword (The Face of Boe's suspend cost; the triggering player's pool
+    /// already holds it) and becomes the permission's mana cost. A non-mana one
+    /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+    /// Mindrender's life) zeroes the mana cost and rides the permission as its
+    /// `alt_ability_cost`, which the cast pays through the additional-cost
+    /// authority. `None` from `effective_keyword_mana_cost` aborts before this
+    /// is constructed (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
+    Alternative { cost: AbilityCost },
 }
 
 #[cfg(test)]

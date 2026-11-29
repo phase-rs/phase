@@ -2307,7 +2307,17 @@
     "decline": "Decline",
     "discoverDeclineSuffix": "(put the rest on the bottom)",
     "cascadeDeclineSuffix": "(shuffle all exiled cards to the bottom)",
-    "graveyardPaidDeclineSuffix": "(leave it in the graveyard)"
+    "graveyardPaidDeclineSuffix": "(leave it in the graveyard)",
+    "alternativePaidEyebrow": "Alternative Cost",
+    "subtitleAlternativePaid": "Cast {{name}} by {{cost}} rather than paying its mana cost. Or decline and leave it where it is.",
+    "castAlternativeSuffix": "({{cost}} instead of its mana cost)",
+    "alternativePaidDeclineSuffix": "(leave it where it is)",
+    "altCostEnergyAmount": "paying {{amount}} energy",
+    "altCostEnergyManaValue": "paying energy equal to its mana value",
+    "altCostLifeAmount": "paying {{amount}} life",
+    "altCostLifeManaValue": "paying life equal to its mana value",
+    "altCostDiscard": "discarding a card",
+    "altCostGeneric": "paying an alternative cost"
   },
   "freeCastWindow": {
     "eyebrow": "Free Cast",

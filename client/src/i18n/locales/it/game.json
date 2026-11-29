@@ -2266,7 +2266,17 @@
     "decline": "Rifiuta",
     "discoverDeclineSuffix": "(metti il resto in fondo)",
     "cascadeDeclineSuffix": "(rimescola tutte le carte esiliate in fondo)",
-    "graveyardPaidDeclineSuffix": "(lasciala nel cimitero)"
+    "graveyardPaidDeclineSuffix": "(lasciala nel cimitero)",
+    "alternativePaidEyebrow": "Costo alternativo",
+    "subtitleAlternativePaid": "Lancia {{name}} {{cost}} anziché pagare il suo costo di mana. Oppure rifiuta e lasciala dov'è.",
+    "castAlternativeSuffix": "({{cost}} anziché il suo costo di mana)",
+    "alternativePaidDeclineSuffix": "(lasciala dov'è)",
+    "altCostEnergyAmount": "pagando {{amount}} energia",
+    "altCostEnergyManaValue": "pagando energia pari al suo valore di mana",
+    "altCostLifeAmount": "pagando {{amount}} punti vita",
+    "altCostLifeManaValue": "pagando punti vita pari al suo valore di mana",
+    "altCostDiscard": "scartando una carta",
+    "altCostGeneric": "pagando un costo alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Lancio gratuito",

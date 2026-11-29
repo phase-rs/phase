@@ -5489,6 +5489,16 @@ pub enum CastingPermission {
         /// legitimate carrier. `None` for every grant with no printed rider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_cost_modifier: Option<CastCostModifier>,
+        /// CR 118.9 + CR 608.2g: a non-mana alternative cost paid in lieu of the
+        /// spell's mana cost by a cast made while the granting ability resolves
+        /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+        /// Mindrender's life). `cost` is then zero. Read through
+        /// `elected_cast_alternative_ability_cost`, like
+        /// `PlayFromExile.alt_ability_cost`. `None` for every other grant.
+        /// Boxed so the permission, and every `Effect` that carries one, does
+        /// not grow by a whole `AbilityCost`: parser frames hold `Effect`s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alt_ability_cost: Option<Box<AbilityCost>>,
     },
     /// CR 400.7i: Play from exile until duration expires (impulse draw).
     /// Building block for "exile top N, choose one, you may play it this turn" patterns.
@@ -5632,9 +5642,6 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "PlayFromExileProvenance::is_impulse")]
         provenance: PlayFromExileProvenance,
     },
-    /// CR 122.3: Cast from exile by paying {E} equal to the card's mana value.
-    /// Building block for Amped Raptor and similar energy-based casting mechanics.
-    ExileWithEnergyCost,
     /// CR 118.9 + CR 119.4: Cast from exile by paying a non-mana alternative
     /// cost in lieu of the spell's mana cost. Building block for "play it ...
     /// pay [non-mana cost] rather than paying its mana cost" patterns
@@ -5781,10 +5788,9 @@ impl CastingPermission {
             },
             // CR 702.170d + CR 702.143a: Plot and Foretell are explicitly
             // castable on a LATER turn, so no turn/step window may end them.
-            // The remaining three are exile-resident standing grants ended by
+            // The remaining two are exile-resident standing grants ended by
             // `zones::apply_zone_exit_cleanup` when the card leaves exile.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => PermissionLifetime {
@@ -5840,7 +5846,6 @@ impl CastingPermission {
                 (duration.as_mut(), keyed)
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => (None, None),
@@ -5880,10 +5885,8 @@ impl CastingPermission {
             // CR 702.170a + CR 702.143a + CR 715.3d: the card-native exile
             // casting methods carry their own printed cost and no grant-scoped
             // rider slot — no printed card attaches a "cast this way costs
-            // {N} more/less" rider to Adventure, Energy, Warp, Plot, or
-            // Foretell.
+            // {N} more/less" rider to Adventure, Warp, Plot, or Foretell.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => None,
@@ -5928,7 +5931,6 @@ impl CastingPermission {
                     && alt_ability_cost.is_none()
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::ExileWithAltAbilityCost { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
@@ -52974,6 +52976,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
         let json = serde_json::to_string(&with_host).unwrap();
         assert!(
@@ -53275,6 +53278,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern).unwrap()).unwrap();
@@ -55944,6 +55948,7 @@ mod cast_cost_modifier_serde_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: Some(modifier.clone()),
+            alt_ability_cost: None,
         };
         assert_eq!(alt_cost.cast_cost_modifier(), Some(&modifier));
         assert_eq!(

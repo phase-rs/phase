@@ -3419,6 +3419,7 @@ fn foretell_cast_does_not_inherit_sibling_alt_cost_or_spend_rider() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -4706,6 +4707,7 @@ fn exile_with_alt_cost_zero_uses_no_cost_path() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
     let prepared = prepare_spell_cast(&state, PlayerId(0), exiled).unwrap();
     assert!(matches!(prepared.mana_cost, ManaCost::NoCost));
@@ -21175,6 +21177,7 @@ fn graveyard_in_place_alt_cost_grant_is_consumed_after_one_cast() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -21702,6 +21705,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_counter: rider_on_consumed.clone(),
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
             // P2: foreign-granted (to the opponent) so it never supports
             // PlayerId(0)'s cast — it is the non-consumed sibling carrying the
@@ -21721,6 +21725,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_counter: Some(CounterType::Finality),
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
 
@@ -21821,6 +21826,7 @@ fn exact_permission_does_not_inherit_sibling_etb_counter() {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -21920,6 +21926,7 @@ fn exact_permission_does_not_inherit_sibling_permanent_modification() {
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22151,6 +22158,7 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22224,6 +22232,7 @@ fn hand_alt_cost_permission_overrides_printed_mana_cost() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -22276,6 +22285,7 @@ fn beseech_style_permission() -> CastingPermission {
         enters_with_counter: None,
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -22319,6 +22329,7 @@ fn failing_mana_value_permission_does_not_override_unconstrained_permission() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -29470,6 +29481,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         },
         CastingPermission::PlayFromExile {
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
@@ -31411,6 +31423,7 @@ fn cast_only_from_zones_blocks_affected_opponent_from_exile() {
             enters_with_counter: None,
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
 
     assert!(is_blocked_by_cast_only_from_zones(
@@ -34731,6 +34744,7 @@ fn cast_with_keyword_convoke_uses_caster_not_stored_controller() {
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -48129,6 +48143,7 @@ fn normal_cost_grant(player: PlayerId, cost: ManaCost) -> crate::types::ability:
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -48454,6 +48469,7 @@ fn free_cast_grant(player: PlayerId) -> crate::types::ability::CastingPermission
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -49096,6 +49112,7 @@ fn resolution_offer_grant(
         enters_with_modifications: Default::default(),
         mana_spend_permission: None,
         cast_cost_modifier: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -49152,10 +49169,10 @@ fn a_resolution_offer_lends_no_zone_authority_to_an_evoke_election() {
     assert!(matches!(free.mana_cost, ManaCost::NoCost));
 }
 
-/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy permission is
-/// never the elected authority (it is not electable at all), so it must not
-/// zero the cost of an evoke election that a sibling normal-cost grant
-/// authorized. The evoke cost is the one alternative cost on that cast.
+/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy alternative-cost
+/// permission (Amped Raptor's) that this cast did not elect must not zero the
+/// cost of an evoke election that a sibling normal-cost grant authorized. The
+/// evoke cost is the one alternative cost on that cast.
 #[test]
 fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     let mut state = setup_game_at_main_phase();
@@ -49164,7 +49181,26 @@ fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     {
         let obj = state.objects.get_mut(&exiled).unwrap();
         obj.casting_permissions
-            .push(crate::types::ability::CastingPermission::ExileWithEnergyCost);
+            .push(crate::types::ability::CastingPermission::ExileWithAltCost {
+                cost: ManaCost::zero(),
+                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+                alt_ability_cost: Some(Box::new(AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::SelfManaValue,
+                    },
+                })),
+                source_id: None,
+                cast_transformed: false,
+                constraint: None,
+                granted_to: Some(player),
+                resolution_cleanup: None,
+                duration: None,
+                graveyard_replacement: None,
+                enters_with_counter: None,
+                enters_with_modifications: Default::default(),
+                mana_spend_permission: None,
+                cast_cost_modifier: None,
+            });
         obj.casting_permissions
             .push(normal_cost_grant(player, ManaCost::generic(4)));
     }
@@ -56677,6 +56713,7 @@ fn declining_a_paid_offer_withdraws_only_the_triggers_it_recorded() {
                 delayed_trigger_receipts: vec![second],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
     apply_as_current(
@@ -56777,6 +56814,7 @@ fn cancelling_an_accepted_paid_offer_withdraws_its_tail_receipt() {
                 ],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
 
@@ -57159,6 +57197,7 @@ fn graveyard_paid_offer_uses_exact_appended_permission_over_conflicting_sibling(
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         });
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
     resolve_graveyard_paid_grant_with_exile_rider(&mut state, spell);
@@ -57449,6 +57488,35 @@ fn mark_resolution_test_back_face_as_aftermath(state: &mut GameState, spell: Obj
         .expect("the resolution fixture has a spell back face");
     back_face.layout_kind = Some(LayoutKind::Split);
     back_face.keywords.push(Keyword::Aftermath);
+}
+
+/// CR 709.3a + CR 709.4b + CR 702.127a: a split card in exile offers each half
+/// it may cast from there at that half's own mana value, never the combined
+/// value, and its aftermath half not at all (Struggle // Survive shape:
+/// Struggle {2}{R}, Survive {1}{G} with aftermath).
+#[test]
+fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_graveyard() {
+    let mut state = setup_game_at_main_phase();
+    let spell = resolution_test_two_spell_faces(&mut state, CoreType::Sorcery, CoreType::Sorcery);
+    {
+        let object = state.objects.get_mut(&spell).expect("fixture spell exists");
+        object.mana_cost = ManaCost::generic(3);
+        let back = object.back_face.as_mut().expect("fixture has a back face");
+        back.layout_kind = Some(LayoutKind::Split);
+        back.mana_cost = ManaCost::generic(2);
+    }
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3, 2],
+        "each half is judged at its own mana value, not the combined 5"
+    );
+
+    mark_resolution_test_back_face_as_aftermath(&mut state, spell);
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3],
+        "an aftermath half can't be cast from exile, so it isn't a face here"
+    );
 }
 
 /// A frozen resolution policy is applied to each face, rather than to the
@@ -58680,6 +58748,7 @@ fn exact_resolution_offer_does_not_inherit_sibling_cast_transformed() {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
@@ -58856,6 +58925,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
         obj.casting_permissions
             .push(CastingPermission::ExileWithAltCost {
@@ -58872,6 +58942,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 cast_cost_modifier: None,
+                alt_ability_cost: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);

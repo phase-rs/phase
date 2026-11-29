@@ -7464,6 +7464,7 @@ mod tests {
                     }],
                     indicated_action: None,
                 },
+                alternative_cost: None,
             },
         };
 
@@ -7617,6 +7618,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            alt_ability_cost: None,
         }];
 
         let mut modal_state = state.clone();
