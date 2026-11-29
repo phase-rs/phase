@@ -1,4 +1,37 @@
-import { CARD_SLAM_FLIGHT_MS } from "../../animation/types.ts";
+import type { CombatStrikeBand } from "../../animation/combatStrike.ts";
+import { FIXED_SLAM } from "../../animation/combatStrike.ts";
+import { SWING_BOW_PX, swingPoseAt } from "../../animation/swingPath.ts";
+
+/** Height of the card the swing was drawn on; its pixel distances scale from it. */
+const DRAWN_CARD_HEIGHT_PX = 102;
+/** Distance of the viewer from the table at that card height, for the pitch's depth. */
+const PERSPECTIVE_PX = 600;
+/** Spacing of the sampled pitch keyframes, in base milliseconds. */
+const PITCH_SAMPLE_MS = 16;
+
+/**
+ * The whole swing's pitch as one animation added to the element's own
+ * transform. `null` where element animations are unavailable.
+ */
+function pitchAnimation(
+  element: HTMLElement,
+  band: CombatStrikeBand,
+  speedMultiplier: number,
+  axisX: number,
+  axisY: number,
+  unit: number,
+): Animation | null {
+  if (typeof element.animate !== "function") return null;
+  const totalMs = band.flightMs + band.returnMs;
+  const samples = Math.ceil(totalMs / PITCH_SAMPLE_MS);
+  const frames = Array.from({ length: samples + 1 }, (_, index) => {
+    const { pitch } = swingPoseAt((totalMs * index) / samples, band);
+    return {
+      transform: `perspective(${PERSPECTIVE_PX * unit}px) rotate3d(${axisX}, ${axisY}, 0, ${pitch.toFixed(2)}deg)`,
+    };
+  });
+  return element.animate(frames, { duration: totalMs * speedMultiplier, composite: "add" });
+}
 
 /**
  * Elements with a slam currently in flight. A collapsed identical-permanent
@@ -11,18 +44,25 @@ import { CARD_SLAM_FLIGHT_MS } from "../../animation/types.ts";
 const activeSlams = new WeakSet<HTMLElement>();
 
 /**
- * Arena-style card slam: animates the ACTUAL card DOM element from its
- * battlefield position toward the target, recoils from impact, then
- * slides back to its original position.
+ * Arena-style card swing: animates the ACTUAL card DOM element from its
+ * battlefield position along one continuous path to the target and back,
+ * raising it as it goes.
  *
- * Uses independent CSS `translate`/`scale` properties so the animation
- * composes on top of Framer Motion's `transform` (rotate, opacity, y)
- * without conflict.
+ * Uses the independent CSS `translate`/`scale`/`rotate`/`filter` properties so
+ * the animation composes on top of Framer Motion's `transform` (rotate,
+ * opacity, y) without conflict. `rotate` is the sideways lean. The pitch needs
+ * perspective, which only `transform` has, so it is added on top of Framer's
+ * with a composited animation. `filter` carries the lift's drop shadow; the
+ * element's own inline filter is restored exactly when the swing ends.
  *
- * `start` is when the slam begins on the frame clock (`performance.now()`),
+ * `start` is when the swing begins on the frame clock (`performance.now()`),
  * so an effect given the same start lands on the same frame.
  *
- * Returns `true` if the slam started (and will fire `onImpact`), or `false`
+ * `strike` is the combat strike band carried by the effect (a powerful hit
+ * raises further and creeps through a heavy wind-up); omitted, the swing is
+ * the fixed `CARD_SLAM_FLIGHT_MS` flight and `CARD_SLAM_TOTAL_MS` total.
+ *
+ * Returns `true` if the swing started (and will fire `onImpact`), or `false`
  * if the element is already mid-slam — letting the caller show a floating
  * number instead of dropping the hit entirely.
  */
@@ -33,71 +73,86 @@ export function applyCardSlam(
   speedMultiplier: number,
   onImpact: () => void,
   start: number,
+  strike?: CombatStrikeBand,
 ): boolean {
   if (activeSlams.has(element)) return false;
   activeSlams.add(element);
 
+  const band = strike ?? FIXED_SLAM;
   const rect = element.getBoundingClientRect();
-  const centerX = rect.x + rect.width / 2;
-  const centerY = rect.y + rect.height / 2;
-  const dx = targetX - centerX;
-  const dy = targetY - centerY;
-
-  const flightMs = CARD_SLAM_FLIGHT_MS * speedMultiplier;
-  const recoilMs = 80 * speedMultiplier;
-  const returnMs = 220 * speedMultiplier;
-  const totalMs = flightMs + recoilMs + returnMs;
+  const dx = targetX - (rect.x + rect.width / 2);
+  const dy = targetY - (rect.y + rect.height / 2);
   const distance = Math.hypot(dx, dy);
-  const pullback = Math.min(16, distance * 0.08);
+  const unit = rect.height > 0 ? rect.height / DRAWN_CARD_HEIGHT_PX : 1;
+  // Unit direction toward the target; the bow goes across it.
   const ux = distance > 0 ? dx / distance : 0;
   const uy = distance > 0 ? dy / distance : 0;
+
+  // Impact and total under pace. There is no separate recoil phase: the swing
+  // is its flight followed by its return.
+  const impactMs = band.flightMs * speedMultiplier;
+  const totalMs = (band.flightMs + band.returnMs) * speedMultiplier;
+
+  // Restore every property this animation writes, exactly as it found it.
+  const original = {
+    translate: element.style.translate,
+    scale: element.style.scale,
+    rotate: element.style.rotate,
+    filter: element.style.filter,
+    zIndex: element.style.zIndex,
+  };
+  // `none` cannot be composed with a drop shadow; treat it as no filter.
+  const ownFilter = original.filter === "none" ? "" : original.filter;
   let impactFired = false;
 
   // Elevate above other cards during animation
-  const originalZ = element.style.zIndex;
   element.style.zIndex = "100";
+
+  // The card pitches about the axis across its direction of travel, so the
+  // leading edge dips.
+  const pitching =
+    distance > 0 ? pitchAnimation(element, band, speedMultiplier, -uy, ux, unit) : null;
+  if (pitching) pitching.startTime = start;
+
+  const restore = () => {
+    pitching?.cancel();
+    element.style.translate = original.translate;
+    element.style.scale = original.scale;
+    element.style.rotate = original.rotate;
+    element.style.filter = original.filter;
+    element.style.zIndex = original.zIndex;
+    activeSlams.delete(element);
+  };
 
   const frame = (now: number) => {
     const elapsed = now - start;
 
+    // A swing already over (a hidden tab) rests without replaying its hit.
     if (elapsed >= totalMs) {
-      element.style.translate = "";
-      element.style.scale = "";
-      element.style.zIndex = originalZ;
-      activeSlams.delete(element);
+      restore();
       return;
     }
 
-    if (elapsed < flightMs) {
-      // Brief anticipation, then a fast lunge. Keep the shared impact clock.
-      const t = elapsed / flightMs;
-      if (t < 0.3) {
-        const windup = Math.sin((t / 0.3) * Math.PI / 2);
-        element.style.translate = `${-ux * pullback * windup}px ${-uy * pullback * windup}px`;
-        element.style.scale = `${1 + 0.06 * windup}`;
-      } else {
-        const p = (t - 0.3) / 0.7;
-        const eased = p * p;
-        element.style.translate = `${-ux * pullback + (dx + ux * pullback) * eased}px ${-uy * pullback + (dy + uy * pullback) * eased}px`;
-        element.style.scale = `${1.06 + 0.04 * Math.sin(p * Math.PI) - 0.06 * eased}`;
-      }
-    } else if (elapsed < flightMs + recoilMs) {
-      // One short recoil along the strike, rather than shaking in place.
-      if (!impactFired) {
-        impactFired = true;
-        onImpact();
-      }
-      const t = (elapsed - flightMs) / recoilMs;
-      const recoil = 1 - 0.08 * (1 - (1 - t) ** 3);
-      element.style.translate = `${dx * recoil}px ${dy * recoil}px`;
-      element.style.scale = `${1 - 0.035 * Math.sin(t * Math.PI)}`;
-    } else {
-      // Return to original position: quadratic ease-out
-      const rt = (elapsed - flightMs - recoilMs) / returnMs;
-      const eased = 1 - (1 - rt) * (1 - rt);
-      element.style.translate = `${dx * 0.92 * (1 - eased)}px ${dy * 0.92 * (1 - eased)}px`;
-      element.style.scale = "";
+    if (!impactFired && elapsed >= impactMs) {
+      impactFired = true;
+      onImpact();
     }
+
+    // The path is authored in base milliseconds; pace stretches all of it.
+    const pose = swingPoseAt(elapsed / speedMultiplier, band);
+    const bow = SWING_BOW_PX * unit * pose.lift;
+    element.style.translate = `${dx * pose.s + uy * bow}px ${dy * pose.s - ux * bow}px`;
+
+    const scale = 1 + 0.24 * pose.lift;
+    element.style.scale = `${scale * (1 + pose.squash * 0.6)} ${scale * (1 - pose.squash)}`;
+
+    element.style.rotate = pose.roll !== 0 ? `${pose.roll.toFixed(2)}deg` : original.rotate;
+
+    const shadow =
+      pose.lift > 0.02
+        ? `drop-shadow(${22 * unit * pose.lift}px ${34 * unit * pose.lift}px ${7 * unit}px rgba(0, 0, 0, ${(0.68 - 0.14 * pose.lift).toFixed(2)}))`
+        : "";
+    element.style.filter = shadow ? (ownFilter ? `${ownFilter} ${shadow}` : shadow) : ownFilter;
 
     requestAnimationFrame(frame);
   };

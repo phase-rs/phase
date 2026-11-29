@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
+import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { applyCardKnockback, applyCardSlam, CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
 
 const FRAME_MS = 16;
@@ -28,14 +29,42 @@ afterEach(() => {
 });
 
 describe("applyCardSlam", () => {
-  it("winds back before lunging, lands on the shared impact clock, and returns to rest", () => {
+  it("adds a perspective pitch over the card's own transform and cancels it at rest", () => {
+    const el = card();
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel, startTime: null }) as unknown as Animation);
+    el.animate = animate;
+    const band = COMBAT_STRIKE_BANDS.heavy;
+
+    applyCardSlam(el, 31.5, -400, 2, vi.fn(), performance.now(), band);
+
+    const [frames, options] = animate.mock.calls[0] as unknown as [
+      Keyframe[],
+      KeyframeAnimationOptions,
+    ];
+    expect(options).toEqual({ duration: (band.flightMs + band.returnMs) * 2, composite: "add" });
+    expect(String(frames[0].transform)).toMatch(/^perspective\([\d.]+px\) rotate3d\(1, 0, 0, 0\.00deg\)$/);
+    expect(frames.some((frame) => !String(frame.transform).endsWith(" 0.00deg)"))).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    vi.advanceTimersByTime((band.flightMs + band.returnMs) * 2 + FRAME_MS);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("winds back, lands on the shared impact clock, and returns to rest", () => {
     const el = card();
     el.style.zIndex = "50";
+    el.style.rotate = "45deg";
+    el.style.filter = "blur(1px)";
+    const ownRotate = el.style.rotate;
+    const ownFilter = el.style.filter;
     const impact = vi.fn();
     applyCardSlam(el, 231.5, 44, 1, impact, performance.now());
 
     vi.advanceTimersByTime(3 * FRAME_MS);
     expect(offset(el)[0]).toBeLessThan(0);
+    // The raise grows the card and leans it.
+    expect(Number.parseFloat(el.style.scale)).toBeGreaterThan(1);
+    expect(Number.parseFloat(el.style.rotate)).toBeLessThan(0);
     expect(impact).not.toHaveBeenCalled();
     vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS - 3 * FRAME_MS);
     expect(impact).not.toHaveBeenCalled();
@@ -46,9 +75,54 @@ describe("applyCardSlam", () => {
     expect(offset(el)[0]).toBeLessThan(195);
     vi.advanceTimersByTime(300);
     expect(impact).toHaveBeenCalledOnce();
-    expect([el.style.translate, el.style.scale, el.style.zIndex]).toEqual(["", "", "50"]);
+    // Every property written during the swing is restored exactly, including
+    // ones the element already carried.
+    expect([
+      el.style.translate,
+      el.style.scale,
+      el.style.rotate,
+      el.style.filter,
+      el.style.zIndex,
+    ]).toEqual(["", "", ownRotate, ownFilter, "50"]);
     expect(applyCardSlam(el, 231.5, 44, 1, impact, performance.now())).toBe(true);
     vi.advanceTimersByTime(600);
+  });
+
+  it("creeps through a heavy wind-up and lands at the band's flight", () => {
+    const el = card();
+    const impact = vi.fn();
+    const band = COMBAT_STRIKE_BANDS.heavy;
+    applyCardSlam(el, 400, 0, 1, impact, performance.now(), band);
+
+    vi.advanceTimersByTime(4 * FRAME_MS); // 64 ms: back into the wind-up
+    expect(offset(el)[0]).toBeLessThan(0);
+
+    vi.advanceTimersByTime(200); // 256 ms: still creeping, near its deepest
+    expect(offset(el)[0]).toBeLessThan(-20);
+
+    vi.advanceTimersByTime(144); // 400 ms: the lunge has crossed home
+    expect(offset(el)[0]).toBeGreaterThan(0);
+    expect(impact).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(144); // 544 ms: first frame past the 540 ms flight
+    expect(impact).toHaveBeenCalledOnce();
+
+    vi.advanceTimersByTime(band.flightMs + band.returnMs);
+  });
+
+  it("stretches the whole swing, impact included, by the pace", () => {
+    const el = card();
+    const impact = vi.fn();
+    const band = COMBAT_STRIKE_BANDS.light;
+    applyCardSlam(el, 400, 0, 2, impact, performance.now(), band);
+
+    vi.advanceTimersByTime(band.flightMs * 2); // 600 ms: last frame before it
+    expect(impact).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(FRAME_MS); // first frame past the paced flight
+    expect(impact).toHaveBeenCalledOnce();
+
+    vi.advanceTimersByTime((band.flightMs + band.returnMs) * 2);
   });
 
   it("cleans up an expired slam without replaying its damage feedback", () => {
