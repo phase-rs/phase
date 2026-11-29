@@ -284,6 +284,12 @@ describe("cardFlightSpecFor zone moves", () => {
     expect(specs.slice(0, FLIGHT_BATCH_MAX).every((spec) => spec !== null)).toBe(true);
     expect(specs.slice(FLIGHT_BATCH_MAX)).toEqual([null, null]);
     expect(specs[FLIGHT_BATCH_MAX - 1]?.delayMs).toBeLessThanOrEqual(500 / 2);
+    // The gap counts the whole batch, including the cards that present
+    // Classic, so a mixed batch keeps one order from first card to last.
+    expect(specs[FLIGHT_BATCH_MAX - 1]?.delayMs).toBeCloseTo(
+      ((FLIGHT_BATCH_MAX - 1) * (500 / 2)) / (count - 1),
+      8,
+    );
   });
 });
 
