@@ -5,6 +5,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::game_state::WaitingFor;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -32,6 +33,17 @@ fn tokens(runner: &GameRunner) -> Vec<ObjectId> {
         .copied()
         .filter(|id| runner.state().objects[id].is_token)
         .collect()
+}
+
+/// The resolution finished: the stack is empty and a player has priority, with
+/// no prompt left unanswered.
+fn assert_resolved(runner: &GameRunner) {
+    assert!(runner.state().stack.is_empty(), "the stack resolved");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "back to priority: {:?}",
+        runner.state().waiting_for
+    );
 }
 
 /// The copied Grizzly Bears token carries the exception's P/T, color, the one
@@ -83,6 +95,7 @@ fn sauron_creates_a_black_wraith_with_menace() {
         .declare_attackers(&[(sauron, AttackTarget::Player(P1))])
         .expect("Sauron attacks");
     runner.advance_until_stack_empty();
+    assert_resolved(&runner);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     let tokens = tokens(&runner);
     assert_eq!(tokens.len(), 1, "one token copy");
@@ -128,6 +141,7 @@ fn kaya_creates_a_white_spirit_with_flying() {
         .activate(kaya, minus_three)
         .target_objects(&[bears])
         .resolve();
+    assert_resolved(&runner);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     let tokens = tokens(&runner);
     assert_eq!(tokens.len(), 1, "one token copy");
@@ -168,6 +182,7 @@ fn will_of_the_temur_creates_a_dragon_with_flying() {
         .modes(&[0])
         .target_objects(&[bears])
         .resolve();
+    assert_resolved(&runner);
     let tokens = tokens(&runner);
     assert_eq!(tokens.len(), 1, "one token copy");
     let token = &runner.state().objects[&tokens[0]];
