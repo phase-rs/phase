@@ -4695,6 +4695,51 @@ fn static_muraganda_petroglyphs() {
         .contains(&ContinuousModification::AddToughness { value: 2 }));
 }
 
+/// CR 113.1 + CR 113.3 + CR 509.1b: Jasmine Boreal of the Seven's static line.
+/// The affected population is this player's creatures with no abilities; the
+/// blocker filter is creatures with abilities, i.e. `Not(HasNoAbilities)` — the
+/// "with abilities" predicate that the type-phrase suffix arm must read.
+#[test]
+fn static_jasmine_boreal_blockers_with_abilities() {
+    let def = parse_static_line(
+        "Creatures you control with no abilities can't be blocked by creatures with abilities.",
+    )
+    .expect("static def");
+    let StaticMode::CantBeBlockedBy { filter } = &def.mode else {
+        panic!("expected CantBeBlockedBy, got {:?}", def.mode);
+    };
+    let TargetFilter::Typed(blocker) = filter else {
+        panic!("expected Typed blocker filter, got {filter:?}");
+    };
+    assert!(
+        blocker.type_filters.contains(&TypeFilter::Creature),
+        "blocker filter must be creatures, got {:?}",
+        blocker.type_filters
+    );
+    assert!(
+        blocker.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Not { prop } if matches!(prop.as_ref(), FilterProp::HasNoAbilities)
+        )),
+        "blocker filter must be Not(HasNoAbilities), got {:?}",
+        blocker.properties
+    );
+    let Some(TargetFilter::Typed(affected)) = &def.affected else {
+        panic!("expected Typed affected filter, got {:?}", def.affected);
+    };
+    assert!(
+        affected.type_filters.contains(&TypeFilter::Creature),
+        "affected must be creatures, got {:?}",
+        affected.type_filters
+    );
+    assert_eq!(affected.controller, Some(ControllerRef::You));
+    assert!(
+        affected.properties.contains(&FilterProp::HasNoAbilities),
+        "affected must be HasNoAbilities, got {:?}",
+        affected.properties
+    );
+}
+
 /// CR 509.1b + CR 609.4 + CR 702.14c: Ur-Drago's landwalk canceller produces
 /// `StaticMode::IgnoreLandwalkForBlocking { qualifier: Some("Swamp") }`.
 #[test]
