@@ -2010,7 +2010,7 @@ pub struct GameObject {
     pub phase_status: PhaseStatus,
 
     /// CR 106.1b + CR 602.2b (issue #6504): Mana type(s) spent to pay this
-    /// object's own activated-ability mana cost, stamped by
+    /// object's own activated-ability mana cost, and each unit's source, stamped by
     /// `pay_ability_mana_cost_with_choices_excluding_and_parent` at
     /// activation-time payment. PURELY A BRIDGE: `push_ability_entry` (the
     /// single authority where an activated ability reaches the stack)
@@ -2025,8 +2025,11 @@ pub struct GameObject {
     /// stack cannot corrupt what that earlier instance observed. Always
     /// empty except transiently between the payment stamp and the very next
     /// `push_ability_entry` call for the same source.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mana_spent_to_activate: Vec<ManaType>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::ability::ActivationManaSpend::is_empty"
+    )]
+    pub mana_spent_to_activate: crate::types::ability::ActivationManaSpend,
 }
 
 /// CR 104.4b compile-time totality guard for `objects_content_eq`/`object_content_eq`
@@ -3594,7 +3597,7 @@ impl GameObject {
             phyrexian_life_paid: 0,
             mana_spent_source_snapshots: Vec::new(),
             phase_status: PhaseStatus::PhasedIn,
-            mana_spent_to_activate: Vec::new(),
+            mana_spent_to_activate: crate::types::ability::ActivationManaSpend::default(),
         }
     }
 
