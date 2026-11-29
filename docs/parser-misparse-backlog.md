@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4439
-- **Total card appearances across root causes:** 4472 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4437
+- **Total card appearances across root causes:** 4470 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -809,7 +809,7 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 
 </details>
 
-### 2. Dropped intervening-if / gating condition (condition: null)  (565 cards)
+### 2. Dropped intervening-if / gating condition (condition: null)  (564 cards)
 
 **Signature.** Trigger/static/replacement/spell condition left null though Oracle has an 'if/while/as long as/unless' game-state gate; the effect resolves unconditionally (CR 603.4 / 608.2c).
 
@@ -1173,7 +1173,6 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 - Overpowering Attack
 - Paladin of Atonement
 - Paliano Vanguard
-- Paragon of Modernity
 - Park Heights Pegasus
 - Pathway Arrows
 - Patient Turtle
@@ -1787,7 +1786,7 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (375 cards)
+### 4. Conjoined / chained second effect clause dropped  (374 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1940,7 +1939,6 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 - Izzet Staticaster
 - Jet's Brainwashing
 - Jetfire, Air Guardian
-- Jetmir's Fixer
 - Judgment Bolt
 - Kaervek's Hex
 - Katabatic Winds

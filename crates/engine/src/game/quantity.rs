@@ -4220,7 +4220,53 @@ pub(crate) fn resolve_mana_spent_to_cast_metric(
             )
         }
     };
-    Some(match metric {
+    Some(mana_spent_metric(
+        state,
+        metric,
+        filter_ctx,
+        spent_amount,
+        spent_colors,
+        source_snapshots,
+    ))
+}
+
+/// CR 602.2b + CR 601.2h: a metric over the resolving activation's own payment
+/// record. A copy carries no record (CR 707.10: it wasn't activated), nor does an
+/// activation that spent no mana; both read 0.
+fn resolve_activation_mana_spent_metric(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    metric: &CastManaSpentMetric,
+    filter_ctx: &FilterContext<'_>,
+) -> i32 {
+    let Some(payment) = ability.and_then(|ability| ability.noted_mana_payment.as_ref()) else {
+        return 0;
+    };
+    let mut colors = crate::types::mana::ColoredManaCount::default();
+    for mana_type in &payment.types {
+        colors.add_type(*mana_type);
+    }
+    mana_spent_metric(
+        state,
+        metric,
+        filter_ctx,
+        u32::try_from(payment.types.len()).unwrap_or(u32::MAX),
+        &colors,
+        &payment.mana_spent_source_snapshots,
+    )
+}
+
+/// CR 106.3 + CR 601.2h: one metric over a payment's amount, per-color tally and
+/// source snapshots — shared by cast and activation payments.
+fn mana_spent_metric(
+    state: &GameState,
+    metric: &CastManaSpentMetric,
+    filter_ctx: &FilterContext<'_>,
+    spent_amount: u32,
+    spent_colors: &crate::types::mana::ColoredManaCount,
+    source_snapshots: &[crate::types::game_state::ManaSpentSourceSnapshot],
+) -> i32 {
+    match metric {
         CastManaSpentMetric::Total => u32_to_i32_saturating(spent_amount),
         CastManaSpentMetric::DistinctColors => {
             usize_to_i32_saturating(spent_colors.distinct_colors())
@@ -4242,7 +4288,7 @@ pub(crate) fn resolve_mana_spent_to_cast_metric(
                 })
                 .count(),
         ),
-    })
+    }
 }
 
 /// Resolve a QuantityExpr with access to the ability's targets.
@@ -6611,6 +6657,16 @@ fn resolve_ref(
                         None
                     }
                 }),
+                // CR 602.2b: the payment record rides on the resolving
+                // activation, not on any object.
+                CastManaObjectScope::ResolvingActivation => {
+                    return resolve_activation_mana_spent_metric(
+                        state,
+                        ability,
+                        metric,
+                        &filter_ctx,
+                    );
+                }
             };
             cast_object
                 .and_then(|id| {

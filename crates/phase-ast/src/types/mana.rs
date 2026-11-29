@@ -2240,7 +2240,12 @@ impl ColoredManaCount {
     /// (Adamant and related checks only care about the five colors, per
     /// CR 207.2c's "of [color]" wording).
     pub fn add_unit(&mut self, unit: &ManaUnit) {
-        let color = match unit.color {
+        self.add_type(unit.color);
+    }
+
+    /// One mana of `mana_type`; colorless adds nothing (see `add_unit`).
+    pub fn add_type(&mut self, mana_type: ManaType) {
+        let color = match mana_type {
             ManaType::White => ManaColor::White,
             ManaType::Blue => ManaColor::Blue,
             ManaType::Black => ManaColor::Black,

@@ -10338,9 +10338,14 @@ fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
     // CR 706.2 + CR 608.2c: "the roll" a die-roll ability's body names is the
     // roll it is resolving for — the triggering DieRolled event's result, which
     // EventContextAmount reads (extract_amount_from_event); "If the roll was N
-    // or higher" gates the instruction it heads.
+    // or higher" gates the instruction it heads. "If you rolled N or higher"
+    // (Mr. House, President and CEO) names the same roll: its trigger is "whenever
+    // you roll a 4 or higher".
     if let Ok((_, n)) = all_consuming(preceded(
-        tag::<_, _, OracleError<'_>>("the roll was "),
+        alt((
+            tag::<_, _, OracleError<'_>>("the roll was "),
+            tag("you rolled "),
+        )),
         terminated(nom_primitives::parse_number, tag(" or higher")),
     ))
     .parse(lower)
@@ -18878,6 +18883,12 @@ mod tests {
             Some(at_least(4)),
             "the production dispatcher reaches the arm"
         );
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 or higher"),
+            parse_die_result_condition("the roll was 6 or higher"),
+        );
+        assert!(parse_die_result_condition("you rolled 6 or higher").is_some());
+        assert_eq!(parse_die_result_condition("you rolled 6"), None);
         assert_eq!(parse_die_result_condition("the roll was 4"), None);
         assert_eq!(
             parse_die_result_condition("the roll was 4 or higher than"),

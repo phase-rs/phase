@@ -13411,7 +13411,8 @@ fn object_scope_is_selected_dependent(scope: &ObjectScope) -> bool {
 
 fn cast_mana_object_scope_is_selected_dependent(scope: &CastManaObjectScope) -> bool {
     match scope {
-        CastManaObjectScope::AbilityTarget => true,
+        // CR 602.2b: the activation's payment rides on the ability itself.
+        CastManaObjectScope::AbilityTarget | CastManaObjectScope::ResolvingActivation => true,
         CastManaObjectScope::SelfObject | CastManaObjectScope::TriggeringSpell => false,
     }
 }
@@ -14013,7 +14014,8 @@ pub enum SubtypeExclusion {
     CreatureTypes,
 }
 
-/// CR 601.2h: Which cast object a mana-spent quantity reads.
+/// CR 601.2h: Which cast object (or, CR 602.2b, which activation) a mana-spent
+/// quantity reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CastManaObjectScope {
     /// The ability's source object, or the entering object in ETB replacement context.
@@ -14024,6 +14026,12 @@ pub enum CastManaObjectScope {
     /// "it"/"that spell" when the condition gates on the targeted spell
     /// (Nix: "Counter target spell if no mana was spent to cast it").
     AbilityTarget,
+    /// CR 602.2b + CR 601.2h: the resolving activated ability's own payment —
+    /// "this ability" in "mana from a Treasure was spent to activate this
+    /// ability" (Jetmir's Fixer, Mr. House). Activation pays its costs exactly as
+    /// casting does, so the same metrics apply; the record travels with that
+    /// activation, not with its source.
+    ResolvingActivation,
 }
 
 /// CR 106.3 + CR 601.2h: What to measure about mana spent to cast a spell.

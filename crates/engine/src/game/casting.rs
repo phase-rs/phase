@@ -27545,12 +27545,21 @@ fn pay_ability_mana_cost_with_choices_excluding_and_parent(
     let spent_units = match &payment {
         ManaCostPayment::Paid(units) | ManaCostPayment::Paused { value: units, .. } => units,
     };
+    // CR 601.2h + CR 602.2b: each unit's source is snapshotted now, while a
+    // sacrificed Treasure still answers from its last known information.
+    let activation_spend = crate::types::ability::ActivationManaSpend {
+        types: spent_units.iter().map(|unit| unit.color).collect(),
+        mana_spent_source_snapshots: spent_units
+            .iter()
+            .filter_map(|unit| mana_spent_source_snapshot(state, unit))
+            .collect(),
+    };
     if let Some(obj) = state
         .objects
         .get_mut(&source_id)
         .filter(|_| !activation_context.is_suspend())
     {
-        obj.mana_spent_to_activate = spent_units.iter().map(|unit| unit.color).collect();
+        obj.mana_spent_to_activate = activation_spend;
     }
 
     Ok(match payment {

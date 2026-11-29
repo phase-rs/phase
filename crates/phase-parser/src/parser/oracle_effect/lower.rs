@@ -54,7 +54,7 @@ use crate::types::ability::{
     PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
     RepeatForTiming, RestrictionPlayerScope, RoundingMode, SpellStackToGraveyardReplacement,
     StaticCondition, StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    TargetSelectionMode, TokenCreationMember, TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -4093,7 +4093,8 @@ pub(super) fn resolve_populated_unsuspect_anaphors(defs: &mut [AbilityDefinition
 
 /// CR 111.1 + CR 707.10: If `cur` is an `Unimplemented` "create N of those
 /// tokens" anaphor, rewrite it as a clone of the `antecedent` token-creation
-/// effect with count set to N. No-op when the shapes don't match.
+/// effect with count set to N; if it is "create that token and <token>", as the
+/// antecedent creation with those members added. No-op when the shapes don't match.
 ///
 /// `pub(crate)` (rather than `pub(super)`) so `oracle::apply_self_replacement_override`
 /// — a sibling module OUTSIDE `oracle_effect` — can call this same single
@@ -4107,6 +4108,25 @@ pub(super) fn resolve_populated_unsuspect_anaphors(defs: &mut [AbilityDefinition
 /// override's effect is left as the raw `Unimplemented` placeholder and the
 /// "instead" swap never produces a real token count (Gather the Townsfolk).
 pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent: &Effect) {
+    if let Some(members) = match_create_that_token_and_members(cur) {
+        // CR 111.1 + CR 608.2c: "create that token and a Treasure token" restates
+        // the replaced creation and adds members to the same instruction.
+        if let Effect::Token {
+            additional_members, ..
+        } = antecedent
+        {
+            let mut restated = antecedent.clone();
+            if let Effect::Token {
+                additional_members: restated_members,
+                ..
+            } = &mut restated
+            {
+                *restated_members = additional_members.iter().cloned().chain(members).collect();
+            }
+            *cur = restated;
+        }
+        return;
+    }
     let Some(count) = match_create_of_those_tokens(cur) else {
         return;
     };
@@ -4231,6 +4251,31 @@ pub(super) fn rewrite_counter_instead_target_from_antecedent(
 /// Match an `Unimplemented` effect whose description is
 /// "create <N> of those tokens" (optionally with a trailing modifier like
 /// "that are tapped and attacking" or "instead"). Returns the parsed count.
+/// CR 111.1 + CR 608.2c: the members an `Unimplemented` "create that token and
+/// <token>[ and <token>]" anaphor adds to the creation it restates (Mr. House,
+/// President and CEO: "instead create that token and a Treasure token"). `None`
+/// unless every added member parses as a token.
+fn match_create_that_token_and_members(effect: &Effect) -> Option<Vec<TokenCreationMember>> {
+    let text = effect.unimplemented_description()?;
+    let lower = text.to_lowercase();
+    let (_, rest) = nom_on_lower(text, &lower, |i| {
+        value((), (tag("create that token"), tag(" and "))).parse(i)
+    })?;
+    let rest = rest.trim().trim_end_matches('.');
+    let rest_lower = rest.to_lowercase();
+    let mut ctx = ParseContext::default();
+    match super::split_create_token_sequence(TextPair::new(rest, &rest_lower)) {
+        Some(items) => items
+            .into_iter()
+            .map(|(original, lower)| {
+                super::token::parse_token_creation_member(original, lower, &mut ctx)
+            })
+            .collect(),
+        None => super::token::parse_token_creation_member(rest, &rest_lower, &mut ctx)
+            .map(|member| vec![member]),
+    }
+}
+
 fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
     // The discriminator is the `tag("create ")` + count/anaphor parse below, read off the
     // recorded description; the gap's name is the parser's verdict on which sub-grammar
