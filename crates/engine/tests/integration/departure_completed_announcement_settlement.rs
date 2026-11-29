@@ -133,6 +133,24 @@ fn assert_priority(runner: &GameRunner, player: PlayerId) {
     );
 }
 
+/// Pass priority until the stack finishes resolving (CR 117.4). The bound turns
+/// a softlock into a test failure instead of a hang.
+fn resolve_stack(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        if runner.state().stack.is_empty() {
+            return;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("PassPriority accepted while resolving");
+    }
+    panic!(
+        "the stack did not empty: stack {:?}, wait {:?}",
+        runner.state().stack,
+        runner.state().waiting_for
+    );
+}
+
 fn cast_spell(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -1045,9 +1063,9 @@ fn shatterskull_board(db: &'static CardDatabase) -> (GameScenario, ObjectId, Obj
     (scenario, spell, p1_creature, p2_creature)
 }
 
-/// Announce the cast and X = 1 through the real cast pipeline. CR 107.3a: X is
+/// Announce the cast and `x` through the real cast pipeline. CR 107.3a: X is
 /// announced as part of casting, before the pool-bounded target count resolves.
-fn cast_shatterskull_for_one(runner: &mut GameRunner, spell: ObjectId) {
+fn cast_shatterskull_with_x(runner: &mut GameRunner, spell: ObjectId, x: u32) {
     cast_spell(runner, spell, CastPaymentMode::Auto);
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
@@ -1055,8 +1073,8 @@ fn cast_shatterskull_for_one(runner: &mut GameRunner, spell: ObjectId) {
         runner.state().waiting_for
     );
     runner
-        .act(GameAction::ChooseX { value: 1 })
-        .expect("announce X = 1");
+        .act(GameAction::ChooseX { value: x })
+        .expect("announce X");
 }
 
 /// The live prompt's slot count and the legal targets for its current slot.
@@ -1091,7 +1109,7 @@ fn f4_a_concession_keeps_the_x1_divided_cast_to_one_target_slot() {
     let (scenario, spell, p1_creature, p2_creature) = shatterskull_board(db);
     let mut runner = scenario.build();
 
-    cast_shatterskull_for_one(&mut runner, spell);
+    cast_shatterskull_with_x(&mut runner, spell, 1);
 
     // REACH: the announcement itself offers exactly one slot, and both survivor
     // creatures are legal in it, so a one-slot rebuild is the cap and not a
@@ -1175,7 +1193,7 @@ fn f4_the_capped_rebuild_rejects_a_second_target() {
     let (scenario, spell, p1_creature, _p2_creature) = shatterskull_board(db);
     let mut runner = scenario.build();
 
-    cast_shatterskull_for_one(&mut runner, spell);
+    cast_shatterskull_with_x(&mut runner, spell, 1);
     runner
         .act(GameAction::Concede { player_id: P3 })
         .expect("P3 concedes while the divided cast announces");
@@ -1211,5 +1229,498 @@ fn f4_the_capped_rebuild_rejects_a_second_target() {
             .any(|entry| entry.source_id == spell),
         "reach: the completed cast is on the stack: {:?}",
         runner.state().stack
+    );
+}
+
+/// R-F4 (F4 discriminator, CR 601.2c + CR 800.4a): Mu Yanling's −3 announces
+/// two creatures. P0 answers slot 0 with their own Bear, which survives P1's
+/// departure; the contraction leaves exactly the slot that Bear fills. The
+/// announced prefix must complete the activation — no second prompt — and the
+/// ability must carry that Bear as its sole target.
+#[test]
+fn f4_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 4);
+    let own_bear = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let leaver_bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate_mu_minus_three(&mut runner, mu);
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Mu Yanling's −3 prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(target_slots.len(), 2, "REACH: up to two offers two slots");
+    assert_eq!(selection.current_slot, 0);
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(own_bear)));
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(leaver_bear)));
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(own_bear)),
+        })
+        .expect("P0 announces their own Bear at slot 0");
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected slot 1, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 2);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(
+        selection.selected_slots,
+        vec![Some(TargetRef::Object(own_bear))]
+    );
+    assert_eq!(
+        target_slots[1].legal_targets.len(),
+        2,
+        "REACH: the second slot still offers both candidates"
+    );
+    assert!(
+        target_slots[1]
+            .legal_targets
+            .contains(&TargetRef::Object(leaver_bear)),
+        "REACH: the leaver's Bear is the intended second target: {:?}",
+        target_slots[1].legal_targets
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while slot 1 is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_ne!(
+        runner.state().objects[&leaver_bear].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the other candidate left the game with its owner"
+    );
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the announced prefix fills the contracted walk; no second prompt: {:?}",
+        runner.state().waiting_for
+    );
+    assert_priority(&runner, P0);
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == mu)
+        .expect("the completed activation is on the stack");
+    assert_eq!(
+        entry
+            .ability()
+            .expect("the stack entry carries its resolved ability")
+            .targets,
+        vec![TargetRef::Object(own_bear)],
+        "CR 601.2c: the announced Bear is the ability's sole target"
+    );
+
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&own_bear].zone,
+        Zone::Hand,
+        "the announced Bear is returned to its owner's hand"
+    );
+    assert_eq!(runner.state().objects[&mu].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&mu].loyalty,
+        Some(1),
+        "the −3 cost was paid when the activation completed"
+    );
+}
+
+/// R-F4n (negative sibling of R-F4): the announced slot 0 names the Bear that
+/// leaves with its owner. The replayed prefix is stale, so the rebuild restarts
+/// at slot 0 with an empty selection; the departed Bear is never a target and
+/// the survivor is still announceable.
+#[test]
+fn f4n_a_departed_announced_target_restarts_the_walk() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 4);
+    let survivor = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let leaver_bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate_mu_minus_three(&mut runner, mu);
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Mu Yanling's −3 prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 2);
+    assert_eq!(selection.current_slot, 0);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(leaver_bear)),
+        })
+        .expect("P0 announces the leaver's Bear at slot 0");
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected slot 1, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(
+        selection.selected_slots,
+        vec![Some(TargetRef::Object(leaver_bear))]
+    );
+    assert_eq!(
+        target_slots[1].legal_targets.len(),
+        2,
+        "REACH: the second slot still offers both candidates"
+    );
+    assert!(
+        target_slots[1]
+            .legal_targets
+            .contains(&TargetRef::Object(survivor)),
+        "REACH: the survivor is the intended second target: {:?}",
+        target_slots[1].legal_targets
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while slot 1 is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the stale prefix must restart instead of completing: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(target_slots.len(), 1, "CR 800.4a: one candidate survived");
+    assert_eq!(selection.current_slot, 0, "the walk restarted at slot 0");
+    assert!(
+        selection.selected_slots.is_empty(),
+        "the departed announced target is discarded: {:?}",
+        selection.selected_slots
+    );
+    assert!(
+        selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(survivor)),
+        "the survivor is still announceable: {:?}",
+        selection.current_legal_targets
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(survivor)),
+        })
+        .expect("answer the restarted walk");
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the restarted walk completes: {:?}",
+        runner.state().waiting_for
+    );
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == mu)
+        .expect("the completed activation is on the stack");
+    assert_eq!(
+        entry
+            .ability()
+            .expect("the stack entry carries its resolved ability")
+            .targets,
+        vec![TargetRef::Object(survivor)],
+        "the departed Bear is never a target"
+    );
+}
+
+/// R-F6 (F4 discriminator, spell route): A Good Day to Pie's "tap up to two
+/// target creatures" announces P0's Bear first. P1's concession removes the
+/// other candidate and contracts the list to the announced Bear, so the cast
+/// completes with no second prompt and carries exactly that target.
+#[test]
+fn f6_an_announced_target_survives_a_departure_on_the_spell_route() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let own_bear = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let leaver_bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Pie's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 2, "REACH: up to two offers two slots");
+    assert_eq!(selection.current_slot, 0);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(own_bear)),
+        })
+        .expect("P0 announces their own Bear at slot 0");
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected slot 1, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(
+        selection.selected_slots,
+        vec![Some(TargetRef::Object(own_bear))]
+    );
+    assert_eq!(
+        target_slots[1].legal_targets.len(),
+        2,
+        "REACH: the second slot still offers both candidates"
+    );
+    assert!(
+        target_slots[1]
+            .legal_targets
+            .contains(&TargetRef::Object(leaver_bear)),
+        "REACH: the leaver's Bear is the intended second target: {:?}",
+        target_slots[1].legal_targets
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while slot 1 is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the announced prefix fills the contracted walk; no second prompt: {:?}",
+        runner.state().waiting_for
+    );
+    assert_priority(&runner, P0);
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == spell)
+        .expect("the completed cast is on the stack");
+    assert_eq!(
+        entry
+            .ability()
+            .expect("the stack entry carries its resolved ability")
+            .targets,
+        vec![TargetRef::Object(own_bear)],
+        "CR 601.2c: the announced Bear is the spell's sole target"
+    );
+
+    resolve_stack(&mut runner);
+    assert!(
+        runner.state().objects[&own_bear].tapped,
+        "the announced Bear is tapped when the spell resolves"
+    );
+}
+
+/// R-F5 (F4 discriminator, divided damage at X = 2): the announcement offers
+/// two slots over P1's and P2's creatures. P0 answers slot 0 with P1's Bear;
+/// P2's concession contracts the list to that announced target. The cast
+/// completes without a second target prompt, and the division records the whole
+/// pool on the surviving target.
+#[test]
+fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (mut scenario, spell, p1_creature, p2_creature) = shatterskull_board(db);
+    // {X}{R}{R} at X = 2 needs four red mana; the board helper builds three.
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+
+    cast_shatterskull_with_x(&mut runner, spell, 2);
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Shatterskull's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        target_slots.len(),
+        2,
+        "CR 601.2d: X = 2 divides among up to two targets"
+    );
+    assert_eq!(selection.current_slot, 0);
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(p1_creature)));
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(p2_creature)));
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(p1_creature)),
+        })
+        .expect("P0 announces P1's Bear at slot 0");
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected slot 1, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(
+        selection.selected_slots,
+        vec![Some(TargetRef::Object(p1_creature))]
+    );
+    assert_eq!(
+        target_slots[1].legal_targets.len(),
+        2,
+        "REACH: the second slot still offers both candidates"
+    );
+    assert!(
+        target_slots[1]
+            .legal_targets
+            .contains(&TargetRef::Object(p2_creature)),
+        "REACH: P2's Bear is the intended second target: {:?}",
+        target_slots[1].legal_targets
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes while slot 1 is open");
+
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+    assert_ne!(
+        runner.state().objects[&p2_creature].zone,
+        Zone::Battlefield,
+        "CR 800.4a: the other candidate left the game with its owner"
+    );
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the announced prefix fills the contracted walk; no second prompt: {:?}",
+        runner.state().waiting_for
+    );
+    if let WaitingFor::DistributeAmong { total, targets, .. } = runner.state().waiting_for.clone() {
+        assert_eq!(total, 2, "the division pool is X = 2");
+        assert_eq!(targets, vec![TargetRef::Object(p1_creature)]);
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(p1_creature), 2)],
+            })
+            .expect("the single target receives the whole pool");
+    } else {
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "unexpected wait after the completion: {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == spell)
+        .expect("the completed cast is on the stack");
+    let ability = entry
+        .ability()
+        .expect("the stack entry carries its resolved ability");
+    assert_eq!(
+        ability.targets,
+        vec![TargetRef::Object(p1_creature)],
+        "CR 601.2c: the announced Bear is the spell's sole target"
+    );
+    let distribution = ability
+        .distribution
+        .as_ref()
+        .expect("CR 601.2d: the announced division is recorded on the ability");
+    assert_eq!(
+        distribution,
+        &vec![(TargetRef::Object(p1_creature), 2)],
+        "the entire X = 2 pool is divided to the sole target"
+    );
+    assert_eq!(
+        distribution.iter().map(|(_, amount)| *amount).sum::<u32>(),
+        2,
+        "the division accounts for the whole pool"
     );
 }

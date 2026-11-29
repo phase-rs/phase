@@ -1448,9 +1448,11 @@ pub(super) fn top_pending_trigger_has_no_legal_required_targets(
 /// judged on what remains; a prefix that no longer extends (a target left the
 /// game, or a cross-target constraint can no longer be met) falls back to the
 /// rebuilt state's empty-prefix question, exactly as
-/// `rebuild_target_selection_progress` restarts the walk at slot 0. With no live
-/// prompt (a stale construction cursor), the pending trigger's constraints and
-/// an empty prefix are used.
+/// `rebuild_target_selection_progress` restarts the walk when the prefix no
+/// longer validates. A prefix that fills the contracted slot list replays to a
+/// completed walk instead of restarting. With no live prompt (a stale
+/// construction cursor), the pending trigger's constraints and an empty prefix
+/// are used.
 fn pending_trigger_prompt_has_no_legal_target_assignment(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1478,8 +1480,10 @@ fn pending_trigger_prompt_has_no_legal_target_assignment(
     // The slots were just rebuilt from the entry's ability, so legality is read
     // from the post-departure board rather than the slot sets captured when the
     // prompt opened. A stale prefix must not decide unanswerability: the prompt
-    // rebuild (`rebuild_target_selection_progress`) restarts at slot 0 when the
-    // prefix no longer validates, so this predicate must ask the same question.
+    // rebuild (`rebuild_target_selection_progress`) restarts at slot 0 only when
+    // the prefix no longer validates (a prefix that fills the rebuilt list
+    // replays to a completed walk), so this predicate must ask the same
+    // question.
     // Try the prefix first (it preserves the chooser's already-decided slots);
     // only when no completion extends it does the rebuilt state decide. A
     // prefix longer than the rebuilt slot list cannot extend anything and is

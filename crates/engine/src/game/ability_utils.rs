@@ -2176,10 +2176,14 @@ pub(crate) fn prompt_actor_for_selection(
 /// departure can name a legal set that no longer exists.
 ///
 /// Returns the freshly built slot set alongside the progress replayed from the
-/// already-decided `selected_prefix`. A prefix that no longer validates (its
-/// target left the game) or that already covers every slot is stale prompt
-/// data, not a selection made on the current board: the walk restarts at the
-/// first slot rather than carrying an impossible assignment forward.
+/// already-decided `selected_prefix`. A non-empty prefix that fits the rebuilt
+/// list is replayed (CR 601.2c: an announced choice persists). A departure can
+/// contract the list around that prefix, in which case the replay fills every
+/// rebuilt slot and returns a completed walk for the caller's completion
+/// branch. A prefix that no longer validates (its target left the game) or that
+/// is longer than the rebuilt list is stale prompt data, not a selection made
+/// on the current board: the walk restarts at the first slot rather than
+/// carrying an impossible assignment forward.
 ///
 /// The rebuilt slot set is bounded by the same distribution cap the
 /// announcement applied (CR 601.2d), so a departure cannot widen a divided
@@ -2229,24 +2233,25 @@ pub(crate) fn rebuild_target_selection_progress_for_slots(
     // CR 601.2c: replay the prefix from the slot count the prompt had reached;
     // `build_target_selection_progress_for_ability` also auto-advances slots
     // that lost every legal target, so the rebuilt prompt can move forward but
-    // never back.
-    if !selected_prefix.is_empty() && selected_prefix.len() < target_slots.len() {
-        let replayed = build_target_selection_progress_for_ability(
+    // never back. A prefix that fills the rebuilt list is a completed walk: the
+    // departure contracted the list around the announced choices, so the replay
+    // validates them and returns `current_slot == target_slots.len()` with
+    // nothing left to ask.
+    if !selected_prefix.is_empty() && selected_prefix.len() <= target_slots.len() {
+        if let Ok(selection) = build_target_selection_progress_for_ability(
             state,
             ability,
             target_slots,
             constraints,
             selected_prefix.len(),
             selected_prefix.to_vec(),
-        )
-        .ok()
-        .filter(|selection| selection.current_slot < target_slots.len());
-        if let Some(selection) = replayed {
+        ) {
             return Ok(selection);
         }
     }
-    // CR 601.2c + CR 603.3d: stale prefix, or a prefix that already completed
-    // the walk — begin again at the first slot.
+    // CR 601.2c + CR 603.3d + CR 800.4a: a prefix that no longer validates (its
+    // target left the game) or that is longer than the rebuilt slot list is
+    // stale prompt data — begin again at the first slot.
     begin_target_selection_for_ability(state, ability, target_slots, constraints)
 }
 
@@ -32371,9 +32376,101 @@ mod tests {
             .contains(&TargetRef::Object(second)));
     }
 
+    /// CR 601.2c + CR 115.6: an "up to two target creatures" declaration over
+    /// one creature offers a single optional slot, the shape a departure
+    /// contracts a live two-slot walk to.
+    fn up_to_two_self_creature_target_slots(
+        source: ObjectId,
+        controller: PlayerId,
+    ) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            },
+            Vec::new(),
+            source,
+            controller,
+        );
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 2));
+        ability
+    }
+
+    /// CR 601.2c + CR 800.4a: a departure contracted the rebuilt list to the
+    /// one slot the announced prefix already fills. Replaying that prefix is a
+    /// completed walk — the announced target persists and there is nothing left
+    /// to ask — not stale prompt data that restarts at slot 0.
+    #[test]
+    fn rebuild_target_selection_keeps_a_prefix_that_fills_the_contracted_list() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let only = create_creature(&mut state, PlayerId(0), CardId(2), "Only Bear");
+        let ability = up_to_two_self_creature_target_slots(source, PlayerId(0));
+        let prefix = vec![Some(TargetRef::Object(only))];
+
+        // REACH: the same contracted board still starts an unanswered walk at
+        // slot 0 with the survivor legal.
+        let (empty_slots, empty_selection) =
+            rebuild_target_selection_progress(&state, &ability, None, &[], &[])
+                .expect("the same board starts a walk");
+        assert_eq!(empty_slots.len(), 1);
+        assert_eq!(empty_selection.current_slot, 0);
+        assert!(empty_selection.selected_slots.is_empty());
+        assert!(empty_selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(only)));
+
+        let (target_slots, selection) =
+            rebuild_target_selection_progress(&state, &ability, None, &[], &prefix)
+                .expect("a filling prefix replays as a completed walk");
+        assert_eq!(target_slots.len(), 1, "the list is contracted to one slot");
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, prefix);
+        assert!(
+            selection.current_legal_targets.is_empty(),
+            "a completed walk has nothing left to offer"
+        );
+    }
+
+    /// CR 601.2c + CR 603.3d: a filling prefix whose target is no longer legal
+    /// is stale prompt data. The replay rejects it, so the rebuild restarts at
+    /// slot 0 with an empty selection rather than completing on a departed
+    /// target.
+    #[test]
+    fn rebuild_target_selection_restarts_when_the_filling_prefix_is_stale() {
+        let mut state = GameState::new_two_player(601);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Rebuild Source".into(),
+            Zone::Battlefield,
+        );
+        let only = create_creature(&mut state, PlayerId(0), CardId(2), "Only Bear");
+        let ability = up_to_two_self_creature_target_slots(source, PlayerId(0));
+        let stale = vec![Some(TargetRef::Object(ObjectId(999_999)))];
+
+        let (target_slots, selection) =
+            rebuild_target_selection_progress(&state, &ability, None, &[], &stale)
+                .expect("a stale filling prefix restarts instead of failing");
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(only)));
+    }
+
     /// CR 603.3d + CR 800.4a: a prefix naming a target that no longer exists is
     /// stale prompt data; the rebuild restarts at the first slot instead of
-    /// carrying an impossible selection forward.
+    /// carrying an impossible selection forward. The prefix is replayed even
+    /// when it fills the rebuilt list, but the departed target fails validation,
+    /// so the walk still restarts.
     #[test]
     fn rebuild_target_selection_restarts_when_the_prefix_is_stale() {
         let mut state = GameState::new_two_player(601);
