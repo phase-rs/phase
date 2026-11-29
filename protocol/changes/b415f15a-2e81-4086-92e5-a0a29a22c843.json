@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Paired fights (Ezuri's Predation). WaitingFor::ChooseObjectsSelection gains the optional decision_subject_id: the object a single pick is for, such as the creature or token a pairing pick matches; the viewer projection clears it for a hidden-zone object, and forwards a face-down battlefield subject unnamed. An old peer ignores it and shows the pick without naming or marking the object it is for, so the controller's matching choice loses the information that makes it meaningful. Serialized SpellContext gains fight_pairing (a paired fight's frozen members, pinned fighters and chosen pairs), and Effect::ResumeDamageBatch gains occurrences (a parked multi-pair damage batch's per-pair Fight completion count, omitted at one). Viewer projections clear the resolution frames that park them, and persisted resolution state carrying them moves to RESOLUTION_STATE_WIRE_VERSION 18, which a version-17 reader refuses."
+}

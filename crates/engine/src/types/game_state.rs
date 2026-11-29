@@ -25616,6 +25616,20 @@ pub enum WaitingFor {
     /// is accepted as the same answer — it is never a target.
     ChooseObjectsSelection {
         player: PlayerId,
+        /// CR 608.2c + CR 608.2d: display-only identity of the object this single
+        /// pick (`max == Some(1)`) is for, when one instruction asks for a separate
+        /// choice per object (an object-to-object matching). Latched by the
+        /// producer when the prompt is raised, so the chooser sees which object the
+        /// answer is matched with; the answer's recording authority remains the
+        /// parked continuation's own record, and `eligible`, `min` and `max` are
+        /// unchanged. Producers with no such object supply `None`. The viewer
+        /// projection clears it when the viewer may neither identify nor locate
+        /// that object: a hidden-zone, face-down exiled or nonexistent subject is
+        /// cleared (CR 400.2 + CR 406.3); a battlefield subject is forwarded even
+        /// face down (CR 400.2 + CR 708.6), and the client names it only when the
+        /// engine marks it `display_visible_to_viewer` (CR 708.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_subject_id: Option<ObjectId>,
         /// Eligible battlefield permanents matching the effect's filter, and, for
         /// a described damage recipient, players.
         eligible: Vec<TargetRef>,
@@ -70721,6 +70735,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
 
         let waiting = WaitingFor::ChooseObjectsSelection {
             player: PlayerId(0),
+            decision_subject_id: None,
             eligible: vec![TargetRef::Object(ObjectId(1))],
             min: 1,
             max: Some(2),
@@ -70729,9 +70744,30 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let json = serde_json::to_value(&waiting).expect("serialize bounded prompt");
         assert_eq!(json["data"]["min"], 1);
         assert_eq!(json["data"]["max"], 2);
+        assert!(
+            json["data"].get("decision_subject_id").is_none(),
+            "an absent subject must not reach the wire"
+        );
         assert_eq!(
             serde_json::from_value::<WaitingFor>(json).expect("roundtrip bounded prompt"),
             waiting
+        );
+
+        // CR 608.2d: a single pick that names the object it is for publishes the
+        // display subject and round-trips it.
+        let subject_pick = WaitingFor::ChooseObjectsSelection {
+            player: PlayerId(0),
+            decision_subject_id: Some(ObjectId(9)),
+            eligible: vec![TargetRef::Object(ObjectId(1))],
+            min: 1,
+            max: Some(1),
+            trigger_event: None,
+        };
+        let json = serde_json::to_value(&subject_pick).expect("serialize subject pick");
+        assert_eq!(json["data"]["decision_subject_id"], 9);
+        assert_eq!(
+            serde_json::from_value::<WaitingFor>(json).expect("roundtrip subject pick"),
+            subject_pick
         );
 
         let legacy = r#"{
@@ -70741,6 +70777,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(matches!(
             serde_json::from_str::<WaitingFor>(legacy).expect("legacy prompt remains parseable"),
             WaitingFor::ChooseObjectsSelection {
+                decision_subject_id: None,
                 min: 0,
                 max: None,
                 ..

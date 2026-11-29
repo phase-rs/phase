@@ -957,6 +957,8 @@
     "chooseTokenHost": "Choose a host for the token",
     "chooseOneHighlighted": "Choose one of the highlighted options",
     "chooseUpToOneHighlighted": "Choose up to one of the highlighted options",
+    "chooseOneHighlightedFor": "Choose one of the highlighted options for {{subject}}",
+    "chooseUpToOneHighlightedFor": "Choose up to one of the highlighted options for {{subject}}",
     "tapUntappedCreatures_one": "Tap {{count}} untapped creature",
     "tapUntappedCreatures_other": "Tap {{count}} untapped creatures",
     "sacrificeExact_one": "Sacrifice {{count}} permanent",

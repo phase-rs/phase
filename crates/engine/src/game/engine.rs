@@ -17481,6 +17481,8 @@ fn apply_non_priority_pass_action(
         (
             WaitingFor::ChooseObjectsSelection {
                 player,
+                // Display-only (CR 608.2d prompt subject): the answer authority never reads it.
+                decision_subject_id: _,
                 eligible,
                 min,
                 max,
@@ -17507,6 +17509,7 @@ fn apply_non_priority_pass_action(
         (
             WaitingFor::ChooseObjectsSelection {
                 player,
+                decision_subject_id: _,
                 eligible,
                 min,
                 max: max @ Some(1),

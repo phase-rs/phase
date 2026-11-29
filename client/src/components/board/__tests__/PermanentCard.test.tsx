@@ -3298,4 +3298,184 @@ describe("PermanentCard", () => {
       expect(permanentNode()!.style.visibility).toBe("hidden");
     });
   });
+
+  // CR 608.2c + CR 608.2d: the board marks the permanent the current single pick
+  // is for, by the engine-provided `decision_subject_id` alone. A Beast (7, P0's)
+  // is the one eligible candidate; two display-identical opposing Soldier tokens
+  // (9 and 10, P1's) are possible subjects.
+  describe("object-pick subject marker", () => {
+    type SubjectPickData = {
+      player?: number;
+      decision_subject_id?: number;
+      min?: number;
+      max?: number;
+    };
+
+    function makeSubjectState(
+      waitingData: SubjectPickData,
+      objectOverrides: Record<number, Partial<GameObject>> = {},
+    ): GameState {
+      // A `display_visible_to_viewer: undefined` override stands for the omitted key,
+      // the wire shape the engine sends when the flag is false.
+      const withOverrides = (object: GameObject): GameObject => {
+        const { display_visible_to_viewer, ...rest } = { ...object, ...objectOverrides[object.id] };
+        return display_visible_to_viewer === undefined ? rest : { ...rest, display_visible_to_viewer };
+      };
+      const soldier = (id: number) => makeObject({
+        id,
+        card_id: id,
+        name: "Soldier",
+        owner: 1,
+        controller: 1,
+        is_token: true,
+        power: 1,
+        toughness: 1,
+        base_power: 1,
+        base_toughness: 1,
+        color: ["White"],
+        base_color: ["White"],
+        display_visible_to_viewer: true,
+      });
+      const beast = makeObject({
+        id: 7,
+        card_id: 7,
+        name: "Phyrexian Beast",
+        is_token: true,
+        power: 4,
+        toughness: 4,
+        base_power: 4,
+        base_toughness: 4,
+        display_visible_to_viewer: true,
+      });
+      return buildGameState({
+        players: buildPlayers([0, 1]),
+        objects: buildObjectMap(...[beast, soldier(9), soldier(10)].map(withOverrides)),
+        battlefield: [7, 9, 10],
+        exile: [],
+        stack: [],
+        waiting_for: {
+          type: "ChooseObjectsSelection",
+          data: { player: 0, eligible: [{ Object: 7 }], min: 1, max: 1, ...waitingData },
+        },
+      });
+    }
+
+    function seed(gameState: GameState) {
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+    }
+
+    function renderCards(cards: Array<{ id: number; coveredIds?: number[] }>) {
+      return render(
+        <BoardInteractionContext.Provider
+          value={{
+            activatableObjectIds: new Set(),
+            blockableAttackerIds: new Set(),
+            boardChoiceObjectIds: new Set(),
+            committedAttackerIds: new Set(),
+            incomingAttackerCounts: new Map(),
+            manaTappableObjectIds: new Set(),
+            selectableSacrificeObjectIds: new Set(),
+            selectableManaCostCreatureIds: new Set(),
+            undoableTapObjectIds: new Set(),
+            validAttackerIds: new Set(),
+            validTargetObjectIds: new Set([7]),
+          }}
+        >
+          {cards.map(({ id, coveredIds }) => (
+            <PermanentCard key={id} objectId={id} coveredIds={coveredIds} />
+          ))}
+        </BoardInteractionContext.Provider>,
+      );
+    }
+
+    const subjectMarks = (container: HTMLElement) =>
+      container.querySelectorAll('[data-decision-subject="true"]');
+    const cardOf = (container: HTMLElement, id: number) =>
+      container.querySelector<HTMLElement>(`[data-object-id="${id}"]`);
+    const candidateGlow = (container: HTMLElement) =>
+      cardOf(container, 7)?.querySelector('[data-card-affordance-highlight="true"]')?.className;
+
+    it("marks the subject's card by id, apart from the candidate", () => {
+      seed(makeSubjectState({ decision_subject_id: 9 }));
+      const { container } = renderCards([{ id: 7 }, { id: 9 }]);
+
+      expect(candidateGlow(container)).toContain("ring-lime-300");
+      const marks = subjectMarks(container);
+      expect(marks).toHaveLength(1);
+      expect(cardOf(container, 9)!.contains(marks[0])).toBe(true);
+      expect(cardOf(container, 7)!.querySelector('[data-decision-subject="true"]')).toBeNull();
+    });
+
+    it("tells two same-named subjects apart by id", () => {
+      seed(makeSubjectState({ decision_subject_id: 9 }));
+      let { container } = renderCards([{ id: 9 }, { id: 10 }]);
+
+      let marks = subjectMarks(container);
+      expect(marks).toHaveLength(1);
+      expect(cardOf(container, 9)!.contains(marks[0])).toBe(true);
+      expect(cardOf(container, 10)!.contains(marks[0])).toBe(false);
+
+      cleanup();
+      seed(makeSubjectState({ decision_subject_id: 10 }));
+      ({ container } = renderCards([{ id: 9 }, { id: 10 }]));
+
+      marks = subjectMarks(container);
+      expect(marks).toHaveLength(1);
+      expect(cardOf(container, 10)!.contains(marks[0])).toBe(true);
+      expect(cardOf(container, 9)!.contains(marks[0])).toBe(false);
+    });
+
+    // CR 708.6: which face-down permanent the pick is for is public, so the engine
+    // forwards its id and the board marks it with no gate of its own. The override
+    // is the projected wire shape of an opposing face-down permanent (CR 708.5).
+    it("marks a forwarded face-down subject", () => {
+      seed(makeSubjectState(
+        { decision_subject_id: 9 },
+        { 9: { face_down: true, name: "Hidden Card", display_visible_to_viewer: undefined } },
+      ));
+      const { container } = renderCards([{ id: 7 }, { id: 9 }, { id: 10 }]);
+
+      expect(candidateGlow(container)).toContain("ring-lime-300");
+      const marks = subjectMarks(container);
+      expect(marks).toHaveLength(1);
+      expect(cardOf(container, 9)!.contains(marks[0])).toBe(true);
+    });
+
+    // Non-discriminating guard: a cleared subject reaches the client as an absent
+    // id, which leaves the board unmarked with or without a client-side gate.
+    it("marks nothing when the engine sends no subject", () => {
+      seed(makeSubjectState({}));
+      const { container } = renderCards([{ id: 7 }, { id: 9 }, { id: 10 }]);
+
+      expect(candidateGlow(container)).toContain("ring-lime-300");
+      expect(subjectMarks(container)).toHaveLength(0);
+    });
+
+    it.each([
+      ["another player's pick", { decision_subject_id: 9, player: 1 }],
+      ["a multi-pick selection", { decision_subject_id: 9, max: 2 }],
+    ] as const)("marks nothing for %s", (_label, waitingData) => {
+      seed(makeSubjectState(waitingData));
+      const { container } = renderCards([{ id: 7 }, { id: 9 }, { id: 10 }]);
+
+      expect(subjectMarks(container)).toHaveLength(0);
+    });
+
+    it("marks a collapsed pile only when it covers the subject", () => {
+      seed(makeSubjectState({ decision_subject_id: 9 }));
+      let { container } = renderCards([{ id: 10, coveredIds: [10, 9] }]);
+
+      const marks = subjectMarks(container);
+      expect(marks).toHaveLength(1);
+      expect(cardOf(container, 10)!.contains(marks[0])).toBe(true);
+
+      cleanup();
+      seed(makeSubjectState({ decision_subject_id: 9 }));
+      ({ container } = renderCards([{ id: 10, coveredIds: [10] }]));
+
+      expect(subjectMarks(container)).toHaveLength(0);
+    });
+  });
 });

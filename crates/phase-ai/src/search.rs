@@ -19409,6 +19409,7 @@ mod tests {
         );
         state.waiting_for = WaitingFor::ChooseObjectsSelection {
             player: ai,
+            decision_subject_id: None,
             eligible: vec![TargetRef::Object(first), TargetRef::Object(second)],
             min: 1,
             max: Some(2),

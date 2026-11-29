@@ -919,6 +919,8 @@
     "chooseTokenHost": "Elige un anfitrión para la ficha",
     "chooseOneHighlighted": "Elige una de las opciones resaltadas",
     "chooseUpToOneHighlighted": "Elige hasta una de las opciones resaltadas",
+    "chooseOneHighlightedFor": "Elige una de las opciones resaltadas para {{subject}}",
+    "chooseUpToOneHighlightedFor": "Elige hasta una de las opciones resaltadas para {{subject}}",
     "tapUntappedCreatures_one": "Gira {{count}} criatura sin girar",
     "tapUntappedCreatures_other": "Gira {{count}} criaturas sin girar",
     "chooseTargetOf": "Elige el objetivo {{current}} de {{total}}",

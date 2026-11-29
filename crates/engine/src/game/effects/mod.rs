@@ -30264,6 +30264,7 @@ fn resolve_chain_body(
                 state.park_ability_continuation(PendingContinuation::new(Box::new(parked), state));
                 state.waiting_for = WaitingFor::ChooseObjectsSelection {
                     player: ability.controller,
+                    decision_subject_id: None,
                     eligible: candidates,
                     min: 1,
                     max: Some(1),

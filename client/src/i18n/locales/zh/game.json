@@ -2763,6 +2763,8 @@
     "chooseTokenHost": "选择一个衍生物的宿主",
     "chooseOneHighlighted": "从高亮选项中选择一个",
     "chooseUpToOneHighlighted": "从高亮选项中最多选择一个",
+    "chooseOneHighlightedFor": "为{{subject}}从高亮选项中选择一个",
+    "chooseUpToOneHighlightedFor": "为{{subject}}从高亮选项中最多选择一个",
     "collapseDescription": "收起",
     "confirmSacrifice": "牺牲（{{selected}}/{{count}}）",
     "confirmTap": "确认横置（{{selected}}/{{count}}）",

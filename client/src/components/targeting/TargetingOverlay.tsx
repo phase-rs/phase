@@ -164,6 +164,19 @@ export function TargetingOverlay() {
   const isChooseObjectsSinglePick = waitingFor?.type === "ChooseObjectsSelection" && waitingFor.data.max === 1;
   // Skip (choose nothing) only when the engine-published `min` admits an empty selection.
   const canSkipObjectChoice = isChooseObjectsSinglePick && waitingFor.data.min === 0;
+  // CR 608.2c + CR 608.2d: the object this single pick is for, published by the
+  // engine as `decision_subject_id` (the board marks the same id, PermanentCard.tsx).
+  // CR 708.5: it is named only when the engine marks the object display-visible to
+  // this viewer; the engine omits `display_visible_to_viewer` when false, so only
+  // `true` names it. A subject this viewer may not look at (such as another player's
+  // face-down permanent), an unresolvable id, or no subject leaves the generic prompt;
+  // the viewer's own face-down permanent is display-visible to it and is named (CR 708.5).
+  const chooseObjectsSubject = isChooseObjectsSinglePick && waitingFor.data.decision_subject_id != null
+    ? objects?.[waitingFor.data.decision_subject_id]
+    : undefined;
+  const chooseObjectsSubjectName = chooseObjectsSubject?.display_visible_to_viewer === true
+    ? chooseObjectsSubject.name
+    : undefined;
   // CR 115.7: Name the spell/ability being retargeted (the entry the redirect
   // resolved onto), so the player knows what they are choosing a new target for.
   const retargetSpellName = isRetargetChoice
@@ -320,9 +333,13 @@ export function TargetingOverlay() {
             : isChooseTokenHost
               ? t("targeting.chooseTokenHost")
             : isChooseObjectsSinglePick
-              ? (waitingFor.data.min === 0
-                  ? t("targeting.chooseUpToOneHighlighted")
-                  : t("targeting.chooseOneHighlighted"))
+              ? (chooseObjectsSubjectName != null
+                  ? (waitingFor.data.min === 0
+                      ? t("targeting.chooseUpToOneHighlightedFor", { subject: chooseObjectsSubjectName })
+                      : t("targeting.chooseOneHighlightedFor", { subject: chooseObjectsSubjectName }))
+                  : (waitingFor.data.min === 0
+                      ? t("targeting.chooseUpToOneHighlighted")
+                      : t("targeting.chooseOneHighlighted")))
             : isRetargetChoice
               ? (retargetSpellName
                   ? t("targeting.chooseNewTargetForSpell", { spell: retargetSpellName })

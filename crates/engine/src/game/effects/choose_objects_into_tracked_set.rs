@@ -108,6 +108,7 @@ pub fn resolve(
     // `current_trigger_event`, so this clone captures the real event.
     state.waiting_for = WaitingFor::ChooseObjectsSelection {
         player: chooser,
+        decision_subject_id: None,
         eligible,
         min,
         max,
