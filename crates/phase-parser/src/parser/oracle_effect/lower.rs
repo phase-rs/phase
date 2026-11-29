@@ -9798,7 +9798,8 @@ fn parse_exact_target_cardinality(input: &str) -> OracleResult<'_, MultiTargetSp
 /// `parse_target_with_ctx` — the same grandfathered handling as
 /// `strip_optional_target_prefix`. The bare-plural `other targets` arm
 /// (Drakuseth's "up to two other targets") consumes the noun too; its caller
-/// supplies the same any-other-target filter as Arc Trail's "another target".
+/// supplies `FilterProp::OtherThanEarlierTargets` (other than the earlier
+/// targets; the source stays legal).
 fn parse_each_of_target_noun(input: &str) -> OracleResult<'_, EachOfTargetNoun> {
     alt((
         value(
@@ -9828,7 +9829,7 @@ fn parse_each_of_target_noun(input: &str) -> OracleResult<'_, EachOfTargetNoun> 
 ///
 /// `other` on the BARE-PLURAL arm ("each of up to two other targets",
 /// Drakuseth, Maw of Flames) keeps its CR 115.3 cross-slot distinctness through
-/// the any-other-target filter (`FilterProp::Another` on an untyped filter),
+/// `FilterProp::OtherThanEarlierTargets` on an untyped filter,
 /// which target selection already enforces against earlier announced targets.
 ///
 /// Each `alt` arm is a COMPLETE `(cardinality, multispace1, noun)` tuple so a
@@ -9896,9 +9897,11 @@ pub(super) fn parse_each_of_up_to_damage_target<'a>(
     Some(match noun {
         EachOfTargetNoun::AnyTargets => (TargetFilter::Any, remainder),
         // CR 115.3 + CR 601.2c: "other" excludes the targets announced
-        // before this one; the same filter as Arc Trail's "another target".
+        // before this one, and nothing else: the source stays a legal target.
         EachOfTargetNoun::AnyOtherTargets => (
-            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another])),
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::OtherThanEarlierTargets]),
+            ),
             remainder,
         ),
         EachOfTargetNoun::Typed => {

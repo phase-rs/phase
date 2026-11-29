@@ -37,6 +37,21 @@ fn answer_targets(runner: &mut GameRunner, answers: &[Option<TargetRef>]) {
     }
 }
 
+/// CR 608.2: the ability finished resolving: nothing is left on the stack and
+/// priority is back.
+fn assert_resolved(runner: &GameRunner) {
+    assert!(
+        runner.state().stack.is_empty(),
+        "{:?}",
+        runner.state().stack
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
 fn trick_shot_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -68,6 +83,7 @@ fn trick_shot_hits_the_token_it_chose() {
     let (mut runner, giant, token, spell) = trick_shot_board();
     runner.cast(spell).target_objects(&[giant, token]).commit();
     runner.advance_until_stack_empty();
+    assert_resolved(&runner);
     assert_eq!(runner.state().objects[&giant].damage_marked, 6);
     assert_eq!(runner.state().objects[&token].damage_marked, 2);
 }
@@ -79,6 +95,7 @@ fn trick_shot_with_no_second_target_damages_only_the_first() {
     // listed objects run out.
     runner.cast(spell).target_object(giant).commit();
     runner.advance_until_stack_empty();
+    assert_resolved(&runner);
     assert_eq!(runner.state().objects[&giant].damage_marked, 6);
     assert_eq!(runner.state().objects[&token].damage_marked, 0);
 }
@@ -110,6 +127,7 @@ fn firewheeler_with_no_second_target_damages_only_the_opponent() {
         let second = choose_creature.then_some(TargetRef::Object(bear));
         answer_targets(&mut runner, &[Some(TargetRef::Player(P1)), second]);
         runner.advance_until_stack_empty();
+        assert_resolved(&runner);
 
         assert_eq!(
             runner.state().players[1].life,
@@ -154,6 +172,7 @@ fn drakuseth_attacks(
         .unwrap();
     answer_targets(&mut runner, &answers(wurm, giant));
     runner.advance_until_stack_empty();
+    assert_resolved(&runner);
     (runner, wurm, giant)
 }
 
@@ -237,4 +256,35 @@ fn firewheeler_opponent_target_is_mandatory() {
     assert!(runner
         .act(GameAction::ChooseTarget { target: None })
         .is_err());
+}
+
+/// CR 115.3: "other" separates the later targets from the first one only, so
+/// Drakuseth itself is a legal "other target".
+#[test]
+fn drakuseth_can_choose_itself_as_an_other_target() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakuseth = scenario
+        .add_creature(P0, "Drakuseth, Maw of Flames", 7, 7)
+        .as_legendary()
+        .with_subtypes(vec!["Dragon"])
+        .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
+        .unwrap();
+    answer_targets(
+        &mut runner,
+        &[
+            Some(TargetRef::Player(P1)),
+            Some(TargetRef::Object(drakuseth)),
+            None,
+        ],
+    );
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+    assert_eq!(runner.state().players[1].life, 20 - 4);
+    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 3);
 }

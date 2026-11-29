@@ -215,6 +215,7 @@ face = [
   { key = "bloodcrazed hoplite", class = "wrong_object", clauses = ["Heroic — Whenever you cast a spell that targets this creature, put a +1/+1 counter on it."] },
   { key = "bloodspore thrinax", class = "wrong_object", clauses = ["Each other creature you control enters with an additional X +1/+1 counters on it, where X is the number of +1/+1 counters on this creature."] },
   { key = "bloodthirster", class = "dropped_qualifier", clauses = ["This creature can't attack a player it has already attacked this turn."] },
+  { key = "blue dragon", class = "target_wrong", clauses = ["up to one other target creature gets -2/-0", "and up to one other target creature gets -1/-0."] },
   { key = "blue mage's cane", class = "dropped_qualifier", clauses = ["Whenever this creature attacks, exile up to one target instant or sorcery card from defending player's graveyard.", "You may cast the copy by paying {3} rather than paying its mana cost."] },
   { key = "blue mana battery", class = "cost_wrong", clauses = ["{T}, Remove any number of charge counters from this artifact:"] },
   { key = "bob the claymore", class = "dropped_qualifier", clauses = ["Whenever equipped creature becomes blocked, each creature blocking it gets -5/-5 until end of turn."] },

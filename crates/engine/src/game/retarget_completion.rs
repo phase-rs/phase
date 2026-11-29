@@ -315,6 +315,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::Other { .. } => RetargetDeps::AllPositions,
         FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }

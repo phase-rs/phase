@@ -1108,6 +1108,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::AttachedTo {
                 to: AttachmentReferent::Host { filter },
             } => parts.push(format!("attached to {}", fmt_target(filter))),
+            FilterProp::OtherThanEarlierTargets => parts.push("other than earlier targets".into()),
             FilterProp::Unpaired => parts.push("unpaired".into()),
             FilterProp::HasAttachment {
                 kind,

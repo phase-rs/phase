@@ -6285,6 +6285,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -8933,7 +8934,7 @@ fn target_filter_has_another_target_marker(filter: &TargetFilter) -> bool {
         TargetFilter::Typed(tf) => tf
             .properties
             .iter()
-            .any(|p| matches!(p, FilterProp::Another)),
+            .any(|p| matches!(p, FilterProp::Another | FilterProp::OtherThanEarlierTargets)),
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             filters.iter().any(target_filter_has_another_target_marker)
         }

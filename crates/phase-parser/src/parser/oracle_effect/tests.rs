@@ -24878,7 +24878,7 @@ fn drakuseth_other_targets_segment_is_targeted() {
     assert_eq!(
         second.effect.target_filter(),
         Some(&TargetFilter::Typed(
-            TypedFilter::default().properties(vec![FilterProp::Another])
+            TypedFilter::default().properties(vec![FilterProp::OtherThanEarlierTargets])
         ))
     );
 }
@@ -76246,6 +76246,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
