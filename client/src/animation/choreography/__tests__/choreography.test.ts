@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
+import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
@@ -419,4 +420,67 @@ describe("event choreographies under both presenters", () => {
       expect(accept.knockbacks).toBe(testCase.knockbacks?.accept ?? 0);
     });
   }
+});
+
+function boardObjectElement(): HTMLElement {
+  const element = document.createElement("div");
+  element.getBoundingClientRect = rect;
+  return element;
+}
+
+describe("a combat pair's returning hit", () => {
+  const band = COMBAT_STRIKE_BANDS.heavy;
+  const strike = (source: number, target: number): StepEffect => ({
+    ...effectFor({
+      type: "DamageDealt",
+      data: { source_id: source, target: { Object: target }, amount: 3, is_combat: true },
+    }),
+    strikeBand: band,
+  });
+
+  function present(cardElement: (objectId: number) => HTMLElement | null) {
+    const out = strike(X, Y);
+    const back = strike(Y, X);
+    const calls: string[] = [];
+    const scheduled: { callback: () => void; delay: number }[] = [];
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const context: ChoreographyContext = {
+      stepEffects: [out, back],
+      owningStepMs: 900,
+      snapshotSeq: 1,
+      pace: 0.5,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic: {
+        ...recordingClassic(calls, cardElement),
+        scheduleStepTimeout: (callback, delay) => {
+          scheduled.push({ callback, delay });
+        },
+      },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    presentEffect(out, context);
+    const afterSlamStart = calls.length;
+    presentEffect(back, context);
+    sfx.mockRestore();
+    const floats = () => calls.slice(afterSlamStart).filter((call) => call.startsWith("float"));
+    return { calls, scheduled, floats };
+  }
+
+  it("shows its number when the slam lands, not when the step starts", () => {
+    const { scheduled, floats } = present(() => boardObjectElement());
+
+    expect(floats()).toEqual([]);
+    // The heavy band flies 540 ms; at pace 0.5 the return lands at 270 ms.
+    expect(scheduled.map((timer) => timer.delay)).toEqual([270]);
+    scheduled[0].callback();
+    expect(floats()).toEqual(["float:-3:#ef4444"]);
+  });
+
+  it("shows both numbers at once when no card can slam", () => {
+    const { calls, scheduled } = present(() => null);
+
+    expect(scheduled).toEqual([]);
+    expect(calls.filter((call) => call.startsWith("float"))).toHaveLength(2);
+  });
 });
