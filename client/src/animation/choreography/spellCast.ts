@@ -26,7 +26,7 @@ export const presentSpellCast: Choreography = (effect, context) => {
     if (vfxQuality !== "minimal") {
       classic.particles.spellImpact(pos.x, pos.y, hexToRgb(burstColor));
       if (!flown) {
-        const stackPos = { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
+        const stackPos = classic.stackPosition(object_id);
         classic.spawnCastArc(pos, stackPos, snapshot, "cast", Math.min(1, pace));
       }
     }

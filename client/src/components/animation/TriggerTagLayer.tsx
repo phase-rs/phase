@@ -54,7 +54,10 @@ interface TriggerTag {
 interface TagCandidate {
   entry: StackEntry;
   text: string;
+  /** Where the tag rises from: the card, or the seat's plate standing in. */
   element: HTMLElement;
+  /** The card to outline; null when the tag stands on a seat plate. */
+  card: HTMLElement | null;
 }
 
 const EMPTY_TAG_LIST: TriggerTag[] = [];
@@ -65,6 +68,13 @@ function findSourceCard(sourceId: ObjectId): HTMLElement | null {
     document.querySelector<HTMLElement>(`[data-object-id="${sourceId}"]`) ??
     document.querySelector<HTMLElement>(`[data-grouped-ids~="${sourceId}"]`)
   );
+}
+
+/** A seat's name plate or header. An unfocused seat in a focused or tabbed
+ *  layout renders no battlefield cards, but its HUD/header still stands for it
+ *  in every layout, for any number of players. */
+function findSeatPlate(playerId: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-player-hud="${playerId}"]`);
 }
 
 interface Frame {
@@ -254,11 +264,12 @@ export function TriggerTagLayer() {
       const text = stackEntryDescription(entry, details, sourceName);
       if (!text) continue;
 
-      const element = findSourceCard(entry.source_id);
+      const card = findSourceCard(entry.source_id);
+      const element = card ?? findSeatPlate(source.controller);
       if (!element) continue;
 
       queued.add(entry.id);
-      candidates.push({ entry, text, element });
+      candidates.push({ entry, text, element, card });
     }
 
     if (candidates.length === 0) return;
@@ -339,7 +350,8 @@ export function TriggerTagLayer() {
         tag.delayMs = created.length * TAG_STAGGER_MS;
         created.push(tag);
         scheduleRemoval(tag.key, tag.delayMs + lifetimeMs);
-        const outline = outlineCard(candidate.element, tag.delayMs, lifetimeMs, speedScale);
+        if (!candidate.card) continue;
+        const outline = outlineCard(candidate.card, tag.delayMs, lifetimeMs, speedScale);
         if (outline) {
           // Only unfinished outlines are held, so a departed card can be freed.
           outlines.current.add(outline);
@@ -362,7 +374,14 @@ export function TriggerTagLayer() {
     };
 
     // A tag speaks for a card on the table, so it waits for the card to land.
-    const find = () => candidates.map((candidate) => findSourceCard(candidate.entry.source_id));
+    // A tag standing on a seat's plate has no card to wait for: the plate is
+    // already where the tag belongs, so it shows now.
+    const onCards = candidates.filter((candidate) => candidate.card != null);
+    const onPlates = candidates.filter((candidate) => candidate.card == null);
+    if (onPlates.length > 0) show(onPlates, speed);
+    if (onCards.length === 0) return;
+
+    const find = () => onCards.map((candidate) => findSourceCard(candidate.entry.source_id));
     const cancel = whenCardsSettle(find, () => {
       waits.current.delete(cancel);
       // The game may have moved on during the wait, so everything is asked again.
@@ -370,14 +389,18 @@ export function TriggerTagLayer() {
       const now = useGameStore.getState().gameState;
       if (!now || !(speedNow > 0) || document.visibilityState === "hidden") return;
       const landed = find();
-      const present = candidates.flatMap((candidate, index): TagCandidate[] => {
+      const present = onCards.flatMap((candidate, index): TagCandidate[] => {
         const { id, source_id } = candidate.entry;
-        const element = landed[index];
+        const sourceNow = now.objects[String(source_id)];
+        const card = landed[index];
+        // The card may have unmounted while it was landing (a layout switch):
+        // its seat's plate still stands for it.
+        const element = card ?? (sourceNow ? findSeatPlate(sourceNow.controller) : null);
         const stands =
           latestPush.current.get(id) === pushes.get(id)
-          && now.objects[String(source_id)]?.zone === "Battlefield"
+          && sourceNow?.zone === "Battlefield"
           && (now.stack.some((entry) => entry.id === id) || resolvedIds.current.has(id));
-        return element && stands ? [{ ...candidate, element }] : [];
+        return element && stands ? [{ ...candidate, element, card }] : [];
       });
       if (present.length > 0) show(present, speedNow);
     });
