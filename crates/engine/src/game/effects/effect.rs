@@ -376,6 +376,11 @@ fn register_transient_effect(
     end_permission: Option<&EndEffectPermission>,
 ) {
     let modifications = snapshot_transient_modifications(state, ability, &static_def.modifications);
+    // CR 609.3: a latch that resolved every modification to nothing (protection
+    // from the colors of a colorless referent) leaves no effect to install.
+    if modifications.is_empty() && !static_def.modifications.is_empty() {
+        return;
+    }
     let modifications = latch_chosen_text_words(state, modifications);
     bind_transient_effect(
         state,
@@ -1525,7 +1530,8 @@ pub(crate) fn snapshot_transient_modifications(
 
     modifications
         .iter()
-        .map(|modification| match modification {
+        .flat_map(|modification| latch_referent_color_protection(state, ability, modification))
+        .map(|modification| match &modification {
             ContinuousModification::AddDynamicPower { value }
                 if !quantity_expr_uses_recipient(value) =>
             {
@@ -1772,6 +1778,47 @@ pub(crate) fn snapshot_transient_modifications(
                 }
             }
             _ => modification.clone(),
+        })
+        .collect()
+}
+
+/// CR 702.16i + CR 608.2h: "protection from each of that creature's colors"
+/// (Éowyn, Fearless Knight; Samite Elder) is one protection ability per color
+/// the referenced object has, determined once, when the effect is applied. The
+/// referent is read as announced: still on the battlefield, its current colors
+/// (Samite Elder); gone, its colors as it last existed there (Éowyn's ruling).
+/// A referent with no colors, or none at all, adds nothing (CR 609.3). Every
+/// other modification passes through unchanged.
+fn latch_referent_color_protection(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    modification: &ContinuousModification,
+) -> Vec<ContinuousModification> {
+    let ContinuousModification::AddKeyword {
+        keyword:
+            crate::types::keywords::Keyword::Protection(
+                crate::types::keywords::ProtectionTarget::EachColor(
+                    crate::types::keywords::ProtectionColorSet::ColorsOf(referent),
+                ),
+            ),
+    } = modification
+    else {
+        return vec![modification.clone()];
+    };
+    let ids = forwarded_result_object_targets(state, ability, referent).unwrap_or_else(|| {
+        crate::game::targeting::resolved_object_ids_for_filter(state, ability, referent)
+    });
+    let Some(&id) = ids.first() else {
+        return Vec::new();
+    };
+    let pin = ability.occurrence_pin_for(id).map(|pin| pin.incarnation);
+    crate::game::keywords::protection_source(state, Some(id), pin)
+        .colors()
+        .into_iter()
+        .map(|color| ContinuousModification::AddKeyword {
+            keyword: crate::types::keywords::Keyword::Protection(
+                crate::types::keywords::ProtectionTarget::Color(color),
+            ),
         })
         .collect()
 }

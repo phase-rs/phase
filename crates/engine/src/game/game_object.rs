@@ -3645,6 +3645,7 @@ impl GameObject {
             // object is still in its public zone, so `self.prepared` is
             // authoritative.
             was_prepared: self.prepared.is_some(),
+            was_ring_bearer: false,
             // Empty by construction, NOT by choice: classifying an attachment as
             // Aura/Equipment requires looking each attached object up in `GameState`
             // (see `zones::capture_attachment_snapshot`), and this method has only

@@ -31291,8 +31291,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
             static_abilities,
             ..
         } => {
-            *target = Some(TargetFilter::ParentTarget);
-            for static_def in static_abilities {
+            for static_def in static_abilities.iter_mut() {
                 if let Some(affected) = static_def.affected.as_mut() {
                     if matches!(
                         affected,
@@ -31301,6 +31300,24 @@ fn replace_target_with_parent(effect: &mut Effect) {
                         *affected = TargetFilter::ParentTarget;
                     }
                 }
+            }
+            // CR 608.2c: a clause whose every static names its own population
+            // ("Legendary creatures you control gain protection from each of
+            // that creature's colors" — Éowyn, Fearless Knight; "Creatures you
+            // control with counters on them gain vigilance and trample" —
+            // Synchronized Charge) applies to that population. Its anaphor sits
+            // inside a modification, not in the subject, and an outer
+            // `ParentTarget` would win `generic_effect_application_filter` and
+            // narrow the grant to the parent's object.
+            let names_own_population = !static_abilities.is_empty()
+                && static_abilities.iter().all(|static_def| {
+                    static_def.affected.as_ref().is_some_and(|affected| {
+                        !crate::types::ability::generic_effect_affected_uses_inherited_targets(affected)
+                            && !crate::types::ability::filter_refs_parent_target(affected)
+                    })
+                });
+            if !names_own_population {
+                *target = Some(TargetFilter::ParentTarget);
             }
         }
         Effect::CreateDelayedTrigger { effect, .. } => {

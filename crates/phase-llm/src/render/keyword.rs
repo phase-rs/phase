@@ -311,6 +311,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
                 with_detail("from the chosen card name".to_string())
             }
             ProtectionTarget::ChosenPlayer => with_detail("from the chosen player".to_string()),
+            ProtectionTarget::RingBearers => with_detail("from Ring-bearers".to_string()),
             ProtectionTarget::Filter(_)
             | ProtectionTarget::FromPlayer(_)
             | ProtectionTarget::EachColor(_) => name,

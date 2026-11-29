@@ -11384,6 +11384,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
                 fingerprint as u32
             )
         }
+        MatchedProtectionQuality::RingBearers => "protection from Ring-bearers".to_string(),
     }
 }
 
@@ -11540,6 +11541,7 @@ fn find_applicable_replacements_for_batch(
                                 *source_incarnation,
                             );
                             crate::game::keywords::all_preventing_protection_qualities(
+                                state,
                                 target_obj,
                                 source_ref,
                                 source_name.as_deref(),

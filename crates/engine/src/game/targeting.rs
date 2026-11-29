@@ -5100,6 +5100,7 @@ fn can_target_from(
     }
     // Per-object (depends on `obj`) — correctly NOT hoisted out of the enumeration loop.
     if crate::game::keywords::protection_prevents_from_source(
+        state,
         obj,
         source.characteristics,
         source.name,

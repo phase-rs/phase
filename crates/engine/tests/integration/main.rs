@@ -283,6 +283,7 @@ mod power_without_equal;
 mod preacher_of_the_schism_life_gates;
 mod primo_unbounded_fractal_counters;
 mod priority_between_combat_damage_steps;
+mod protection_ring_bearers_object_colors;
 mod pugnacious_hammerskull_another_dinosaur;
 mod purged_source_intervening_if_lki;
 mod queen_parser_near_misses;

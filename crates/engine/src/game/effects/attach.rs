@@ -2611,7 +2611,9 @@ fn protection_blocks_attachment(
     attachment: &crate::game::game_object::GameObject,
 ) -> bool {
     crate::game::keywords::protection_qualities(host).any(|quality| {
-        if !crate::game::keywords::source_matches_protection_target(quality, host, attachment) {
+        if !crate::game::keywords::source_matches_protection_target(
+            state, quality, host, attachment,
+        ) {
             return false;
         }
         let mut instances = host
@@ -2668,6 +2670,7 @@ fn capture_protection_start_attachment_snapshot(
                 return None;
             }
             if !crate::game::keywords::source_matches_protection_target(
+                state,
                 resolved_pt,
                 host,
                 attachment,
