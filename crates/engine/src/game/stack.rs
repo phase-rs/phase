@@ -5146,7 +5146,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5389,7 +5389,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5639,7 +5639,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
         // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
-        && *instruction_join == InstructionJoin::Own
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -12274,6 +12274,7 @@ mod tests {
                 counter_type,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));

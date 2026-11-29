@@ -10407,6 +10407,18 @@ async fn broadcast_game_started(
                 ));
             }
             drop(decision);
+            // A channel sent its seat start above gets no spectator copy, even
+            // if its seat route is removed before the flush.
+            let spectators: Vec<_> = spectators
+                .into_iter()
+                .filter(|spectator| {
+                    !players.iter().any(|(player, seat)| {
+                        player.0 < session.player_count
+                            && !session.ai_seats.contains(player)
+                            && seat.same_channel(spectator)
+                    })
+                })
+                .collect();
             let mut frames = Vec::new();
             if !spectators.is_empty() {
                 match build_spectator_game_started_message(session) {
@@ -10424,9 +10436,14 @@ async fn broadcast_game_started(
     if let Some((player, _, sender)) = joiner {
         install_full_sender_while_state_locked(connections, &code, player, sender).await;
     }
-    let failed_spectators =
-        game_executor::publish_spectator_frames(executor, game_spectators, &code, spectator_frames)
-            .await;
+    let failed_spectators = game_executor::publish_spectator_frames(
+        executor,
+        connections,
+        game_spectators,
+        &code,
+        spectator_frames,
+    )
+    .await;
     for sender in failed_spectators {
         remove_game_spectator_sender(game_spectators, &code, &sender).await;
     }
@@ -12131,9 +12148,17 @@ async fn handle_resolve_all(
     if let Ok(spectator_update) =
         build_spectator_state_update_message(&raw_state, &[], &log_entries, revision)
     {
+        // `connections` -> `game_spectators` is the declared downward order.
+        // A channel that currently owns a seat route received the seat
+        // projection above, so its spectator copy is skipped; the registration
+        // stays as the fallback for later publications.
+        let seat_routes = connections.lock().await;
         let mut spectators = game_spectators.lock().await;
         if let Some(senders) = spectators.get_mut(&game_code) {
-            senders.retain(|sender| sender.send(spectator_update.clone()).is_ok());
+            senders.retain(|sender| {
+                game_executor::seat_route_owns(&seat_routes, &game_code, sender)
+                    || sender.send(spectator_update.clone()).is_ok()
+            });
             if senders.is_empty() {
                 spectators.remove(&game_code);
             }
@@ -14833,6 +14858,10 @@ async fn handle_client_message(
                 return;
             }
 
+            // A seat route and a spectator route may name one channel. Both
+            // are kept: the seat delivery wins while the route exists, and the
+            // spectator registration is the fallback once it is gone
+            // (`publish_spectator_frames`).
             debug!(game = %game_code, "spectator join request");
             let session = match lock_session(state, &game_code).await {
                 Ok(session) => session,
