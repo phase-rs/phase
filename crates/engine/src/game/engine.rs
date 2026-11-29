@@ -28287,6 +28287,140 @@ mod resolving_carrier_settle_tests {
         }
     }
 
+    /// KK (CR 117.3c + CR 608.2g discriminator): the same finished Kitt Kanto
+    /// carrier scenario as the sibling above, plus an active player's Pyrostatic
+    /// Pillar. P1 casts Shock while the finished carrier is still installed and
+    /// nobody has passed. The carrier is not a resolution cast (Shock carries no
+    /// `resolution_cleanup` permission), so P1's own cast owes P1 priority.
+    /// Head state (cf09ef8cda): GREEN guard — the completion drain places the
+    /// targetless Pillar before the pass, so `Priority{p1}` survives; the row
+    /// becomes discriminating at U5a if `resolution_live` still reads carrier
+    /// presence (that yields `Priority{p0}`).
+    #[test]
+    fn kk_a_finished_carrier_does_not_suppress_a_priority_window_casts_seat() {
+        use crate::game::scenario::GameScenario;
+        use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+        const KITT_KANTO: &str = "When Kitt Kanto enters, create a 1/1 green and white Citizen creature token.\nAt the beginning of combat on each player's turn, you may tap two untapped creatures you control. When you do, target creature that player controls gets +2/+2 and gains trample until end of turn. Goad that creature.";
+        const SHOCK: &str = "Shock deals 2 damage to any target.";
+        const PYROSTATIC_PILLAR: &str = "Whenever a player casts a spell with mana value 3 or less, this enchantment deals 2 damage to that player.";
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let kitt = scenario
+            .add_creature_from_oracle(p1, "Kitt Kanto, Mayhem Diva", 3, 3, KITT_KANTO)
+            .id();
+        let tapped_for_kitt = [
+            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
+            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
+        ];
+        let reflexive_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
+        let shock_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(p1, "Shock", true, SHOCK)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        let pillar = scenario
+            .add_enchantment_from_oracle(p0, "Pyrostatic Pillar", PYROSTATIC_PILLAR)
+            .id();
+        let mut runner = scenario.build();
+        assert!(
+            !runner.state().objects[&pillar]
+                .trigger_definitions
+                .is_empty(),
+            "REACH: the Pillar's cast trigger parsed from its Oracle text"
+        );
+
+        // CR 117.4: all players pass on the empty stack, so the main phase ends
+        // and Kitt Kanto's trigger goes on the stack.
+        for player in [p0, p1, p2] {
+            assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        let kitt_trigger = runner.state().stack[0].id;
+
+        // Resolve the trigger; P1 accepts the optional tap and chooses two
+        // creatures, then answers the reflexive's target.
+        for player in [p0, p1, p2] {
+            assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == p1
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        runner
+            .act(GameAction::SelectCards {
+                cards: tapped_for_kitt.to_vec(),
+            })
+            .unwrap();
+        runner.act(choose_object_target(reflexive_target)).unwrap();
+
+        // Reach guard: the finished carrier is still installed and P1 holds the
+        // window, so the cast below is a genuine priority-window announcement.
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        assert!(state.priority_passes.is_empty());
+        assert_eq!(
+            state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+            Some(kitt_trigger)
+        );
+        assert!(resolving_stack_entry_can_settle(state));
+
+        runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Red,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+        let card_id = runner.state().objects[&shock].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: shock,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner.act(choose_object_target(shock_target)).unwrap();
+
+        let state = runner.state();
+        assert_eq!(state.players[1].mana_pool.total(), 0);
+        assert_eq!(state.stack.len(), 3, "stack = {:?}", state.stack);
+        assert!(state
+            .stack
+            .iter()
+            .any(|entry| entry.id == shock && entry.source_id == shock));
+        assert_eq!(
+            state
+                .stack
+                .iter()
+                .filter(|entry| {
+                    entry.source_id == pillar
+                        && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+                .count(),
+            1,
+            "CR 603.2c: the Pillar triggers on the MV-1 Shock exactly once: {:?}",
+            state.stack
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority { player: p1 },
+            "CR 117.3c: the priority-window caster receives priority, not the active seat"
+        );
+        assert_eq!(state.priority_player, p1);
+    }
+
     /// CR 117.3b + CR 800.4j: the restore-boundary recovery of a bare
     /// permanent-spell rest (one `SpellResolution` frame over its finished
     /// `Spell` carrier, priority frozen on another seat) gives the recovered

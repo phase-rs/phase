@@ -59,6 +59,7 @@ const ESSENCE_BOTTLE: &str = "{3}, {T}: Put an elixir counter on this artifact.\
 const CHANDRA_AWAKENED_INFERNO_ORACLE: &str = "This spell can't be countered.\n[+2]: Each opponent gets an emblem with \"At the beginning of your upkeep, this emblem deals 1 damage to you.\"\n[−3]: Chandra deals 3 damage to each non-Elemental creature.\n[−X]: Chandra deals X damage to target creature or planeswalker. If a permanent dealt damage this way would die this turn, exile it instead.";
 const WAY_OF_THE_MIND_SCULPTOR_ORACLE: &str = "When Way of the Mind Sculptor enters, empower Jace 5. (Put five loyalty counters on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")\nWhenever you activate a loyalty ability, if you removed two or more loyalty counters to activate it, draw a card.";
 const JACE_THE_MIND_SCULPTOR_ORACLE: &str = "[+2]: Look at the top card of target player's library. You may put that card on the bottom of that player's library.\n[0]: Draw three cards, then put two cards from your hand on top of your library in any order.\n[−1]: Return target creature to its owner's hand.\n[−12]: Exile all cards from target player's library, then that player shuffles their hand into their library.";
+const AJANI_UNRELENTING_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
 const MOLTEN_HYDRA: &str = "{1}{R}{R}: Put a +1/+1 counter on this creature.\n{T}, Remove all +1/+1 counters from this creature: It deals damage to any target equal to the number of +1/+1 counters removed this way.";
 const RELIC_AMULET: &str = "Whenever you cast an instant, sorcery, or Wizard spell, put a charge counter on this artifact.\n{2}, {T}, Remove all charge counters from this artifact: It deals that much damage to target creature.";
 const BLADEMANE_BAKU: &str = "Whenever you cast a Spirit or Arcane spell, you may put a ki counter on this creature.\n{1}, Remove X ki counters from this creature: For each counter removed, this creature gets +2/+0 until end of turn.";
@@ -5614,5 +5615,109 @@ fn for_each_group_of_n_never_reads_the_bare_count() {
     assert!(
         !abilities.contains("Unimplemented") && !abilities.contains("DivideRounded"),
         "ONE_LIFE parses as before: {abilities}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// One announcement-completion settlement: the typed loyalty-activation root.
+// ---------------------------------------------------------------------------
+
+/// H1 (CR 602.2b + CR 616.1 + CR 117.3c + CR 603.3b): P0 (non-active) activates
+/// Jace's [−1] loyalty ability; the counter removal pauses on the optional
+/// replacement, and the completion then queues Ajani Unrelenting's "Whenever you
+/// activate a loyalty ability" trigger. Head state (cf09ef8cda): RED — the
+/// epilogue completes the activation, the pass places Ajani's trigger, and the
+/// growth exit hands priority to active P1. After the settlement carries the
+/// announcer (U3), P0 keeps the seat.
+#[test]
+fn h1_a_loyalty_activation_paused_on_its_counter_replacement_owes_the_non_active_player() {
+    let mut scenario = replacement_board();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ajani = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Ajani Unrelenting",
+            "Ajani",
+            5,
+            AJANI_UNRELENTING_ORACLE,
+        )
+        .id();
+    let way = scenario
+        .add_enchantment_to_hand_from_oracle(
+            P0,
+            "Way of the Mind Sculptor",
+            WAY_OF_THE_MIND_SCULPTOR_ORACLE,
+        )
+        .as_legendary()
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(way).resolve();
+    let jace = *runner
+        .state()
+        .last_created_token_ids
+        .first()
+        .expect("Way's printed Empower Jace ability created its Jace token");
+    assert!(
+        runner.state().objects[&jace].is_token,
+        "REACH: the real Jace token exists"
+    );
+    assert!(
+        !runner.state().objects[&ajani]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Ajani's loyalty-activation trigger parsed from its Oracle text"
+    );
+    install_optional_counter_removal_replacement(&mut runner);
+
+    // P0 announces while P1 is the active player.
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: jace,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 announces Jace's [−1] loyalty activation");
+    assert_optional_replacement_prompt(&runner);
+    assert!(
+        matches!(
+            &runner.state().pending_cost_move_resume,
+            Some(PendingCostMoveResume::LoyaltyActivation { player, .. }) if *player == P0
+        ),
+        "REACH: the typed loyalty-activation root owns the paused cost: {:?}",
+        runner.state().pending_cost_move_resume
+    );
+
+    choose_replacement(&mut runner, DECLINE);
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player } if *player == P0
+        ),
+        "CR 117.3c: the non-active announcer keeps the priority its activation earned, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == jace
+                && matches!(&entry.kind, StackEntryKind::ActivatedAbility { .. })
+        }),
+        "the completed activation is on the stack: {:?}",
+        runner.state().stack
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == ajani
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3b: the completion's loyalty activation places Ajani's trigger above it: {:?}",
+        runner.state().stack
     );
 }

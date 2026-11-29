@@ -1,11 +1,11 @@
 //! Auto-tap must make an already-selected free mana source available before
 //! resolving a selected mana ability that has a mana sub-cost.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::Effect;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
@@ -243,6 +243,145 @@ fn nested_sub_cost_echo_settles_inline_before_catacombs_production_echo_prompt()
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::Priority { .. }),
         "completion returns to Priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+// ---------------------------------------------------------------------------
+// One announcement-completion settlement: a triggered-mana colour choice.
+// ---------------------------------------------------------------------------
+
+const OPT_ORACLE: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
+
+/// CR 117.3c + CR 603.3b: the durable construction recipient, read through the
+/// serialized authoritative state because the field is crate-private.
+fn construction_recipient(runner: &GameRunner) -> Option<engine::types::player::PlayerId> {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_trigger_construction_priority_recipient")
+        .and_then(serde_json::Value::as_u64)
+        .map(|seat| engine::types::player::PlayerId(seat as u8))
+}
+
+fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_triggered_mana_resume")
+        .is_some_and(|value| !value.is_null())
+}
+
+/// F1a (CR 605.4a + CR 608.2d + CR 117.3c): P1 (non-active) casts Opt. The
+/// auto-payment taps Mirari's Wake's Simic Growth Chamber; the land's `{G}{U}`
+/// plus the Wake echo's "one mana of any type that land produced" pauses on the
+/// echo's colour choice. Head state (cf09ef8cda): RED on the recipient — the
+/// completion drain opens Kaervek's targeted prompt with none installed. After
+/// U5a the seat is P1's. The pool assertion (L3) pins the echo's production.
+#[test]
+fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P1, "Mirari's Wake", MIRARI_ECHO_ORACLE);
+    scenario.add_land_from_oracle(P1, "Simic Growth Chamber", SIMIC_CHAMBER_ORACLE);
+    let kaervek = scenario
+        .add_creature_from_oracle(P0, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
+        .id();
+    let opt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Opt", true, OPT_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    // CR 117.4: P0 passes, so non-active P1 has the priority window.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+
+    let card_id = runner.state().objects[&opt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: opt,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 announces Opt");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { player, .. } if *player == P1
+        ),
+        "REACH: the Wake echo asks for the produced mana's type, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        triggered_mana_resume_is_live(&runner),
+        "REACH: the paused triggered-mana root owns the payment"
+    );
+
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("P1 answers the echo's colour choice");
+
+    // L3: the Chamber's {G}{U} plus the echo's {G}, minus Opt's {U}.
+    assert_eq!(
+        runner.state().players[P1.0 as usize].mana_pool.total(),
+        2,
+        "the Chamber and its echo funded Opt and left two mana"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Green)
+            >= 1,
+        "at least one {{G}} unit remains"
+    );
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. }
+                | WaitingFor::TargetSelection { player, .. }
+                if *player == P0
+        ),
+        "REACH: Kaervek's target prompt is open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c + CR 603.3b: the caster's seat is retained across the placement prompt"
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == kaervek
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "KAervek's cast trigger is placed: {:?}",
+        runner.state().stack
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P0 answers Kaervek's damage target");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player } if *player == P1
+        ),
+        "CR 117.3c: the non-active caster receives priority afterward, got {:?}",
         runner.state().waiting_for
     );
 }

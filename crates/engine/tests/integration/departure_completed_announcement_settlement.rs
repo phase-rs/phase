@@ -9,9 +9,10 @@
 //! concession (CR 104.3a + CR 800.4a) empties the declaration; CR 115.6 lets
 //! the ability complete with zero targets, and CR 704.5i must then put the
 //! 0-loyalty planeswalker into its owner's graveyard before P0 gets priority.
-//! At the unmodified head the completion leaves the wait at `Priority` without
-//! that pass, so Mu Yanling stays on the battlefield and the activation event
-//! never reaches a trigger collector.
+//! Head state is recorded, not asserted: the departure settlement
+//! (`settle_owed_boundary_after_departure`) already exists at this head, so
+//! t1/t1b/t1c/t2/t3/t3b are GREEN guards here. The announcement-seat rows
+//! appended at the end of this file carry their own observed head state.
 //!
 //! Every board is three players (P0 active, P1, P2) in P0's precombat main
 //! unless a row says otherwise. Observers are non-creature permanents, so they
@@ -19,13 +20,17 @@
 //!
 //! Oracle text below is verbatim from `data/card-data.json`.
 
+use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreFinalization,
+    StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -1723,4 +1728,846 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
         2,
         "the division accounts for the whole pool"
     );
+}
+
+// ---------------------------------------------------------------------------
+// One announcement-completion settlement (CR 117.3c + CR 117.5 + CR 704.3 +
+// CR 603.3b). The rows below drive an announcement that completes while an
+// opponent-controlled observer watches it. The observer's trigger is the
+// placement seam; the durable trigger-construction recipient is where the
+// announcer's owed seat is carried.
+//
+// Head state (cf09ef8cda), derived by reading and recorded per row:
+//   R2 / R2n / O2 / H3 / F2a / OT2 : RED on the recipient (the completion-side
+//     drain or the inline order prompt installs no recipient for the announcer;
+//     the final seat is the active player because the placed trigger's growth
+//     exit overwrites the completion's Priority).
+//   R2b / OT / MA / SR : GREEN guards (the pre-existing completion/departure
+//     path already returns the desired seat; they become discriminating once
+//     U5a removes the completion drain).
+// ---------------------------------------------------------------------------
+
+const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
+/// Synthetic cast observer for rows that need a non-targetable watcher: Kaervek's
+/// printed trigger shape, with a fictional name and "this creature" as the
+/// subject so no real card is given text or keywords it does not have.
+const FICTIONAL_CAST_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, this creature deals damage equal to that spell's mana value to any target.";
+const MANABARBS_ORACLE: &str =
+    "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
+const BURNING_EARTH_ORACLE: &str = "Whenever a player taps a nonbasic land for mana, this enchantment deals 1 damage to that player.";
+const BLOOD_ARTIST_ORACLE: &str = "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.";
+const VEDALKEN_ORRERY_ORACLE: &str = "You may cast spells as though they had flash.";
+
+/// CR 117.3c + CR 603.3b: the durable trigger-construction recipient the engine
+/// persists across a placement prompt. The field is crate-private, so it is
+/// read through the authoritative state's serialized form.
+fn construction_recipient(runner: &GameRunner) -> Option<PlayerId> {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_trigger_construction_priority_recipient")
+        .and_then(serde_json::Value::as_u64)
+        .map(|seat| PlayerId(seat as u8))
+}
+
+fn assert_construction_recipient(runner: &GameRunner, expected: PlayerId, context: &str) {
+    assert_eq!(
+        construction_recipient(runner),
+        Some(expected),
+        "CR 117.3c + CR 603.3b: {context}; wait {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn add_kaervek(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(player, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
+        .id()
+}
+
+fn stack_has_trigger_from(runner: &GameRunner, source: ObjectId) -> bool {
+    runner.state().stack.iter().any(|entry| {
+        entry.source_id == source && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+    })
+}
+
+/// The live wait is a target prompt owned by `player` (a spell's declaration or
+/// a placed trigger's target choice).
+fn assert_target_prompt_for(runner: &GameRunner, player: PlayerId) {
+    match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { player: holder, .. }
+        | WaitingFor::TriggerTargetSelection { player: holder, .. }
+            if *holder == player => {}
+        other => panic!("expected a target prompt for {player:?}, got {other:?}"),
+    }
+}
+
+/// CR 117.4: pass priority in turn order until `player` holds it.
+fn pass_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..8 {
+        if matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player: holder } if *holder == player
+        ) {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("PassPriority accepted while passing toward the caster"),
+            other => panic!("cannot pass priority from {other:?}"),
+        };
+    }
+    panic!(
+        "priority never reached {player:?}; wait {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Tap `land` through the engine-authored `TapLandForMana` action.
+fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
+    let (_, _, grouped) = legal_actions_full(runner.state());
+    let selection = grouped
+        .get(&land)
+        .into_iter()
+        .flatten()
+        .find_map(|action| match action {
+            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "REACH: the engine authors a TapLandForMana for {land:?}; wait {:?}",
+                runner.state().waiting_for
+            )
+        });
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .expect("the engine-authored land tap is accepted");
+}
+
+/// Round-trip the authoritative state through the persisted save pipeline.
+fn save_and_restore(runner: &GameRunner) -> GameRunner {
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the mid-announcement state serializes");
+    let persisted: PersistedGameState =
+        serde_json::from_str(&json).expect("the mid-announcement state deserializes");
+    let restored = persisted
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("the mid-announcement state prepares for restore")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("the mid-announcement state finalizes");
+    GameRunner::from_state(restored)
+}
+
+/// R2 (departure-completed spell, non-active caster): P2 casts A Good Day to
+/// Pie, whose only legal target leaves with P1; the completed cast triggers
+/// P0's synthetic cast observer (Kaervek's printed trigger text on a fictional,
+/// hexproof creature so it cannot itself be a Pie target). Head: RED on the
+/// recipient (the completion drain opens the observer's prompt with none
+/// installed), and the answer's growth exit hands priority to active P0.
+#[test]
+fn r2_a_departure_completed_spell_owes_the_non_active_caster_the_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    // Synthetic observer: a clearly fictional name carrying Kaervek's printed
+    // trigger shape, plus hexproof so it is never a legal target of the
+    // declaration (otherwise P1's concession cannot empty the walk). No real
+    // card is given text or keywords it does not have.
+    let kaervek = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Warden of Cast Perils",
+            5,
+            4,
+            FICTIONAL_CAST_OBSERVER_ORACLE,
+        )
+        .hexproof()
+        .id();
+    let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_sole_legal_target(&runner, victim, P2);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while P2's declaration is open");
+    assert!(runner.state().game_end.is_none());
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    assert_construction_recipient(&runner, P2, "R2 keeps the caster across Kaervek's prompt");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P0 answers Kaervek's damage target");
+    assert_priority(&runner, P2);
+}
+
+/// R2n (active caster + opponent-controlled trigger): P0 casts A Good Day to
+/// Pie and declines its second slot; P1's Kaervek watches the completed cast.
+/// Head: RED on the recipient (head installs none); the final active seat P0 is
+/// green either way.
+#[test]
+fn r2n_an_active_casters_multi_step_completion_keeps_the_caster_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let kaervek = add_kaervek(&mut scenario, P1);
+    let spell = scenario.add_real_card(P0, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P0,
+        "REACH: the active player announces Pie's first slot"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(victim)),
+        })
+        .expect("P0 announces the first target slot");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("P0 declines the second slot");
+
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    assert_construction_recipient(&runner, P0, "R2n keeps the active caster");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P1 answers Kaervek's damage target");
+    assert_priority(&runner, P0);
+}
+
+/// R2b (cancel fallback): Doom Blade requires a target; destroying the whole
+/// declaration leaves nothing to rebuild, so the cast is reversed. Head: GREEN
+/// guard (no stack entry, no prompt, priority to the caster).
+#[test]
+fn r2b_a_reversed_departure_completion_returns_priority_to_the_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::Black);
+    }
+    let spell = scenario.add_real_card(P2, "Doom Blade", Zone::Hand, db);
+    let _victim_a = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let _victim_b = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let WaitingFor::TargetSelection { player, .. } = &runner.state().waiting_for else {
+        panic!(
+            "REACH: Doom Blade asks for its required target, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while Doom Blade announces");
+    assert!(runner.state().stack.is_empty(), "CR 733.1: no stack entry");
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "no live declaration survives: {:?}",
+        runner.state().waiting_for
+    );
+    assert_priority(&runner, P2);
+}
+
+/// O2 (ordinary multi-step cast, non-active): P2 answers the first of Pie's up
+/// to two target slots, declines the second, and the completed cast triggers
+/// P0's Kaervek. Head: RED on the recipient.
+#[test]
+fn o2_an_ordinary_multi_step_completion_owes_the_non_active_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let first = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let second = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let kaervek = add_kaervek(&mut scenario, P0);
+    let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(first)),
+        })
+        .expect("P2 announces the first target slot");
+    let WaitingFor::TargetSelection { player, .. } = &runner.state().waiting_for else {
+        panic!(
+            "REACH: the second slot is open, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TargetSelection { target_slots, selection, .. }
+            if target_slots[selection.current_slot]
+                .legal_targets
+                .contains(&TargetRef::Object(second))
+    ));
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("P2 declines the second slot");
+
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    assert_construction_recipient(&runner, P2, "O2 keeps the caster");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P0 answers Kaervek's damage target");
+    assert_priority(&runner, P2);
+}
+
+/// O3 (departed owed seat, CR 117.5 + CR 800.4a): four players, P2 at 4 life
+/// casts Snuff Out paying 4 life. The SBAs before placement eliminate P2; the
+/// trigger's answer owes the next living player after P2. Head: RED on the
+/// final seat (P0, the active seat); the SBA-at-prompt reach is the probe.
+#[test]
+fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = four_player_game();
+    scenario.with_life(P2, 4);
+    scenario.add_basic_land(P2, ManaColor::Black);
+    let target = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let kaervek = add_kaervek(&mut scenario, P0);
+    let spell = scenario.add_real_card(P2, "Snuff Out", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "REACH: Snuff Out offers its pay-4-life alternative, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("P2 pays 4 life rather than the mana cost");
+
+    assert_eq!(runner.state().players[P2.0 as usize].life, 0);
+    assert!(
+        runner.state().players[P2.0 as usize].is_eliminated,
+        "CR 704.5a: the completing player left before placement"
+    );
+    assert!(runner.state().game_end.is_none());
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("P0 answers Kaervek's damage target");
+    assert_priority(&runner, P3);
+}
+
+/// H3 (sacrifice-cost multi-step cast, non-active): P1 casts Village Rites,
+/// sacrifices a creature, and P0's Blood Artist triggers. Head: RED on the
+/// recipient (Blood Artist's targeted trigger opens with none).
+#[test]
+fn h3_a_sacrifice_cost_completion_owes_the_non_active_caster() {
+    let mut scenario = three_player_game();
+    scenario.add_basic_land(P1, ManaColor::Black);
+    let fodder = scenario.add_creature(P1, "Rites Fodder", 1, 1).id();
+    let artist = scenario
+        .add_creature_from_oracle(P0, "Blood Artist", 0, 1, BLOOD_ARTIST_ORACLE)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Village Rites",
+            true,
+            "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.",
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&artist]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Blood Artist's dies trigger parsed from its Oracle text"
+    );
+
+    pass_to(&mut runner, P1);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P1 sacrifices the fodder to Village Rites");
+
+    assert_trigger_prompt_placeholder(&runner, artist);
+    assert_construction_recipient(&runner, P1, "H3 keeps the caster");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(&runner, P1);
+}
+
+/// F2a (replacement-answered cast): P0 (non-active) casts Bone Splinters,
+/// sacrificing Grizzly Bears into P1's Rest in Peace + Leyline of the Void.
+/// Head: RED on the recipient (Kaervek's prompt opens with none).
+#[test]
+fn f2a_a_replacement_answered_cast_still_owes_the_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    scenario.add_basic_land(P0, ManaColor::Black);
+    // Bone Splinters is a sorcery; P0 casts it during P1's main phase through
+    // the printed flash permission.
+    scenario.add_artifact_from_oracle(P0, "Vedalken Orrery", VEDALKEN_ORRERY_ORACLE);
+    let fodder = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let victim = scenario.add_creature(P1, "Splinters Victim", 2, 2).id();
+    let kaervek = add_kaervek(&mut scenario, P1);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Bone Splinters", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    // P0 is the caster but not the active player.
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(victim)),
+        })
+        .expect("P0 announces Bone Splinters' destroy target");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P0 sacrifices the Grizzly Bears");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "REACH: the sacrifice's graveyard destination meets the exile replacements, got {:?}",
+        runner.state().waiting_for
+    );
+    for _ in 0..4 {
+        if !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P0 answers the replacement ordering");
+    }
+
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    assert_construction_recipient(&runner, P0, "F2a keeps the caster");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P1 answers Kaervek's damage target");
+    assert_priority(&runner, P0);
+}
+
+/// MA (mana-ability completion, non-active): P1 uses Lotus Petal to cast Opt;
+/// P0's Pyrostatic Pillar watches. Head: GREEN guard (the drain places the
+/// targetless observer before the pass).
+#[test]
+fn ma_a_mana_ability_completion_keeps_the_non_active_casters_seat() {
+    let mut scenario = three_player_game();
+    let petal = scenario
+        .add_artifact_from_oracle(
+            P1,
+            "Lotus Petal",
+            "{T}, Sacrifice this artifact: Add one mana of any color.",
+        )
+        .id();
+    let pillar = scenario
+        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Opt",
+            true,
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.",
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        !runner.state().objects[&pillar]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Pyrostatic Pillar's cast trigger parsed from its Oracle text"
+    );
+
+    pass_to(&mut runner, P1);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ChooseManaColor { .. } => {
+                runner
+                    .act(GameAction::ChooseManaColor {
+                        choice: engine::types::game_state::ManaChoice::SingleColor(
+                            engine::types::mana::ManaType::Blue,
+                        ),
+                        count: 1,
+                    })
+                    .expect("P1 answers the Petal's colour choice");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected wait during the Petal payment: {other:?}"),
+        }
+    }
+    assert_ne!(
+        runner.state().objects[&petal].zone,
+        Zone::Battlefield,
+        "the Petal was sacrificed to pay for the cast"
+    );
+    assert_priority(&runner, P1);
+    assert!(
+        stack_has_trigger_from(&runner, pillar),
+        "the cast observer is placed: {:?}",
+        runner.state().stack
+    );
+}
+
+/// OT (order prompt during a cast's payment): P2 taps a nonbasic land for a
+/// mana that is not the last cost unit, orders Manabarbs + Burning Earth, then
+/// completes the payment. Head: GREEN guard.
+#[test]
+fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
+    let mut scenario = three_player_game();
+    let barbs = scenario
+        .add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS_ORACLE)
+        .id();
+    let earth = scenario
+        .add_enchantment_from_oracle(P2, "Burning Earth", BURNING_EARTH_ORACLE)
+        .id();
+    let nonbasic = scenario
+        .add_land_from_oracle(P2, "P2 Nonbasic Wastes", "{T}: Add {C}.")
+        .id();
+    let island = scenario.add_basic_land(P2, ManaColor::Blue);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Opt",
+            true,
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.",
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    for (label, id) in [("Manabarbs", barbs), ("Burning Earth", earth)] {
+        assert!(
+            !runner.state().objects[&id].trigger_definitions.is_empty(),
+            "REACH: {label}'s tap trigger parsed from its Oracle text"
+        );
+    }
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Manual);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the manual cast reaches its payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    tap_land_for_mana(&mut runner, nonbasic);
+    let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
+        panic!(
+            "REACH: the taps open the two observers' ordering prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P2, "the observers belong to the caster");
+    for (label, id) in [("Manabarbs", barbs), ("Burning Earth", earth)] {
+        assert!(
+            triggers.iter().any(|summary| summary.source_id == id),
+            "the ordering prompt names {label}: {triggers:?}"
+        );
+    }
+    let order: Vec<usize> = (0..triggers.len()).collect();
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("P2 orders the observers");
+
+    // The payment continues in this later action with the remaining {U}.
+    let mut tapped_island = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order a further observer group");
+            }
+            WaitingFor::ManaPayment { .. } if !tapped_island => {
+                tap_land_for_mana(&mut runner, island);
+                tapped_island = true;
+            }
+            WaitingFor::Priority { player } if player == P2 => break,
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected wait while completing the payment: {other:?}"),
+        }
+    }
+    assert_priority(&runner, P2);
+}
+
+/// OT variant (departure at the ordering prompt): the same payment order prompt,
+/// answered by P2's concession instead. CR 800.4a: priority passes to the next
+/// living player in turn order after the departed resolver. Head: GREEN guard.
+#[test]
+fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
+    let mut scenario = three_player_game();
+    scenario.add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS_ORACLE);
+    scenario.add_enchantment_from_oracle(P2, "Burning Earth", BURNING_EARTH_ORACLE);
+    let nonbasic = scenario
+        .add_land_from_oracle(P2, "P2 Nonbasic Wastes", "{T}: Add {C}.")
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Opt",
+            true,
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.",
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Manual);
+    tap_land_for_mana(&mut runner, nonbasic);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::OrderTriggers { player, .. } if *player == P2
+        ),
+        "REACH: the tap observers' ordering prompt belongs to P2, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes at the ordering prompt");
+    assert!(runner.state().game_end.is_none());
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    assert_priority(&runner, P0);
+}
+
+/// OT2 (H1: the ordering prompt is opened by the same action that completes the
+/// cast): P0's Manabarbs + Burning Earth + Pyrostatic Pillar; P2's only mana is
+/// one nonbasic land, so the tap auto-finalizes Opt. Reach guards: the cast is on
+/// the stack, the ordering prompt names both tap observers, and the announcer is
+/// the construction recipient. Head: RED on the recipient (and the probe may
+/// find the prompt's stashed resume is the payment window, not Priority).
+#[test]
+fn ot2_the_completion_that_opens_an_inline_order_prompt_keeps_the_caster() {
+    let mut scenario = three_player_game();
+    let barbs = scenario
+        .add_enchantment_from_oracle(P0, "Manabarbs", MANABARBS_ORACLE)
+        .id();
+    let earth = scenario
+        .add_enchantment_from_oracle(P0, "Burning Earth", BURNING_EARTH_ORACLE)
+        .id();
+    let pillar = scenario
+        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
+        .id();
+    let land = scenario
+        .add_land_from_oracle(P2, "P2 Nonbasic Blue Land", "{T}: Add {U}.")
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Opt",
+            true,
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.",
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    for (label, id) in [
+        ("Manabarbs", barbs),
+        ("Burning Earth", earth),
+        ("Pyrostatic Pillar", pillar),
+    ] {
+        assert!(
+            !runner.state().objects[&id].trigger_definitions.is_empty(),
+            "REACH: {label}'s trigger parsed from its Oracle text"
+        );
+    }
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Manual);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the manual cast reaches its payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    tap_land_for_mana(&mut runner, land);
+
+    let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
+        panic!(
+            "REACH: the last tap's observers open an ordering prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the observers belong to the active player");
+    for (label, id) in [("Manabarbs", barbs), ("Burning Earth", earth)] {
+        assert!(
+            triggers.iter().any(|summary| summary.source_id == id),
+            "REACH: the ordering prompt names {label}: {triggers:?}"
+        );
+    }
+    assert_construction_recipient(&runner, P2, "OT2 keeps the caster across the order prompt");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "REACH: the completing cast is on the stack: {:?}",
+        runner.state().stack
+    );
+
+    let order: Vec<usize> = (0..triggers.len()).collect();
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("P0 answers the ordering prompt");
+    assert_priority(&runner, P2);
+    assert!(
+        stack_has_trigger_from(&runner, pillar),
+        "Pyrostatic Pillar's cast trigger is on the stack: {:?}",
+        runner.state().stack
+    );
+}
+
+/// SR (save/restore guard): the O2 mid-multi-step prompt round-trips through
+/// the persisted save pipeline and the restored state still completes to the
+/// caster's seat. Head: GREEN (no new field).
+#[test]
+fn sr_a_mid_announcement_save_round_trips_to_the_casters_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let first = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let second = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let kaervek = add_kaervek(&mut scenario, P0);
+    let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(first)),
+        })
+        .expect("P2 announces the first target slot");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TargetSelection { player, .. } if *player == P2
+    ));
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TargetSelection { target_slots, selection, .. }
+            if target_slots[selection.current_slot]
+                .legal_targets
+                .contains(&TargetRef::Object(second))
+    ));
+
+    let mut runner = save_and_restore(&runner);
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TargetSelection { player, .. } if *player == P2
+    ));
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("P2 declines the second slot after the restore");
+    assert_trigger_prompt_placeholder(&runner, kaervek);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P0 answers Kaervek's damage target");
+    assert_priority(&runner, P2);
+}
+
+/// The observer's targeted prompt is live and owned by the observer's
+/// controller; the trigger's placement is the completion seam under test.
+fn assert_trigger_prompt_placeholder(runner: &GameRunner, observer: ObjectId) {
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == observer
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }) || matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+        ),
+        "REACH: the observer's placed trigger/prompt is live: stack {:?}, wait {:?}",
+        runner.state().stack,
+        runner.state().waiting_for
+    );
+    if matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+    ) {
+        let controller = runner.state().objects[&observer].controller;
+        assert_target_prompt_for(runner, controller);
+    }
 }
