@@ -17,12 +17,13 @@
 //! Printed costs are made payable by adding basic lands; the other hand and
 //! library cards are textless builder fillers.
 //!
-//! Two further printed decline witnesses live in this file: Braids's
+//! Three further printed decline witnesses live in this file: Braids's
 //! Frightful Return (a Read-ahead Saga whose chapter III asks ONE target
 //! opponent, CR 702.155a; its three-player row proves only the chosen opponent
-//! is asked and its accept row proves the chosen permanent is sacrificed) and
+//! is asked and its accept row proves the chosen permanent is sacrificed),
 //! Minn, Wily Illusionist (whose dies-trigger puts only from the controller's
-//! own hand).
+//! own hand), and Rakdos, Patron of Chaos (whose counted "sacrifice two" offer
+//! is impossible from a one-permanent pool, CR 118.3 + CR 608.2d).
 //!
 //! Every other row seats three players and targets the SECOND opponent, P2, so
 //! neither seat order (P1 first) nor a controller fallback (P0) can satisfy an
@@ -44,7 +45,7 @@ use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1172,9 +1173,205 @@ fn braids_frightful_return_iii_accept_sacrifices_the_chosen_permanent() {
     assert_eq!(runner.state().objects[&board.saga].zone, Zone::Graveyard);
 }
 
-// Rakdos, Patron of Chaos is claimed at parser level only: a counted "may
-// sacrifice two" offer is accepted with a one-permanent pool (feasibility has
-// no live-pool count check), tracked as a follow-up.
+/// T-BFR-n — CR 118.3 + CR 118.12 + CR 608.2d: chapter III's sacrifice is an
+/// optional cost ("may sacrifice a nonland, nontoken permanent of their
+/// choice"), and CR 118.3 says a player can't pay a cost without the necessary
+/// resources. The only opponent controls a Swamp and no nonland permanent, so
+/// the option is impossible and CR 608.2d forbids offering it; no may-choice
+/// is raised. The CR 118.12 "If they don't" branch therefore runs once: the
+/// opponent loses 2 life and the controller draws a card.
+#[test]
+fn braids_frightful_return_iii_swamp_only_opponent_gets_no_prompt() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = two_players();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let saga = scenario.add_real_card(P0, "Braids's Frightful Return", Zone::Hand, db);
+    // The only opponent controls one Swamp — a land, so not a candidate — and
+    // no nonland, nontoken permanent.
+    scenario.add_basic_land(P1, ManaColor::Black);
+    let mut runner = scenario.build();
+    let p1_life = runner.life(P1);
+    let p0_hand = hand_len(&runner, P0);
+    // `true` is planned so an unexpected offer would be both recorded and
+    // accepted instead of leaving the drive stuck.
+    let record = cast_braids(
+        &mut runner,
+        saga,
+        Answers::new(&[TargetRef::Player(P1)], &[true]),
+    );
+    assert_eq!(record.named_choices.len(), 1, "{record:?}");
+    assert!(
+        record.optional_actors.is_empty(),
+        "CR 118.3 + CR 608.2d: no permanent to sacrifice, so no offer: {record:?}"
+    );
+    assert!(record.zone_choices.is_empty(), "{record:?}");
+    assert_eq!(
+        runner.life(P1),
+        p1_life - 2,
+        "the decline branch runs once: the target opponent loses 2 life"
+    );
+    // The cast spent the Saga; exactly one card is drawn for the one decline.
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand,
+        "cast -1, then exactly one draw"
+    );
+    // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
+}
+
+// ── Rakdos, Patron of Chaos ───────────────────────────────────────────────
+
+/// The printed Oracle text, verified against `data/card-data.json`
+/// (`"rakdos, patron of chaos"`): a {4}{B}{R} 6/6 Legendary Creature — Demon
+/// with flying and trample. `add_creature_from_oracle` carries only name and
+/// P/T, so the builder stages the printed subtypes and cost (and the
+/// multi-keyword line's hints) before parsing the text.
+const RAKDOS_PATRON_OF_CHAOS_ORACLE: &str = "Flying, trample\nAt the beginning of your end step, target opponent may sacrifice two nonland, nontoken permanents of their choice. If they don't, you draw two cards.";
+
+struct RakdosBoard {
+    runner: GameRunner,
+    bears: Vec<ObjectId>,
+}
+
+/// Rakdos under P0 and `p1_permanents` Grizzly Bears plus a Forest under P1, so
+/// P1's nonland, nontoken pool holds exactly the Bears. The board starts after
+/// combat because Rakdos is an eligible attacker, and a precombat-main start
+/// would halt at the declare-attackers step (CR 508.1).
+fn rakdos_board(db: &CardDatabase, p1_permanents: usize) -> RakdosBoard {
+    let mut scenario = two_players();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario
+        .add_creature(P0, "Rakdos, Patron of Chaos", 6, 6)
+        .with_subtypes(vec!["Demon"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+            generic: 4,
+        })
+        .from_oracle_text_with_keywords(&["Flying", "Trample"], RAKDOS_PATRON_OF_CHAOS_ORACLE);
+    let bears: Vec<ObjectId> = (0..p1_permanents)
+        .map(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db))
+        .collect();
+    scenario.add_basic_land(P1, ManaColor::Green);
+    RakdosBoard {
+        runner: scenario.build(),
+        bears,
+    }
+}
+
+/// T-Rakdos-d — CR 118.12 + CR 608.2d + CR 701.21a: the offered cost is
+/// "sacrifice two nonland, nontoken permanents"; P1 declines, so the "If they
+/// don't" branch runs and P0 draws exactly two cards, sacrificing nothing.
+#[test]
+fn rakdos_end_step_decline_draws_two() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rakdos_board(db, 2);
+    let p0_hand = hand_len(&board.runner, P0);
+    board.runner.advance_to_end_step();
+    let record = drive(
+        &mut board.runner,
+        Answers::new(&[TargetRef::Player(P1)], &[false]),
+    );
+    assert_eq!(record.optional_actors, vec![P1], "{record:?}");
+    assert!(record.zone_choices.is_empty(), "{record:?}");
+    for bear in &board.bears {
+        assert_eq!(
+            board.runner.state().objects[bear].zone,
+            Zone::Battlefield,
+            "a decline sacrifices nothing"
+        );
+    }
+    assert_eq!(
+        hand_len(&board.runner, P0),
+        p0_hand + 2,
+        "the decline draws exactly two"
+    );
+}
+
+/// T-Rakdos-a — CR 118.12 + CR 608.2d + CR 701.21a: P1 accepts, so exactly two
+/// of its three nonland, nontoken permanents are sacrificed and the "If they
+/// don't" branch is skipped — P0 draws nothing.
+#[test]
+fn rakdos_end_step_accept_sacrifices_two_and_draws_none() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rakdos_board(db, 3);
+    let p0_hand = hand_len(&board.runner, P0);
+    board.runner.advance_to_end_step();
+    let mut answers = Answers::new(&[TargetRef::Player(P1)], &[true]);
+    answers
+        .zone_picks
+        .push_back(vec![board.bears[0], board.bears[1]]);
+    let record = drive(&mut board.runner, answers);
+    assert_eq!(record.optional_actors, vec![P1], "{record:?}");
+    let [(player, cards)] = record.zone_choices.as_slice() else {
+        panic!("expected exactly one sacrifice choice: {record:?}");
+    };
+    assert_eq!(*player, P1);
+    let mut cards = cards.clone();
+    cards.sort();
+    let mut expected = board.bears.clone();
+    expected.sort();
+    assert_eq!(
+        cards, expected,
+        "the pool is exactly P1's three nonland, nontoken permanents"
+    );
+    for (index, bear) in board.bears.iter().enumerate() {
+        let zone = board.runner.state().objects[bear].zone;
+        if index < 2 {
+            assert_eq!(
+                zone,
+                Zone::Graveyard,
+                "the chosen permanents are sacrificed"
+            );
+        } else {
+            assert_eq!(zone, Zone::Battlefield, "the unchosen permanent stays");
+        }
+    }
+    assert_eq!(hand_len(&board.runner, P0), p0_hand, "no decline: no draw");
+}
+
+/// T-Rakdos-n — CR 118.3 + CR 608.2d: "sacrifice two" is a cost that cannot be
+/// paid from a one-permanent pool, so the may-choice is impossible and is never
+/// offered. The CR 118.12 "If they don't" branch runs once — P0 draws two — and
+/// the lone permanent stays on the battlefield.
+#[test]
+fn rakdos_end_step_one_permanent_pool_gets_no_prompt_and_draws_two() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rakdos_board(db, 1);
+    let p0_hand = hand_len(&board.runner, P0);
+    board.runner.advance_to_end_step();
+    // `true` is planned so an unexpected offer would be both recorded and
+    // accepted instead of leaving the drive stuck.
+    let record = drive(
+        &mut board.runner,
+        Answers::new(&[TargetRef::Player(P1)], &[true]),
+    );
+    assert!(
+        record.optional_actors.is_empty(),
+        "CR 118.3: two cannot be paid from one permanent, so no offer: {record:?}"
+    );
+    assert!(record.zone_choices.is_empty(), "{record:?}");
+    assert_eq!(
+        board.runner.state().objects[&board.bears[0]].zone,
+        Zone::Battlefield,
+        "the decline sacrifices nothing"
+    );
+    assert_eq!(
+        hand_len(&board.runner, P0),
+        p0_hand + 2,
+        "the decline draws exactly two"
+    );
+}
 
 // ── Minn, Wily Illusionist ────────────────────────────────────────────────
 

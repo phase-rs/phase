@@ -1096,7 +1096,7 @@ fn m1_in_window_finisher_span_is_collected_once() {
     // CR 115.6: chapter I's Fight! mode ("fights up to one target creature")
     // stays eligible with no legal target, so the random draw now picks among
     // three modes instead of two. Scan for a seed that draws Combine Powers!,
-    // the only mode that targets Magus Sisters on this board.
+    // one of two modes that target Magus Sisters on this board.
     let (runner, magus, cowardice) = (0..=128)
         .find_map(|seed| {
             let found = m1_fire_chapter_one(seed);
