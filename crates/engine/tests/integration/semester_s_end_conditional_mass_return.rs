@@ -10,6 +10,7 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const SEMESTERS_END: &str = "Exile any number of target creatures and/or planeswalkers you control. At the beginning of the next end step, return each of them to the battlefield under its owner's control. Each of them enters with an additional +1/+1 counter on it if it's a creature and an additional loyalty counter on it if it's a planeswalker.";
+const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
 const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on that creature instead.";
 
@@ -34,6 +35,10 @@ fn finish_delayed_return(outcome: &engine::game::scenario::CastOutcome) -> GameR
     runner.advance_to_end_step();
     assert_eq!(runner.state().phase, Phase::End);
     runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     runner
 }
 
@@ -57,8 +62,8 @@ fn semester_end_returns_each_type_with_its_counter_and_owner_control() {
         .id();
     let creature = scenario.add_creature(P0, "Returned Creature", 2, 2).id();
     let walker = scenario
-        .add_planeswalker_from_oracle(P0, "Returned Walker", "Test", 3, "")
-        .as_planeswalker_with_loyalty("Test", 3)
+        .add_planeswalker_from_oracle(P0, "Jace Beleren", "Jace", 3, JACE_BELEREN)
+        .as_planeswalker_with_loyalty("Jace", 3)
         .id();
     let unrelated = scenario
         .add_artifact_from_oracle(P0, "Unrelated Artifact", "")
@@ -134,8 +139,8 @@ fn semester_end_preserves_remaining_member_counters_across_entry_pause() {
         .add_creature(P0, "First Returned Creature", 2, 2)
         .id();
     let second = scenario
-        .add_planeswalker_from_oracle(P0, "Second Returned Walker", "Test", 3, "")
-        .as_planeswalker_with_loyalty("Test", 3)
+        .add_planeswalker_from_oracle(P0, "Jace Beleren", "Jace", 3, JACE_BELEREN)
+        .as_planeswalker_with_loyalty("Jace", 3)
         .id();
     let mut runner = scenario.build();
     assert!(
@@ -216,6 +221,10 @@ fn semester_end_preserves_remaining_member_counters_across_entry_pause() {
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert!(counter_count(&runner, first, CounterType::Plus1Plus1) >= 3);
     assert_eq!(counter_count(&runner, second, CounterType::Loyalty), 4);
 }
