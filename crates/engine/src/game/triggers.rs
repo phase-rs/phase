@@ -16946,13 +16946,12 @@ pub(super) fn is_trigger_construction_prompt(
 }
 
 /// CR 117.3c: whether this wait is a protocol prompt the settlement pass
-/// substituted for the `Priority` it was about to hand out. Each of these is
-/// the priority window itself for the player it names — the finite pre-cast
-/// shortcut offer (declining returns `Priority { proposer }`), a miracle
-/// reveal (declining returns `Priority { player }`), or a paradigm
-/// remaining-offer window (exhausting the offers returns `Priority { player }`)
-/// — so placement is already done and the construction recipient must not
-/// outlive the action. `RespondToPrecastCopyShortcut` is deliberately absent:
+/// substituted for the `Priority` it was about to hand out: the finite pre-cast
+/// shortcut offer, a miracle reveal, or a paradigm remaining-offer window.
+/// Each is a priority window for the player it names, so the construction
+/// recipient must not outlive the action. Named narrowing (CR 117.3c): the
+/// owed seat is dropped at these prompts; the answer resumes the prompt's own
+/// player, which need not be the announcer (same result as head cf09ef8cda). `RespondToPrecastCopyShortcut` is deliberately absent:
 /// it is produced only by the offer's own answer, never by the pass's terminal
 /// flush, so it cannot reach a finisher seam.
 fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
@@ -16965,21 +16964,19 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 }
 
 /// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
-/// pass itself opened AFTER it placed the announcement's batch — a state-based
-/// action's paused choice (`CommanderZoneChoice`, `ChooseLegend`,
-/// `BattleProtectorChoice`) or a replacement's ordering choice
-/// (`ReplacementChoice`).
+/// pass itself opened — a state-based action's paused choice
+/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
+/// replacement's ordering choice (`ReplacementChoice`).
 ///
-/// CR 704.3 checks state-based actions whenever a player would receive
-/// priority; CR 903.9a makes a commander's zone return one of those actions,
-/// and CR 616.1 makes a replacement order the affected object's controller's
-/// choice. Such a pause is the priority boundary still being resolved, not a
-/// trigger-construction step: the batch is already placed, and the answering
-/// action re-enters the boundary (its pass repeats the state-based actions and
-/// then hands out priority). The durable recipient is construction-batch
-/// scheduling state; leaving it installed across the answering action would
-/// leak it into an unrelated action. Consumed here, the pass's own answer
-/// derives that boundary's priority.
+/// CR 117.5 runs state-based actions before triggers are placed, so at such a
+/// pause the announcement's batch is NOT yet placed: it is parked as a
+/// `StateBasedActionChoice` and is placed by the answering action's pass. The
+/// durable recipient is construction-batch scheduling state; leaving it
+/// installed across the answering action would leak it into an unrelated
+/// action, so it is consumed here. Named narrowing (CR 117.3c): the owed seat
+/// is dropped at these prompts, because the answering action has no announcer
+/// to re-derive it from, so a non-active announcer's priority falls to the
+/// active seat after the answer. This is the same result as head cf09ef8cda.
 fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
     matches!(
         waiting_for,
@@ -17017,14 +17014,15 @@ fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor)
 /// 4. With a recipient and a prompt that IS the boundary this pass was about to
 ///    hand out — the settled `Priority` was replaced by a protocol prompt
 ///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) or the pass
-///    itself paused on a state-based action or replacement choice after
-///    placement (`CommanderZoneChoice`, `ChooseLegend`,
-///    `BattleProtectorChoice`, `ReplacementChoice`) — consume the recipient and
-///    return the prompt. The batch is already placed; the prompt's own answer
-///    re-enters the priority boundary (CR 704.3 + CR 903.9a + CR 616.1, or the
-///    intercept's own window per CR 117.3c). A durable recipient left installed
-///    across it would leak into the answering action, which is not a
-///    construction step.
+///    itself paused on a state-based action or replacement choice
+///    (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`,
+///    `ReplacementChoice`) — consume the recipient and return the prompt. At a
+///    state-based-action pause the batch is not yet placed (CR 117.5: state-based
+///    actions run first; it is parked as `StateBasedActionChoice` and placed by
+///    the answering action's pass). A durable recipient left installed across
+///    the answer would leak into an unrelated action, so it is consumed; the
+///    owed seat is dropped (a named narrowing, CR 117.3c, same result as head
+///    cf09ef8cda).
 /// 5. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
@@ -54462,9 +54460,9 @@ pub mod tests {
     /// CR 117.3c: a protocol prompt the settlement pass substituted for the
     /// `Priority` it was about to hand out (the finite pre-cast shortcut offer,
     /// a miracle reveal, a paradigm remaining-offer window) is terminal for the
-    /// settlement: its batch is already placed, and the prompt's own answer
-    /// resumes that player's priority. The durable recipient must be consumed,
-    /// not left installed across the answering action.
+    /// settlement: the durable recipient must be consumed, not left installed
+    /// across the answering action. Named narrowing (CR 117.3c): the owed seat
+    /// is dropped here; the answer resumes the prompt's own player.
     #[test]
     fn construction_finisher_consumes_the_recipient_at_a_priority_window_intercept() {
         for produced in [

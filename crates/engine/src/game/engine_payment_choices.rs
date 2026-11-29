@@ -345,6 +345,9 @@ pub(super) fn handle_opponent_may_choice(
     // that decides whether the resumed wait belongs to an announcement; the
     // readiness flag only classifies the resumed root.
     let announcement_recipient = state.announcement_in_flight_recipient();
+    // CR 608.2g: a cast made during a resolution is not an announcement
+    // completion for this settlement and keeps the old path.
+    let resolution_live = super::casting::announcement_resolution_live(state, &state.waiting_for);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
@@ -364,7 +367,9 @@ pub(super) fn handle_opponent_may_choice(
         // flight settles that announcement: SBAs, then its triggers, then that
         // player's priority. Any other root keeps its existing convergence.
         let announcement_owed = match &wait {
-            WaitingFor::Priority { player } if announcement_recipient == Some(*player) => {
+            WaitingFor::Priority { player }
+                if !resolution_live && announcement_recipient == Some(*player) =>
+            {
                 Some(*player)
             }
             _ => None,
@@ -392,7 +397,8 @@ pub(super) fn handle_opponent_may_choice(
             // defect the settlement wrapper exists to catch; "no announcement
             // in flight" is the only expected way here.
             debug_assert!(
-                announcement_recipient.is_none()
+                resolution_live
+                    || announcement_recipient.is_none()
                     || !matches!(&wait, WaitingFor::Priority { .. }),
                 "an announcement in flight ({announcement_recipient:?}) produced a Priority naming another player: {wait:?}",
             );

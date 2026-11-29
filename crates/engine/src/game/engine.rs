@@ -14896,8 +14896,13 @@ fn apply_non_priority_pass_action(
                         // the seat. The readiness flag classifies the *root*,
                         // never the announcement; only the entry-captured
                         // accessor may answer that (one authority).
+                        // CR 608.2g: a cast made during a resolution is not an
+                        // announcement completion for this settlement and keeps
+                        // the old path.
                         let announcement_owed = match &wait {
-                            WaitingFor::Priority { player } if pre_announcer == Some(*player) => {
+                            WaitingFor::Priority { player }
+                                if !resolution_live && pre_announcer == Some(*player) =>
+                            {
                                 Some(*player)
                             }
                             _ => None,
@@ -14926,7 +14931,8 @@ fn apply_non_priority_pass_action(
                             // wrapper exists to catch; "no announcement in
                             // flight" is the only expected way here.
                             debug_assert!(
-                                pre_announcer.is_none()
+                                resolution_live
+                                    || pre_announcer.is_none()
                                     || !matches!(&wait, WaitingFor::Priority { .. }),
                                 "an announcement in flight ({pre_announcer:?}) produced a Priority naming another player: {wait:?}",
                             );
@@ -14983,7 +14989,12 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer,
+                    pre_announcer.or(announcement_started_now_controller(
+                        &state.stack,
+                        stack_len_before,
+                        &pre_action_waiting,
+                        resolution_live,
+                    )),
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -15384,7 +15395,12 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer,
+                    pre_announcer.or(announcement_started_now_controller(
+                        &state.stack,
+                        stack_len_before,
+                        &pre_action_waiting,
+                        resolution_live,
+                    )),
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -15966,7 +15982,12 @@ fn apply_non_priority_pass_action(
                 {
                     super::triggers::retain_announcement_recipient_across_order_prompt(
                         state,
-                        pre_announcer,
+                        pre_announcer.or(announcement_started_now_controller(
+                            &state.stack,
+                            stack_len_before,
+                            &pre_action_waiting,
+                            resolution_live,
+                        )),
                         &wf,
                     );
                     return Ok(ActionResult::applied(events, order_wf));
@@ -16006,7 +16027,12 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer,
+                    pre_announcer.or(announcement_started_now_controller(
+                        &state.stack,
+                        stack_len_before,
+                        &pre_action_waiting,
+                        resolution_live,
+                    )),
                     &waiting_for,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -16072,7 +16098,12 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer,
+                    pre_announcer.or(announcement_started_now_controller(
+                        &state.stack,
+                        stack_len_before,
+                        &pre_action_waiting,
+                        resolution_live,
+                    )),
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
