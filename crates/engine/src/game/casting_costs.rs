@@ -3807,11 +3807,7 @@ pub(crate) fn finish_pending_cost_or_cast(
     if pending.activation_ability_index.is_some() {
         let waiting_for =
             finish_activated_ability_at_payment_boundary(state, player, pending, events)?;
-        return Ok(drain_deferred_triggers_after_stack_object_announcement(
-            state,
-            events,
-            waiting_for,
-        ));
+        return Ok(waiting_for);
     }
 
     let base_cost = pending.base_cost.clone();
@@ -3907,7 +3903,7 @@ pub(crate) fn finish_pending_cost_or_cast(
     // reduction the caster already accepted into the lock seam — the seam
     // recomputes the total from `base_cost` and would otherwise drop them.
     let lock = CostLockInput::from_pending(&pending);
-    let waiting_for = pay_and_push_with_lock(
+    pay_and_push_with_lock(
         state,
         player,
         pending.object_id,
@@ -3923,36 +3919,7 @@ pub(crate) fn finish_pending_cost_or_cast(
         pending.payment_mode,
         lock,
         events,
-    )?;
-    Ok(drain_deferred_triggers_after_stack_object_announcement(
-        state,
-        events,
-        waiting_for,
-    ))
-}
-
-pub(super) fn drain_deferred_triggers_after_stack_object_announcement(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    waiting_for: WaitingFor,
-) -> WaitingFor {
-    // CR 603.3b + CR 608.2g: a terminal Ripple completion waits for the
-    // *current* final cast's SpellCast event to join the earlier parked casts.
-    // The ordinary post-announcement helper would otherwise drain B here,
-    // before the reducer's priority pipeline has collected C.
-    if !matches!(waiting_for, WaitingFor::Priority { .. })
-        || state.pending_resolution_completion.is_some()
-    {
-        return waiting_for;
-    }
-    // CR 603.2c: every caller runs inside the reducer action on its own buffer,
-    // so the drain's window ranges are claimed for the post-action pipeline.
-    crate::game::triggers::drain_on_action_buffer(
-        state,
-        events,
-        crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
     )
-    .unwrap_or(waiting_for)
 }
 
 /// CR 601.2c + CR 115.1: Find the next "of an opponent's choice" slot group — an
@@ -12589,7 +12556,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
     }
     // CR 601.2f: a kept reduction (an Offering that already zeroed the cost)
     // rides in `lock`, so it is locked into the total exactly once.
-    let waiting_for = pay_and_push_with_lock(
+    pay_and_push_with_lock(
         state,
         player,
         object_id,
@@ -12605,12 +12572,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         payment_mode,
         lock,
         events,
-    )?;
-    Ok(drain_deferred_triggers_after_stack_object_announcement(
-        state,
-        events,
-        waiting_for,
-    ))
+    )
 }
 
 fn flash_timing_non_mana_additional_cost(
@@ -16695,9 +16657,6 @@ fn resume_prepaid_spell_finalization(
         Some(&deferred_life_resume_pending),
         events,
     )
-    .map(|waiting_for| {
-        drain_deferred_triggers_after_stack_object_announcement(state, events, waiting_for)
-    })
 }
 
 /// Whether the Sneak/Web-slinging returned creature's cost move (CR 702.190a /
@@ -22431,11 +22390,7 @@ fn finalize_mana_payment_with_resume(
                     Some(&deferred_life_resume_pending),
                     events,
                 )?;
-                return Ok(drain_deferred_triggers_after_stack_object_announcement(
-                    state,
-                    events,
-                    waiting_for,
-                ));
+                return Ok(waiting_for);
             }
 
             state.pending_cast = Some(Box::new(pending_resumed));
@@ -22470,8 +22425,6 @@ fn finalize_mana_payment_with_resume(
             Some(&deferred_life_resume_pending),
             events,
         )?;
-        let waiting_for =
-            drain_deferred_triggers_after_stack_object_announcement(state, events, waiting_for);
         Ok(waiting_for)
     })();
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.
@@ -22893,11 +22846,6 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     Some(&deferred_life_resume_pending),
                     events,
                 )?;
-                let waiting_for = drain_deferred_triggers_after_stack_object_announcement(
-                    state,
-                    events,
-                    waiting_for,
-                );
                 return Ok(waiting_for);
             }
 
@@ -22933,8 +22881,6 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             Some(&deferred_life_resume_pending),
             events,
         )?;
-        let waiting_for =
-            drain_deferred_triggers_after_stack_object_announcement(state, events, waiting_for);
         Ok(waiting_for)
     })();
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.

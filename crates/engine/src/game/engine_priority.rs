@@ -1460,4 +1460,17 @@ mod tests {
             Some(P0)
         );
     }
+
+    /// CR 800.4a: the announcement settlement's first act re-points the owed
+    /// seat, so a completion whose announcer left the game hands priority to the
+    /// next living player in turn order rather than installing a dead one. With
+    /// no owed seat the existing active-player fallback is unchanged.
+    #[test]
+    fn an_announcement_settlement_repoints_a_departed_announcer() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 0x5A19);
+        state.players[P1.0 as usize].is_eliminated = true;
+        assert_eq!(priority_recipient_after_departure(&state, Some(P1)), P2);
+        assert_eq!(priority_recipient_after_departure(&state, Some(P0)), P0);
+        assert_eq!(priority_recipient_after_departure(&state, None), P0);
+    }
 }

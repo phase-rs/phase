@@ -24,8 +24,8 @@ use super::ability_utils::{
 };
 use super::announcement_triggers::stage_announcement_trigger_events;
 use super::casting_costs::{
-    cost_has_x, drain_deferred_triggers_after_stack_object_announcement, enter_payment_step,
-    finish_pending_cast_cost_or_pay, split_declared_mana_addition_and_residual,
+    cost_has_x, enter_payment_step, finish_pending_cast_cost_or_pay,
+    split_declared_mana_addition_and_residual,
     target_first_activation_defers_interactive_costs_to_payment_boundary,
     TargetFirstPaymentHandoff,
 };
@@ -547,9 +547,11 @@ pub(crate) fn handle_choose_target(
 ///
 /// This is NOT the single authority for the announcement tail: the bulk
 /// `SelectTargets` path (`handle_select_targets`) keeps its own copy of the
-/// tail, using the inbound `player` instead of `pending.ability.controller` and
-/// without the activation-path
-/// `drain_deferred_triggers_after_stack_object_announcement`.
+/// tail, using the inbound `player` instead of `pending.ability.controller`.
+/// Neither tail places triggers: CR 601.2h + 603.3b leave the announcement's
+/// collected triggers in the deferred queue for the action's settlement pass
+/// (`engine_priority::run_post_action_pipeline_after_announcement`), which runs
+/// SBAs, then one placement batch, then priority to the announcer (CR 117.3c).
 pub(crate) fn complete_cast_target_selection(
     state: &mut GameState,
     pending: PendingCast,
@@ -610,11 +612,7 @@ pub(crate) fn complete_cast_target_selection(
             SettledTail::SurfaceThenBoundary,
             events,
         )?;
-        return Ok(drain_deferred_triggers_after_stack_object_announcement(
-            state,
-            events,
-            waiting_for,
-        ));
+        return Ok(waiting_for);
     }
 
     let cost = pending.cost.clone();

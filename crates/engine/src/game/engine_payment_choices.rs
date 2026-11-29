@@ -340,6 +340,11 @@ pub(super) fn handle_opponent_may_choice(
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let events_before = events.len();
+    // CR 117.3c + CR 605.4a: the announcement this action continues, captured
+    // before the inner body mutates any carrier. This is the only authority
+    // that decides whether the resumed wait belongs to an announcement; the
+    // readiness flag only classifies the resumed root.
+    let announcement_recipient = state.announcement_in_flight_recipient();
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
@@ -355,7 +360,26 @@ pub(super) fn handle_opponent_may_choice(
         // action — that is exactly the gap the settled wrapper closes. Every
         // other owner keeps its queue and returns the frame's wait unchanged.
         let wait = *wait;
-        let wait = if settled_direct_priority_root {
+        // CR 117.3c: a wait produced for the player whose announcement was in
+        // flight settles that announcement: SBAs, then its triggers, then that
+        // player's priority. Any other root keeps its existing convergence.
+        let announcement_owed = match &wait {
+            WaitingFor::Priority { player } if announcement_recipient == Some(*player) => {
+                Some(*player)
+            }
+            _ => None,
+        };
+        let wait = if let Some(owed) = announcement_owed {
+            engine_priority::run_post_action_pipeline_after_announcement(
+                state,
+                events,
+                events_before,
+                &wait,
+                false,
+                false,
+                owed,
+            )?
+        } else if settled_direct_priority_root {
             engine_priority::run_post_action_pipeline_from_settled_priority(
                 state,
                 events,
@@ -363,6 +387,15 @@ pub(super) fn handle_opponent_may_choice(
                 &wait,
             )?
         } else {
+            // An announcement was in flight at entry, yet the completion
+            // produced a `Priority` naming someone else. That is the anchor
+            // defect the settlement wrapper exists to catch; "no announcement
+            // in flight" is the only expected way here.
+            debug_assert!(
+                announcement_recipient.is_none()
+                    || !matches!(&wait, WaitingFor::Priority { .. }),
+                "an announcement in flight ({announcement_recipient:?}) produced a Priority naming another player: {wait:?}",
+            );
             wait
         };
         state.waiting_for = wait.clone();

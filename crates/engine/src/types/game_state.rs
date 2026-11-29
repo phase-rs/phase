@@ -77834,3 +77834,344 @@ mod pending_counter_cause_backcompat_tests {
         assert_eq!(legacy.cause, CounterCause::Other);
     }
 }
+
+/// CR 601.2 + 602.2b + 605.4a + 117.3c: [`GameState::announcement_in_flight_recipient`]
+/// is the single classifier of "an announcement is in flight at this prompt".
+/// Every carrier shape it admits, and every shape it must not admit, is pinned
+/// here so the settlement routes cannot drift to a second predicate.
+#[cfg(test)]
+mod announcement_in_flight_recipient_tests {
+    use super::*;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    fn resolved(controller: PlayerId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            crate::types::ability::Effect::NoOp,
+            Vec::new(),
+            ObjectId(1),
+            controller,
+        )
+    }
+
+    fn pending_cast(controller: PlayerId) -> PendingCast {
+        PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            resolved(controller),
+            ManaCost::NoCost,
+        )
+    }
+
+    /// The exact field list the engine's own triggered-mana fixture uses.
+    fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
+        PendingManaAbility {
+            player: P1,
+            source_id: ObjectId(1),
+            ability_index: None,
+            rules_execution_node: None,
+            ability_snapshot: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            color_override: None,
+            resume,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        }
+    }
+
+    fn triggered_mana(outer: ManaTriggerFixedPointResume) -> Box<TriggeredManaResume> {
+        let pending = crate::game::triggers::PendingTrigger::ordinary(
+            ObjectId(1),
+            P0,
+            None,
+            Box::new(resolved(P0)),
+            1,
+        );
+        Box::new(TriggeredManaResume {
+            current: Box::new(crate::game::triggers::PendingTriggerContext::single(
+                pending,
+            )),
+            current_override: None,
+            rules_execution_node:
+                crate::types::resolved_commands::RulesExecutionNodeRef::TriggeredMana(
+                    crate::types::resolved_commands::SettlementNodeOrdinal(5),
+                ),
+            accepted_tail: Vec::new(),
+            collected_batches: Vec::new(),
+            outer_resume: outer,
+            stage: TriggeredManaStage::ChoosingModes,
+        })
+    }
+
+    fn replacement_choice() -> WaitingFor {
+        WaitingFor::ReplacementChoice {
+            player: P1,
+            candidate_count: 1,
+            candidates: Vec::new(),
+            kind: ReplacementChoiceKind::Order,
+            last_applied_decides: false,
+            remember_identity: None,
+        }
+    }
+
+    #[test]
+    fn a_prompt_embedded_pending_cast_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::ChooseGiftRecipient {
+            player: P1,
+            candidates: vec![P0],
+            gift_kind: None,
+            purpose: CastOpponentChoicePurpose::Gift,
+            pending_cast: Box::new(pending_cast(P1)),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn an_external_carrier_at_mana_payment_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::ManaPayment {
+            player: P1,
+            convoke_mode: None,
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_bare_pending_cast_at_priority_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_spell_cost_pay_prompt_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::PayCost {
+            player: P1,
+            kind: PayCostKind::Sacrifice,
+            choices: Vec::new(),
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell {
+                spell: Box::new(pending_cast(P1)),
+            },
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_turn_face_up_special_action_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::PayCost {
+            player: P1,
+            kind: PayCostKind::Sacrifice,
+            choices: Vec::new(),
+            count: 1,
+            min_count: 1,
+            resume: CostResume::TurnFaceUp {
+                source: crate::types::identifiers::ObjectIncarnationRef {
+                    object_id: ObjectId(1),
+                    incarnation: crate::types::identifiers::LEGACY_INCARNATION,
+                },
+                cost_source: Default::default(),
+                remaining_cost: None,
+            },
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_standalone_mana_ability_payment_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: P1,
+            pending_mana_ability: Box::new(mana_pending(ManaAbilityResume::Priority)),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_cast_resuming_mana_ability_payment_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: P1,
+            pending_mana_ability: Box::new(mana_pending(
+                ManaAbilityResume::FinalizePendingManaPayment { player: P1 },
+            )),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_loyalty_activation_paused_on_its_replacement_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = replacement_choice();
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::LoyaltyActivation {
+            player: P1,
+            pw_id: ObjectId(1),
+            resolved: Box::new(resolved(P1)),
+            ability_index: 0,
+            paused_removal: None,
+        });
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_loyalty_activation_root_at_priority_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::LoyaltyActivation {
+            player: P1,
+            pw_id: ObjectId(1),
+            resolved: Box::new(resolved(P1)),
+            ability_index: 0,
+            paused_removal: None,
+        });
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_triggered_mana_pause_on_a_cast_payment_is_an_announcement_at_all_three_prompts() {
+        for waiting_for in [
+            WaitingFor::OptionalEffectChoice {
+                player: P1,
+                decision_subject_id: None,
+                source_id: ObjectId(1),
+                description: None,
+                may_trigger_key: None,
+                same_card_may_trigger_choice_available: false,
+            },
+            WaitingFor::OpponentMayChoice {
+                player: P1,
+                decision_subject_id: None,
+                source_id: ObjectId(1),
+                description: None,
+                remaining: Vec::new(),
+            },
+            WaitingFor::ChooseManaColor {
+                player: P1,
+                choice: ManaChoicePrompt::SingleColor {
+                    options: Vec::new(),
+                },
+                context: ManaChoiceContext::ResolvingEffect(Box::new(resolved(P1))),
+            },
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.waiting_for = waiting_for.clone();
+            state.pending_triggered_mana_resume =
+                Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                    player: P1,
+                    resume: Box::new(ManaAbilityResume::PhyrexianCastPayment {
+                        caster: P1,
+                        choices: Vec::new(),
+                    }),
+                }));
+            assert_eq!(
+                state.announcement_in_flight_recipient(),
+                Some(P1),
+                "at {waiting_for:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_triggered_mana_root_that_is_not_a_cast_payment_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: P1,
+            decision_subject_id: None,
+            source_id: ObjectId(1),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.pending_triggered_mana_resume =
+            Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                player: P1,
+                resume: Box::new(ManaAbilityResume::Priority),
+            }));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_triggered_mana_pause_outside_the_readiness_prompts_is_not_an_announcement() {
+        for waiting_for in [
+            replacement_choice(),
+            WaitingFor::RepeatDecision {
+                player: P1,
+                ability: Box::new(resolved(P1)),
+            },
+            WaitingFor::Priority { player: P0 },
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.waiting_for = waiting_for.clone();
+            state.pending_triggered_mana_resume =
+                Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                    player: P1,
+                    resume: Box::new(ManaAbilityResume::FinalizePendingManaPayment { player: P1 }),
+                }));
+            assert_eq!(
+                state.announcement_in_flight_recipient(),
+                None,
+                "at {waiting_for:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_triggered_mana_parent_or_colour_choice_shape_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: P1,
+            decision_subject_id: None,
+            source_id: ObjectId(1),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.pending_triggered_mana_resume =
+            Some(triggered_mana(ManaTriggerFixedPointResume::Parent));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+        state.pending_triggered_mana_resume = Some(triggered_mana(
+            ManaTriggerFixedPointResume::ColorChoice(Box::new(ManaColorChoiceResume {
+                player: P1,
+                choice: ManaChoicePrompt::SingleColor {
+                    options: Vec::new(),
+                },
+                context: ManaChoiceContext::ManaAbility(Box::new(mana_pending(
+                    ManaAbilityResume::Priority,
+                ))),
+            })),
+        ));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn an_order_prompt_is_never_an_announcement_by_itself() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OrderTriggers {
+            player: P1,
+            triggers: Vec::new(),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+}

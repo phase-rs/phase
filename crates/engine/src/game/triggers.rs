@@ -16780,24 +16780,26 @@ pub(crate) fn drain_deferred_triggers_after_stack_object_announcement(
     // it here blocks the exact drain this helper exists to perform: the
     // additional-sacrifice cast that pauses on `TargetSelection` (whose
     // `CostResume::Spell` carries the cast inline) still holds that stale wait
-    // when `casting_targets` finalizes the announcement and calls in, so the
-    // cost-sacrifice observers stay parked behind the announced spell forever.
+    // when its action's settlement pass runs, so the cost-sacrifice observers
+    // would stay parked behind the announced spell forever.
     //
     // Every post-announcement boundary already excludes an inline carrier
     // STRUCTURALLY, which is why dropping the read loses no protection:
     //
-    //   * the `casting_costs`/`casting_targets` wrapper returns early unless the
-    //     wait it is ABOUT to install is `Priority`, and a `Priority` wait
-    //     carries no cast by construction;
-    //   * `engine_priority`'s post-action call sits behind
-    //     `settle_pending_resolution_completion`, which itself requires
-    //     `state.waiting_for` to be `Priority`;
+    //   * the settlement pass
+    //     (`engine_priority::run_post_action_pipeline_after_announcement` and
+    //     the ordinary/settled wrappers beside it) runs only from the reducer's
+    //     `Priority` block or a direct-return arm whose produced wait is
+    //     `Priority`, and a `Priority` wait carries no cast by construction;
+    //     completion itself no longer drains (CR 603.3b + 117.3c);
     //   * the copy-announcement callers (`engine.rs` copy-target choice,
     //     `effects/copy_spell.rs`) drain for a COPY, which is put on the stack
     //     without being cast, so no announcement is in flight;
     //   * `drain_deferred_triggers_after_trigger_construction` runs after a
     //     TRIGGER finished construction; a cast paused around it lives in the
-    //     external `pending_cast` carrier this function does read.
+    //     external `pending_cast` carrier this function does read;
+    //   * `elimination::drain_or_clear_deferred_triggers_after_elimination`
+    //     runs only after the departed player's carriers were abandoned.
     //
     // The live discriminator for this placement is
     // `casting_costs::tests::cost_paid_multi_sacrifice_kicker_paused_under_observes`:
@@ -16943,6 +16945,25 @@ pub(super) fn is_trigger_construction_prompt(
     )
 }
 
+/// CR 117.3c: whether this wait is a protocol prompt the settlement pass
+/// substituted for the `Priority` it was about to hand out. Each of these is
+/// the priority window itself for the player it names — the finite pre-cast
+/// shortcut offer (declining returns `Priority { proposer }`), a miracle
+/// reveal (declining returns `Priority { player }`), or a paradigm
+/// remaining-offer window (exhausting the offers returns `Priority { player }`)
+/// — so placement is already done and the construction recipient must not
+/// outlive the action. `RespondToPrecastCopyShortcut` is deliberately absent:
+/// it is produced only by the offer's own answer, never by the pass's terminal
+/// flush, so it cannot reach a finisher seam.
+fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::CastOffer { .. }
+    )
+}
+
 /// Close out one reducer action that may have been a trigger-construction step.
 ///
 /// This is the single authority that decides whether a construction wait is
@@ -16967,7 +16988,14 @@ pub(super) fn is_trigger_construction_prompt(
 ///    recipient retained, and otherwise consume the recipient and return
 ///    `Priority { player }` — never leaving a durable recipient installed across
 ///    an action that returns ordinary priority.
-/// 4. With a recipient and any other wait shape, this is an invariant error: do
+/// 4. With a recipient and a priority-window intercept prompt — the settled
+///    `Priority` this pass was about to hand out was replaced by a protocol
+///    prompt that IS that window (`PrecastCopyShortcutOffer`, `MiracleReveal`,
+///    `CastOffer`) — consume the recipient and return the prompt. The batch is
+///    already placed, and the prompt's own answer resumes priority for the
+///    player it names (CR 117.3c); a durable recipient left installed across it
+///    would leak into the answering action, which is not a construction step.
+/// 5. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
 /// Applied exactly once per reducer action, at the outermost handler return of
@@ -16990,6 +17018,11 @@ pub(crate) fn finish_trigger_construction_action(
     };
 
     if is_trigger_construction_prompt(&produced) {
+        return produced;
+    }
+
+    if is_priority_intercept_prompt(&produced) {
+        state.pending_trigger_construction_priority_recipient = None;
         return produced;
     }
 
@@ -54385,6 +54418,111 @@ pub mod tests {
         assert!(
             !is_trigger_construction_prompt(&resolution),
             "CR 608.2d resolution-time division is not a construction prompt"
+        );
+    }
+
+    /// CR 117.3c: a protocol prompt the settlement pass substituted for the
+    /// `Priority` it was about to hand out (the finite pre-cast shortcut offer,
+    /// a miracle reveal, a paradigm remaining-offer window) is terminal for the
+    /// settlement: its batch is already placed, and the prompt's own answer
+    /// resumes that player's priority. The durable recipient must be consumed,
+    /// not left installed across the answering action.
+    #[test]
+    fn construction_finisher_consumes_the_recipient_at_a_priority_window_intercept() {
+        for produced in [
+            WaitingFor::PrecastCopyShortcutOffer {
+                proposer: PlayerId(1),
+                epoch: 7,
+                route_count: 1,
+            },
+            WaitingFor::MiracleReveal {
+                player: PlayerId(1),
+                object_id: ObjectId(1),
+                cost: crate::types::mana::ManaCost::zero(),
+            },
+            WaitingFor::CastOffer {
+                player: PlayerId(1),
+                kind: crate::types::game_state::CastOfferKind::Paradigm { offers: Vec::new() },
+            },
+        ] {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(
+                returned, produced,
+                "the priority-window prompt is surfaced unchanged"
+            );
+            assert!(
+                state
+                    .pending_trigger_construction_priority_recipient
+                    .is_none(),
+                "no durable recipient may outlive the settlement at {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the settlement pass placed its batch before the intercept"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 603.3b: the inline order-prompt carry installs the
+    /// announcer only when the stashed resume is that announcer's own
+    /// `Priority`; a mid-payment resume or another player's seat installs
+    /// nothing, and reinstalling the same player is idempotent.
+    #[test]
+    fn order_prompt_carry_installs_only_the_announcers_priority() {
+        let own_seat = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::ManaPayment {
+                player: PlayerId(1),
+                convoke_mode: None,
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, None, &own_seat);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1)),
+            "reinstalling the same player is idempotent"
         );
     }
 

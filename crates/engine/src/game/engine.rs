@@ -14890,7 +14890,29 @@ fn apply_non_priority_pass_action(
                         // returns. Every other owner keeps its queue and
                         // returns the frame's wait unchanged.
                         let wait = *wait;
-                        let wait = if settled_direct_priority_root {
+                        // CR 117.3c + CR 605.4a: the accepted triggered-mana
+                        // occurrence resumed this action's cast/activation
+                        // payment, so the announcement captured at entry owns
+                        // the seat. The readiness flag classifies the *root*,
+                        // never the announcement; only the entry-captured
+                        // accessor may answer that (one authority).
+                        let announcement_owed = match &wait {
+                            WaitingFor::Priority { player } if pre_announcer == Some(*player) => {
+                                Some(*player)
+                            }
+                            _ => None,
+                        };
+                        let wait = if let Some(owed) = announcement_owed {
+                            engine_priority::run_post_action_pipeline_after_announcement(
+                                state,
+                                &mut events,
+                                events_before,
+                                &wait,
+                                false,
+                                false,
+                                owed,
+                            )?
+                        } else if settled_direct_priority_root {
                             engine_priority::run_post_action_pipeline_from_settled_priority(
                                 state,
                                 &mut events,
@@ -14898,6 +14920,16 @@ fn apply_non_priority_pass_action(
                                 &wait,
                             )?
                         } else {
+                            // An announcement was in flight at entry, yet the
+                            // completion produced a `Priority` naming someone
+                            // else. That is the anchor defect the settlement
+                            // wrapper exists to catch; "no announcement in
+                            // flight" is the only expected way here.
+                            debug_assert!(
+                                pre_announcer.is_none()
+                                    || !matches!(&wait, WaitingFor::Priority { .. }),
+                                "an announcement in flight ({pre_announcer:?}) produced a Priority naming another player: {wait:?}",
+                            );
                             wait
                         };
                         state.waiting_for = wait.clone();
@@ -28419,15 +28451,153 @@ mod resolving_carrier_settle_tests {
         }
     }
 
+    /// CR 117.3c + 601.2i + 602.2b + 702.122a: the owed-seat derivation reads the
+    /// stack entry this action appended — never the produced `Priority` — and
+    /// only from a prompt that starts a play. A land play (a new trigger), a
+    /// prompt that completes nothing, and a resolution-owned prompt add no owed
+    /// announcer.
+    #[test]
+    fn announcement_started_now_reads_only_a_new_announcement_entry() {
+        use crate::types::ability::{Effect, KeywordAction, ResolvedAbility};
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+        let ability =
+            |controller| ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), controller);
+        let spell = |controller| StackEntry {
+            id: ObjectId(10),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: crate::types::game_state::CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        };
+        let keyword_action = |controller| StackEntry {
+            id: ObjectId(11),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::KeywordAction {
+                action: KeywordAction::Crew {
+                    vehicle_id: ObjectId(1),
+                    paid_creature_ids: Vec::new(),
+                },
+            },
+        };
+        let activated = |controller| StackEntry {
+            id: ObjectId(12),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: ObjectId(1),
+                ability: Box::new(ability(controller)),
+            },
+        };
+        let triggered = |controller| StackEntry {
+            id: ObjectId(13),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(1),
+                ability: Box::new(ability(controller)),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        };
+        let priority = WaitingFor::Priority { player: P1 };
+        let modal_face = WaitingFor::ModalFaceChoice {
+            player: P1,
+            object_id: ObjectId(1),
+            card_id: CardId(1),
+            payment_mode: Default::default(),
+            resolution_additional_cost: None,
+        };
+        let mode_choice = |is_activated| WaitingFor::AbilityModeChoice {
+            player: P1,
+            modal: Default::default(),
+            source_id: ObjectId(1),
+            mode_abilities: Vec::new(),
+            is_activated,
+            ability_index: None,
+            ability_cost: None,
+            activation_cost_snapshot: None,
+            activation_payment_mode: Default::default(),
+            unavailable_modes: Vec::new(),
+        };
+        let equip = WaitingFor::EquipTarget {
+            player: P1,
+            equipment_id: ObjectId(1),
+            valid_targets: Vec::new(),
+        };
+
+        let mut stack: im::Vector<StackEntry> = im::Vector::new();
+        stack.push_back(spell(P1));
+        assert_eq!(
+            announcement_started_now_controller(&stack, 0, &priority, false),
+            Some(P1)
+        );
+        // The same stack, but the action appended nothing.
+        assert_eq!(
+            announcement_started_now_controller(&stack, 1, &priority, false),
+            None
+        );
+
+        let mut triggers_only: im::Vector<StackEntry> = im::Vector::new();
+        triggers_only.push_back(triggered(P0));
+        assert_eq!(
+            announcement_started_now_controller(&triggers_only, 0, &priority, false),
+            None,
+            "a land play's landfall trigger is not an announcement"
+        );
+
+        let mut modal_stack: im::Vector<StackEntry> = im::Vector::new();
+        modal_stack.push_back(spell(P1));
+        assert_eq!(
+            announcement_started_now_controller(&modal_stack, 0, &modal_face, false),
+            Some(P1)
+        );
+        assert_eq!(
+            announcement_started_now_controller(&modal_stack, 0, &modal_face, true),
+            None,
+            "CR 608.2g: a resolution-owned face choice owes no priority"
+        );
+
+        let mut keyword_stack: im::Vector<StackEntry> = im::Vector::new();
+        keyword_stack.push_back(keyword_action(P1));
+        assert_eq!(
+            announcement_started_now_controller(&keyword_stack, 0, &equip, false),
+            Some(P1),
+            "CR 702.122a: an activated keyword action is an announcement entry"
+        );
+
+        let mut activated_stack: im::Vector<StackEntry> = im::Vector::new();
+        activated_stack.push_back(activated(P1));
+        assert_eq!(
+            announcement_started_now_controller(&activated_stack, 0, &mode_choice(true), false),
+            Some(P1)
+        );
+        assert_eq!(
+            announcement_started_now_controller(&modal_stack, 0, &mode_choice(false), false),
+            None,
+            "a triggered ability's mode choice is resolution-time"
+        );
+    }
+
     /// KK (CR 117.3c + CR 608.2g discriminator): the same finished Kitt Kanto
     /// carrier scenario as the sibling above, plus an active player's Pyrostatic
     /// Pillar. P1 casts Shock while the finished carrier is still installed and
     /// nobody has passed. The carrier is not a resolution cast (Shock carries no
     /// `resolution_cleanup` permission), so P1's own cast owes P1 priority.
-    /// Head state (cf09ef8cda): GREEN guard — the completion drain places the
-    /// targetless Pillar before the pass, so `Priority{p1}` survives; the row
-    /// becomes discriminating at U5a if `resolution_live` still reads carrier
-    /// presence (that yields `Priority{p0}`).
+    /// With `U5a` the completion drains are gone: the settlement pass places the
+    /// targetless Pillar and hands P1 the seat. The row therefore discriminates
+    /// `resolution_live`: reading carrier presence here yields `Priority{p0}`,
+    /// while the cast-during-resolution permission predicate keeps `Priority{p1}`.
     #[test]
     fn kk_a_finished_carrier_does_not_suppress_a_priority_window_casts_seat() {
         use crate::game::scenario::GameScenario;
@@ -28438,7 +28608,9 @@ mod resolving_carrier_settle_tests {
         let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        let kitt = scenario
+        // Fixture handle: the creature only has to be on the battlefield for
+        // the trigger above; this row never names it again.
+        let _kitt = scenario
             .add_creature_from_oracle(p1, "Kitt Kanto, Mayhem Diva", 3, 3, KITT_KANTO)
             .id();
         let tapped_for_kitt = [

@@ -63649,3 +63649,98 @@ fn grant_digest_covers_the_enters_tapped_rider() {
         grant_digest(&grant(EtbTapState::Unspecified))
     );
 }
+
+/// CR 608.2g: the cast-during-resolution discriminator is the permission's
+/// `resolution_cleanup` marker, never carrier presence. A standing alt-cost
+/// grant (a permanent "you may cast …" permission) is a genuine priority-window
+/// cast and must not suppress the caster's owed seat.
+#[test]
+fn resolution_cast_is_in_flight_reads_only_the_cleanup_permission() {
+    use crate::types::ability::{
+        ExileGrantCostProvenance, ResolutionCastCleanup, ResolutionCastFacePolicy,
+        ResolutionCastSuccessAction, ResolutionMvRejectAction,
+    };
+    use crate::types::game_state::CastingPermissionIndex;
+    let p0 = PlayerId(0);
+    let mut state = GameState::new_two_player(42);
+    let object = create_object(
+        &mut state,
+        CardId(900),
+        p0,
+        "Test Spell".to_string(),
+        Zone::Hand,
+    );
+    let ability = ResolvedAbility::new(Effect::NoOp, vec![], object, p0);
+    let mut pending = PendingCast::new(object, CardId(900), ability, ManaCost::zero());
+    assert!(
+        !resolution_cast_is_in_flight(&state, &pending),
+        "no permission at all is a priority-window cast"
+    );
+
+    let grant = |resolution_cleanup| CastingPermission::ExileWithAltCost {
+        source_id: None,
+        cost_provenance: ExileGrantCostProvenance::Alternative,
+        cost: ManaCost::zero(),
+        cast_transformed: false,
+        constraint: None,
+        granted_to: Some(p0),
+        resolution_cleanup,
+        duration: None,
+        graveyard_replacement: None,
+        mana_spend_permission: None,
+        enters_with_counter: None,
+        enters_with_modifications: Default::default(),
+        cast_cost_modifier: None,
+    };
+    let cleanup = ResolutionCastCleanup {
+        source_id: object,
+        offer_id: None,
+        face_policy: ResolutionCastFacePolicy::new(TargetFilter::Any, object, p0, None),
+        exiled_misses: Vec::new(),
+        reject_action: ResolutionMvRejectAction::BottomWithMisses,
+        success_action: ResolutionCastSuccessAction::BottomMisses,
+        delayed_trigger_receipts: Vec::new(),
+        indicated_action: None,
+    };
+    let standing_index = state
+        .objects
+        .get(&object)
+        .expect("object present")
+        .casting_permissions
+        .len();
+    state
+        .objects
+        .get_mut(&object)
+        .expect("object present")
+        .casting_permissions
+        .push(grant(None));
+    let resolution_index = state
+        .objects
+        .get(&object)
+        .expect("object present")
+        .casting_permissions
+        .len();
+    state
+        .objects
+        .get_mut(&object)
+        .expect("object present")
+        .casting_permissions
+        .push(grant(Some(cleanup)));
+
+    // A pre-index legacy pending walks the grants: only the cleanup one counts.
+    assert!(
+        resolution_cast_is_in_flight(&state, &pending),
+        "legacy index None finds the resolution grant for this caster"
+    );
+
+    pending.casting_permission_index = Some(CastingPermissionIndex(standing_index));
+    assert!(
+        !resolution_cast_is_in_flight(&state, &pending),
+        "an indexed standing grant is a priority-window cast"
+    );
+    pending.casting_permission_index = Some(CastingPermissionIndex(resolution_index));
+    assert!(
+        resolution_cast_is_in_flight(&state, &pending),
+        "the indexed cleanup grant is a resolution cast"
+    );
+}
