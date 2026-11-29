@@ -185,6 +185,22 @@ pub fn parse_no_abilities(input: &str) -> OracleResult<'_, FilterProp> {
     value(FilterProp::HasNoAbilities, tag("no abilities")).parse(input)
 }
 
+/// CR 113.1 + CR 113.3: an object with at least one ability — the complement of
+/// [`parse_no_abilities`], so "with abilities" lowers to `Not(HasNoAbilities)`.
+/// Narrow primitive shared by the target-suffix scanner (oracle_target.rs); the
+/// call site supplies its own surrounding "with " grammar, so this matches the
+/// bare predicate only. The trailing word boundary rejects a longer word
+/// ("abilitiesX") while leaving any real tail (" of ...") for the caller.
+pub fn parse_has_abilities(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::Not {
+            prop: Box::new(FilterProp::HasNoAbilities),
+        },
+        terminated(tag("abilities"), not(alphanumeric1)),
+    )
+    .parse(input)
+}
+
 /// CR 605.1: an object with a mana ability — an activated or triggered ability
 /// meeting the mana-ability criteria. Narrow primitive shared by the
 /// target-suffix scanner (oracle_target.rs) and the search-library filter
@@ -1035,6 +1051,42 @@ mod tests {
     #[test]
     fn test_parse_no_abilities_failure() {
         assert!(parse_no_abilities("flying").is_err());
+    }
+
+    #[test]
+    fn test_parse_has_abilities() {
+        // CR 113.1 + CR 113.3: bare "abilities" predicate is the complement of
+        // "no abilities" → Not(HasNoAbilities), fully consumed.
+        let (rest, prop) = parse_has_abilities("abilities").unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::Not {
+                prop: Box::new(FilterProp::HasNoAbilities),
+            }
+        );
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn test_parse_has_abilities_residual() {
+        // Only the bare predicate is consumed; trailing grammar is left for the
+        // call site's scanner.
+        let (rest, prop) = parse_has_abilities("abilities of that type").unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::Not {
+                prop: Box::new(FilterProp::HasNoAbilities),
+            }
+        );
+        assert_eq!(rest, " of that type");
+    }
+
+    #[test]
+    fn test_parse_has_abilities_failure() {
+        // Word boundary: a longer word that merely starts with "abilities" is
+        // not the bare predicate.
+        assert!(parse_has_abilities("abilitiesx").is_err());
+        assert!(parse_has_abilities("flying").is_err());
     }
 
     #[test]

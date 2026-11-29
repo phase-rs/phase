@@ -3688,6 +3688,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile,
             library_position,
             library_shuffle,
@@ -3719,6 +3720,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 d.push((
                     "enter_with_counters".into(),
                     format!("{enter_with_counters:?}"),
+                ));
+            }
+            if !conditional_enter_with_counters.is_empty() {
+                d.push((
+                    "conditional_enter_with_counters".into(),
+                    format!("{conditional_enter_with_counters:?}"),
                 ));
             }
             if let Some(fd) = face_down_profile {
@@ -19706,6 +19713,7 @@ mod tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -19737,6 +19745,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle,
