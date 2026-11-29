@@ -80,7 +80,7 @@ use crate::parser::oracle_static::parse_passive_cant_be_cast_spell_filter;
 use crate::parser::oracle_trigger::parse_trigger_line;
 use crate::parser::oracle_trigger::{split_spell_or_activation_disjunction, SubjectPerson};
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_until};
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{
     alpha1, anychar, multispace0, multispace1, one_of, satisfy, space0, space1,
 };
@@ -90,7 +90,7 @@ use nom::combinator::{
 use nom::multi::{many0, many1, many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::parse_reflexive_conditional_connector;
@@ -2433,6 +2433,43 @@ fn settle_trailing_guard(
     if *released {
         clause.boundary = Some(ClauseBoundary::Sentence);
     }
+}
+
+/// CR 614.1a + CR 608.2c: the `Instead` meaning of an override clause, with the
+/// antecedent its body names declared now, while the chain's clauses are known.
+fn instead_meaning(clauses: &[ClauseIr], def: AbilityDefinition) -> ReplaceMeaningKind {
+    ReplaceMeaningKind::Instead {
+        antecedent: declared_those_tokens_antecedent(clauses, &def),
+        def: Box::new(def),
+    }
+}
+
+/// CR 111.1 + CR 608.2c: the clause a "create N of those tokens instead"
+/// override restates. Its "those tokens" anaphor names the chain's
+/// token-creating instruction (the nearest earlier one), which the chain declares
+/// by `ClauseId` here, at parse time (Conquest Mission: the counter clause comes
+/// first, then the Borg creation).
+fn declared_those_tokens_antecedent(
+    clauses: &[ClauseIr],
+    instead: &AbilityDefinition,
+) -> Option<ClauseId> {
+    let body = if matches!(*instead.effect, Effect::NoOp) {
+        instead.sub_ability.as_deref()?
+    } else {
+        instead
+    };
+    lower::match_create_of_those_tokens(&body.effect)?;
+    clauses
+        .iter()
+        .rev()
+        .find(|clause| {
+            matches!(clause.disposition, ClauseDisposition::Emit { .. })
+                && matches!(
+                    clause.parsed.effect,
+                    Effect::Token { .. } | Effect::CopyTokenOf { .. }
+                )
+        })
+        .map(|clause| clause.id)
 }
 
 /// The replacement body of an [`instead_override_definition`] result: the
@@ -5846,8 +5883,15 @@ fn try_parse_next_time_source_damage_replacement(lower: &str) -> Option<Effect> 
     })
 }
 
-/// Parse "that creature enters with an additional [N] +1/+1 counter(s) on it" into
-/// an `AddPendingETBCounters` effect. Returns `None` if the text doesn't match.
+/// CR 400.7 + CR 614.1c + CR 603.7c: Parse "that creature enters with an
+/// additional [N] +1/+1 counter(s) on it" (or "-1/-1") into the pinned entry
+/// rider the next-cast delayed trigger installs. Returns `None` if the text
+/// doesn't match.
+///
+/// The body is the same rider a printed "whenever you cast …, that creature
+/// enters with …" trigger installs (`triggering_spell_entry_rider`): floating,
+/// one-shot, and bound to the spell occurrence named by the resolving
+/// carrier's incarnation pin rather than to the storage id a recast reuses.
 fn try_parse_enters_with_additional_counters(lower: &str) -> Option<AbilityDefinition> {
     // "that creature enters with an additional +1/+1 counter on it"
     // "that creature enters with N additional +1/+1 counters on it"
@@ -5888,15 +5932,21 @@ fn try_parse_enters_with_additional_counters(lower: &str) -> Option<AbilityDefin
     .parse(rest)
     .ok()?;
 
-    Some(AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::AddPendingETBCounters {
-            counter_type,
-            count: QuantityExpr::Fixed {
-                value: count as i32,
-            },
-        },
-    ))
+    Some(
+        crate::parser::oracle_replacement::triggering_spell_entry_rider(
+            AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::PutCounter {
+                    counter_type,
+                    count: QuantityExpr::Fixed {
+                        value: count as i32,
+                    },
+                    target: TargetFilter::SelfRef,
+                },
+            ),
+            lower.to_string(),
+        ),
+    )
 }
 
 /// CR 614.1c + CR 122.1 + CR 607.1: Shared recognizer for the linked "if you
@@ -18133,6 +18183,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::EnteredThisTurn { .. }
         | QuantityRef::SacrificedThisTurn { .. }
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -23953,7 +24004,7 @@ fn placement_noun_phrase_is_targeted(input: &str) -> bool {
     }
 }
 
-fn parse_exiled_cards_not_cast_cleanup(input: &str) -> Option<()> {
+fn parse_exiled_cards_not_cast_cleanup(input: &str) -> Option<bool> {
     let (input, _) = tag::<_, _, OracleError<'_>>("put the exiled cards")
         .parse(input)
         .ok()?;
@@ -23977,11 +24028,11 @@ fn parse_exiled_cards_not_cast_cleanup(input: &str) -> Option<()> {
     ))
     .parse(input)
     .ok()?;
-    let (input, _) = opt(tag::<_, _, OracleError<'_>>(" in a random order"))
+    let (input, order) = opt(tag::<_, _, OracleError<'_>>(" in a random order"))
         .parse(input)
         .ok()?;
     let (input, _) = opt(tag::<_, _, OracleError<'_>>(".")).parse(input).ok()?;
-    input.is_empty().then_some(())
+    input.is_empty().then_some(order.is_some())
 }
 
 /// CR 614.1a + CR 608.2n: could a typed owner consume this body in the dropped guard's
@@ -24081,9 +24132,31 @@ fn refine_put_at_library_position(
         ..
     } = clause.effect
     {
-        if parse_exiled_cards_not_cast_cleanup(&text.to_lowercase()).is_some() {
-            *target = TargetFilter::ExiledBySource;
-            *count = QuantityExpr::Fixed { value: 0 };
+        if let Some(random_order) = parse_exiled_cards_not_cast_cleanup(&text.to_lowercase()) {
+            // CR 400.7j + CR 608.2c: the preceding loop owns this population.
+            // The source-linked "all cards exiled with this enchantment"
+            // wording does not enter this branch.
+            if random_order && ctx.chain_prior_exile_until_match.is_some() {
+                clause.effect = Effect::ChangeZoneAll {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    origin: Some(Zone::Exile),
+                    destination: Zone::Library,
+                    target: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    },
+                    enters_under: None,
+                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    enter_with_counters: vec![],
+                    face_down_profile: None,
+                    library_position: Some(LibraryPosition::Bottom),
+                    library_shuffle: Default::default(),
+                    random_order,
+                };
+            } else {
+                *target = TargetFilter::ExiledBySource;
+                *count = QuantityExpr::Fixed { value: 0 };
+            }
             return placement_target_set;
         }
         let lower_put = text.to_lowercase();
@@ -24128,11 +24201,14 @@ fn refine_put_at_library_position(
                 .parse(lower.as_str())
                 .ok()?;
             // Isolate the noun phrase before the first positional terminator;
-            // the remainder is the placement tail.
+            // the remainder is the placement tail. The bare " on the bottom"
+            // (no "of <library>") is the abbreviated placement, tried last so
+            // the full " on the bottom of" form keeps its own tail.
             let (placement_tail, before) = alt((
                 take_until::<_, _, OracleError<'_>>(" on top of"),
                 take_until(" on the bottom of"),
                 take_until(" into "),
+                take_until(" on the bottom"),
             ))
             .parse(after_put)
             .ok()?;
@@ -27420,6 +27496,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::EnteredThisTurn { .. }
             | QuantityRef::SacrificedThisTurn { .. }
             | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::LifeGainedThisTurn { .. }
@@ -34491,7 +34568,7 @@ fn chain_prior_referent_is_created_token(clauses: &[ClauseIr]) -> bool {
         // assembler stamps it from (every clause advances `prev_boundary`,
         // including the special/absorbed ones that emit no definition).
         gated_publisher_reaches &= spine_reaches
-            && sub_link_after_boundary(idx.checked_sub(1).and_then(|p| clauses[p].boundary))
+            && prev.incoming_link(idx.checked_sub(1).and_then(|p| clauses[p].boundary))
                 == SubAbilityLink::ContinuationStep;
         // Carrier / non-referent clause (e.g. "It gains haste") — keep scanning.
     }
@@ -39223,6 +39300,21 @@ fn exiled_cast_target_with_type_gate(rest: &str) -> TargetFilter {
     }
 }
 
+/// CR 701.17c + CR 601.3: a bare "from among them" cast after a same-chain
+/// producer names that producer's batch, wherever its cards went, gated by the
+/// clause's card type when one is printed.
+fn batch_cast_target_with_type_gate(rest: &str, cause: ThisWayCause) -> TargetFilter {
+    let filter = match parse_cast_type_gate(rest) {
+        Some(gate) => gate,
+        None => TargetFilter::Any,
+    };
+    TargetFilter::TrackedSetFiltered {
+        id: TrackedSetId(0),
+        filter: Box::new(filter),
+        caused_by: Some(cause),
+    }
+}
+
 /// CR 608.2g + CR 611.2a: what a `from among …` batch anaphor lowers
 /// to, once its printed bound has been paired with the mechanism its grammar
 /// implies.
@@ -41389,9 +41481,16 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // Velomachus Lorehold's "an instant or sorcery spell with mana value
         // less than or equal to [its] power" enforced only the mana-value
         // ceiling and offered creatures inside it (issue #6880).
+        let target = match (&driver, ctx.bare_cast_batch_cause) {
+            (
+                FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { .. }),
+                Some(cause),
+            ) => batch_cast_target_with_type_gate(rest, cause),
+            _ => exiled_cast_target_with_type_gate(rest),
+        };
         return Some(from_among_batch_cast_effect(
             driver,
-            exiled_cast_target_with_type_gate(rest),
+            target,
             mode,
             without_paying,
             constraint,
@@ -51550,9 +51649,11 @@ fn plural_hand_search_owner(
                 enters_under: EntersUnderSpec::Default,
                 reveal: true,
                 attach_host: None,
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                ref entry_counters,
             }),
             followup: None,
-        }
+        } if entry_counters.is_empty()
     ) {
         return None;
     }
@@ -51576,6 +51677,168 @@ fn plural_hand_search_owner(
     let bound =
         lower::apply_where_x_quantity_expression(max.as_ref().clone(), search.where_x_binding())?;
     (bound != **max).then_some(*owner)
+}
+
+#[derive(Clone, Copy)]
+struct SearchActorCarry {
+    search: ClauseId,
+    announced_slot: usize,
+}
+
+struct SearchDeliveryEvidence {
+    ordinal: usize,
+    actor: SearchActorCarry,
+    /// The put's parsed entry counters; empty for the search and the shuffle.
+    entry_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
+fn plain_search_delivery_clause(clause: &ClauseIr) -> bool {
+    !clause.is_optional
+        && !clause.parsed.optional
+        && !clause.parsed.optional_targeting
+        && clause.condition.is_none()
+        && clause.parsed.condition.is_none()
+        && clause.parsed.unlowered_guard.is_none()
+        && clause.unless_pay.is_none()
+        && clause.parsed.unless_pay.is_none()
+        && clause.parsed.duration.is_none()
+        && clause.parsed.sub_ability.is_none()
+        && clause.delayed_condition.is_none()
+        && clause.prefix_delayed_condition.is_none()
+        && clause.player_scope.is_none()
+        && clause.opponent_may_scope.is_none()
+        && clause.repeat_for.is_none()
+        && clause.multi_target.is_none()
+        && clause.parsed.multi_target.is_none()
+        && clause.parsed.distribute.is_none()
+        && clause.head_window.is_none()
+        && clause.accepting_player_bindings.is_empty()
+        && clause.sibling_condition == Default::default()
+        && clause.instruction_join == InstructionJoin::Own
+}
+
+// CR 608.2c + CR 122.6: treat the printed entry rider as part of the search
+// delivery only when both following instructions read the same search actor.
+// CR 603.7a: preserve the relocation of instructions into a delayed payload.
+fn commit_inherited_search_delivery(
+    clauses: &mut [ClauseIr],
+    evidence: &HashMap<ClauseId, SearchDeliveryEvidence>,
+) {
+    use crate::types::ability::{
+        LibraryInstructionActor, LibraryShuffleMode, SearchSelectionConstraint,
+    };
+    use crate::types::zones::EtbTapState;
+
+    for index in 0..clauses.len().saturating_sub(2) {
+        let [search, put, shuffle] = &mut clauses[index..index + 3] else {
+            unreachable!();
+        };
+        let (Some(owner), Some(move_read), Some(shuffle_read)) = (
+            evidence.get(&search.id),
+            evidence.get(&put.id),
+            evidence.get(&shuffle.id),
+        ) else {
+            continue;
+        };
+        let counters = &move_read.entry_counters;
+        if counters.is_empty() {
+            continue;
+        }
+        if owner.ordinal + 1 != move_read.ordinal
+            || move_read.ordinal + 1 != shuffle_read.ordinal
+            || owner.actor.search != search.id
+            || move_read.actor.search != search.id
+            || shuffle_read.actor.search != search.id
+            || move_read.actor.announced_slot != owner.actor.announced_slot
+            || shuffle_read.actor.announced_slot != owner.actor.announced_slot
+            || put.boundary != Some(ClauseBoundary::Then)
+            || ![&*search, &*put, &*shuffle].into_iter().all(|clause| {
+                clause.placement == ClausePlacement::Sibling && plain_search_delivery_clause(clause)
+            })
+            || !matches!(
+                put.disposition,
+                ClauseDisposition::Emit {
+                    intrinsic: None,
+                    followup: None
+                }
+            )
+            || !matches!(
+                shuffle.disposition,
+                ClauseDisposition::Emit {
+                    intrinsic: None,
+                    followup: None
+                }
+            )
+            || !matches!(
+                search.parsed.effect,
+                Effect::SearchLibrary {
+                    ref source_zones,
+                    filter: TargetFilter::Typed(_),
+                    count: QuantityExpr::Fixed { value: 1 },
+                    reveal: false,
+                    target_player: Some(TargetFilter::ParentTargetController),
+                    selection_constraint: SearchSelectionConstraint::None,
+                    split: None,
+                } if source_zones.as_slice() == [Zone::Library]
+            )
+            || !matches!(
+                put.parsed.effect,
+                Effect::ChangeZone {
+                    actor: LibraryInstructionActor::Player { player: TargetFilter::ParentTargetController },
+                    library_shuffle: LibraryShuffleMode::PerObject,
+                    origin: None,
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::ParentTarget,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: EtbTapState::Tapped,
+                    enters_attacking: false,
+                    up_to: false,
+                    ref enter_with_counters,
+                    ref conditional_enter_with_counters,
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                } if enter_with_counters == counters
+                    && conditional_enter_with_counters.is_empty()
+            )
+            || !matches!(
+                shuffle.parsed.effect,
+                Effect::Shuffle {
+                    target: TargetFilter::ParentTargetController
+                }
+            )
+        {
+            continue;
+        }
+        let ClauseDisposition::Emit {
+            intrinsic:
+                Some(ContinuationAst::SearchDestination {
+                    destination: Zone::Battlefield,
+                    enters_under: EntersUnderSpec::Default,
+                    enter_tapped: true,
+                    reveal: false,
+                    attach_host: None,
+                    actor: actor @ LibraryInstructionActor::Controller,
+                    entry_counters,
+                }),
+            followup: None,
+        } = &mut search.disposition
+        else {
+            continue;
+        };
+        if !entry_counters.is_empty() {
+            continue;
+        }
+        *actor = LibraryInstructionActor::Player {
+            player: TargetFilter::ParentTarget,
+        };
+        entry_counters.clone_from(counters);
+        put.disposition = ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::SearchResultClauseHandled),
+        };
+        shuffle.incoming_link = Some(SubAbilityLink::SequentialSibling);
+    }
 }
 
 // The unsupported State policy is unchanged outside this proven search-result
@@ -51880,6 +52143,8 @@ fn parse_effect_chain_ir_body(
     let sentence_leading_duration = compute_sentence_leading_duration(&chunks);
     let mut builder = ClauseIrBuilder::new(full_text);
     let mut search_local_where_x = HashSet::new();
+    let mut search_delivery_evidence = HashMap::new();
+    let mut search_actor_carry = None;
     // CR 608.2c: the gate a chain root took on its own target's controller,
     // checked against the assembled chain by `keep_own_target_gate_readable`.
     let mut own_target_gate: Option<AbilityCondition> = None;
@@ -53438,7 +53703,13 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(instead_def),
+                            kind: ReplaceMeaningKind::Instead {
+                                antecedent: declared_those_tokens_antecedent(
+                                    builder.clauses(),
+                                    &instead_def,
+                                ),
+                                def: instead_def,
+                            },
                         },
                     )
                     .push();
@@ -53521,9 +53792,10 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(Box::new(
+                            kind: instead_meaning(
+                                builder.clauses(),
                                 instead_override_definition(body, selector.clone()),
-                            )),
+                            ),
                         },
                     )
                     .push();
@@ -54190,7 +54462,7 @@ fn parse_effect_chain_ir_body(
                             placeholder_parsed_clause("instead_clause_placeholder"),
                             chunk.boundary_after,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(Box::new(def)),
+                                kind: instead_meaning(builder.clauses(), def),
                             },
                         )
                         .push();
@@ -55132,6 +55404,24 @@ fn parse_effect_chain_ir_body(
             // absorbed (`ClauseDisposition::Continue`) clauses — see
             // `clause_ir_is_exile_producer` for why (Hideaway).
             chain_prior_publishers,
+            // CR 701.17c: the bare cast names the preceding mill batch, including
+            // cards that a replacement sends to another public zone.
+            bare_cast_batch_cause: builder
+                .clauses()
+                .iter()
+                .rev()
+                .find(|clause| {
+                    classify_latest_bare_card_publisher_in_clause(&clause.parsed).is_some()
+                        || clause_ir_is_exile_producer(clause)
+                })
+                .and_then(|clause| match &clause.parsed.effect {
+                    Effect::Mill {
+                        destination: Zone::Graveyard,
+                        position: LibraryPosition::Top,
+                        ..
+                    } if clause.parsed.sub_ability.is_none() => Some(ThisWayCause::Milled),
+                    _ => None,
+                }),
             chain_prior_self_library_peek: builder
                 .clauses()
                 .iter()
@@ -55378,6 +55668,30 @@ fn parse_effect_chain_ir_body(
                     && !is_optional
                     && subject::find_predicate_start(&text) == Some(0)));
         let inherited_player_subject = carried_player.clone().filter(|_| continues_elided_subject);
+        let inherited_search_actor = search_actor_carry.filter(|_| {
+            inherited_player_subject
+                .as_ref()
+                .is_some_and(|subject| *subject.reference() == TargetFilter::ParentTargetController)
+        });
+        // A guarded body can be flattened and its clauses re-minted by
+        // absorb_clause. Only the ability-root entry proves that this triple
+        // will reach assembly intact.
+        let printed_search_slot = match &ctx.chain_declared_slots {
+            DeclaredSlotRegistry::Known(entries)
+                if enclosing_damage_context.is_none()
+                    && leading_subject_application.as_ref().is_some_and(|subject| {
+                        subject.affected == TargetFilter::ParentTargetController
+                            && subject.player_anaphor
+                                == Some(nom_target::PlayerAnaphor::ItsController)
+                    }) =>
+            {
+                match entries.as_slice() {
+                    [entry] if !target_filter_can_target_player(&entry.filter) => entry.index,
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         // CR 608.2c: An independently named actor ends the distributive
         // instruction even when both instructions occupy the same sentence.
         if carried_player == Some(CarriedPlayerSubject::TargetPopulation)
@@ -56450,6 +56764,7 @@ fn parse_effect_chain_ir_body(
             },
             &mut ctx.clause_declared_group,
         ) {
+            search_actor_carry = None;
             let text_lower_for_anchor = text.to_lowercase();
             apply_anchor_subject_to_clause(&mut clause, &extracted, &text_lower_for_anchor);
             carried_player = Some(CarriedPlayerSubject::antecedent(extracted));
@@ -57323,6 +57638,107 @@ fn parse_effect_chain_ir_body(
             });
         let effective_prev_effect =
             absorbed_choice_prev.or_else(|| non_absorbed.first().map(|c| effective_effect_of(c)));
+        // CR 608.2c + CR 608.2d: After placing part of a looked-at pile,
+        // select the next cards from the remaining pile before moving them.
+        // The pile is the nearest earlier published batch, and it must be a
+        // look that names no remainder destination, so its unchosen cards stay
+        // in the library. `DigRestRemainder` is only lowered at assembly, so
+        // here the declared fact is the absent `rest_destination`.
+        let looked_at_pile_stays_in_library = || {
+            non_absorbed
+                .iter()
+                .skip(1)
+                .find(|clause| {
+                    matches!(effective_effect_of(clause), Effect::Dig { .. })
+                        || classify_latest_bare_card_publisher_in_clause(&clause.parsed).is_some()
+                        || clause_ir_is_exile_producer(clause)
+                })
+                .is_some_and(|look| {
+                    matches!(
+                        effective_effect_of(look),
+                        Effect::Dig {
+                            rest_destination: None,
+                            ..
+                        }
+                    )
+                })
+        };
+        if matches!(
+            effective_prev_effect,
+            Some(Effect::PutAtLibraryPosition {
+                target: TargetFilter::TrackedSet { .. },
+                position: crate::types::ability::LibraryPosition::Bottom,
+                ..
+            })
+        ) && looked_at_pile_stays_in_library()
+        {
+            if let Some((count, _)) =
+                nom_on_lower(normalized_text, &normalized_text.to_lowercase(), |input| {
+                    all_consuming(preceded(
+                        tag("exile "),
+                        terminated(imperative::parse_counted_group_anaphor, opt(tag(" cards"))),
+                    ))
+                    .parse(input)
+                })
+            {
+                if let Effect::ChangeZone {
+                    origin,
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                } = &mut clause.effect
+                {
+                    *origin = Some(Zone::Library);
+                    let move_effect = std::mem::replace(
+                        &mut clause.effect,
+                        Effect::ChooseFromZone {
+                            count,
+                            zone: Zone::Library,
+                            additional_zones: Vec::new(),
+                            zone_owner: Default::default(),
+                            filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                                vec![FilterProp::InZone {
+                                    zone: Zone::Library,
+                                }],
+                            ))),
+                            chooser: Default::default(),
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            reciprocal_role: None,
+                            gather_role: None,
+                            up_to: false,
+                            selection: Default::default(),
+                            constraint: None,
+                        },
+                    );
+                    clause.sub_ability = Some(Box::new(AbilityDefinition::new(kind, move_effect)));
+                }
+            }
+        }
+        if let Effect::GrantCastingPermission { target, .. } = &mut clause.effect {
+            if matches!(target, TargetFilter::TrackedSet { .. })
+                && matches!(
+                    effective_prev_effect,
+                    Some(Effect::ChangeZone {
+                        origin: Some(Zone::Library),
+                        destination: Zone::Exile,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    })
+                )
+                && non_absorbed.first().is_some_and(|previous| {
+                    matches!(
+                        previous.parsed.effect,
+                        Effect::ChooseFromZone {
+                            zone: Zone::Library,
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            ..
+                        }
+                    )
+                })
+            {
+                *target = exiled_caused_tracked_set();
+            }
+        }
         // CR 701.24c + CR 608.2c: "then shuffle(s) the rest into their library"
         // directly after a `RevealUntil` whose rest pile went into the library
         // shuffles that library — the revealing player's (Transmogrify, Blessed
@@ -57486,7 +57902,7 @@ fn parse_effect_chain_ir_body(
                         !matches!(
                             c.disposition,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(_)
+                                kind: ReplaceMeaningKind::Instead { .. }
                             }
                         )
                     }) {
@@ -58174,6 +58590,25 @@ fn parse_effect_chain_ir_body(
             // CR 115.1 + CR 701.9b: `target_selection_mode` snapshots the parser's
             // per-chunk selection mode. Set to `Random` by `parse_target_with_ctx`
             // when "random " was stripped from this chunk's target phrase.
+            // The chunk's inherited duration is stamped by ClauseDraft::push.
+            // Admission checks it on the finalized shell.
+            let original_plain = !is_optional
+                && !clause.optional
+                && condition.is_none()
+                && clause.condition.is_none()
+                && clause.unlowered_guard.is_none()
+                && unless_pay.is_none()
+                && clause.unless_pay.is_none()
+                && !is_distributed_chunk
+                && delayed_condition.is_none()
+                && player_scope.is_none()
+                && opponent_may_scope.is_none()
+                && repeat_for.is_none()
+                && multi_target.is_none()
+                && clause.multi_target.is_none()
+                && clause.distribute.is_none()
+                && clause.duration.is_none()
+                && clause.sub_ability.is_none();
             builder
                 .clause(
                     normalized_text,
@@ -58213,6 +58648,47 @@ fn parse_effect_chain_ir_body(
             // that instruction.
             if let Some(pushed) = builder.last_mut() {
                 pushed.instruction_join = chunk_instruction_join;
+                if original_plain && enclosing_damage_context.is_none() {
+                    let source = strip_leading_sequence_connector(&chunk.text).trim();
+                    if let (
+                        Some(announced_slot),
+                        Effect::SearchLibrary {
+                            target_player: Some(TargetFilter::ParentTargetController),
+                            ..
+                        },
+                    ) = (printed_search_slot, &pushed.parsed.effect)
+                    {
+                        let actor = SearchActorCarry {
+                            search: pushed.id,
+                            announced_slot,
+                        };
+                        search_actor_carry = Some(actor);
+                        search_delivery_evidence.insert(
+                            pushed.id,
+                            SearchDeliveryEvidence {
+                                ordinal: chunk_idx,
+                                actor,
+                                entry_counters: Vec::new(),
+                            },
+                        );
+                    } else if let Some(actor) = inherited_search_actor {
+                        let entry_counters = sequence::inherited_search_delivery_counters(source);
+                        let bare_shuffle =
+                            all_consuming(tag_no_case::<_, _, OracleError<'_>>("shuffles"))
+                                .parse(source.trim_end_matches('.').trim_end())
+                                .is_ok();
+                        if entry_counters.is_some() || bare_shuffle {
+                            search_delivery_evidence.insert(
+                                pushed.id,
+                                SearchDeliveryEvidence {
+                                    ordinal: chunk_idx,
+                                    actor,
+                                    entry_counters: entry_counters.unwrap_or_default(),
+                                },
+                            );
+                        }
+                    }
+                }
                 if has_local_where_x && matches!(pushed.parsed.effect, Effect::SearchLibrary { .. })
                 {
                     search_local_where_x.insert(pushed.id);
@@ -58439,6 +58915,7 @@ fn parse_effect_chain_ir_body(
     // `GenericEffect` whose duration field is `None`; the CR baseline per
     // CR 611.2a is "until end of the game", which is not what we want either).
     let mut clauses = builder.finish();
+    commit_inherited_search_delivery(&mut clauses, &search_delivery_evidence);
     try_fold_loses_other_sibling(&mut clauses);
 
     let mut ir = EffectChainIr {
@@ -58962,6 +59439,13 @@ fn try_parse_put_zone_change_parts(
                 },
                 None => target,
             };
+            // CR 401.4 + CR 608.2c: a "this way" set placed on top of or on the
+            // bottom of a library ("the other cards they revealed this way" —
+            // Gift of Perfection) moves as one batch, exactly like the "all"
+            // form, so it takes the mass branch, which keeps the library
+            // position and the ordering instruction.
+            let is_mass = is_mass
+                || (is_tracked_anaphor && matches!(needle, " on the bottom of" | " on top of"));
             // CR 406.6 + CR 607.1/607.2a (#5577): a singular "the exiled card"
             // anaphor in a `ChangeZoneAll` "put" clause whose exile was made in a
             // SEPARATE, earlier resolution must bind durably to `ExiledBySource`,

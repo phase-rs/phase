@@ -1726,11 +1726,10 @@ impl Serialize for FormatConfig {
 /// `HostChoiceWithin` row admits (see that row, below). This is an ENGINE
 /// INVARIANT, not a Comprehensive Rules limit — no CR caps how high a
 /// variant's starting life total may be, so this constant is never cited
-/// with a `CR` annotation. It exists because life-total arithmetic is raw,
-/// non-saturating `i32` (e.g. `player.life += (frames - i) as i32;` in
-/// `game::engine`'s SBA/effect application), so a `starting_life` admitted
-/// at or near `i32::MAX` would overflow the very first time any effect adds
-/// to it. The value only bounds the STARTING dial — it leaves the rest of
+/// with a `CR` annotation. It exists because a life total is an `i32` that
+/// stops at the limit a change moves it toward, so a `starting_life` admitted
+/// at or near `i32::MAX` would leave no room for in-game life changes to land
+/// exactly. The value only bounds the STARTING dial — it leaves the rest of
 /// the `i32` range free for in-game life gain/loss to grow into, which is
 /// the property that actually matters; it does not re-cap `Player::life`
 /// itself. 1,000,000 comfortably clears every real starting total in the
@@ -1814,8 +1813,7 @@ pub fn validate_starting_life_bounds(config: &FormatConfig) -> Result<(), String
     if config.starting_life > MAX_STARTING_LIFE {
         return Err(format!(
             "FormatConfig.starting_life is {}, but the engine caps a declared starting life at \
-             {MAX_STARTING_LIFE} to keep in-game life-total arithmetic (raw i32) from overflowing \
-             — this is an engine invariant, not a Comprehensive Rules limit",
+             {MAX_STARTING_LIFE} — this is an engine invariant, not a Comprehensive Rules limit",
             config.starting_life,
         ));
     }

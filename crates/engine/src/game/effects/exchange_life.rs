@@ -1,4 +1,4 @@
-use crate::game::effects::life::{apply_life_gain, apply_life_loss};
+use crate::game::effects::life::{apply_life_difference, life_total_difference};
 use crate::game::static_abilities::{player_has_cant_gain_life, player_has_cant_lose_life};
 use crate::types::ability::{
     ContinuousModification, Duration, Effect, EffectError, EffectKind, PtStat, ResolvedAbility,
@@ -71,6 +71,8 @@ pub fn resolve(
         return Ok(());
     };
 
+    // Computes from the member's own stored field (CR 810.9a calls for the
+    // team's total).
     let old_life = state
         .players
         .iter()
@@ -97,18 +99,8 @@ pub fn resolve(
 
     // CR 701.12g: the player gains or loses the difference to reach the stat's
     // previous value (a gain/loss, not a set). Compute it BEFORE the stat side
-    // is written: a difference the engine cannot represent must fail the whole
-    // exchange with no partial mutation (the open ingress window records it;
-    // the action boundary then rejects and restores).
-    let Some(diff) = super::life::life_total_difference(
-        state,
-        player_id,
-        stat_value,
-        old_life,
-        "exchange life total with stat",
-    ) else {
-        return Ok(());
-    };
+    // is written.
+    let diff = life_total_difference(stat_value, i64::from(old_life));
 
     // CR 613.4b: Set the source's exchanged stat to the player's previous life
     // total via an indefinite (Duration::Permanent) layer-7b continuous effect.
@@ -134,13 +126,7 @@ pub fn resolve(
 
     // CR 701.12g + CR 119.7/CR 119.8: the helpers re-check the life-change
     // prohibitions and route through the replacement pipeline.
-    let deferred = match diff.signum() {
-        1 => apply_life_gain(state, player_id, diff as u32, events).err(),
-        // `unsigned_abs`: the difference may be `i32::MIN`.
-        -1 => apply_life_loss(state, player_id, diff.unsigned_abs(), events).err(),
-        _ => None,
-    };
-    if deferred.is_some() {
+    if apply_life_difference(state, player_id, diff, events).is_err() {
         // CR 614.7: a competing replacement required a player choice; the helper
         // installed the WaitingFor and the resume path completes resolution.
         return Ok(());

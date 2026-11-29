@@ -700,6 +700,33 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   });
 });
 
+describe("GamePage — takeback rewind signal", () => {
+  const countRewinds = () =>
+    mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+      if (typeof update !== "function") return count;
+      return (update({ rewindCount: count }) as { rewindCount?: number }).rewindCount ?? count;
+    }, 0);
+
+  it.each([
+    ["approved", 1],
+    ["declined", 0],
+  ] as const)("counts a %s takeback on either transport", (resolution, rewinds) => {
+    for (const mode of ["host", "p2p-host"] as const) {
+      cleanup();
+      renderGamePage(`/game/test-game-123?mode=${mode}`);
+      mockSetGameState.mockClear();
+      const event: TakebackEvent = { type: "takebackResolved", resolution, resolvedBy: 1 };
+
+      act(() => {
+        if (mode === "host") capturedOnWsEvent?.(event);
+        else capturedOnP2PEvent?.(event);
+      });
+
+      expect(countRewinds()).toBe(rewinds);
+    }
+  });
+});
+
 describe("GamePage — P2P pause resume control", () => {
   it("wires Resume to a P2P host adapter", async () => {
     const requestResume = vi.fn();

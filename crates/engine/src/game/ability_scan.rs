@@ -2427,7 +2427,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         // veto is RELOCATED to obligation (ii): a grown object bearing a
         // RememberCard-carrying ability is non-inert (`object_is_inert` rejects
         // Activated/triggered defs), so a relax can never mint a false certificate.
-        Effect::RememberCard { target } => {
+        Effect::RememberCard { target, .. } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(
                 target,
@@ -3827,7 +3827,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             ));
             acc
         }
-        QuantityRef::CrimesCommittedThisTurn => Axes::NONE,
+        QuantityRef::CrimesCommittedThisTurn | QuantityRef::RingTemptCount => Axes::NONE,
         // CR 107.14 + CR 122.1: controller energy-spent journal; a projected
         // per-turn resource tracker like `LifeLost`.
         QuantityRef::EnergyPaidOrLostThisTurn => Axes {
@@ -5246,6 +5246,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
         // CR 120.1: per-iteration batch source — a resolution-filtered object
         // with no event/sibling axis (mirrors Source/Target).
         ObjectScope::BatchSource => Axes::NONE,
+        ObjectScope::RingBearer => Axes::NONE,
         // CR 601.2c: the chain-root spell's own declared target, carried on the
         // resolving ability's context — no event/sibling projected axis
         // (mirrors Target/Demonstrative).
@@ -6919,6 +6920,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
 
 fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<'_> {
     match x {
+        ReplacementCondition::Not { condition } => scan_replacement_condition(condition, mode),
         ReplacementCondition::And { conditions } => {
             let mut acc = Axes::NONE;
             for x in conditions {
@@ -7018,7 +7020,11 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
         }
         ReplacementCondition::HasMaxSpeed => Axes::NONE,
         ReplacementCondition::OnlyIfStatic { condition } => scan_static_condition(condition, mode),
-        ReplacementCondition::CastViaEscape => Axes::NONE,
+        // CR 702.138b: entry eligibility reads the exact resolving spell for this event.
+        ReplacementCondition::CastViaEscape => Axes {
+            event: true,
+            ..Axes::NONE
+        },
         ReplacementCondition::CastVariantPaid { variant: _ } => {
             Axes::history_of(HistoryMember::TurnNumber)
         }
@@ -7858,6 +7864,7 @@ pub(crate) fn replacement_condition_reads_sibling_mutable(
 /// fail-closed for every other consumer.
 pub(crate) fn replacement_condition_reads_event(condition: &ReplacementCondition) -> bool {
     match condition {
+        ReplacementCondition::Not { condition } => replacement_condition_reads_event(condition),
         ReplacementCondition::And { conditions } => {
             conditions.iter().any(replacement_condition_reads_event)
         }
@@ -8875,6 +8882,12 @@ fn scan_resolved_continuous_static(
             history: attack_defended_history(attack_defended.as_ref()),
             ..Axes::CONSERVATIVE
         },
+        // CR 701.21a: a sacrifice prohibition reads history only through the
+        // permanent filter it names; every other axis stays fail-closed.
+        crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ } => Axes {
+            history: static_mode_axes(static_mode, mode).history,
+            ..Axes::CONSERVATIVE
+        },
         // CR 601.2f: a cost modification reads the spells it applies to and its count; a
         // fixed amount reads nothing.
         crate::types::statics::StaticMode::ModifyCost {
@@ -9128,6 +9141,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             BlockExceptionKind::MinBlockers { .. } => Axes::NONE,
         },
         StaticMode::CantBeBlockedBy { filter }
+        | StaticMode::CantSacrifice { filter, who: _ }
         | StaticMode::AttachmentRestriction { filter }
         | StaticMode::BlockRestriction { filter }
         | StaticMode::MaxUntapPerType { filter, .. } => census(filter, mode),
@@ -10411,6 +10425,49 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 701.21a: a sacrifice prohibition reads history only through its
+    /// permanent filter, judged through the production reader the draw-loop
+    /// certificate consults.
+    #[test]
+    fn sacrifice_prohibition_reads_the_history_in_its_permanent_filter() {
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the upkeep trigger parses alongside the static.
+        let mut quark = printed_creature(
+            "Quark, Humble Proprietor",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
+        )
+        .statics;
+        assert_eq!(quark.len(), 1, "{quark:?}");
+        let quark = quark.remove(0);
+        assert!(
+            matches!(quark.mode, StaticMode::CantSacrifice { .. }),
+            "{quark:?}"
+        );
+        assert_eq!(
+            static_definition_history(&quark),
+            HistoryReads::NONE,
+            "{quark:?}"
+        );
+
+        // A prohibition whose filter reads the history still reports it.
+        let history = |filter| {
+            let def = StaticDefinition::new(StaticMode::CantSacrifice {
+                who: crate::types::statics::ProhibitionScope::Controller,
+                filter: TargetFilter::Typed(filter),
+            });
+            static_definition_history(&def)
+        };
+        assert_eq!(history(TypedFilter::creature()), HistoryReads::NONE);
+        assert_eq!(
+            history(TypedFilter::creature().properties(vec![FilterProp::EnteredThisTurn])),
+            HistoryReads::of(HistoryMember::TurnNumber)
+        );
+
+        // The arm keeps every non-history axis fail-closed.
+        assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
+    }
 
     #[test]
     fn loyalty_event_count_is_event_read_not_projected_live_resource() {
@@ -14689,10 +14746,37 @@ mod tests {
         }
     }
 
+    /// Chocobo Camp's REAL parsed `abilities[0]` sub-ability effect, with the real
+    /// condition kept and the body swapped for the read-free one: the card's real body
+    /// now parses as a pinned entry replacement, which the scan keeps conservative, so
+    /// the paired positives below would otherwise measure that body instead of their own
+    /// coordinate. `uses_tracked_set` is kept as parsed.
+    fn chocobo_delayed_node() -> Effect {
+        let node = chocobo_real_delayed_node();
+        let Effect::CreateDelayedTrigger {
+            condition,
+            effect,
+            uses_tracked_set,
+        } = node
+        else {
+            panic!("fixture pin: the parsed sub-ability effect is a `CreateDelayedTrigger`");
+        };
+        assert!(
+            matches!(effect.effect.as_ref(), Effect::AddTargetReplacement { .. }),
+            "fixture pin: the real body is the entry replacement the scan keeps \
+             conservative; the swap below is what restores the paired positives"
+        );
+        Effect::CreateDelayedTrigger {
+            condition,
+            effect: Box::new(inert_delayed_body()),
+            uses_tracked_set,
+        }
+    }
+
     /// Chocobo Camp's REAL parsed `abilities[0]` sub-ability effect — the
     /// `Effect::CreateDelayedTrigger` this arm classifies — from the card's VERBATIM
-    /// Oracle text, never a paraphrase.
-    fn chocobo_delayed_node() -> Effect {
+    /// Oracle text, never a paraphrase. Body included, unlike `chocobo_delayed_node`.
+    fn chocobo_real_delayed_node() -> Effect {
         let parsed = crate::parser::parse_oracle_text(
             "This land enters tapped unless you control a legendary creature.\n\
              {T}: Add {G}. When you next cast a Bird creature spell this turn, it enters with \
@@ -15027,13 +15111,14 @@ mod tests {
              against. The unclassifiable read surface fails closed"
         );
 
-        // PAIRED POSITIVE: the same printed definition without the flag is relieved, so the
-        // veto above is the flag's and not the payload's.
+        // PAIRED POSITIVE: the same definition with the read-free body, without the flag,
+        // is relieved, so the veto above is the flag's and not the payload's.
         let printed = scan_effect(&chocobo_delayed_node(), ScanMode::LoopFirewall).detached();
         assert_eq!(
             (printed.event, printed.sibling.is_read(), printed.projected),
             (false, false, false),
-            "paired positive: one field apart, the printed definition is relieved"
+            "paired positive: one field apart, the parsed definition with the read-free \
+             body is relieved"
         );
     }
 
@@ -15051,7 +15136,7 @@ mod tests {
             inert_delayed_body(),
         );
         for (label, node) in [
-            ("printed card", chocobo_delayed_node()),
+            ("chocobo camp body", chocobo_delayed_node()),
             ("filter-bearing", filter_bearing),
         ] {
             let axes = scan_effect(&node, ScanMode::Conservative);
@@ -15064,8 +15149,8 @@ mod tests {
             );
         }
 
-        // PAIRED POSITIVE: the same printed definition under `LoopFirewall` descends, so the
-        // row above is byte-identity and not an assertion that nothing ever descends.
+        // PAIRED POSITIVE: the same fixture under `LoopFirewall` descends, so the row
+        // above is byte-identity and not an assertion that nothing ever descends.
         let firewall = scan_effect(&chocobo_delayed_node(), ScanMode::LoopFirewall).detached();
         assert_eq!(
             (
@@ -15075,6 +15160,22 @@ mod tests {
             ),
             (false, false, false),
             "paired positive: the identical node descends under `LoopFirewall`"
+        );
+    }
+
+    /// Chocobo Camp's OWN parsed delayed body is a pinned entry replacement, which the
+    /// scan keeps conservative: the fixture above swaps it out so each paired positive
+    /// isolates its own coordinate.
+    ///
+    /// REVERT-PROBE: relieve `Effect::AddTargetReplacement` in `scan_effect` ⇒ **FAILS**.
+    #[test]
+    fn chocobo_camp_real_delayed_body_stays_conservative_under_loop_firewall() {
+        let axes = scan_effect(&chocobo_real_delayed_node(), ScanMode::LoopFirewall).detached();
+        assert_eq!(
+            (axes.event, axes.sibling.is_read(), axes.projected),
+            (true, true, true),
+            "CR 732.2a: the real body is an entry replacement the scan cannot classify, \
+             so it fails closed even under the loop firewall"
         );
     }
 
