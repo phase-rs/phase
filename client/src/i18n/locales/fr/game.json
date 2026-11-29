@@ -1478,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Choisissez une créature à copier",
+      "singlePrompt": "La créature que vous choisissez est copiée.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmer",

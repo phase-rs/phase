@@ -628,6 +628,8 @@
       "title": "本回合抓的牌"
     },
     "eachPlayerCopyChosen": {
+      "singleTitle": "选择一个要复制的生物",
+      "singlePrompt": "复制你选择的生物。",
       "confirm": "确认",
       "copied": "已复制",
       "prompt": "你最先选择的生物会被复制；若你还选择了第二个，则将等同于其力量的+1/+1指示物放置在复制品上。",

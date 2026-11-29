@@ -13,6 +13,7 @@
 //! (CR 205.1a), keeping its supertypes.
 
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -20,9 +21,12 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor, ZoneOpponentChooserPurpose};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const BENTHIC_ANOMALY: &str = "Devoid (This card has no color.)\nWhen you cast this spell, for each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its power is equal to the total power of those creatures, its toughness is equal to the total toughness of those creatures, and it's a colorless Eldrazi creature.";
 
@@ -45,10 +49,12 @@ fn add_benthic_anomaly(scenario: &mut GameScenario) -> ObjectId {
 /// CR 205.3m: the creature-type catalog a creature-type replacement wipes
 /// against. `GameScenario` leaves it empty.
 fn seed_creature_types(runner: &mut GameRunner) {
-    runner.state_mut().all_creature_types = ["Bear", "Golem", "Dragon", "Eldrazi", "Serpent"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    runner.state_mut().all_creature_types = [
+        "Bear", "Golem", "Wurm", "Bird", "Soldier", "Eldrazi", "Serpent",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
 }
 
 fn cast(runner: &mut GameRunner, spell: ObjectId) {
@@ -127,7 +133,9 @@ fn resolve(
                     .iter()
                     .map(|target| match target {
                         TargetRef::Object(id) => *id,
-                        other => panic!("an object pick: {other:?}"),
+                        TargetRef::Player(player) => {
+                            panic!("an object pick, not player {player:?}")
+                        }
                     })
                     .collect();
                 let chosen = copy(&eligible);
@@ -137,6 +145,20 @@ fn resolve(
                         targets: vec![TargetRef::Object(chosen)],
                     })
                     .expect("a copy pick is accepted");
+            }
+            WaitingFor::OptionalEffectChoice {
+                player: P0,
+                source_id,
+                ..
+            } if runner
+                .state()
+                .objects
+                .get(&source_id)
+                .is_some_and(|object| object.is_token && object.name == "Solemn Simulacrum") =>
+            {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline the Solemn Simulacrum token's optional search");
             }
             WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
                 let _ = runner.pass_holding_team();
@@ -182,33 +204,22 @@ fn assert_colorless_eldrazi_creature(runner: &GameRunner, token: ObjectId) {
     assert_eq!(object.card_types.subtypes, vec!["Eldrazi".to_string()]);
 }
 
-/// Three players. The caster chooses P1's Golem (an artifact creature with a
-/// +1/+1 counter, 4/5) over P1's Bear, and P2's only creature, a legendary 5/5
-/// Dragon. It then picks the Golem from the two chosen creatures, P1's and
-/// P2's alike. The token is a copy of the Golem, 9/10 (the chosen creatures'
-/// current totals, the unchosen Bear left out), colorless, and only an Eldrazi
-/// creature: the copied Artifact type and Golem type are gone.
+/// The caster chooses P1's Solemn Simulacrum (3/3 with a +1/+1 counter)
+/// over Grizzly Bears and P2's Craw Wurm (6/4). The copy pick offers both
+/// chosen creatures. Copying Solemn Simulacrum makes a 9/7 colorless Eldrazi
+/// creature using the chosen creatures' current totals, replacing Artifact
+/// and Golem.
 #[test]
 fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new_n_player(3, 300);
     scenario.at_phase(Phase::PreCombatMain);
-    let bear = scenario
-        .add_creature(P1, "P1 Bear", 2, 2)
-        .with_subtypes(vec!["Bear"])
-        .id();
-    let golem = scenario
-        .add_creature(P1, "P1 Golem", 3, 4)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Golem"])
-        .id();
+    let bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let golem = scenario.add_real_card(P1, "Solemn Simulacrum", Zone::Battlefield, db);
     scenario.with_counter(golem, CounterType::Plus1Plus1, 1);
-    let dragon = scenario
-        .add_creature(P2, "P2 Dragon", 5, 5)
-        .as_legendary()
-        .with_subtypes(vec!["Dragon"])
-        .with_color(vec![ManaColor::Red])
-        .with_keyword(Keyword::Flying)
-        .id();
+    let wurm = scenario.add_real_card(P2, "Craw Wurm", Zone::Battlefield, db);
     let anomaly = add_benthic_anomaly(&mut scenario);
     let mut runner = scenario.build();
     seed_creature_types(&mut runner);
@@ -233,7 +244,7 @@ fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
     pools.sort();
     assert_eq!(
         pools,
-        vec![sorted(vec![bear, golem]), vec![dragon]],
+        vec![sorted(vec![bear, golem]), vec![wurm]],
         "one pool per opponent, each holding only that opponent's creatures"
     );
     assert_eq!(
@@ -243,7 +254,7 @@ fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
             .cloned()
             .map(sorted)
             .collect::<Vec<_>>(),
-        vec![sorted(vec![golem, dragon])],
+        vec![sorted(vec![golem, wurm])],
         "the copy pick offers exactly the chosen creatures, across controllers"
     );
     assert_resolved(&runner);
@@ -251,9 +262,9 @@ fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
     assert_eq!(tokens.len(), 1, "one token copy");
     let token = tokens[0];
     let object = &runner.state().objects[&token];
-    assert_eq!(object.name, "P1 Golem");
+    assert_eq!(object.name, "Solemn Simulacrum");
     assert_eq!(object.controller, P0);
-    assert_eq!((object.power, object.toughness), (Some(9), Some(10)));
+    assert_eq!((object.power, object.toughness), (Some(9), Some(7)));
     assert!(
         object.counters.is_empty(),
         "counters aren't copied: {:?}",
@@ -262,19 +273,16 @@ fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
     assert_colorless_eldrazi_creature(&runner, token);
 }
 
-/// Two players: the one opponent's only creature is chosen, and as the only
-/// chosen creature it is copied without a copy prompt. The copy keeps the legendary supertype and its flying, at the
-/// Dragon's own 5/5 (the total over one creature).
+/// Commander Eesha is the sole chosen creature and is copied without a copy
+/// prompt. The 2/4 copy keeps Eesha's legendary supertype and flying.
 #[test]
 fn a_single_chosen_creature_is_copied_with_its_supertypes_kept() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario
-        .add_creature(P1, "P1 Dragon", 5, 5)
-        .as_legendary()
-        .with_subtypes(vec!["Dragon"])
-        .with_color(vec![ManaColor::Red])
-        .with_keyword(Keyword::Flying);
+    let eesha = scenario.add_real_card(P1, "Commander Eesha", Zone::Battlefield, db);
     let anomaly = add_benthic_anomaly(&mut scenario);
     let mut runner = scenario.build();
     seed_creature_types(&mut runner);
@@ -285,7 +293,11 @@ fn a_single_chosen_creature_is_copied_with_its_supertypes_kept() {
         |cards| cards[0],
         |eligible| panic!("no copy prompt for a single chosen creature: {eligible:?}"),
     );
-    assert_eq!(prompts.pools.len(), 1, "one pool, for the one opponent");
+    assert_eq!(
+        prompts.pools,
+        vec![vec![eesha]],
+        "one pool, for the one opponent"
+    );
     assert!(prompts.copy_picks.is_empty());
 
     assert_resolved(&runner);
@@ -293,23 +305,24 @@ fn a_single_chosen_creature_is_copied_with_its_supertypes_kept() {
     assert_eq!(tokens.len(), 1, "one token copy");
     let token = tokens[0];
     let object = &runner.state().objects[&token];
-    assert_eq!(object.name, "P1 Dragon");
-    assert_eq!((object.power, object.toughness), (Some(5), Some(5)));
+    assert_eq!(object.name, "Commander Eesha");
+    assert_eq!((object.power, object.toughness), (Some(2), Some(4)));
     assert!(object.card_types.supertypes.contains(&Supertype::Legendary));
     assert!(object.has_keyword(&Keyword::Flying));
     assert_colorless_eldrazi_creature(&runner, token);
 }
 
 /// CR 608.2d + CR 609.3: an opponent with no creature has nothing chosen for
-/// them, so only the other opponent's creature is chosen and copied; with no
-/// opposing creature at all, nothing is copied.
+/// them, so only the other opponent's Grizzly Bears is chosen and copied.
+/// With no opposing creature at all, nothing is copied.
 #[test]
 fn an_opponent_without_creatures_adds_nothing() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new_n_player(3, 301);
     scenario.at_phase(Phase::PreCombatMain);
-    scenario
-        .add_creature(P2, "P2 Bear", 2, 3)
-        .with_subtypes(vec!["Bear"]);
+    let bear = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
     let anomaly = add_benthic_anomaly(&mut scenario);
     let mut runner = scenario.build();
     seed_creature_types(&mut runner);
@@ -321,17 +334,16 @@ fn an_opponent_without_creatures_adds_nothing() {
         |eligible| panic!("no copy prompt: {eligible:?}"),
     );
     assert_eq!(
-        prompts.pools.len(),
-        1,
-        "only the opponent with a creature is offered a pool: {:?}",
-        prompts.pools
+        prompts.pools,
+        vec![vec![bear]],
+        "only the opponent with a creature is offered a pool"
     );
     assert_resolved(&runner);
     let created = tokens(&runner);
     assert_eq!(created.len(), 1, "one token copy");
     let object = &runner.state().objects[&created[0]];
-    assert_eq!(object.name, "P2 Bear");
-    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    assert_eq!(object.name, "Grizzly Bears");
+    assert_eq!((object.power, object.toughness), (Some(2), Some(2)));
 
     let mut scenario = GameScenario::new_n_player(3, 302);
     scenario.at_phase(Phase::PreCombatMain);
