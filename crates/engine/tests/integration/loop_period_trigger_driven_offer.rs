@@ -12,6 +12,7 @@ use engine::analysis::decision_template::{
 };
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::resource::{loop_detect_cost, reset_loop_detect_cost, LoopDetectCost};
+use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::scenario::{GameRunner, P0};
 use engine::game::NamingCause;
 use engine::types::ability::TargetRef;
@@ -38,6 +39,8 @@ enum Board {
     B,
     /// Board B with Soul's Attendant beside it, whose "may" every drive takes.
     BAttendant,
+    /// Board B with the synthetic Energy Attendant beside it, whose "may" every drive takes.
+    BEnergyAttendant,
 }
 
 const BOARDS: [Board; 2] = [Board::A, Board::B];
@@ -122,10 +125,14 @@ fn start_ordered(board: Board, order: Ordering) -> Option<Drive> {
                 }),
             })
         }
-        Board::B | Board::BAttendant => {
+        Board::B | Board::BAttendant | Board::BEnergyAttendant => {
             let (built, attendant) = match board {
                 Board::BAttendant => {
-                    let (built, attendant) = build_board_b_with_attendant()?;
+                    let (built, attendant) = build_board_b_with_attendant(Attendant::Souls)?;
+                    (built, Some(attendant))
+                }
+                Board::BEnergyAttendant => {
+                    let (built, attendant) = build_board_b_with_attendant(Attendant::Energy)?;
                     (built, Some(attendant))
                 }
                 _ => (
@@ -287,9 +294,9 @@ impl Drive {
 fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
     let windows = match board {
         Board::A | Board::B => 0,
-        // Animate Dead's leaves trigger, and Felidar Guardian blinking Soul's Attendant for
-        // Preston to copy, each happen once before the period first recurs.
-        Board::BAttendant => 4,
+        // Animate Dead's leaves trigger, and Felidar Guardian blinking the attendant for Preston
+        // to copy, each happen once before the period first recurs.
+        Board::BAttendant | Board::BEnergyAttendant => 4,
     };
     let mut drive = start(board)?;
     let mut applies = drive.drive_to_window();
@@ -329,7 +336,7 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
                 "A: the offer stands before the minting trigger's recurrence window"
             );
         }
-        Board::BAttendant => {}
+        Board::BAttendant | Board::BEnergyAttendant => {}
         Board::B => assert_eq!(
             top_trigger_source(state),
             Some(drive.minting),
@@ -666,9 +673,29 @@ fn trigger_driven_take_history_work_is_flat_per_cycle_b() {
     );
 }
 
-/// Board B with Soul's Attendant on P0's battlefield: "Whenever another creature enters, you may
-/// gain 1 life." Its "may" gains life and never drives the recurrence.
-fn build_board_b_with_attendant() -> Option<(
+/// Synthetic Soul's Attendant analog that gives energy instead of life, so a replayed cycle moves
+/// an energy total the edit authority still checks. No printed card exhibits the shape: the test
+/// needs a "may" that every drive records, as Soul's Attendant's, whose taking moves energy
+/// itself, so the period keeps the same triggers. The nearest printed card is Soul's Attendant
+/// ("Whenever another creature enters, you may gain 1 life."); a printed energy source such as
+/// Sphinx of the Revelation ("Whenever you gain life, you get that many {E} (energy counters).")
+/// would add a trigger to every recorded cycle.
+const ENERGY_ATTENDANT: &str = "Whenever another creature enters, you may get {E}.";
+
+/// The attendant beside Board B.
+#[derive(Debug, Clone, Copy)]
+enum Attendant {
+    /// Soul's Attendant: "Whenever another creature enters, you may gain 1 life."
+    Souls,
+    /// [`ENERGY_ATTENDANT`].
+    Energy,
+}
+
+/// Board B with an attendant on P0's battlefield. Its "may" gains life (Soul's Attendant) or
+/// energy and never drives the recurrence.
+fn build_board_b_with_attendant(
+    kind: Attendant,
+) -> Option<(
     crate::loop_period_trigger_driven_arming::PrestonBoard,
     ObjectId,
 )> {
@@ -683,7 +710,12 @@ fn build_board_b_with_attendant() -> Option<(
     scenario.at_phase(Phase::PreCombatMain);
     let preston = scenario.add_real_card(P0, "Preston, the Vanisher", Zone::Battlefield, db);
     let altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
-    let attendant = scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db);
+    let attendant = match kind {
+        Attendant::Souls => scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db),
+        Attendant::Energy => scenario
+            .add_creature_from_oracle(P0, "Energy Attendant", 1, 1, ENERGY_ATTENDANT)
+            .id(),
+    };
     let felidar = scenario.add_real_card(P0, "Felidar Guardian", Zone::Graveyard, db);
     let animate_dead = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
     for _ in 0..2 {
@@ -925,13 +957,15 @@ fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_
 }
 
 /// CR 732.2a/c: a live recorded-period declaration must take the Replay route through the public
-/// Declare/Respond actions. The representable control commits every recorded attendant gain; with
-/// the per-turn gain counter one cycle's gains short of its limit, the first replayed cycle fits and
-/// the next one rejects the final Accept action and restores that action's entire entry state.
+/// Declare/Respond actions. The control commits every recorded attendant gain. With P0's life one
+/// cycle's gains short of `i32::MAX`, the first replayed cycle lands the total on the cap and every
+/// later cycle's gains are held there, yet each cycle comes round and every Accept is accepted: the
+/// total ends at `i32::MAX` and the gained counter moves by every recorded gain (CR 119.3). With the
+/// per-turn gain counter one cycle's gains short of `u32::MAX`, every cycle commits its gains and the
+/// counter saturates. The life seed is applied after the offer is built, so the offer's capacity was
+/// computed at ordinary life.
 #[test]
-fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically() {
-    use engine::game::perf_counters::take_cost_snapshot;
-
+fn public_recorded_period_replay_holds_life_at_the_cap() {
     const COUNT: u32 = 3;
     let (mut control, _) = offered(Board::BAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
@@ -949,11 +983,15 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
     );
     let recorded = recorded_declaration(&control_offer, |_| false);
     // Soul's Attendant: each "may" the period recorded as taken gains 1 life per repetition.
-    let takes = attendant_answers(&control_offer)
-        .iter()
-        .filter(|(_, take)| *take == MayChoiceOption::Take)
-        .count() as u32;
+    let takes = u32::try_from(
+        attendant_answers(&control_offer)
+            .iter()
+            .filter(|(_, take)| *take == MayChoiceOption::Take)
+            .count(),
+    )
+    .expect("the period's takes fit a u32");
     assert!(takes > 0, "reach guard: the period takes an attendant gain");
+    let gains = takes * COUNT;
     let control_life = control.state().players[0].life;
     let before_control = take_cost_snapshot();
     control.take_declared(IterationCount::Fixed(COUNT), Some(recorded));
@@ -963,8 +1001,8 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
         "reach guard: public DeclareShortcut/RespondToShortcut took a real Replay drive"
     );
     assert_eq!(
-        control.state().players[0].life - control_life,
-        (takes * COUNT) as i32,
+        i64::from(control.state().players[0].life) - i64::from(control_life),
+        i64::from(gains),
         "the representable Replay committed each recorded attendant gain once in each cycle"
     );
     assert!(matches!(
@@ -972,20 +1010,179 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
         WaitingFor::Priority { .. }
     ));
 
-    let (mut hostile, _) = offered(Board::BAttendant)
+    // (row, seed applied after the offer)
+    type Seed = fn(&mut GameState, u32);
+    let rows: [(&str, Seed); 2] = [
+        ("life one cycle below the cap", |state, takes| {
+            state.players[0].life = i32::MAX - i32::try_from(takes).expect("takes fit an i32");
+        }),
+        ("gained counter one cycle below u32::MAX", |state, takes| {
+            state.players[0].life_gained_this_turn = u32::MAX - takes;
+        }),
+    ];
+    for (row, seed) in rows {
+        let (mut hostile, _) = offered(Board::BAttendant)
+            .expect("the real Board B fixture must produce its recorded-period offer");
+        assert!(
+            matches!(
+                &hostile.state().waiting_for,
+                WaitingFor::LoopShortcut {
+                    period,
+                    ..
+                } if !period.is_empty()
+            ),
+            "{row}: reach guard: the case begins from the real Replay offer"
+        );
+        seed(hostile.runner.state_mut(), takes);
+        let life_before = hostile.state().players[0].life;
+        let gained_before = hostile.state().players[0].life_gained_this_turn;
+        let hostile_recorded = recorded_declaration(hostile.state(), |_| false);
+        let before_hostile = take_cost_snapshot();
+        hostile
+            .runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(COUNT),
+                template: Some(hostile_recorded),
+            })
+            .expect("a valid recorded declaration opens the response window");
+        for _ in 0..4 {
+            if !matches!(
+                hostile.state().waiting_for,
+                WaitingFor::RespondToShortcut { .. }
+            ) {
+                break;
+            }
+            hostile
+                .runner
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .unwrap_or_else(|error| {
+                    panic!("{row}: every public Accept is accepted: {error:?}")
+                });
+        }
+        let hostile_drive = take_cost_snapshot().since(before_hostile);
+        assert!(
+            hostile_drive.drive_snapshots > 0,
+            "{row}: reach guard: the public response entered the real Replay drive"
+        );
+        let player = &hostile.state().players[0];
+        let expected_life =
+            i32::try_from((i64::from(life_before) + i64::from(gains)).min(i64::from(i32::MAX)))
+                .expect("the capped total fits an i32");
+        assert_eq!(
+            player.life, expected_life,
+            "{row}: the total moves by every recorded gain up to the cap"
+        );
+        assert_eq!(
+            player.life_gained_this_turn,
+            gained_before.saturating_add(gains),
+            "{row}: the gained counter counts every recorded gain"
+        );
+        assert!(
+            matches!(hostile.state().waiting_for, WaitingFor::Priority { .. }),
+            "{row}: got {}",
+            hostile.state().waiting_for.variant_name()
+        );
+    }
+}
+
+/// The recorded-period Replay with the energy attendant. The control commits every
+/// recorded attendant energy gain once in each cycle. With the energy total three cycles' gains
+/// short of its limit (the exact row), every Accept action is accepted and the total lands exactly
+/// on `u32::MAX`. With it one cycle's gains short (the hostile row), the first replayed cycle fits
+/// exactly and the next one rejects the final Accept action and restores that action's entire entry
+/// state. The exact row's last cycle starts where the hostile row's first starts, so the hostile
+/// row's rejection is not its first cycle's.
+#[test]
+fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
+    const COUNT: u32 = 3;
+    let (mut control, _) = offered(Board::BEnergyAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
-    let hostile_offer = hostile.state().clone();
+    let control_offer = control.state().clone();
     assert!(
         matches!(
-            &hostile_offer.waiting_for,
+            &control_offer.waiting_for,
             WaitingFor::LoopShortcut {
+                proposer,
                 period,
                 ..
-            } if !period.is_empty()
+            } if *proposer == P0 && !period.is_empty()
         ),
-        "reach guard: hostile case also begins from the real Replay offer"
+        "reach guard: the offer is a nonempty recorded period owned by P0"
     );
-    hostile.runner.state_mut().players[0].life_gained_this_turn = u32::MAX - takes;
+    let recorded = recorded_declaration(&control_offer, |_| false);
+    // Energy Attendant: each "may" the period recorded as taken gets {E} once per repetition.
+    let takes = u32::try_from(
+        attendant_answers(&control_offer)
+            .iter()
+            .filter(|(_, take)| *take == MayChoiceOption::Take)
+            .count(),
+    )
+    .expect("the period's takes fit a u32");
+    assert!(takes > 0, "reach guard: the period takes an attendant gain");
+    let control_energy = control.state().players[0].energy;
+    let before_control = take_cost_snapshot();
+    control.take_declared(IterationCount::Fixed(COUNT), Some(recorded));
+    let control_drive = take_cost_snapshot().since(before_control);
+    assert!(
+        control_drive.drive_snapshots > 0,
+        "reach guard: public DeclareShortcut/RespondToShortcut took a real Replay drive"
+    );
+    assert_eq!(
+        control.state().players[0].energy - control_energy,
+        takes * COUNT,
+        "the representable Replay committed each recorded attendant energy gain once in each cycle"
+    );
+
+    let (mut exact, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    exact.runner.state_mut().players[0].energy = u32::MAX - takes * COUNT;
+    let exact_recorded = recorded_declaration(exact.state(), |_| false);
+    let before_exact = take_cost_snapshot();
+    exact
+        .runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(COUNT),
+            template: Some(exact_recorded),
+        })
+        .expect("a valid recorded declaration opens the response window");
+    for _ in 0..4 {
+        if !matches!(
+            exact.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            break;
+        }
+        exact
+            .runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("every public Accept of the Replay that lands on the limit is accepted");
+    }
+    let exact_drive = take_cost_snapshot().since(before_exact);
+    assert!(
+        exact_drive.drive_snapshots > 0,
+        "reach guard: the public response entered the real Replay drive"
+    );
+    assert!(
+        !matches!(
+            exact.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "the exact landing leaves no response window, got {}",
+        exact.state().waiting_for.variant_name()
+    );
+    assert_eq!(
+        exact.state().players[0].energy,
+        u32::MAX,
+        "a Replay whose last cycle lands exactly on the limit commits every gain"
+    );
+
+    let (mut hostile, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    hostile.runner.state_mut().players[0].energy = u32::MAX - takes;
     let hostile_recorded = recorded_declaration(hostile.state(), |_| false);
     let before_hostile = take_cost_snapshot();
     hostile
@@ -1009,7 +1206,7 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
         }) {
             Ok(_) => {}
             Err(engine::game::engine::EngineError::LifeChangeUnrepresentable { player }) => {
-                assert_eq!(player, P0, "the attendant's overflowing gain is rejected");
+                assert_eq!(player, P0, "the attendant's overflowing energy is rejected");
                 assert_eq!(
                     hostile.state(),
                     &entry,
@@ -1023,12 +1220,12 @@ fn public_recorded_period_replay_rejects_later_life_counter_overflow_atomically(
                 rejected_after_progress = true;
                 break;
             }
-            Err(error) => panic!("expected typed life-counter rejection, got {error:?}"),
+            Err(error) => panic!("expected typed energy rejection, got {error:?}"),
         }
     }
     assert!(
         rejected_after_progress,
-        "the later-cycle counter overflow must reject after an earlier cycle fit"
+        "the later-cycle energy overflow must reject after an earlier cycle fit"
     );
 }
 
@@ -1178,13 +1375,18 @@ fn a_recorded_may_outside_the_recurrence_is_fixed_at_the_interaction_ingress() {
     assert_recorded_mays_are_fixed_at_the_interaction_ingress(drive);
 }
 
-/// Whether `slot` names a choice of Soul's Attendant.
+/// Whether `slot` names a choice of the attendant beside Board B: Soul's Attendant or the
+/// synthetic Energy Attendant ([`ENERGY_ATTENDANT`]).
 fn asked_of_attendant(state: &GameState, slot: &DecisionSlot) -> bool {
     match &slot.source {
-        YieldTarget::ThisObject { source_id, .. } => state
-            .objects
-            .get(source_id)
-            .is_some_and(|object| object.name == "Soul's Attendant"),
+        YieldTarget::ThisObject { source_id, .. } => {
+            state.objects.get(source_id).is_some_and(|object| {
+                matches!(
+                    object.name.as_str(),
+                    "Soul's Attendant" | "Energy Attendant"
+                )
+            })
+        }
         YieldTarget::AllCopies { .. } => false,
     }
 }
@@ -1299,7 +1501,8 @@ const ATTENDANT_ANSWERS: [[MayChoiceOption; 2]; 2] = [
     [MayChoiceOption::Take, MayChoiceOption::Take],
 ];
 
-/// The answer the standing offer's period recorded at each occurrence of Soul's Attendant's "may".
+/// The answer the standing offer's period recorded at each occurrence of the attendant's "may"
+/// ([`asked_of_attendant`]).
 fn attendant_answers(offer: &GameState) -> Vec<(u8, MayChoiceOption)> {
     let WaitingFor::LoopShortcut { period, .. } = &offer.waiting_for else {
         panic!("an offer stands");
