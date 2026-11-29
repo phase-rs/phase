@@ -5335,6 +5335,17 @@ fn apply_play_land_rejects_under_cant_play_lands_chosen_name_filter() {
         "Island".to_string(),
         Zone::Hand,
     );
+    // CR 305.1: both are land cards, so the restriction is the only thing that
+    // can refuse either play.
+    for land in [forest_id, island_id] {
+        state
+            .objects
+            .get_mut(&land)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+    }
 
     // The (already-resolved) Conjurer's Ban, sitting in the graveyard with its
     // chosen name still attached.

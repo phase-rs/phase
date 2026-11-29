@@ -2364,18 +2364,7 @@ pub(in crate::game) fn priority_play_land_announcements(
             let Some(object) = state.objects.get(&object_id) else {
                 continue;
             };
-            let is_playable_land = object
-                .card_types
-                .core_types
-                .contains(&crate::types::card_type::CoreType::Land)
-                || object.back_face.as_ref().is_some_and(|back_face| {
-                    back_face.layout_kind == Some(LayoutKind::Modal)
-                        && back_face
-                            .card_types
-                            .core_types
-                            .contains(&crate::types::card_type::CoreType::Land)
-                });
-            if is_playable_land
+            if has_playable_land_face(object)
                 && land_play_is_permitted_by_restrictions(state, land_resource_owner, object)
             {
                 announcements.push(PriorityPlayLandAnnouncement::new(object_id, object.card_id));
@@ -8415,6 +8404,19 @@ pub(crate) fn other_hand_play_permission_source(
         .map(|tce| tce.source_id)
 }
 
+/// CR 305.1 + CR 712.12: whether `obj` can be played as a land from a hand —
+/// its front face is a land, or it is a modal double-faced card whose back
+/// face is a land (the player chooses that face as they play it). The single
+/// per-card eligibility both hand-land discovery (the caster's own hand and a
+/// borrowed `HandPlayPermission` hand) and the `PlayLand` action gate read, so
+/// the gate never admits a card discovery would not offer.
+pub(crate) fn has_playable_land_face(obj: &GameObject) -> bool {
+    obj.card_types
+        .core_types
+        .contains(&crate::types::card_type::CoreType::Land)
+        || super::engine::modal_land_face_election_available(obj)
+}
+
 /// CR 601.2a + CR 611.2c: cards `player` may try to cast from other players'
 /// hands under a `HandPlayPermission` (see [`other_hand_play_permission_source`]).
 ///
@@ -8455,18 +8457,7 @@ pub fn other_hand_lands_playable_by_permission(
         .flat_map(|other| other.hand.iter().copied())
         .filter_map(|obj_id| {
             let obj = state.objects.get(&obj_id)?;
-            let is_playable_land = obj
-                .card_types
-                .core_types
-                .contains(&crate::types::card_type::CoreType::Land)
-                || obj.back_face.as_ref().is_some_and(|back_face| {
-                    back_face.layout_kind == Some(LayoutKind::Modal)
-                        && back_face
-                            .card_types
-                            .core_types
-                            .contains(&crate::types::card_type::CoreType::Land)
-                });
-            if !is_playable_land {
+            if !has_playable_land_face(obj) {
                 return None;
             }
             other_hand_play_permission_source(state, player, obj, CardPlayMode::Play)
@@ -27262,7 +27253,7 @@ pub(super) fn pay_mana_cost_with_choices_and_resume(
         .collect::<Vec<_>>();
 
     // CR 106.6: Apply mana spell grants to the spell being cast.
-    apply_mana_spell_grants(state, source_id, &mana_spent_units);
+    apply_mana_spell_grants(state, player, source_id, &mana_spent_units);
 
     // CR 601.2h: Track whether mana was actually spent to cast this spell,
     // the per-color breakdown for Adamant-style intervening-if checks
@@ -27389,7 +27380,7 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
         .cloned()
         .collect::<Vec<_>>();
 
-    apply_mana_spell_grants(state, source_id, &mana_spent_units);
+    apply_mana_spell_grants(state, player, source_id, &mana_spent_units);
 
     if let Some(obj) = state.objects.get_mut(&source_id) {
         obj.mana_spent_to_cast = false;
@@ -28517,14 +28508,24 @@ fn resolve_mana_entry_counter_count(
 
 /// CR 106.6: When mana with spell grants is spent to cast a spell, apply those
 /// grants to the spell object (e.g., "that spell can't be countered").
+///
+/// CR 601.2a + CR 603.7e: `caster` is the player paying the cost, who becomes
+/// the spell's controller. It is passed in rather than read off the object:
+/// while the cost is paid the card still sits in its origin zone under its
+/// previous controller, which for a card cast from another player's hand (Sen
+/// Triplets) or graveyard is a different player. Every caster-relative
+/// consumer below — grant filters, keyword and counter grants, and the
+/// controller of a "when you spend this mana" trigger (Lapis Orb of
+/// Dragonkind) — reads this player.
 fn apply_mana_spell_grants(
     state: &mut GameState,
+    caster: PlayerId,
     spell_id: ObjectId,
     spent_units: &[crate::types::mana::ManaUnit],
 ) {
-    let Some(caster) = state.objects.get(&spell_id).map(|obj| obj.controller) else {
+    if !state.objects.contains_key(&spell_id) {
         return;
-    };
+    }
     // CR 611.2f: a graveyard grant's rider applies from the moment the spell is
     // put on the stack, so the spend grants' filters judge the spell with it
     // ("a creature spell that shares a creature type with your commander").

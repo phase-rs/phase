@@ -172,6 +172,23 @@ fn sen_triplets_locks_reveals_and_lends_the_opponents_hand_this_turn() {
         "P0 must be offered P1's land card: {offered:?}"
     );
 
+    // CR 305.1 + CR 116.2a: the permission lets P0 PLAY LANDS from P1's hand.
+    // Grizzly Bears is not a land, so a submitted land play for it is refused:
+    // it stays in P1's hand and P0's land drop is unspent.
+    let bear_card = runner.state().objects[&bear].card_id;
+    assert!(
+        runner
+            .act(GameAction::PlayLand {
+                object_id: bear,
+                card_id: bear_card,
+            })
+            .is_err(),
+        "a borrowed nonland card cannot be played as a land"
+    );
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&bear].controller, P1);
+    assert_eq!(runner.state().lands_played_this_turn, 0);
+
     // CR 116.2a + CR 305.2 + CR 110.2: P0 plays P1's Mountain as P0's land drop.
     let land_card = runner.state().objects[&opponent_land].card_id;
     runner
@@ -213,7 +230,6 @@ fn sen_triplets_locks_reveals_and_lends_the_opponents_hand_this_turn() {
 
     // CR 601.2a: P0 casts P1's Grizzly Bears, paying {1}{G} with P0's Forests,
     // and controls the resulting spell and permanent.
-    let bear_card = runner.state().objects[&bear].card_id;
     runner
         .act(GameAction::CastSpell {
             object_id: bear,
@@ -291,6 +307,10 @@ fn sen_triplets_locks_reveals_and_lends_the_opponents_hand_this_turn() {
 ///   - Zoetic Cavern — "{T}: Add {C}. Morph {2}" (a Land with morph).
 ///   - Wear // Tear — "Wear: Destroy target artifact. Fuse" // "Tear: Destroy
 ///     target enchantment. Fuse".
+///   - Lapis Orb of Dragonkind — "{T}: Add {U}. When you spend this mana to
+///     cast a Dragon creature spell, scry 2."
+///   - Shivan Dragon — {4}{R}{R} Creature — Dragon, "Flying / {R}: This
+///     creature gets +1/+0 until end of turn."
 fn borrowed_hand_db() -> &'static engine::database::card_db::CardDatabase {
     static DB: std::sync::OnceLock<engine::database::card_db::CardDatabase> =
         std::sync::OnceLock::new();
@@ -509,4 +529,121 @@ fn sen_triplets_turn_still_offers_fuse_from_the_casters_own_hand() {
             && options.contains(&(CastingVariant::Normal, CastingVariantFace::Right)),
         "each half stays available from the own hand: {options:?}"
     );
+}
+
+/// CR 305.1 + CR 116.2a: the same land-face gate covers the player's OWN hand —
+/// a submitted land play for Grizzly Bears (a creature card) is refused, and the
+/// paired Forest in the same hand is still played.
+#[test]
+fn a_nonland_card_in_the_players_own_hand_cannot_be_played_as_a_land() {
+    let mut scenario = GameScenario::new();
+    let bear = scenario
+        .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let forest = scenario.add_land_to_hand(P0, "Forest").id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.phase = Phase::PreCombatMain;
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+
+    let bear_card = runner.state().objects[&bear].card_id;
+    assert!(
+        runner
+            .act(GameAction::PlayLand {
+                object_id: bear,
+                card_id: bear_card,
+            })
+            .is_err(),
+        "a creature card cannot be played as a land"
+    );
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    assert_eq!(runner.state().lands_played_this_turn, 0);
+
+    let forest_card = runner.state().objects[&forest].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest,
+            card_id: forest_card,
+        })
+        .expect("the Forest is still playable");
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
+    assert_eq!(runner.state().lands_played_this_turn, 1);
+}
+
+/// CR 106.6 + CR 601.2a + CR 603.7e: mana from Lapis Orb of Dragonkind ("{T}:
+/// Add {U}. When you spend this mana to cast a Dragon creature spell, scry 2.")
+/// spent on P1's Shivan Dragon cast from the borrowed hand belongs to the CASTER.
+/// P0 casts the spell and becomes its controller, so the spend trigger and the
+/// scry it makes are P0's — not those of P1, who still controls the card while
+/// it is paid for in P1's hand. P0 has exactly six mana sources for the {4}{R}{R}
+/// cost, so the Orb's mana must be spent.
+#[test]
+fn sen_triplets_borrowed_spell_gives_the_caster_its_mana_spend_trigger() {
+    let (mut runner, (orb, dragon)) = borrowed_hand_board(|scenario| {
+        let orb = scenario.add_real_card(
+            P0,
+            "Lapis Orb of Dragonkind",
+            Zone::Battlefield,
+            borrowed_hand_db(),
+        );
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, borrowed_hand_db());
+        (orb, dragon)
+    });
+    resolve_upkeep_trigger(&mut runner);
+
+    cast_spell(&mut runner, dragon).expect("P0 casts P1's Shivan Dragon");
+    assert_eq!(runner.state().objects[&dragon].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&dragon].controller, P0);
+    assert!(
+        runner.state().objects[&orb].tapped,
+        "the Orb's mana must be spent on the {{4}}{{R}}{{R}} cost"
+    );
+    let spend_trigger = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == orb)
+        .expect("spending the Orb's mana on a Dragon spell triggers the scry");
+    assert_eq!(
+        spend_trigger.controller, P0,
+        "the spend trigger belongs to the caster (CR 603.7e)"
+    );
+
+    // The scry prompt goes to P0; P1 (locked out this turn) only passes.
+    let mut scried = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ScryChoice { player, cards } => {
+                assert_eq!(player, P0, "the caster scries");
+                assert_eq!(cards.len(), 2, "scry 2 looks at two cards");
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("P0 keeps the scried cards on top");
+                scried = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the scry");
+            }
+            other => panic!("unexpected prompt before the scry: {other:?}"),
+        }
+    }
+    assert!(scried, "the spend trigger must resolve into P0's scry");
+    runner.advance_until_stack_empty();
+
+    let resolved = &runner.state().objects[&dragon];
+    assert_eq!(resolved.zone, Zone::Battlefield);
+    assert_eq!(resolved.controller, P0, "the Dragon is P0's");
+    assert_eq!(resolved.owner, P1);
 }

@@ -19690,7 +19690,17 @@ fn handle_play_land(
         .iter()
         .find(|p| p.id == player)
         .expect("priority player exists");
-    let in_hand = player_data.hand.contains(&object_id);
+    // CR 305.1 + CR 116.2a: playing a land puts a LAND card onto the
+    // battlefield. Both hand routes (the player's own hand and a borrowed
+    // `HandPlayPermission` hand) admit only a card with a playable land face —
+    // the same per-card eligibility their discovery offers — so a submitted
+    // `PlayLand` for a nonland card (a creature in hand) cannot put it onto the
+    // battlefield without casting it.
+    let has_playable_land_face = state
+        .objects
+        .get(&object_id)
+        .is_some_and(super::casting::has_playable_land_face);
+    let in_hand = has_playable_land_face && player_data.hand.contains(&object_id);
     // CR 305.1 + CR 604.2: Check graveyard for play-from-graveyard permission
     // CR 604.2: Find graveyard play permission source (if any) for once-per-turn tracking.
     //
@@ -19760,15 +19770,16 @@ fn handle_play_land(
     // CR 116.2a + CR 305.1: a land in ANOTHER player's hand under a `Play`-mode
     // `HandPlayPermission` (Sen Triplets). It is `player`'s land play (CR 305.2,
     // checked above) and enters under `player`'s control (CR 110.2).
-    let in_other_hand_with_permission = state.objects.get(&object_id).is_some_and(|obj| {
-        super::casting::other_hand_play_permission_source(
-            state,
-            player,
-            obj,
-            crate::types::ability::CardPlayMode::Play,
-        )
-        .is_some()
-    });
+    let in_other_hand_with_permission = has_playable_land_face
+        && state.objects.get(&object_id).is_some_and(|obj| {
+            super::casting::other_hand_play_permission_source(
+                state,
+                player,
+                obj,
+                crate::types::ability::CardPlayMode::Play,
+            )
+            .is_some()
+        });
 
     if !in_hand
         && !in_graveyard_with_permission
