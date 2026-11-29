@@ -1125,6 +1125,13 @@ pub(crate) fn parse_per_player_conditional_prohibition(
     //    (Controller, "can't ..."). The subject mapping remains centralized in
     //    `strip_casting_prohibition_subject`.
     let (who, predicate) = strip_casting_prohibition_subject(body.lower)?;
+    if leading_condition.is_some() && who != ProhibitionScope::Controller {
+        // A leading-if predicate is written from the static's controller's
+        // perspective. The per-player restriction parser must not reinterpret
+        // that predicate as applying to opponents, all players, or an enchanted
+        // player; those subjects need their own grammar and runtime binding.
+        return None;
+    }
     if leading_condition.is_none() && who != ProhibitionScope::Opponents {
         return None;
     }
@@ -4982,6 +4989,29 @@ mod per_player_conditional_prohibition_tests {
         let lower = text.to_ascii_lowercase();
         let tp = TextPair::new(text, &lower);
         assert!(parse_per_player_conditional_prohibition(&tp, text).is_none());
+    }
+
+    #[test]
+    fn leading_if_non_controller_subjects_decline() {
+        // Positive reach guard: the Prahv-shaped controller subject still
+        // reaches this parser and lowers successfully.
+        let supported = "If you cast a spell this turn, you can't cast spells.";
+        let supported_lower = supported.to_ascii_lowercase();
+        let supported_tp = TextPair::new(supported, &supported_lower);
+        assert!(parse_per_player_conditional_prohibition(&supported_tp, supported).is_some());
+
+        for text in [
+            "If you cast a spell this turn, each opponent can't cast spells.",
+            "If you cast a spell this turn, each player can't cast spells.",
+            "If you cast a spell this turn, enchanted player can't cast spells.",
+        ] {
+            let lower = text.to_ascii_lowercase();
+            let tp = TextPair::new(text, &lower);
+            assert!(
+                parse_per_player_conditional_prohibition(&tp, text).is_none(),
+                "leading-if non-controller subject must fail closed: {text}"
+            );
+        }
     }
 
     /// The relative-count parser must DECLINE a bare (untyped) Angelic Arbiter
