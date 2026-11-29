@@ -21798,6 +21798,7 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             target,
             constraint,
             driver,
+            without_paying_mana_cost,
             ..
         } => {
             // CR 608.2d: An optional exact "cast/play that card" instruction is
@@ -21962,6 +21963,22 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
                     {
                         // CR 305.9: a land is never cast.
                         return false;
+                    }
+                    // CR 608.2d + CR 709.3a + CR 712.11c: a capped free cast of an
+                    // exiled card made while this ability resolves is offered
+                    // only if the exact resolution cast could happen now, judged
+                    // per castable face with the cap frozen as the cast will see
+                    // it. The card's off-stack characteristics (a split card's
+                    // combined mana value) and an unresolved dynamic cap do not
+                    // decide it. Private looked-at picks keep the dry run below.
+                    if driver.is_during_resolution()
+                        && *without_paying_mana_cost
+                        && constraint.is_some()
+                        && object.zone == Zone::Exile
+                    {
+                        return cast_from_zone::immediate_resolution_cast_is_possible(
+                            state, ability, id,
+                        );
                     }
                     if !crate::game::casting::cast_permission_constraint_allows_cast(
                         state, object, constraint, None,
