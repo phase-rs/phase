@@ -19316,7 +19316,8 @@ pub(super) fn begin_pending_trigger_target_selection(
     //
     // Guarded by `novel_nunchaku_without_a_legal_host_removes_the_trigger`
     // (`crates/engine/tests/integration/luxior_ignited_zero_target_attach.rs`):
-    // remove this early finish and that test panics with an index out of bounds
+    // remove this early finish and the second half of that test (the declared
+    // host board with no opposing creature) panics with an index out of bounds
     // at the `TriggerTargetSelection` drive arm's
     // `target_slots[selection.current_slot]` (scenario.rs:4005) instead of
     // resolving. The same file's
