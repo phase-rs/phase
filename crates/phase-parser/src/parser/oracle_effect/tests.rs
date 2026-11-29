@@ -24818,6 +24818,24 @@ fn reasonable_doubt_suspect_recovers_up_to_one() {
     );
 }
 
+/// CR 115.6: a trigger's later "up to one" governs only its own target
+/// phrase; Blue Dragon's first target stays mandatory.
+#[test]
+fn later_up_to_one_leaves_the_trigger_root_target_mandatory() {
+    let parsed = parse_card(
+        "Flying\nLightning Breath \u{2014} When this creature enters, until your next turn, target creature an opponent controls gets -3/-0, up to one other target creature gets -2/-0, and up to one other target creature gets -1/-0.",
+        "Blue Dragon",
+        &["Flying"],
+        &["Creature"],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("one trigger: {parsed:?}");
+    };
+    let root = trigger.execute.as_deref().expect("trigger body");
+    assert!(!root.optional_targeting, "{root:#?}");
+    assert_eq!(root.multi_target, None, "{root:#?}");
+}
+
 /// CR 115.3 + CR 601.2c: Drakuseth's "each of up to two other targets" is a
 /// targeted damage segment of zero to two targets other than the first.
 #[test]
