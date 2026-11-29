@@ -1662,6 +1662,73 @@ fn matching_batched_trigger_events(
         .collect()
 }
 
+/// CR 603.2c + CR 608.2c + CR 701.21a: one sacrifice event among the members of
+/// a batched ("one or more") trigger. Permanents sacrificed together (one cost
+/// payment, one "each player sacrifices two creatures") are one event; the
+/// separate sacrifice instructions of one resolution ("sacrifices a nontoken
+/// enchantment of their choice, then sacrifices a nontoken creature of their
+/// choice") are separate events, even when one collection pass scans them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SimultaneousOccurrenceKey {
+    /// Not a sacrifice: the whole batch stays one occurrence.
+    Batch,
+    /// A sacrifice event, named by the least `ObjectId` of the permanents that
+    /// left the battlefield together in it.
+    Sacrifice(ObjectId),
+}
+
+/// CR 603.10a: the sacrifice event `member` (at `index` in `event_batch`)
+/// belongs to. Simultaneity is read from its battlefield departure's
+/// `co_departed` group, the authority stamped by every simultaneous-departure
+/// producer (`zones::mark_simultaneous_departures`); a lone sacrifice is its
+/// own event.
+fn simultaneous_occurrence_key(
+    event_batch: &[GameEvent],
+    index: usize,
+    member: &GameEvent,
+) -> SimultaneousOccurrenceKey {
+    let GameEvent::PermanentSacrificed { object_id, .. } = member else {
+        return SimultaneousOccurrenceKey::Batch;
+    };
+    let co_departed = event_batch[..index]
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id: departed,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } if departed == object_id => Some(record.co_departed.as_slice()),
+            _ => None,
+        });
+    let representative = co_departed
+        .into_iter()
+        .flatten()
+        .copied()
+        .fold(*object_id, Ord::min);
+    SimultaneousOccurrenceKey::Sacrifice(representative)
+}
+
+/// CR 603.2c + CR 608.2c: split a batched trigger's members into one firing per
+/// sacrifice event, preserving first-seen order. Members that are not
+/// sacrifices stay in one group, so every other batched class keeps its
+/// whole-batch grouping. No empty group is produced.
+fn split_members_at_simultaneous_sacrifices(
+    event_batch: &[GameEvent],
+    members: Vec<(usize, GameEvent)>,
+) -> Vec<Vec<(usize, GameEvent)>> {
+    let mut groups: Vec<(SimultaneousOccurrenceKey, Vec<(usize, GameEvent)>)> = Vec::new();
+    for (index, member) in members {
+        let key = simultaneous_occurrence_key(event_batch, index, &member);
+        match groups.iter_mut().find(|(group_key, _)| *group_key == key) {
+            Some((_, events)) => events.push((index, member)),
+            None => groups.push((key, vec![(index, member)])),
+        }
+    }
+    groups.into_iter().map(|(_, events)| events).collect()
+}
+
 /// CR 603.2c: "Whenever you put one or more counters on a creature" triggers
 /// once per recipient creature — but a single counter-placement event may place
 /// several kinds of counters (one `GameEvent::CounterAdded` per kind) on several
@@ -2653,11 +2720,10 @@ fn trigger_firing_groups(
             conditions,
             ability,
         );
-        if members.is_empty() {
-            Vec::new()
-        } else {
-            vec![FiringGroup::from_indexed(state, members)]
-        }
+        indexed_groups(split_members_at_simultaneous_sacrifices(
+            event_batch,
+            members,
+        ))
     } else if let Some((phase, players)) = step_players {
         players
             .into_iter()
@@ -61617,6 +61683,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -61967,6 +62034,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -62047,6 +62115,7 @@ pub mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),

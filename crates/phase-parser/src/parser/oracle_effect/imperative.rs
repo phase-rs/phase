@@ -3535,6 +3535,7 @@ pub(crate) fn return_all_to_zone_effect(
         // CR 122.1 + CR 122.1h: each returned object enters with these
         // counters (e.g. a finality counter on Shilgengar's mass return).
         enter_with_counters,
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -5282,6 +5283,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -5802,8 +5804,9 @@ fn resolve_scoped_hand_owner(target: TargetFilter, ctx: &ParseContext) -> Target
 /// CR 122.1 + CR 115.1: "[a|one|any] counter on <target>" — designate the object
 /// whose counters a later clause adjusts (Clockspinning sentence 1: "Choose a
 /// counter on target permanent or suspended card"). The chosen counter KIND is
-/// decided at resolution by sentence 2 (`Effect::ChooseCounterAdjustment`), so
-/// this clause only fixes the TARGET and lowers to `Effect::TargetOnly`.
+/// decided at resolution; the clause lowers to `Effect::TargetOnly` (the declared
+/// target) with the resolution-time `ChooseCounterKind` over it chained beneath
+/// (`ChooseImperativeAst::CounterKindOnTarget`).
 ///
 /// `parse_target` does not forward-scan past the "counter on " lead-in (the lead
 /// is an effect noun, not a target descriptor), so it is stripped with a nom
@@ -5837,7 +5840,7 @@ fn try_parse_choose_counter_on_target(rest: &str) -> Option<ChooseImperativeAst>
     {
         return None;
     }
-    Some(ChooseImperativeAst::TargetOnly { target })
+    Some(ChooseImperativeAst::CounterKindOnTarget { target })
 }
 
 /// CR 701.9a + CR 107.1b: "[Target player] chooses a card in their hand and
@@ -7512,6 +7515,7 @@ pub(super) fn parse_for_each_player_exile_controlled(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -7650,6 +7654,7 @@ pub(super) fn parse_exile_one_card_from_each_graveyard(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -8553,6 +8558,13 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
         // `lower_choose_ast` are restricted to single-effect contexts and do
         // not exercise this variant.
         ChooseImperativeAst::TwoTargets { target_a, .. } => Effect::TargetOnly { target: target_a },
+        // A bare `Effect` cannot hold both the declared target and the
+        // counter-kind choice over it, so this entry point fails closed; the
+        // chain lowering emits both.
+        ChooseImperativeAst::CounterKindOnTarget { target: _ } => Effect::unimplemented(
+            "counter_kind_on_declared_target",
+            "choose a counter on target",
+        ),
         // CR 608.2d + CR 122.1: "choose a counter on it" → interactive
         // counter-kind selection on the anaphoric object.
         ChooseImperativeAst::CounterKind {
@@ -11170,6 +11182,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                 enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position,
                 library_shuffle: Default::default(),
@@ -11245,6 +11258,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                     enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -11343,6 +11357,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: Some(position),
             library_shuffle: Default::default(),
@@ -12177,6 +12192,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -12274,6 +12290,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -12734,6 +12751,7 @@ fn change_zone_all_to_library_effect(origin: Zone, target: TargetFilter) -> Effe
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -19126,6 +19144,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 // CR 401.4: `library_position` is the PRIMARY move's own
                 // position (set only when the primary destination is a library
@@ -19143,6 +19162,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 // CR 401.4: the "rest" pile's bottom/top position and randomness.
                 library_position: rest_library_position,
@@ -19249,6 +19269,25 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             );
             target_b_clause.multi_target = target_b_multi_target;
             clause.sub_ability = Some(Box::new(target_b_clause));
+            clause
+        }
+        // CR 115.1 + CR 608.2d + CR 122.1: "choose a counter on target X" —
+        // the declared target is owned by `TargetOnly` (stack-time slot), and
+        // the counter-kind choice over that same object is its chained child,
+        // read through `ParentTarget` at resolution. A following "counter of
+        // that kind" instruction reads the kind this choice binds.
+        ImperativeFamilyAst::Structured(ImperativeAst::Choose(
+            ChooseImperativeAst::CounterKindOnTarget { target },
+        )) => {
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::ChooseCounterKind {
+                    target: TargetFilter::ParentTarget,
+                    domain: CounterKindDomain::default(),
+                    chooser: CounterKindChooser::default(),
+                },
+            )));
             clause
         }
         // CR 115.10a + CR 608.2d: untargeted object and player choices resolve
@@ -20667,6 +20706,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -22037,8 +22077,8 @@ mod tests {
         let ast =
             try_parse_choose_counter_on_target("a counter on target permanent or suspended card.")
                 .expect("counter-on-target designation must parse");
-        let ChooseImperativeAst::TargetOnly { target } = ast else {
-            panic!("expected TargetOnly, got {ast:?}");
+        let ChooseImperativeAst::CounterKindOnTarget { target } = ast else {
+            panic!("expected CounterKindOnTarget, got {ast:?}");
         };
         let TargetFilter::Or { filters } = target else {
             panic!("expected an Or target pool, got {target:?}");
@@ -22128,8 +22168,55 @@ mod tests {
         assert!(
             try_parse_choose_counter_kind("a counter on target permanent or suspended card.")
                 .is_none(),
-            "Clockspinning literal target must stay in TargetOnly parsing"
+            "Clockspinning literal target must stay in the declared-target parsing"
         );
+    }
+
+    /// CR 115.1 + CR 608.2d + CR 122.1: the declared-target counter choice
+    /// lowers, by itself, to the stack-time `TargetOnly` slot with the
+    /// resolution-time `ChooseCounterKind` over that same target chained
+    /// beneath it. The binding is the clause's own: it holds with no
+    /// "counter of that kind" instruction anywhere after it, which a
+    /// neighbour-shape inference could not produce.
+    ///
+    /// Both inputs are synthetic controls, not printed Oracle text: the first
+    /// appends an unrelated sentence to the clause and the second is the clause
+    /// alone. The nearest printed cards are Dathon, His Heart Open ("choose a
+    /// counter on target enchantment you control. Put another counter of that
+    /// kind on it") and Animation Module, whose full printed text is witnessed
+    /// in `oracle_tests.rs`.
+    #[test]
+    fn choose_counter_on_declared_target_binds_its_own_kind_choice() {
+        use crate::parser::oracle_effect::parse_effect_chain;
+        for text in [
+            "Choose a counter on target enchantment you control. Draw a card.",
+            "Choose a counter on target enchantment you control.",
+        ] {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::TargetOnly {
+                target: TargetFilter::Typed(filter),
+            } = def.effect.as_ref()
+            else {
+                panic!("the declared target owns the head slot: {def:?}");
+            };
+            assert_eq!(filter.type_filters, vec![TypeFilter::Enchantment]);
+            assert_eq!(filter.controller, Some(ControllerRef::You));
+            let choice = def
+                .sub_ability
+                .as_deref()
+                .expect("the counter-kind choice is chained under its target");
+            assert!(
+                matches!(
+                    choice.effect.as_ref(),
+                    Effect::ChooseCounterKind {
+                        target: TargetFilter::ParentTarget,
+                        domain: CounterKindDomain::OnTarget,
+                        chooser: CounterKindChooser::Controller,
+                    }
+                ),
+                "{text}: the choice reads the declared target, got {choice:?}"
+            );
+        }
     }
 
     /// CR 608.2d + CR 122.1: Every supported definite anaphor binds the
@@ -24804,6 +24891,7 @@ mod tests {
                 enter_tapped,
                 enters_attacking: false,
                 enter_with_counters: _,
+                conditional_enter_with_counters: _,
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: _,
