@@ -1567,12 +1567,43 @@ pub struct NotedManaPayment {
 /// CR 601.2h + CR 602.2b: the mana that paid one activation's mana sub-cost —
 /// each unit's type and its source at payment time. The shape of the source's
 /// transient `GameObject::mana_spent_to_activate` latch, drained into that
-/// activation's `NotedManaPayment` by `push_ability_entry`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// activation's `NotedManaPayment` by `push_ability_entry`. A save written before
+/// the latch named sources holds the bare type list; it decodes with no sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ActivationManaSpend {
     pub types: Vec<ManaType>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+}
+
+impl<'de> Deserialize<'de> for ActivationManaSpend {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Current {
+            types: Vec<ManaType>,
+            #[serde(default)]
+            mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(Vec<ManaType>),
+            Current(Current),
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Legacy(types) => Self {
+                types,
+                mana_spent_source_snapshots: Vec::new(),
+            },
+            Wire::Current(Current {
+                types,
+                mana_spent_source_snapshots,
+            }) => Self {
+                types,
+                mana_spent_source_snapshots,
+            },
+        })
+    }
 }
 
 impl ActivationManaSpend {

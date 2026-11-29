@@ -2244,7 +2244,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .objects
         .iter()
         .filter(|(id, obj)| {
-            !hidden_zone_change_ids.contains(id) && !obj.mana_spent_source_snapshots.is_empty()
+            !hidden_zone_change_ids.contains(id)
+                && !(obj.mana_spent_source_snapshots.is_empty()
+                    && obj
+                        .mana_spent_to_activate
+                        .mana_spent_source_snapshots
+                        .is_empty())
         })
         .map(|(id, _)| *id)
         .collect();
@@ -2252,6 +2257,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         if let Some(obj) = filtered.objects.get_mut(&id) {
             redact_payment_source_snapshots(
                 &mut obj.mana_spent_source_snapshots,
+                &hidden_zone_change_ids,
+            );
+            // CR 602.2b: the activation-payment latch names its sources too.
+            redact_payment_source_snapshots(
+                &mut obj.mana_spent_to_activate.mana_spent_source_snapshots,
                 &hidden_zone_change_ids,
             );
         }
