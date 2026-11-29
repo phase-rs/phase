@@ -17446,6 +17446,8 @@ pub(super) fn parse_imperative_family_ast(
             .is_some()
             {
                 Some(ImperativeFamilyAst::RollToVisitAttractions)
+            } else if let Some(ast) = try_parse_roll_die_plus_additional(lower) {
+                Some(ast)
             } else if let Some(ast) = try_parse_roll_n_dice(lower) {
                 // CR 706.1: "roll two six-sided dice" / "roll X d12" — the
                 // multi-dice form. Tried before the single-die path; returns
@@ -18414,6 +18416,35 @@ fn try_parse_roll_n_dice(lower: &str) -> Option<ImperativeFamilyAst> {
         // CR 706.2: multi-dice forms with a result-shifting modifier are
         // vanishingly rare and parsed via the table path; the bare form has
         // no modifier.
+        modifier: None,
+    })
+}
+
+/// CR 706.1: "roll a <die> plus an additional <die> for each <quantity>" (Mr.
+/// House, President and CEO) — one die, and one more of the same kind per
+/// counted unit. The two die phrases must name the same die; otherwise the
+/// instruction rolls two kinds of dice and this is not its reading.
+fn try_parse_roll_die_plus_additional(lower: &str) -> Option<ImperativeFamilyAst> {
+    let (sides, rest) = try_parse_roll_die_sides_with_rest(lower)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>(" plus an additional ")
+        .parse(rest)
+        .ok()?;
+    let (additional_sides, rest) = parse_die_sides_with_rest(rest)?;
+    if additional_sides != sides {
+        return None;
+    }
+    let (rest, _) = tag::<_, _, OracleError<'_>>(" for each ")
+        .parse(rest)
+        .ok()?;
+    let (_, per_each) = nom_quantity::parse_for_each_clause_ref_complete(rest).ok()?;
+    Some(ImperativeFamilyAst::RollDie {
+        count: QuantityExpr::Sum {
+            exprs: vec![
+                QuantityExpr::Fixed { value: 1 },
+                QuantityExpr::Ref { qty: per_each },
+            ],
+        },
+        sides,
         modifier: None,
     })
 }
@@ -31347,6 +31378,47 @@ mod tests {
                 }
             }
         ));
+    }
+
+    /// CR 706.1: "roll a <die> plus an additional <die> for each <quantity>"
+    /// rolls one die plus one per counted unit, only when both phrases name the
+    /// same die. Mr. House, President and CEO prints the shape.
+    #[test]
+    fn roll_a_die_plus_an_additional_die_for_each() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric, QuantityRef};
+        let def = super::super::parse_effect_chain(
+            "Roll a six-sided die plus an additional six-sided die for each mana from \
+             Treasures spent to activate this ability.",
+            AbilityKind::Activated,
+        );
+        match &*def.effect {
+            Effect::RollDie { count, sides, .. } => {
+                assert_eq!(*sides, 6);
+                assert!(matches!(
+                    count,
+                    QuantityExpr::Sum { exprs }
+                        if exprs.len() == 2
+                            && exprs[0] == QuantityExpr::Fixed { value: 1 }
+                            && matches!(
+                                exprs[1],
+                                QuantityExpr::Ref {
+                                    qty: QuantityRef::ManaSpentToCast {
+                                        scope: CastManaObjectScope::ResolvingActivation,
+                                        metric: CastManaSpentMetric::FromSource { .. },
+                                    },
+                                }
+                            )
+                ));
+            }
+            other => panic!("expected RollDie, got {other:?}"),
+        }
+        // Synthetic control: no printed card mixes two kinds of dice in this
+        // shape (the nearest is Mr. House above, with two six-sided dice).
+        assert!(super::try_parse_roll_die_plus_additional(
+            "roll a six-sided die plus an additional twenty-sided die for each mana from \
+             treasures spent to activate this ability"
+        )
+        .is_none());
     }
 
     #[test]
