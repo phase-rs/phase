@@ -32436,6 +32436,15 @@ fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
 /// targets recorded — there is no "gate false, chain still descends" case to
 /// guard against. Extending this carve-out to `OptionalEffectPerformed` needs
 /// its own hostile-fixture proof and is deliberately left out of this fix.
+///
+/// CR 701.23a + CR 701.24a closing-shuffle step: a library search's own closing
+/// shuffle does not stop the walk ([`search_closed_by_shuffle`]). The shuffle
+/// names no card, so the walk steps to the search, whose found card is the
+/// referent. Savage Order — "Search your library for a Dinosaur creature card,
+/// put it onto the battlefield, then shuffle. It gains indestructible until
+/// your next turn." — and Nahiri, the Harbinger's −8 ("… then shuffle. It
+/// gains haste.") grant to the found card, not to the spell or the planeswalker.
+/// A shuffle that closes no search still stops the walk.
 fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: bool) -> bool {
     // CR 608.2c: An `Otherwise` else-branch anaphor ("... and it's a 3/3 Robot ...")
     // binds to the referent that was in scope BEFORE the paired conditional it is the
@@ -32458,7 +32467,7 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
     // clause additionally never bail on its own account, matching every other
     // caller's unconditional carve-out.
     let mut skipped_conditional = false;
-    for prev in clauses.iter().rev() {
+    for (index, prev) in clauses.iter().enumerate().rev() {
         if let Some(cond) = prev.condition.as_ref() {
             if skip_first_conditional && !skipped_conditional {
                 skipped_conditional = true;
@@ -32491,9 +32500,71 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
         ) {
             continue;
         }
+        // CR 701.23a + CR 701.24a: the search's closing shuffle names no card;
+        // the walk steps to the search, whose found card is the referent.
+        if search_closed_by_shuffle(clauses, index).is_some() {
+            continue;
+        }
         return false;
     }
     false
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.24a: the index of the library search that
+/// the unguarded shuffle at `index` closes ("search …, put it onto the
+/// battlefield, then shuffle"). A shuffle randomizes a library and singles out
+/// no card (CR 701.24a), so the search's found card stays the nearest object
+/// antecedent of a later instruction. Only the search's own closing shuffle
+/// qualifies: the clause immediately before it must be that search.
+///
+/// The shuffle's own guards are the population walk's single classification
+/// of an unguarded, unpatched library shuffle ([`classify_population_walk_step`]),
+/// fed the `Continue` continuations that immediately follow the shuffle (latest
+/// first). A shuffle carrying its own `followup` is refused. Unlike
+/// [`admitted_population_producer`], this does not carry a later clause's
+/// `followup` back to the shuffle.
+/// A search under a `FoldSearchIntoElse` disposition stays opaque, as it is in
+/// [`admitted_population_producer`].
+fn search_closed_by_shuffle(clauses: &[ClauseIr], index: usize) -> Option<usize> {
+    let shuffle = clauses.get(index)?;
+    let ClauseDisposition::Emit {
+        followup: None,
+        intrinsic,
+    } = &shuffle.disposition
+    else {
+        return None;
+    };
+    if !matches!(shuffle.parsed.effect, Effect::Shuffle { .. }) {
+        return None;
+    }
+    let mut patches: Vec<&ContinuationAst> = clauses[index + 1..]
+        .iter()
+        .map_while(|clause| match &clause.disposition {
+            ClauseDisposition::Continue { continuation } => Some(continuation.as_ref()),
+            ClauseDisposition::Emit { .. }
+            | ClauseDisposition::Absorb { .. }
+            | ClauseDisposition::BranchOtherwise { .. }
+            | ClauseDisposition::ReplicatePerKeyword { .. }
+            | ClauseDisposition::ModifyPrior { .. }
+            | ClauseDisposition::ReplaceMeaning { .. }
+            | ClauseDisposition::FoldSearchIntoElse { .. }
+            | ClauseDisposition::DrawnThisTurnFollowup { .. } => None,
+        })
+        .flatten()
+        .collect();
+    patches.reverse();
+    if !matches!(
+        classify_population_walk_step(shuffle, &patches, intrinsic.as_ref()),
+        PopulationWalkStep::Transparent
+    ) {
+        return None;
+    }
+    let search = index.checked_sub(1)?;
+    matches!(
+        (&clauses[search].parsed.effect, &clauses[search].disposition),
+        (Effect::SearchLibrary { .. }, ClauseDisposition::Emit { .. })
+    )
+    .then_some(search)
 }
 
 fn effect_is_parent_target_carrier(effect: &Effect) -> bool {
@@ -67458,6 +67529,100 @@ mod population_walk_destination_tests {
         assert!(!contains_mass_population_anaphor(
             "that creature gains flying"
         ));
+    }
+}
+
+#[cfg(test)]
+mod search_closing_shuffle_tests {
+    use super::*;
+
+    fn chain_clauses(text: &str) -> Vec<ClauseIr> {
+        parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default()).clauses
+    }
+
+    fn shuffle_is_transparent(clause: &ClauseIr) -> bool {
+        matches!(
+            classify_population_walk_step(clause, &[], None),
+            PopulationWalkStep::Transparent
+        )
+    }
+
+    /// CR 608.2c + CR 701.23a + CR 701.24a: a search's own closing shuffle
+    /// names no card, so the found card stays the walk's nearest typed
+    /// referent. One hostile per refusal: an optional shuffle (refused by the
+    /// population walk's guard) and a non-search predecessor (refused by the
+    /// search check) each refuse, and a printed shuffle that closes no search
+    /// stays opaque.
+    #[test]
+    fn search_closing_shuffle_keeps_the_found_card_as_referent() {
+        let clauses = chain_clauses(
+            "Search your library for a Dinosaur creature card, put it onto the battlefield, \
+             then shuffle.",
+        );
+        // Pin: the traced IR shape. The delivery rides on the search clause as
+        // its `SearchDestination` intrinsic; the shuffle is its own clause.
+        assert_eq!(clauses.len(), 2, "{clauses:?}");
+        assert!(matches!(
+            clauses[0].parsed.effect,
+            Effect::SearchLibrary { .. }
+        ));
+        assert!(matches!(
+            clauses[0].disposition,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: Some(ContinuationAst::SearchDestination {
+                    destination: Zone::Battlefield,
+                    ..
+                }),
+            }
+        ));
+        assert!(matches!(
+            clauses[1].parsed.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        assert!(matches!(
+            clauses[1].disposition,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None
+            }
+        ));
+        assert!(shuffle_is_transparent(&clauses[1]));
+
+        assert_eq!(search_closed_by_shuffle(&clauses, 1), Some(0));
+        assert!(chain_has_prior_typed_referent(&clauses, false));
+
+        // Hostile (a): an optional shuffle is refused by the population walk's guard.
+        let mut optional = clauses.clone();
+        optional[1].is_optional = true;
+        assert_eq!(search_closed_by_shuffle(&optional, 1), None);
+        assert!(!chain_has_prior_typed_referent(&optional, false));
+
+        // Hostile (b): the shuffle is still transparent, but the clause before
+        // it is not a search.
+        let mut drawn = clauses.clone();
+        drawn[0].parsed.effect = Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        };
+        assert!(shuffle_is_transparent(&drawn[1]));
+        assert_eq!(search_closed_by_shuffle(&drawn, 1), None);
+        assert!(!chain_has_prior_typed_referent(&drawn, false));
+
+        // Hostile (c): Synthesis Pod's printed effect, a shuffle closing no search.
+        let pod = chain_clauses(
+            "Target opponent reveals cards from the top of their library until they reveal a \
+             card with mana value equal to 1 plus the exiled spell's mana value. Exile that \
+             card, then that player shuffles. You may cast that exiled card without paying its \
+             mana cost.",
+        );
+        let shuffle = pod
+            .iter()
+            .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
+            .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
+        assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
     }
 }
 
