@@ -559,3 +559,80 @@ fn raptor_energy_cast_of_a_suspend_creature_does_not_grant_haste() {
         oddity.keywords
     );
 }
+
+/// CR 118.9 + CR 118.9d + CR 601.2h: a spell that declares its kicker before
+/// its targets (Bloodchief's Thirst: "If this spell was kicked, instead destroy
+/// target creature or planeswalker") still pays the energy when cast through
+/// Raptor's offer with the kicker unpaid: {E} for mana value 1, not nothing.
+#[test]
+fn raptor_energy_cast_of_a_kicker_spell_pays_the_energy() {
+    let mut table = table("Bloodchief's Thirst");
+    let bears = {
+        let state = table.runner.state_mut();
+        let card_id = engine::types::identifiers::CardId(state.next_object_id);
+        let bears = engine::game::zones::create_object(
+            state,
+            card_id,
+            engine::game::scenario::P1,
+            "Opposing Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&bears).unwrap();
+        object
+            .card_types
+            .core_types
+            .push(engine::types::card_type::CoreType::Creature);
+        object.base_card_types = object.card_types.clone();
+        object.power = Some(2);
+        object.toughness = Some(2);
+        object.mana_cost = ManaCost::generic(2);
+        bears
+    };
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert_eq!(
+        open_offer(&table.runner).map(|(card, _)| card),
+        Some(table.hit),
+        "reach: the offer opens, found {:?}",
+        table.runner.state().waiting_for
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    for _ in 0..10 {
+        match table.runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                table
+                    .runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(engine::types::ability::TargetRef::Object(bears)),
+                    })
+                    .expect("target the opposing creature");
+            }
+            _ => break,
+        }
+    }
+    table.runner.advance_until_stack_empty();
+
+    assert_eq!(
+        energy(&table.runner),
+        1,
+        "the cast pays {{E}} for mana value 1, found {:?}",
+        table.runner.state().waiting_for
+    );
+    assert_eq!(
+        table.runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "Bloodchief's Thirst resolved and destroyed the creature"
+    );
+    assert!(
+        matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ) && table.runner.state().stack.is_empty(),
+        "the cast completes and priority returns with an empty stack"
+    );
+}

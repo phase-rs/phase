@@ -116,3 +116,32 @@ fn nashi_charges_the_cast_half_of_a_split_card() {
         "Assault costs 1 life for its own mana value, not 5 for both halves"
     );
 }
+
+/// CR 118.9d + CR 601.2h: the same declaration tail serves Bolas's Citadel. A
+/// spell that declares its kicker before its targets (Bloodchief's Thirst, mana
+/// value 1) cast from the top of the library with the kicker unpaid costs 1
+/// life, not nothing.
+#[test]
+fn bolas_citadel_charges_a_kicker_spell_declared_before_its_targets() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Bolas's Citadel", Zone::Battlefield, db());
+    let thirst = scenario.add_real_card(P0, "Bloodchief's Thirst", Zone::Library, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    put_on_library_top(&mut runner, thirst, P0);
+
+    runner.cast(thirst).target_object(bears).resolve();
+
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach: Bloodchief's Thirst was cast from the top of the library and resolved"
+    );
+    assert_eq!(
+        runner.life(P0),
+        19,
+        "Bloodchief's Thirst costs 1 life for its mana value"
+    );
+}

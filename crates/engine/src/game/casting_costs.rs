@@ -11198,6 +11198,23 @@ pub(super) fn finish_pending_cast_cost_or_pay(
         // `begin_deferred_target_selection` clears the deferral, and the
         // authority's own pendings never defer targets, so each cast meets the
         // tail once, here or in the authority.
+        //
+        // CR 118.9 + CR 118.9d: the elected alternative cost is owed here too
+        // (Amped Raptor's energy on a kicker spell), from the same source the
+        // authority reads.
+        if let Some(alt_cost) = cast_alternative_ability_cost(
+            state,
+            player,
+            pending.object_id,
+            &pending.ability,
+            pending.casting_variant,
+            pending.casting_permission_index,
+        ) {
+            pending.alternative_cost_election =
+                crate::types::game_state::SpellAlternativeCostElection::Accepted;
+            pending.ability.context.alternative_mana_cost_paid = true;
+            return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
+        }
         let residual = cast_variant_cost_residual(
             state,
             player,
@@ -11720,6 +11737,69 @@ pub(super) fn committed_required_cast_cost(
         Some(AdditionalCost::Required(cost)) => Some(cost),
         _ => None,
     }
+}
+
+/// CR 118.9 + CR 601.2f + CR 709.3a: the non-mana alternative cost this cast
+/// pays instead of its mana cost — the top-of-library latch (Bolas's Citadel)
+/// or the elected permission's — with an amount that reads the spell's mana
+/// value bound to the proposed spell. The one source both cost routes read: the
+/// authority in `check_additional_cost_or_pay_with_kept_cost`, and the
+/// declaration tail of a cast that declared its additional costs before its
+/// targets.
+fn cast_alternative_ability_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    ability: &ResolvedAbility,
+    casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
+) -> Option<AbilityCost> {
+    let cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
+        latch.alt_cost.clone()
+    } else {
+        elected_cast_alternative_ability_cost(
+            state,
+            player,
+            object_id,
+            casting_variant,
+            casting_permission_index,
+        )
+    }?;
+    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
+    Some(state.objects.get(&object_id).map_or(cost.clone(), |obj| {
+        concretize_spell_mana_value_cost(
+            &cost,
+            obj.spell_mana_value_with_announced_x(
+                casting_variant == CastingVariant::Fuse,
+                ability.chosen_x.unwrap_or(0),
+            ),
+        )
+    }))
+}
+
+/// CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
+/// Citadel's life) is owed with the cast's other costs, so it rides the
+/// declaration tail as the cast's residual, after a matching Defiler's offer.
+/// An alternative with a mana part keeps its direct payment.
+fn pay_elected_alternative_ability_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    alt_cost: AbilityCost,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
+    if alt_mana_part.is_none() && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. }) {
+        return continue_cost_declarations(
+            state,
+            player,
+            pending,
+            Some(alt_cost),
+            DeclarationExit::Finish,
+            events,
+        );
+    }
+    pay_additional_cost(state, player, alt_cost, pending, events)
 }
 
 /// CR 118.9 + CR 401.5 + CR 601.2a: Active alternative ability cost granted by an
@@ -12254,29 +12334,14 @@ fn check_additional_cost_or_pay_with_kept_cost(
     // (Bolas's Citadel). Paid before additional costs; queued keyword costs and
     // required additional costs (e.g. Entwine) are attached to `pending` so they
     // are collected and paid on the alternative cost per CR 118.9d.
-    let alt_ability_cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
-        latch.alt_cost.clone()
-    } else {
-        elected_cast_alternative_ability_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-            casting_permission_index,
-        )
-    };
-    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
-    let alt_ability_cost = alt_ability_cost.map(|cost| {
-        state.objects.get(&object_id).map_or(cost.clone(), |obj| {
-            concretize_spell_mana_value_cost(
-                &cost,
-                obj.spell_mana_value_with_announced_x(
-                    casting_variant == CastingVariant::Fuse,
-                    ability.chosen_x.unwrap_or(0),
-                ),
-            )
-        })
-    });
+    let alt_ability_cost = cast_alternative_ability_cost(
+        state,
+        player,
+        object_id,
+        &ability,
+        casting_variant,
+        casting_permission_index,
+    );
     if let Some(alt_cost) = alt_ability_cost {
         let mut pending = pending_cast_keeping(
             object_id,
@@ -12308,24 +12373,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             pending.deferred_required_additional_cost =
                 required_cost_from_additional(deferred_required.clone());
         }
-        // CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
-        // Citadel's life) is owed with the cast's other costs, so it rides the
-        // declaration tail as the cast's residual, after a matching Defiler's
-        // offer. An alternative with a mana part keeps its direct payment.
-        let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
-        if alt_mana_part.is_none()
-            && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. })
-        {
-            return continue_cost_declarations(
-                state,
-                player,
-                pending,
-                Some(alt_cost),
-                DeclarationExit::Finish,
-                events,
-            );
-        }
-        return pay_additional_cost(state, player, alt_cost, pending, events);
+        return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
     }
 
     // CR 118.9d + CR 601.2f: the cast variant's non-mana residual is part of the
