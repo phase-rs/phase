@@ -1,6 +1,6 @@
 use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
-use crate::types::ability::AttackRelationReading;
 use crate::game::keywords::ProtectionSourceRef;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
     TypeFilter, TypedFilter,
@@ -1562,15 +1562,11 @@ pub(crate) fn affected_event_context_target(
     ability: &ResolvedAbility,
     filter: &TargetFilter,
 ) -> Option<TargetRef> {
-    // CR 508.7a: the as-declared attacked player needs the ability's trigger
-    // source, so it is read here (where the ability is in hand) through the
-    // single context-ref player door.
-    if matches!(
-        filter,
-        TargetFilter::DefendingPlayer {
-            reading: AttackRelationReading::AsDeclared
-        }
-    ) {
+    // CR 508.7a + CR 508.5: the as-declared attacked player, and inside a
+    // triggered ability the current defending player, need the ability's
+    // trigger source, so they are read here (where the ability is in hand)
+    // through the single context-ref player door.
+    if crate::game::effects::defending_player_reads_attack_authority(ability, filter) {
         return crate::game::effects::resolve_player_for_context_ref(state, ability, filter)
             .map(TargetRef::Player);
     }
@@ -1852,15 +1848,11 @@ pub(crate) fn resolved_targets_with(
         .into_iter()
         .collect();
     }
-    // CR 508.7a: the player the triggering attack declared, read by the single
+    // CR 508.7a + CR 508.5: the player the triggering attack declared, or inside
+    // a triggered ability the current defending player, read by the single
     // context-ref player door. An absent referent is the empty set; it must not
     // fall through to `ability.targets`, the source, or a controller.
-    if matches!(
-        target_filter,
-        TargetFilter::DefendingPlayer {
-            reading: AttackRelationReading::AsDeclared
-        }
-    ) {
+    if crate::game::effects::defending_player_reads_attack_authority(ability, target_filter) {
         return crate::game::effects::resolve_player_for_context_ref(state, ability, target_filter)
             .map(TargetRef::Player)
             .into_iter()

@@ -20,7 +20,9 @@ use engine::game::combat::{
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::{
+    EffectKind, GameRestriction, ProhibitedActivity, RestrictionPlayerScope, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -1884,4 +1886,316 @@ fn namor_pumps_attackers_of_the_declared_player_when_the_reselection_is_declined
     let (d, namor, bears) = namor_attack_and_resolve(None);
     assert_eq!(d.attacker(namor), (AttackTarget::Player(P1), P1));
     assert_eq!(power_toughness(d.state(), bears), (Some(4), Some(2)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// CR 508.5 last clause: "If that creature is no longer attacking, the defending player it's
+// referring to is the player that creature was attacking before it was removed from combat."
+// Each row reselects the attacker from P1 to P2 under its attack trigger, then removes it from
+// combat with Reconnaissance before the trigger resolves: the trigger's "defending player" is
+// P2. The paired `still attacking` row skips Reconnaissance, so P2 is the live defender.
+// ---------------------------------------------------------------------------------------------
+
+const RECONNAISSANCE: &str = "{0}: Remove target attacking creature you control from combat and untap it. (If you activate during end of combat, the creature will untap after it deals combat damage.)";
+const GOBLIN_GUIDE: &str = "Haste\nWhenever this creature attacks, defending player reveals the top card of their library. If it's a land card, that player puts it into their hand.";
+const ULAMOGS_CRUSHER: &str = "Annihilator 2 (Whenever this creature attacks, defending player sacrifices two permanents of their choice.)\nThis creature attacks each combat if able.";
+const SEVENTH_DOCTOR: &str = "Whenever The Seventh Doctor attacks, choose a card in your hand. Defending player guesses whether that card's mana value is greater than the number of artifacts you control. If they guessed wrong, you may cast it without paying its mana cost. If you don't cast a spell this way, investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")";
+const XANTID_SWARM: &str =
+    "Flying\nWhenever this creature attacks, defending player can't cast spells this turn.";
+const BANSHEE: &str = "Myriad (Whenever this creature attacks, for each opponent other than defending player, you may create a token copy that's tapped and attacking that player or a planeswalker they control. Exile the tokens at end of combat.)\nWhenever this creature deals combat damage to a player, that player discards a card.";
+
+/// A three-player board: P0 controls the attacker (built by `add`) and Reconnaissance, and holds
+/// Misleading Signpost; `setup` adds the rest.
+struct RemovalBoard {
+    d: Driver,
+    attacker: ObjectId,
+    signpost: ObjectId,
+    recon: ObjectId,
+}
+
+fn removal_board(
+    add: impl FnOnce(&mut GameScenario) -> ObjectId,
+    setup: impl FnOnce(&mut GameScenario),
+) -> RemovalBoard {
+    let mut sc = GameScenario::new_n_player(3, 61);
+    sc.at_phase(Phase::PreCombatMain);
+    let attacker = add(&mut sc);
+    let signpost = add_card(&mut sc, P0, Card::Signpost);
+    let recon = sc
+        .add_enchantment_from_oracle(P0, "Reconnaissance", RECONNAISSANCE)
+        .id();
+    setup(&mut sc);
+    RemovalBoard {
+        d: Driver::new(sc.build()),
+        attacker,
+        signpost,
+        recon,
+    }
+}
+
+/// Attack P1, reselect the attacker to P2 with Signpost while its attack trigger waits, then,
+/// when `remove`, remove it from combat with Reconnaissance. The trigger is still on the stack.
+fn reselect_to_p2_then_remove(b: &mut RemovalBoard, remove: bool) {
+    b.d.advance_to_combat();
+    b.d.declare(b.attacker, AttackTarget::Player(P1), None);
+    assert!(
+        stack_has_trigger_from(b.d.state(), b.attacker),
+        "reach guard: the attack trigger is on the stack"
+    );
+    b.d.cast_to_optional_choice(b.signpost, b.attacker);
+    b.d.decide(true);
+    b.d.choose(AttackTarget::Player(P2));
+    assert_eq!(b.d.attacker(b.attacker), (AttackTarget::Player(P2), P2));
+    if remove {
+        b.d.pass_to(P0);
+        b.d.act(GameAction::ActivateAbility {
+            source_id: b.recon,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        });
+        if matches!(b.d.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+            b.d.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(b.attacker)),
+            });
+        }
+        for _ in 0..8 {
+            if !b.d.state().stack.iter().any(|e| e.source_id == b.recon) {
+                break;
+            }
+            b.d.act(GameAction::PassPriority);
+        }
+        assert!(
+            !b.d.state()
+                .combat
+                .as_ref()
+                .is_some_and(|c| c.attackers.iter().any(|a| a.object_id == b.attacker)),
+            "reach guard: Reconnaissance removed the attacker from combat"
+        );
+    }
+    assert!(
+        stack_has_trigger_from(b.d.state(), b.attacker),
+        "the attack trigger is still on the stack"
+    );
+}
+
+/// Goblin Guide: the defending player (P2) reveals its top card and puts the land into its hand.
+fn goblin_guide_reveal(remove: bool) {
+    let mut tops = (ObjectId(0), ObjectId(0));
+    let mut b = removal_board(
+        |sc| {
+            sc.add_creature_from_oracle(P0, "Goblin Guide", 2, 2, GOBLIN_GUIDE)
+                .from_oracle_text_with_keywords(&["Haste"], GOBLIN_GUIDE)
+                .id()
+        },
+        |sc| {
+            tops = (
+                sc.add_land_to_library_top(P1, "Forest").id(),
+                sc.add_land_to_library_top(P2, "Forest").id(),
+            )
+        },
+    );
+    reselect_to_p2_then_remove(&mut b, remove);
+    b.d.resolve_stack();
+    b.d.assert_boundary();
+    let zone = |id: ObjectId| b.d.state().objects[&id].zone;
+    assert_eq!(
+        zone(tops.1),
+        Zone::Hand,
+        "P2 reveals its top land and takes it"
+    );
+    assert_eq!(zone(tops.0), Zone::Library, "P1 reveals nothing");
+}
+
+#[test]
+fn goblin_guide_defending_player_is_the_reselected_player_after_removal_from_combat() {
+    goblin_guide_reveal(true);
+}
+
+#[test]
+fn goblin_guide_defending_player_is_the_reselected_player_while_still_attacking() {
+    goblin_guide_reveal(false);
+}
+
+/// Annihilator 2 (CR 702.86a): the defending player (P2) sacrifices two permanents; P1 keeps its.
+fn crusher_annihilator(remove: bool) {
+    let mut lands = Vec::new();
+    let mut b = removal_board(
+        |sc| {
+            sc.add_creature_from_oracle(P0, "Ulamog's Crusher", 8, 8, ULAMOGS_CRUSHER)
+                .from_oracle_text_with_keywords(&["Annihilator"], ULAMOGS_CRUSHER)
+                .id()
+        },
+        |sc| {
+            for player in [P1, P1, P2, P2] {
+                lands.push(sc.add_basic_land(player, ManaColor::Green));
+            }
+        },
+    );
+    reselect_to_p2_then_remove(&mut b, remove);
+    b.d.resolve_stack();
+    b.d.assert_boundary();
+    let zones: Vec<Zone> = lands
+        .iter()
+        .map(|id| b.d.state().objects[id].zone)
+        .collect();
+    assert_eq!(
+        zones,
+        vec![
+            Zone::Battlefield,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Graveyard
+        ],
+        "P2 sacrifices both of its lands; P1 sacrifices nothing"
+    );
+}
+
+#[test]
+fn annihilator_defending_player_is_the_reselected_player_after_removal_from_combat() {
+    crusher_annihilator(true);
+}
+
+#[test]
+fn annihilator_defending_player_is_the_reselected_player_while_still_attacking() {
+    crusher_annihilator(false);
+}
+
+/// The Seventh Doctor: after P0 chooses the Island, the defending player (P2) guesses.
+fn seventh_doctor_guesser(remove: bool) {
+    let mut island = ObjectId(0);
+    let mut b = removal_board(
+        |sc| {
+            sc.add_creature_from_oracle(P0, "The Seventh Doctor", 3, 6, SEVENTH_DOCTOR)
+                .id()
+        },
+        |sc| island = sc.add_land_to_hand(P0, "Island").id(),
+    );
+    reselect_to_p2_then_remove(&mut b, remove);
+    for _ in 0..8 {
+        match b.d.state().waiting_for {
+            WaitingFor::Priority { .. } => b.d.act(GameAction::PassPriority),
+            _ => break,
+        }
+    }
+    match &b.d.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0, "the controller chooses a card in hand");
+            assert!(cards.contains(&island), "{cards:?}");
+        }
+        other => panic!("expected the hand-card choice, got {other:?}"),
+    }
+    b.d.act(GameAction::SelectCards {
+        cards: vec![island],
+    });
+    match &b.d.state().waiting_for {
+        WaitingFor::OpponentGuess { player, .. } => {
+            assert_eq!(*player, P2, "the defending player P2 guesses")
+        }
+        other => panic!("expected the defending player's guess, got {other:?}"),
+    }
+}
+
+#[test]
+fn seventh_doctor_guesser_is_the_reselected_player_after_removal_from_combat() {
+    seventh_doctor_guesser(true);
+}
+
+#[test]
+fn seventh_doctor_guesser_is_the_reselected_player_while_still_attacking() {
+    seventh_doctor_guesser(false);
+}
+
+/// Xantid Swarm: the can't-cast restriction is created for the defending player (P2), not P1.
+fn xantid_restriction(remove: bool) {
+    let mut b = removal_board(
+        |sc| {
+            sc.add_creature_from_oracle(P0, "Xantid Swarm", 0, 1, XANTID_SWARM)
+                .from_oracle_text_with_keywords(&["Flying"], XANTID_SWARM)
+                .id()
+        },
+        |_| {},
+    );
+    reselect_to_p2_then_remove(&mut b, remove);
+    b.d.resolve_stack();
+    b.d.assert_boundary();
+    let restricted: Vec<PlayerId> =
+        b.d.state()
+            .restrictions
+            .iter()
+            .filter_map(|restriction| match restriction {
+                GameRestriction::ProhibitActivity {
+                    affected_players: RestrictionPlayerScope::SpecificPlayer(player),
+                    activity: ProhibitedActivity::CastSpells { spell_filter: None },
+                    ..
+                } => Some(*player),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        restricted,
+        vec![P2],
+        "only the defending player P2 can't cast spells"
+    );
+}
+
+#[test]
+fn xantid_swarm_restricts_the_reselected_player_after_removal_from_combat() {
+    xantid_restriction(true);
+}
+
+#[test]
+fn xantid_swarm_restricts_the_reselected_player_while_still_attacking() {
+    xantid_restriction(false);
+}
+
+/// CR 702.116a + CR 508.5: Myriad copies attack each opponent other than the creature's current
+/// defending player. Banshee is reselected from P1 to P2 before Myriad resolves, so the one copy
+/// attacks P1; declining the reselection, the copy attacks P2.
+fn banshee_copies(reselect: bool) -> Vec<(AttackTarget, PlayerId)> {
+    let mut sc = GameScenario::new_n_player(3, 67);
+    sc.at_phase(Phase::PreCombatMain);
+    let banshee = sc
+        .add_creature_from_oracle(P0, "Banshee of the Dread Choir", 4, 4, BANSHEE)
+        .from_oracle_text_with_keywords(&["Myriad"], BANSHEE)
+        .id();
+    let signpost = add_card(&mut sc, P0, Card::Signpost);
+    let mut d = Driver::new(sc.build());
+    d.advance_to_combat();
+    d.declare(banshee, AttackTarget::Player(P1), None);
+    assert!(
+        stack_has_trigger_from(d.state(), banshee),
+        "reach guard: Myriad is on the stack"
+    );
+    d.cast_to_optional_choice(signpost, banshee);
+    d.decide(reselect);
+    if reselect {
+        d.choose(AttackTarget::Player(P2));
+        assert_eq!(d.attacker(banshee), (AttackTarget::Player(P2), P2));
+    }
+    for _ in 0..24 {
+        match d.state().waiting_for {
+            WaitingFor::Priority { .. } if d.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => d.act(GameAction::PassPriority),
+            WaitingFor::OptionalEffectChoice { .. } => d.decide(true),
+            ref other => panic!("unexpected prompt while resolving Myriad: {other:?}"),
+        }
+    }
+    d.assert_boundary();
+    let combat = d.state().combat.as_ref().expect("combat");
+    combat
+        .attackers
+        .iter()
+        .filter(|info| info.object_id != banshee)
+        .map(|info| (info.attack_target, info.defending_player))
+        .collect()
+}
+
+#[test]
+fn myriad_skips_the_reselected_defending_player() {
+    assert_eq!(banshee_copies(true), vec![(AttackTarget::Player(P1), P1)]);
+}
+
+#[test]
+fn myriad_skips_the_declared_defending_player_when_the_reselection_is_declined() {
+    assert_eq!(banshee_copies(false), vec![(AttackTarget::Player(P2), P2)]);
 }

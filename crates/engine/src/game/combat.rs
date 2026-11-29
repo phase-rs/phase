@@ -9569,6 +9569,26 @@ pub(crate) fn attack_defender_cr508(
     })
 }
 
+/// CR 508.5 + CR 508.7a: the defending player a resolving ability's
+/// `DefendingPlayer { reading }` reference names: [`attack_defender_cr508`]
+/// asked with the ability's source and its captured trigger context. The one
+/// door for effect resolvers that resolve a defending-player recipient, chooser
+/// or guesser, so a triggered "defending player" reads the attacker's current
+/// relation (the reselected player, or the one recorded when it was removed from
+/// combat; CR 508.5 last clause) and "that player" reads the declared one.
+pub(crate) fn ability_defending_player(
+    state: &GameState,
+    ability: &crate::types::ability::ResolvedAbility,
+    reading: AttackRelationReading,
+) -> Option<PlayerId> {
+    attack_defender_cr508(
+        state,
+        ability.source_id,
+        ability.trigger_source.as_ref(),
+        reading,
+    )
+}
+
 /// The attacking creature an attack anaphor refers to, for the asker `entry_id`
 /// (CR 508.5 and its second clause, applied to "the player or planeswalker it's
 /// attacking"): the asker if the bound event's entries name it, else the SOLE

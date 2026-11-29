@@ -1,4 +1,3 @@
-use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ChoiceType, Comparator, ControllerRef, Effect, EffectError, EffectKind, GuessSubject,
     ObjectScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetRef,
@@ -159,9 +158,13 @@ fn resolve_guesser(
     ability: &ResolvedAbility,
 ) -> Option<PlayerId> {
     match guesser {
-        ControllerRef::DefendingPlayer {
-            reading: AttackRelationReading::Current,
-        } => crate::game::combat::defending_player_for_attacker(state, ability.source_id),
+        // CR 508.5: "defending player guesses" (The Seventh Doctor) reads the
+        // attacker's current relation, or, once it was removed from combat, the
+        // player it was attacking before it was removed.
+        ControllerRef::DefendingPlayer { reading } => {
+            crate::game::combat::ability_defending_player(state, ability, reading)
+                .filter(|player| crate::game::players::is_alive(state, *player))
+        }
         ControllerRef::ChosenPlayer { index } => {
             ability.chosen_players.get(index as usize).copied()
         }
