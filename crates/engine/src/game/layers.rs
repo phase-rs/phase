@@ -58,7 +58,7 @@ use crate::types::game_state::{
     DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
 use crate::types::layers::{
     ActiveContinuousEffect, Layer, ProtectionGrantOccurrence, ProtectionRiderGrant,
@@ -10213,19 +10213,23 @@ pub(crate) fn transient_gate_conditions(
         .chain(tce.condition.as_ref())
 }
 
-/// CR 611.2a + CR 500.7: whether a granted-turn window still holds — the
-/// single authority for the `UntilEndOfGrantedTurn` reading, shared by
-/// liveness (`transient_effect_is_live`) and both
-/// `transient_grants_static_mode_to_*` queries. The window holds exactly
-/// while its bound turn is the turn in progress (mirrors the
-/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); an unbound
-/// anaphor never holds (fail-closed). Every other duration holds here —
-/// this predicate answers only the granted-turn window.
+/// CR 611.2a + CR 500.7: whether granted turn `turn` is the turn in progress —
+/// the single authority for every `UntilEndOfGrantedTurn` reading (transient
+/// durations and stored restrictions alike). The window holds exactly while
+/// its bound turn is `current_extra_turn` (mirrors the
+/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); `None` or the
+/// default id (which `begin_next_turn` never binds) never holds
+/// (fail-closed).
+pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTurnId>) -> bool {
+    turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
+}
+
+/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
+/// still holds. Every other duration holds here — this predicate answers only
+/// the granted-turn window.
 pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
-        Duration::UntilEndOfGrantedTurn { turn } => {
-            turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
-        }
+        Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
         _ => true,
     }
 }

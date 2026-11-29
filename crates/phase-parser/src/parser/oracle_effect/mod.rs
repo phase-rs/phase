@@ -8331,13 +8331,15 @@ fn try_parse_cant_activate_non_mana_abilities_effect(
     })
 }
 
-/// CR 500.7 + CR 514.2 + CR 602.5: "During that turn, power-up abilities can't
+/// CR 608.2c + CR 611.2a + CR 602.5: "During that turn, power-up abilities can't
 /// be activated" — Kang's clause appended after "Take an extra turn after this
-/// one." Prohibits the controller's power-up activations throughout the granted
-/// extra turn. The restriction is pre-armed (`Duration::UntilEndOfNextTurnOf`,
-/// lowered to `RestrictionExpiry::UntilEndOfNextTurnOf` and converted to
-/// `EndOfTurn` at the extra turn's untap step), so it persists through that whole
-/// turn and expires at its cleanup.
+/// one." CR 608.2c: "that turn" names the extra turn the preceding instruction
+/// of this same resolution granted, so the window is carried as the singular
+/// anaphor `Duration::UntilEndOfGrantedTurn { turn: None }` and bound to that
+/// turn's minted identity at resolution (CR 611.2a: the effect lasts as
+/// stated). The restriction's own `expiry` stays the `EndOfTurn` placeholder —
+/// `add_restriction::fill_runtime_fields` is its single authority and rewrites
+/// it to `RestrictionExpiry::UntilEndOfGrantedTurn`.
 fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     nom_on_lower(tp.original, tp.lower, |input| {
         value(
@@ -8372,11 +8374,9 @@ fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<Pa
                 },
             },
         },
-        // Pre-armed end-of-next-turn anchor — `fill_runtime_fields` lowers this
-        // to `RestrictionExpiry::UntilEndOfNextTurnOf { player: controller }`.
-        duration: Some(Duration::UntilEndOfNextTurnOf {
-            player: PlayerScope::Controller,
-        }),
+        // CR 608.2c: the singular "that turn" anaphor — `fill_runtime_fields`
+        // binds it to the extra turn this same resolution granted.
+        duration: Some(Duration::UntilEndOfGrantedTurn { turn: None }),
         sub_ability: None,
         distribute: None,
         multi_target: None,

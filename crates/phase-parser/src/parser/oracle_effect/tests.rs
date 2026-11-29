@@ -112089,6 +112089,52 @@ fn mill_cast_from_among_them_preserves_explicit_graveyard_casts() {
     }
 }
 
+/// SHAPE — CR 608.2c + CR 611.2a: Kang's "During that turn, power-up abilities
+/// can't be activated" carries the singular granted-turn anaphor on `Duration`
+/// (`turn: None`), not a player-untap marker. The engine binds the minted turn
+/// id at resolution (`add_restriction::fill_runtime_fields`).
+#[test]
+fn kang_power_up_prohibition_carries_the_granted_turn_anaphor() {
+    use crate::types::ability::{
+        AbilityKind, AbilityTag, Duration, Effect, GameRestriction, ProhibitedActivity,
+    };
+
+    let def = parse_effect_chain(
+        "Take an extra turn after this one. During that turn, power-up abilities can't be activated.",
+        AbilityKind::Activated,
+    );
+    assert!(
+        matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }),
+        "the extra-turn instruction is the chain head: {:?}",
+        def.effect
+    );
+    let prohibition = def
+        .sub_ability
+        .as_deref()
+        .expect("the prohibition follows the extra-turn instruction");
+    assert_eq!(
+        prohibition.duration,
+        Some(Duration::UntilEndOfGrantedTurn { turn: None }),
+        "the anaphor must remain unbound until resolution"
+    );
+    let Effect::AddRestriction { restriction } = prohibition.effect.as_ref() else {
+        panic!("expected AddRestriction, got {:?}", prohibition.effect);
+    };
+    let GameRestriction::ProhibitActivity { activity, .. } = restriction else {
+        panic!("expected ProhibitActivity, got {restriction:?}");
+    };
+    assert!(
+        matches!(
+            activity,
+            ProhibitedActivity::ActivateAbilities {
+                only_tag: Some(AbilityTag::PowerUp),
+                ..
+            }
+        ),
+        "expected the power-up-tagged activation prohibition, got {activity:?}"
+    );
+}
+
 #[test]
 fn mill_cast_from_among_them_preserves_linked_hideaway_cast() {
     let parsed = parse_oracle_text(

@@ -1824,7 +1824,11 @@ export type RestrictionExpiry =
   | { type: "EndOfTurn" }
   | { type: "EndOfCombat" }
   | { type: "UntilPlayerNextTurn"; player: PlayerId }
-  | { type: "UntilEndOfNextTurnOf"; player: PlayerId };
+  | { type: "UntilEndOfNextTurnOf"; player: PlayerId }
+  // CR 611.2a + CR 500.7: the granted extra turn named by the preceding
+  // instruction of the same resolution; `turn` is `ExtraTurnId` (a u64
+  // serialized as a number, 0 = no minted turn).
+  | { type: "UntilEndOfGrantedTurn"; turn: number };
 
 export type RestrictionScope =
   | { type: "SourcesControlledBy"; data: PlayerId }

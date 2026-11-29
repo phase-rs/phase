@@ -35,7 +35,7 @@ use crate::game::topology::Side;
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
-    ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope, TargetFilter, TargetRef,
+    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
@@ -3188,14 +3188,13 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
             // DamagePreventionDisabled has no per-player axis — see fn docs.
             continue;
         };
-        // CR 514.2 + CR 500.7: a `UntilEndOfNextTurnOf` prohibition (Kang's "during
-        // that [extra] turn, power-up abilities can't be activated") is created
-        // pre-armed and only takes force during the granted turn, after the untap
-        // step converts it to `EndOfTurn` (turns.rs). Suppress the HUD status badge
-        // while it is still dormant so this display seam agrees with the activation
-        // gate (`is_blocked_by_cant_activate_abilities`) — they share the expiry
-        // variant as the single source of truth.
-        if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { .. }) {
+        // CR 514.2 + CR 500.7: suppress the HUD status badge while the expiry is
+        // dormant — a pre-armed `UntilEndOfNextTurnOf` ban before its arming turn,
+        // or a granted-turn window ("during that [extra] turn, power-up abilities
+        // can't be activated" — Kang) on any other turn. `restriction_is_in_force`
+        // is the same gate the activation enforcement reads, so the display seam
+        // cannot disagree with it.
+        if !super::turns::restriction_is_in_force(state, expiry) {
             continue;
         }
         let kind = match activity {
