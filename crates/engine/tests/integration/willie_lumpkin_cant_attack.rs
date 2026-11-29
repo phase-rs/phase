@@ -101,7 +101,7 @@ fn willie_cant_attack_clause_parses_to_player_scoped_prohibition() {
     }
 }
 
-/// Build a 3-player board with Willie's restriction installed PRE-ARMED against
+/// Build a 3-player board with the next-turn attack restriction installed PRE-ARMED against
 /// RESTRICTED (duration `UntilEndOfNextTurnOf`, armable via
 /// `arm_next_turn_attack_prohibition`), defended scope `PlayerOrPermanents`, and
 /// a creature each of RESTRICTED and THIRD control. Returns the state with
@@ -111,13 +111,13 @@ fn board_with_restriction() -> (GameState, ObjectId, ObjectId, ObjectId, ObjectI
     state.active_player = RESTRICTED;
     state.turn_number = 2;
 
-    // Willie (the protected player's permanent — the restriction source).
+    // Synthetic stand-in for the restriction source: carries only the installed restriction.
     let willie_card = CardId(state.next_object_id);
     let willie = create_object(
         &mut state,
         willie_card,
         PROTECTED,
-        "Willie Lumpkin, Postman".to_string(),
+        "Synthetic Restriction Source".to_string(),
         Zone::Battlefield,
     );
 
