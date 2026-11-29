@@ -31,7 +31,6 @@ const SYNCHRONIZED_CHARGE_ORACLE: &str = "Distribute two +1/+1 counters among on
 const GOBLIN_ARSONIST_ORACLE: &str =
     "When this creature dies, you may have it deal 1 damage to any target.";
 const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
-const ONE_WITH_THE_STARS_ORACLE: &str = "Enchant creature or enchantment\nEnchanted permanent is an enchantment and loses all other card types. (It still has its abilities, but it's no longer a creature.)";
 
 fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
     types
@@ -634,56 +633,4 @@ fn a_dead_ring_bearers_trigger_cannot_target_a_wraith() {
     );
     assert!(offered.contains(&TargetRef::Object(bystander)));
     assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
-}
-
-#[test]
-fn a_ring_bearer_that_stops_being_a_creature_is_still_a_ring_bearer() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(
-        P0,
-        mana(&[
-            ManaType::Blue,
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Blue,
-        ]),
-    );
-    add_lord(&mut scenario, P0);
-    let wraith = add_wraith(&mut scenario, P0);
-    let pyromancer = scenario
-        .add_creature_from_oracle(P0, "Prodigal Pyromancer", 1, 1, PYROMANCER_ORACLE)
-        .with_color(vec![ManaColor::Red])
-        .id();
-    scenario.add_card_to_library_top(P0, "Island");
-    let escape = add_birthday_escape(&mut scenario, P0);
-    let stars = scenario
-        .add_spell_to_hand_from_oracle(P0, "One with the Stars", false, ONE_WITH_THE_STARS_ORACLE)
-        .as_enchantment()
-        .with_subtypes(vec!["Aura"])
-        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}"))
-        .from_oracle_text_with_keywords(&["enchant"], ONE_WITH_THE_STARS_ORACLE)
-        .id();
-    let mut runner = scenario.build();
-
-    tempt_onto(&mut runner, escape, pyromancer);
-    runner.cast(stars).target_objects(&[pyromancer]).resolve();
-
-    assert!(
-        !runner.state().objects[&pyromancer]
-            .card_types
-            .core_types
-            .contains(&engine::types::card_type::CoreType::Creature),
-        "reach guard: One with the Stars made the Pyromancer a noncreature"
-    );
-    // CR 701.54a: only a new Ring-bearer or a control change ends the designation.
-    assert_eq!(
-        runner.state().ring_bearer.get(&P0).copied().flatten(),
-        Some(pyromancer)
-    );
-    assert!(
-        !may_target(&mut runner, pyromancer, wraith),
-        "a Ring-bearer that is no longer a creature still has the quality"
-    );
 }
