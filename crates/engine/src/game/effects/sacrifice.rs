@@ -91,8 +91,12 @@ fn resolve_sacrifice_scope(
             .map(|pid| vec![pid])
             .unwrap_or_default()
         }
-        Some(ControllerRef::DefendingPlayer) => {
-            crate::game::combat::resolve_defending_player(state, ability.source_id)
+        // CR 508.5: the attacker's current defending player, including the one
+        // it was attacking when it was removed from combat (Annihilator,
+        // CR 702.86a); CR 508.7a: the player the triggering attack declared. No
+        // referent means no sacrificing player.
+        Some(ControllerRef::DefendingPlayer { reading }) => {
+            crate::game::combat::ability_defending_player(state, ability, reading)
                 .map(|pid| vec![pid])
                 .unwrap_or_default()
         }
@@ -599,7 +603,7 @@ fn sacrifice_filter_shape(filter: &TargetFilter) -> SacrificeFilterShape {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
@@ -853,7 +857,7 @@ pub fn resolve(
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }

@@ -2718,10 +2718,14 @@ pub struct OpenInstruction {
 /// an instruction lead, and so are watched by the departure window.
 /// `Unwatched` is the fail-closed answer for a `ListSlot` node that cannot
 /// prove which instruction it continues (a pause separated it from its
-/// sibling): its departures stay unstamped, which is upstream-main behaviour.
+/// sibling, or its sibling was itself `Unwatched`): its departures stay
+/// unstamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstructionWatch {
     Watched,
+    /// A saved instruction boundary can still identify departures and
+    /// removals, but its pre-placement metadata cannot split additions.
+    WatchedWithoutPlacementLead,
     Unwatched,
 }
 
@@ -2732,10 +2736,16 @@ pub enum InstructionWatch {
 pub struct ClosedInstruction {
     /// Scope-stack depth the node ran at (its siblings run at the same depth).
     pub depth: usize,
-    /// The node's effect kind: a list slot continues only a slot of its verb.
+    /// The node's effect kind: a list slot continues only a slot of its verb
+    /// (`zones::list_slot_verb`).
     pub kind: crate::types::ability::EffectKind,
     /// Buffer index at which the instruction began.
     pub start: usize,
+    /// CR 608.2c: whether the closed scope proved the instruction it belongs
+    /// to. A list slot continuing this sibling inherits it, so a slot after an
+    /// `Unwatched` slot stays `Unwatched`: the sibling could not prove where the
+    /// list began, so neither can the slot.
+    pub watch: InstructionWatch,
     /// Buffer length when the node's scope closed. A sibling that opens at a
     /// different length did not directly follow it in the same buffer.
     pub end: usize,
@@ -23065,6 +23075,26 @@ impl CastOpponentChoicePurpose {
     }
 }
 
+/// CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks for a
+/// destination; the purpose decides how the answer is consumed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum AttackTargetChoicePurpose {
+    /// CR 508.4: a permanent entering the battlefield attacking. Default, so
+    /// prompts saved without the field read back unchanged.
+    #[default]
+    EnterAttacking,
+    /// CR 508.7: an attacking creature whose attacked player or permanent is
+    /// reselected; the creature stays attacking.
+    Reselect,
+}
+
+impl AttackTargetChoicePurpose {
+    fn is_enter_attacking(&self) -> bool {
+        matches!(self, Self::EnterAttacking)
+    }
+}
+
 /// CR 608.2f: what a [`WaitingFor::MemberOrderChoice`] prompt orders. A
 /// member-driven loop pauses for player input either because it puts a copy of
 /// each member spell on the stack, or because each member's instruction itself
@@ -23130,12 +23160,18 @@ pub enum WaitingFor {
         context: MeldSelection,
         valid_targets: Vec<AttackTarget>,
     },
-    /// CR 508.4: choose a defending player, planeswalker, or battle for a
-    /// creature that entered the battlefield attacking during resolution.
+    /// CR 508.4 / CR 508.7: choose a defending player, planeswalker, or battle
+    /// for a creature that entered the battlefield attacking during resolution,
+    /// or that is having its attacked player or permanent reselected (`purpose`).
     EntryAttackTargetChoice {
         player: PlayerId,
         object_id: ObjectId,
         valid_targets: Vec<AttackTarget>,
+        #[serde(
+            default,
+            skip_serializing_if = "AttackTargetChoicePurpose::is_enter_attacking"
+        )]
+        purpose: AttackTargetChoicePurpose,
     },
     /// CR 103.5 + 103.5b: London mulligan — each un-kept player decides
     /// simultaneously. The `pending` list holds every player who has not yet
@@ -31975,10 +32011,22 @@ declare_game_state! {
     /// CR 608.2c: the effect node whose instruction scope closed last, read by
     /// the next `InstructionJoin::ListSlot` sibling to continue that
     /// instruction (`zones::within_instruction`). Execution-local like
-    /// `instruction_scopes`; a value left over from an earlier action can only
-    /// be reused at the exact buffer length it closed at.
+    /// `instruction_scopes`. Cleared at the start of every player action
+    /// (`clear_player_action_transients`), so a value from an earlier action is
+    /// never reused.
     #[serde(skip)]
     pub(crate) last_closed_instruction: Option<ClosedInstruction>,
+
+    /// CR 608.2c: how many iterations of a counted repeat ("for each …", one
+    /// ballot of "for each <choice> vote", one reward of "for each flip you
+    /// won") are running right now. While it is non-zero, counter placements
+    /// carry no instruction lead (`zones::open_placement_lead`), so a quantity
+    /// expansion of one instruction stays one event. Execution-local:
+    /// `effects::within_counted_repeat_iteration` raises and restores it on
+    /// every return, so it is 0 between actions. Never serialized and excluded
+    /// from equality and hashing, like `instruction_scopes`.
+    #[serde(skip)]
+    pub(crate) repeat_iteration_depth: u32,
 
     /// CR 730.3e (second clause): routing override for the card components of a
     /// TOKEN merged permanent leaving the battlefield under a card-scoped
@@ -42472,6 +42520,7 @@ impl GameState {
             resolving_created_token_seats: None,
             instruction_scopes: Vec::new(),
             last_closed_instruction: None,
+            repeat_iteration_depth: 0,
             merged_card_component_route: None,
             leaving_game_departure: None,
             resolution_coin_flip: None,
@@ -44224,6 +44273,11 @@ impl GameState {
         self.ingress_life_window = None;
         self.released_entry_rows.clear();
         self.replacement_quantity_overflow = None;
+        // CR 608.2c + CR 616.1: a list slot continues only the sibling that closed
+        // directly before it in this action's buffer. A sibling closed in an earlier
+        // action (a replacement-order choice or any other prompt between the slots)
+        // cannot be proven, so the slot fails closed (`zones::list_slot_start`).
+        self.last_closed_instruction = None;
     }
 
     /// The policy a player-resource event (life, player counter, energy) parked
@@ -45782,6 +45836,12 @@ impl GameState {
                 .attacking_incarnations_this_combat
                 .iter()
                 .chain(combat.attacked_permanents.values())
+                .chain(
+                    combat
+                        .removed_attacker_defenders
+                        .iter()
+                        .map(|record| &record.attacker),
+                )
             {
                 present
                     .entry(reference.object_id)
@@ -46145,6 +46205,9 @@ impl GameState {
             );
             for reference in combat.attacked_permanents.values_mut() {
                 rank_incarnation(reference);
+            }
+            for record in combat.removed_attacker_defenders.iter_mut() {
+                rank_incarnation(&mut record.attacker);
             }
         }
         self.crew_activated_this_turn = rank_hash_set(
@@ -46621,6 +46684,7 @@ impl GameState {
             // empty between actions and excluded from equality:
             instruction_scopes: _,
             last_closed_instruction: _,
+            repeat_iteration_depth: _,
             merged_card_component_route: _,
             leaving_game_departure: _,
             resolution_coin_flip: _,
@@ -46787,6 +46851,7 @@ impl GameState {
                 attacking_incarnations_this_combat: _,
                 attacked_permanents: _,
                 creature_blocked_attackers_this_combat: _,
+                removed_attacker_defenders: _,
                 // NOT THIS CLASS — stable ids only:
                 attackers: _,
                 attacked_permanent_kinds: _,
@@ -48285,6 +48350,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolving_created_token_seats: _,
         instruction_scopes: _,
         last_closed_instruction: _,
+        repeat_iteration_depth: _,
         merged_card_component_route: _,
         leaving_game_departure: _,
         resolution_coin_flip: _,
@@ -62774,6 +62840,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     enum CarrierKind {
         Attacking,
         AttackedPermanent,
+        /// CR 508.5 (last clause) + CR 506.4: the removed-attacker defender record.
+        RemovedAttackerDefender,
         CrewActivated,
         CrewResolved,
         CrewHistory,
@@ -63054,6 +63122,17 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ..CombatState::default()
                 });
             }
+            CarrierKind::RemovedAttackerDefender => {
+                state.combat = Some(CombatState {
+                    removed_attacker_defenders: vec![
+                        crate::game::combat::RemovedAttackerDefender {
+                            attacker: reference,
+                            defending_player: PlayerId(1),
+                        },
+                    ],
+                    ..CombatState::default()
+                });
+            }
             CarrierKind::CrewActivated => {
                 state.crew_activated_this_turn = HashSet::from([reference]);
             }
@@ -63286,6 +63365,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 carrier_naming(CarrierKind::AttackedPermanent, incarnation, incarnation)
             },
             merge: |carrier, live| carrier_naming(CarrierKind::AttackedPermanent, live, carrier),
+        },
+        CarrierCase {
+            name: "removed_attacker_defenders",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::RemovedAttackerDefender,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::RemovedAttackerDefender, live, carrier)
+            },
         },
         CarrierCase {
             name: "crew_activated_this_turn",
@@ -70090,6 +70182,50 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(back, prompt);
     }
 
+    fn entry_attack_target_prompt(purpose: AttackTargetChoicePurpose) -> WaitingFor {
+        WaitingFor::EntryAttackTargetChoice {
+            player: PlayerId(1),
+            object_id: ObjectId(7),
+            valid_targets: vec![
+                AttackTarget::Player(PlayerId(1)),
+                AttackTarget::Player(PlayerId(2)),
+            ],
+            purpose,
+        }
+    }
+
+    /// CR 508.4: an entering-attacking prompt serializes exactly as before the
+    /// `purpose` field existed (no `purpose` key), and that legacy shape reads
+    /// back as `EnterAttacking`.
+    #[test]
+    fn reselect_purpose_entry_attack_prompt_wire_shape_unchanged() {
+        let json = serde_json::to_value(entry_attack_target_prompt(
+            AttackTargetChoicePurpose::EnterAttacking,
+        ))
+        .expect("serialize entry prompt");
+        assert_eq!(json["type"], "EntryAttackTargetChoice");
+        assert!(json["data"].get("purpose").is_none(), "legacy shape");
+        let back: WaitingFor = serde_json::from_value(json).expect("legacy frame deserializes");
+        let WaitingFor::EntryAttackTargetChoice { purpose, .. } = back else {
+            panic!("round-trip changed the variant: {back:?}");
+        };
+        assert_eq!(purpose, AttackTargetChoicePurpose::EnterAttacking);
+    }
+
+    /// CR 508.7: a reselection prompt carries its purpose on the wire and
+    /// round-trips.
+    #[test]
+    fn reselect_purpose_entry_attack_prompt_round_trips() {
+        let prompt = entry_attack_target_prompt(AttackTargetChoicePurpose::Reselect);
+        let json = serde_json::to_value(&prompt).expect("serialize reselect prompt");
+        assert_eq!(
+            json["data"]["purpose"],
+            serde_json::json!({"type": "Reselect"})
+        );
+        let back: WaitingFor = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, prompt);
+    }
+
     /// CR 113.2c + CR 601.2b: the elected keyword instance round-trips on a
     /// casting option and on a pending cast; payloads without it load `None`.
     #[test]
@@ -74736,6 +74872,41 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             })
         );
         assert_eq!(state.take_replacement_quantity_overflow(), None);
+    }
+
+    /// CR 608.2c: the list-slot sibling lives only inside one action: it is never
+    /// serialized, and the per-action reset clears it, so a slot after a pause
+    /// can never continue a sibling closed in an earlier action.
+    #[test]
+    fn last_closed_instruction_is_cleared_per_action() {
+        let mut state = GameState::new_two_player(7);
+        let closed = ClosedInstruction {
+            depth: 0,
+            kind: crate::types::ability::EffectKind::PutCounter,
+            start: 0,
+            watch: InstructionWatch::Watched,
+            end: 3,
+        };
+        state.last_closed_instruction = Some(closed);
+        assert_eq!(
+            state.last_closed_instruction,
+            Some(closed),
+            "reach guard: the sibling was planted"
+        );
+
+        let serialized = serde_json::to_string(&state).expect("state must serialize");
+        let deserialized: GameState =
+            serde_json::from_str(&serialized).expect("state must deserialize");
+        assert_eq!(
+            deserialized.last_closed_instruction, None,
+            "last_closed_instruction must be skipped by serde"
+        );
+
+        state.clear_player_action_transients();
+        assert_eq!(
+            state.last_closed_instruction, None,
+            "the per-action reset must clear the list-slot sibling"
+        );
     }
 
     fn pending_life_gain_replacement(policy: UnrepresentablePolicy) -> PendingReplacement {

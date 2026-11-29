@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
     effect_owns_resolution_zone_choice, effect_refs_parent_target,
@@ -232,6 +233,7 @@ pub mod remember_card;
 pub mod remove_all_damage;
 pub mod remove_from_combat;
 pub mod renown;
+pub mod reselect_attack_target;
 pub mod return_as_aura;
 pub mod reveal;
 pub mod reveal_chosen_numbers;
@@ -514,7 +516,9 @@ pub fn matches_player_scope(
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
-                            &TargetFilter::DefendingPlayer,
+                            &TargetFilter::DefendingPlayer {
+                                reading: AttackRelationReading::Current,
+                            },
                             source_id,
                             state.current_trigger_event.as_ref(),
                         )
@@ -2062,6 +2066,24 @@ fn with_iteration_return_result_occurrence<T>(
     result
 }
 
+/// CR 608.2c: counter placements inside an iteration of a counted repeat keep
+/// the pre-split grouping (`zones::open_placement_lead` returns `None`). A
+/// "for each" count is a quantity expansion of one instruction, whichever
+/// driver repeats it: a `repeat_for` round, one ballot of "For each <choice>
+/// vote, <effect>", one reward of "for each flip you won". Repeated keyword
+/// actions ("Proliferate twice") are separate performances but are
+/// deliberately not split here (known limit, #11393 Part 1).
+fn within_counted_repeat_iteration<T>(
+    state: &mut GameState,
+    run: impl FnOnce(&mut GameState) -> Result<T, EffectError>,
+) -> Result<T, EffectError> {
+    let previous = state.repeat_iteration_depth;
+    state.repeat_iteration_depth = previous + 1;
+    let result = run(state);
+    state.repeat_iteration_depth = previous;
+    result
+}
+
 /// CR 608.2c: One instruction publishes its final zone-change result once in
 /// the occurrence that is resolving it. The empty result is present even when
 /// the instruction has no matching objects or its condition skips its action.
@@ -3504,14 +3526,15 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 total_iterations,
             );
             let iter_effective = &sibling_tail_deferred;
-            let progress =
-                match with_iteration_return_result_occurrence(state, iter_effective, |state| {
+            let progress = match within_counted_repeat_iteration(state, |state| {
+                with_iteration_return_result_occurrence(state, iter_effective, |state| {
                     resolve_ability_chain_step(state, iter_effective, events, 1)
-                }) {
-                    Ok(progress) => progress,
-                    // Preserve the established void-drain error boundary.
-                    Err(_) => return,
-                };
+                })
+            }) {
+                Ok(progress) => progress,
+                // Preserve the established void-drain error boundary.
+                Err(_) => return,
+            };
             // CR 104.1: the resumed iteration ended the game; do not park another.
             if game_has_ended(state) {
                 return;
@@ -7005,6 +7028,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::ApplyPerpetual { .. }
         | Effect::Intensify { .. }
         | Effect::ChooseOneOf { .. }
@@ -7663,6 +7687,7 @@ impl MovedObjectsSource {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -7862,7 +7887,7 @@ fn moved_objects_referent(
         | TargetFilter::OriginalController
         | TargetFilter::PostReplacementSourceController
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::Owner
         | TargetFilter::AllPlayers
         | TargetFilter::StackAbility { .. }
@@ -8150,6 +8175,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -8298,7 +8324,7 @@ fn animate_names_moved_objects(target: &TargetFilter, source: MovedObjectsSource
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
@@ -8388,6 +8414,7 @@ fn node_with_entry_modifications(
         | Effect::AssembleContraptionsFromRollDifference
         | Effect::Attach { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::BecomeCopy { .. }
         | Effect::BecomeMonarch { .. }
         | Effect::BecomePrepared { .. }
@@ -9324,7 +9351,7 @@ fn declined_search_player_scope_dependency(
         | PlayerScope::ScopedPlayer
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
         | PlayerScope::SpecificPlayer { .. } => false,
@@ -10630,7 +10657,7 @@ fn duration_outlives_declined_gate(duration: &Duration) -> bool {
                 exclude: _,
             }
             | PlayerScope::RecipientController
-            | PlayerScope::DefendingPlayer
+            | PlayerScope::DefendingPlayer { .. }
             | PlayerScope::ParentObjectTarget { .. }
             | PlayerScope::SourceChosenPlayer
             | PlayerScope::AnyTurn
@@ -11064,6 +11091,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -11258,7 +11286,7 @@ fn referent_exists_without_gated_action(
                         | ControllerRef::ParentTargetController
                         | ControllerRef::EventTargetController
                         | ControllerRef::ParentTargetOwner
-                        | ControllerRef::DefendingPlayer
+                        | ControllerRef::DefendingPlayer { .. }
                         | ControllerRef::ChosenPlayer { index: _ }
                         | ControllerRef::SourceChosenPlayer
                         | ControllerRef::TriggeringPlayer
@@ -11325,7 +11353,7 @@ fn referent_exists_without_gated_action(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -12282,6 +12310,7 @@ fn effect_fields_read_filter_population(
         Effect::GiveControl { target, recipient } => has_filter(target) || has_filter(recipient),
         Effect::RemoveFromCombat { target } => has_filter(target),
         Effect::BecomeBlocked { target } => has_filter(target),
+        Effect::ReselectAttackTarget { target } => has_filter(target),
         Effect::SetSchemeInMotion { target } => has_filter(target),
         Effect::ApplyPerpetual {
             target,
@@ -16621,6 +16650,9 @@ fn resolve_legacy_effect(
         Effect::BecomeSaddled { .. } => saddle::resolve(state, ability, events),
         Effect::BecomeBlocked { .. } => {
             become_blocked::resolve_become_blocked(state, ability, events)
+        }
+        Effect::ReselectAttackTarget { .. } => {
+            reselect_attack_target::resolve(state, ability, events)
         }
         Effect::SetClassLevel { .. } => set_class_level::resolve(state, ability, events),
         Effect::CreateDelayedTrigger { .. } => delayed_trigger::resolve(state, ability, events),
@@ -21791,6 +21823,7 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             target,
             constraint,
             driver,
+            without_paying_mana_cost,
             ..
         } => {
             // CR 608.2d: An optional exact "cast/play that card" instruction is
@@ -21955,6 +21988,22 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
                     {
                         // CR 305.9: a land is never cast.
                         return false;
+                    }
+                    // CR 608.2d + CR 709.3a + CR 712.11c: a capped free cast of an
+                    // exiled card made while this ability resolves is offered
+                    // only if the exact resolution cast could happen now, judged
+                    // per castable face with the cap frozen as the cast will see
+                    // it. The card's off-stack characteristics (a split card's
+                    // combined mana value) and an unresolved dynamic cap do not
+                    // decide it. Private looked-at picks keep the dry run below.
+                    if driver.is_during_resolution()
+                        && *without_paying_mana_cost
+                        && constraint.is_some()
+                        && object.zone == Zone::Exile
+                    {
+                        return cast_from_zone::immediate_resolution_cast_is_possible(
+                            state, ability, id,
+                        );
                     }
                     if !crate::game::casting::cast_permission_constraint_allows_cast(
                         state, object, constraint, None,
@@ -22677,8 +22726,10 @@ fn drive_repeat_for_outermost(
         let mut iter_ability = effective.clone();
         iter_ability.repeat_for = None;
         let stack_depth_before_iteration = state.resolution_stack.capture_child_boundary();
-        let progress = with_iteration_return_result_occurrence(state, &iter_ability, |state| {
-            resolve_chain_body(state, &iter_ability, events, depth, payment_choice.take())
+        let progress = within_counted_repeat_iteration(state, |state| {
+            with_iteration_return_result_occurrence(state, &iter_ability, |state| {
+                resolve_chain_body(state, &iter_ability, events, depth, payment_choice.take())
+            })
         })?;
         // CR 104.1: do not park or run another iteration after the game ended.
         if game_has_ended(state) {
@@ -22892,6 +22943,28 @@ pub(crate) fn source_owner(state: &GameState, ability: &ResolvedAbility) -> Opti
         .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
 }
 
+/// CR 508.5 + CR 508.7a: whether `filter` is a `DefendingPlayer { reading }`
+/// player reference that [`resolve_player_for_context_ref`] reads through the
+/// ability-aware attack-relation authority (`combat::ability_defending_player`):
+/// the as-declared reading always (it needs the trigger context), and the
+/// current reading inside a triggered ability's scope, so a reselected or
+/// removed attacker's defending player answers. With no trigger in scope the
+/// current reading keeps the context-free event door.
+pub(crate) fn defending_player_reads_attack_authority(
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+) -> bool {
+    match filter {
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => true,
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => ability.trigger_source.is_some(),
+        _ => false,
+    }
+}
+
 /// CR 121.1 + CR 615.5 + CR 609.7: Resolve the acting player for an effect
 /// whose target slot may be a context-ref. Mirrors `life::resolve_life_loss_target`
 /// for the Draw/Scry/Surveil class — those handlers historically short-circuited
@@ -22934,6 +23007,21 @@ pub(crate) fn resolve_player_for_context_ref(
         }
         TargetFilter::Owner | TargetFilter::SpecificPlayer { .. } => {
             crate::game::targeting::resolve_effect_player_ref(state, ability, target_filter)
+        }
+        // CR 508.7a: the player the triggering attack declared the referent
+        // creature as attacking, through the single attack-relation authority
+        // with the ability's captured trigger context. A reselection does not
+        // change it. CR 508.5: inside a triggered ability, "defending player" is
+        // the attacker's current relation through the same authority: the
+        // reselected player, or the one it was attacking when it was removed
+        // from combat. A missing referent, or one who has left the game
+        // (CR 800.4a), names no player — never the controller fallback below.
+        // With no trigger in scope, the current reading keeps the context path.
+        TargetFilter::DefendingPlayer { reading }
+            if defending_player_reads_attack_authority(ability, target_filter) =>
+        {
+            crate::game::combat::ability_defending_player(state, ability, *reading)
+                .filter(|player| crate::game::players::is_alive(state, *player))
         }
         _ if declared_player_slot_is_empty(state, ability, target_filter) => None,
         _ => Some(resolve_context_player(state, ability, target_filter)),
@@ -23480,7 +23568,7 @@ fn hydratable_event_context_filter(filter: &TargetFilter) -> bool {
             | TargetFilter::TriggeringSpellOwner
             | TargetFilter::TriggeringPlayer
             | TargetFilter::TriggeringSource
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::ParentTargetController
             | TargetFilter::ParentTarget
             | TargetFilter::StackSpell
@@ -30797,27 +30885,30 @@ fn resolve_chain_body(
                     }
                     full_chain_iteration.copy_count_status =
                         crate::types::ability::CopyCountStatus::Finalized;
-                    progress = with_iteration_return_result_occurrence(
-                        state,
-                        &full_chain_iteration,
-                        |state| {
-                            resolve_ability_chain_step(
-                                state,
-                                &full_chain_iteration,
-                                events,
-                                depth.max(1),
-                            )
-                        },
-                    )?;
+                    progress = within_counted_repeat_iteration(state, |state| {
+                        with_iteration_return_result_occurrence(
+                            state,
+                            &full_chain_iteration,
+                            |state| {
+                                resolve_ability_chain_step(
+                                    state,
+                                    &full_chain_iteration,
+                                    events,
+                                    depth.max(1),
+                                )
+                            },
+                        )
+                    })?;
                 } else if (kind_driven || member_driven) && iter_effective.optional {
                     // CR 608.2c: pass a non-zero depth so the depth==0 prelude
                     // (chain-local state clearing, resolution counter) does not
                     // re-run mid-loop — this iteration continues the current
                     // resolution, mirroring the drain-path resume at depth 1.
-                    progress =
+                    progress = within_counted_repeat_iteration(state, |state| {
                         with_iteration_return_result_occurrence(state, iter_effective, |state| {
                             resolve_ability_chain_step(state, iter_effective, events, depth.max(1))
-                        })?;
+                        })
+                    })?;
                 } else {
                     // The generic effect driver uses this loop for the normal
                     // one-time case as well. Only an actual `repeat_for` body
@@ -30862,11 +30953,13 @@ fn resolve_chain_body(
                     let dispatch_start = events.len();
                     let mut resolve_step = |state: &mut GameState| {
                         if ability.repeat_for.is_some() {
-                            with_iteration_return_result_occurrence(
-                                state,
-                                iter_effective,
-                                |state| resolve_effect_step(state, iter_effective, events),
-                            )
+                            within_counted_repeat_iteration(state, |state| {
+                                with_iteration_return_result_occurrence(
+                                    state,
+                                    iter_effective,
+                                    |state| resolve_effect_step(state, iter_effective, events),
+                                )
+                            })
                         } else {
                             resolve_effect_step(state, iter_effective, events)
                         }
@@ -36652,13 +36745,19 @@ fn resolve_unless_payer(
         // triggering `AttackersDeclared` event once the creature has left
         // combat, so a trigger that resolves after its attacker died still
         // taxes the right player.
-        TargetFilter::DefendingPlayer => {
-            crate::game::targeting::resolve_event_context_target(state, payer, ability.source_id)
-                .and_then(|target| match target {
-                    TargetRef::Player(player) => Some(player),
-                    _ => None,
-                })
-        }
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+            // allow-raw-event-referent: resolves a player referent (the tax payer), not an affected object
+        } => crate::game::targeting::resolve_event_context_target(state, payer, ability.source_id)
+            .and_then(|target| match target {
+                TargetRef::Player(player) => Some(player),
+                _ => None,
+            }),
+        // CR 508.7a + CR 118.12a: "that player" after an attack-declaration head
+        // pays as the player the attack was declared against.
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => resolve_player_for_context_ref(state, ability, payer),
         // CR 118.12a + CR 608.2f: "Each player/each opponent ... unless they pay" —
         // the payer is the player_scope iteration's scoped player, not a chosen
         // target. resolve_effect_player_ref maps ScopedPlayer -> ability.scoped_player,
@@ -36965,7 +37064,7 @@ fn resolve_grant_next_spell_ability(
         // CR 611.2 + CR 514.2: duration-timing-only, like `AnyTurn` — never reached
         // from a value/quantity/player-selection position.
         | PlayerScope::SpecificPlayer { .. }
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::SourceChosenPlayer => Some(ability.controller),
         // CR 109.4 + CR 108.3: the controller/owner of the parent object target.
         PlayerScope::ParentObjectTarget { possession } => match possession {
@@ -43472,7 +43571,9 @@ mod tests {
             panic!("expected a Token effect");
         };
         *attack_destination = TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         };
         assert!(audit_later_instruction(&effect).referents.is_none());
@@ -47055,6 +47156,7 @@ mod tests {
             counter_type: CounterType::Plus1Plus1,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         });
         let mut ability = ResolvedAbility::new(
             Effect::MoveCounters {

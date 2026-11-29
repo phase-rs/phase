@@ -94,6 +94,8 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
@@ -2034,6 +2036,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc
         }
         Effect::BecomeBlocked { target } => {
+            let mut acc = Axes::NONE;
+            acc = acc.or(scan_target_filter(target, target_ctx, mode));
+            acc
+        }
+        Effect::ReselectAttackTarget { target } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -5177,7 +5184,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             history: HistoryReads::NONE,
             that_player: false,
         },
-        TargetFilter::DefendingPlayer => Axes::NONE,
+        TargetFilter::DefendingPlayer { .. } => Axes::NONE,
         // CR 506.3: reads the bound attack event (event) and live combat and
         // battlefield state (a planeswalker's loyalty is changed by the damage it
         // receives, so a sibling trigger can interact: sibling). Not DefendingPlayer's NONE.
@@ -5820,9 +5827,9 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
         // CR 508.5: the defending-player identity predicate reads no axis
         // itself; BOTH scopes — the subject and the defending anchor —
         // classify through the shared `PlayerScope` classifier.
-        TriggerCondition::IsDefendingPlayer { player } => {
-            scan_player_scope(player).or(scan_player_scope(&PlayerScope::DefendingPlayer))
-        }
+        TriggerCondition::IsDefendingPlayer { player } => scan_player_scope(player).or(
+            scan_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE),
+        ),
         // Digital-only Alchemy (no CR entry): "if you have a boon" — the
         // subject scope classifies exactly like the monarch's.
         TriggerCondition::HasBoon { player } => scan_player_scope(player),
@@ -6323,9 +6330,9 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::IsMonarch { player } => scan_player_scope(player),
         // CR 508.5: see the `TriggerCondition::IsDefendingPlayer` arm — both
         // the subject and the defending anchor classify.
-        StaticCondition::IsDefendingPlayer { player } => {
-            scan_player_scope(player).or(scan_player_scope(&PlayerScope::DefendingPlayer))
-        }
+        StaticCondition::IsDefendingPlayer { player } => scan_player_scope(player).or(
+            scan_player_scope(&crate::types::ability::DEFENDING_PLAYER_SCOPE),
+        ),
         StaticCondition::HasBoon { player } => scan_player_scope(player),
         // CR 122.1f: the poison predicate reads the scoped player's poison
         // total, a projected player resource — same axes as the
@@ -7131,7 +7138,7 @@ fn scan_player_scope(x: &PlayerScope) -> Axes<'_> {
             acc
         }
         PlayerScope::RecipientController => Axes::NONE,
-        PlayerScope::DefendingPlayer => Axes::NONE,
+        PlayerScope::DefendingPlayer { .. } => Axes::NONE,
         PlayerScope::ParentObjectTarget { .. } => Axes {
             event: true,
             sibling: SiblingReads::None,
@@ -7218,7 +7225,7 @@ fn scan_controller_ref(x: &ControllerRef) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        ControllerRef::DefendingPlayer => Axes::NONE,
+        ControllerRef::DefendingPlayer { .. } => Axes::NONE,
         ControllerRef::ChosenPlayer { index: _ } => Axes::NONE,
         ControllerRef::SourceChosenPlayer => Axes::NONE,
         ControllerRef::TriggeringPlayer => Axes {
@@ -7564,6 +7571,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -9890,6 +9898,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::BecomeUnprepared { scope: EffectScope::Single, .. }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::CreateDelayedTrigger { .. }
         | Effect::CreateBoon { .. }
@@ -10323,6 +10332,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::CreateDelayedTrigger { .. }
         | Effect::CreateBoon { .. }
@@ -11640,7 +11650,9 @@ mod tests {
         ] {
             let unnamed = scan_effect(&build(None), ScanMode::LoopFirewall).detached();
             let defending = scan_effect(
-                &build(Some(ControllerRef::DefendingPlayer)),
+                &build(Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                })),
                 ScanMode::LoopFirewall,
             )
             .detached();
@@ -15926,7 +15938,9 @@ mod attacked_referent_scan_tests {
                 "{mode:?}"
             );
             let none = scan_target_filter(
-                &TargetFilter::DefendingPlayer,
+                &TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 FilterReadContext::SnapshotOrEvent,
                 mode,
             );
@@ -15952,7 +15966,12 @@ mod poison_condition_scan_tests {
         for player in [
             PlayerScope::Controller,
             PlayerScope::ScopedPlayer,
-            PlayerScope::DefendingPlayer,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
             PlayerScope::Opponent {
                 aggregate: AggregateFunction::Max,
             },

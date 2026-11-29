@@ -306,7 +306,11 @@ export async function buildLegalAiDeckCatalog(
 const LIBRARY_RESCAN_DEBOUNCE_MS = 500;
 
 /** Deck-inventory localStorage keys: a cross-tab write to one of these changes the candidate universe. */
-function isInventoryStorageKey(key: string | null): boolean {
+function isInventoryStorageKey(key: string | null | undefined): boolean {
+  // Same-tab writers broadcast a plain `Event("storage")` with no `key` at all
+  // (see activeGameChange.ts): it signals an active-game change, not a storage
+  // mutation, so it must not trigger an inventory rescan.
+  if (key === undefined) return false;
   return (
     // `clear()` reports a null key: re-read everything.
     key === null ||

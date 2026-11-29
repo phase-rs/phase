@@ -80,6 +80,7 @@ use super::oracle_util::{
     SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::ManaProduction;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
@@ -1307,25 +1308,41 @@ fn parse_referenced_player_phrase(input: &str) -> OracleResult<'_, ()> {
         value((), tag("an opponent")),
         value((), tag("a player")),
         // CR 508.1a + CR 725.1: "attacks the monarch ... that player controls" —
-        // the monarch is the attacked (defending) player chosen at attack
-        // declaration, so the trailing "that player" anaphor binds to
-        // `ControllerRef::DefendingPlayer` (The Spear of Bashenga: "destroy
-        // target tapped nonland permanent that player controls").
+        // the monarch is the attacked player chosen at attack declaration, so
+        // the trailing "that player" anaphor binds to
+        // `ControllerRef::DefendingPlayer { reading: AsDeclared }` (CR 508.7a; The Spear of Bashenga:
+        // "destroy target tapped nonland permanent that player controls").
         value((), tag("the monarch")),
     ))
     .parse(input)
 }
 
 /// CR 508.6: the players an attack head names. Adds the plural set
-/// ("one or more players", Zurzoth, Chaos Rider) to the single referents
-/// of `parse_referenced_player_phrase`. Attack heads only: a damage head's
-/// damaged players are not a `DefendingPlayer` antecedent.
+/// ("one or more players", Zurzoth, Chaos Rider) and the superlative player
+/// (Seraphic Greatsword) to the single referents of
+/// `parse_referenced_player_phrase`. Attack heads only: a damage head's
+/// damaged players are not an as-declared `DefendingPlayer` antecedent.
 fn parse_attacked_player_phrase(input: &str) -> OracleResult<'_, ()> {
     alt((
         parse_referenced_player_phrase,
         // CR 508.6: "one or more players" — the attacked players a plural attack
         // head introduces (Zurzoth, Chaos Rider).
         value((), tag::<_, _, OracleError<'_>>("one or more players")),
+        // CR 102.1 + CR 508.1b: Seraphic Greatsword — "attacks the player with
+        // the most life or tied for most life". Matched only when the whole
+        // superlative-or-tie qualifier follows (the trigger-mode head's own
+        // qualifier combinator), so a bare "the player" never introduces the
+        // antecedent.
+        value(
+            (),
+            terminated(
+                tag("the player"),
+                peek(preceded(
+                    tag(" with the "),
+                    crate::parser::oracle_nom::quantity::parse_most_or_tied_for_most,
+                )),
+            ),
+        ),
     ))
     .parse(input)
 }
@@ -1601,9 +1618,10 @@ fn parse_batch_creature_attack_subject(input: &str) -> OracleResult<'_, ()> {
 /// CR 303.4b + CR 508.1a: "[actor] attack[s] enchanted player" names
 /// the Aura's attached player as the trigger's referenced defender, so a later
 /// bare "that player"/"the player" anaphor in the effect body binds to the
-/// defender captured at attack declaration. Sibling of
-/// `condition_introduces_defending_player`; `AttachedTo` remains the trigger-time
-/// match constraint while the body uses the generic combat defender. The actor
+/// player the attack was declared against (`TargetFilter::DefendingPlayer { reading: AsDeclared }`,
+/// CR 508.7a). Sibling of `condition_introduces_defending_player`;
+/// `AttachedTo` remains the trigger-time match constraint while the body uses
+/// the as-declared attacked player. The actor
 /// prefix is optional (matched via
 /// `parse_trigger_actor` with an `unwrap_or` fallback) so "a creature attacks
 /// enchanted player" is covered by the bare-verb form, exactly as the second
@@ -1891,16 +1909,29 @@ pub(crate) fn relative_player_scope_for_condition(cond_lower: &str) -> Option<Co
     } else if condition_introduces_damage_source_controller_player(cond_lower) {
         Some(ControllerRef::ParentTargetController)
     } else if condition_introduces_enchanted_player(cond_lower) {
-        // "That player" after "attack enchanted player" is the defender captured
-        // by the attack event, resolved via `TargetFilter::DefendingPlayer`
-        // (subject.rs). This remains distinct from `AttachedTo`, which is used
-        // only to decide whether the Aura's trigger fires.
+        // CR 508.7a: "That player" after "attack enchanted player" is the
+        // enchanted player the attack was declared against, resolved via
+        // `TargetFilter::DefendingPlayer { reading: AsDeclared }` (subject.rs). This remains distinct from
+        // `AttachedTo`, which is used only to decide whether the Aura's trigger
+        // fires.
         Some(ControllerRef::EnchantedPlayer)
     } else if condition_introduces_defending_player(cond_lower) {
-        // CR 608.2c: Attack triggers use DefendingPlayer (the attacked player
-        // in combat), not TargetPlayer (which requires a player target to be
-        // bound at runtime).
-        Some(ControllerRef::DefendingPlayer)
+        if strip_attack_unblocked_qualifier(cond_lower).0 {
+            // CR 509.3g: an "attacks … and isn't blocked" event is the unblocked
+            // status, not the declaration (Master of Cruelties ruling), so its
+            // "that player" is the live defending player.
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            })
+        } else {
+            // CR 508.7a + CR 608.2c: after an attack-declaration head, "that
+            // player"/"that opponent" is the player the attack was declared
+            // against; a reselection does not change it. Not TargetPlayer
+            // (which requires a player target to be bound at runtime).
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            })
+        }
     } else if condition_introduces_attacking_player(cond_lower) {
         // CR 508.1 + CR 603.2c: the attacking player is the triggering-event
         // player for "that player" anaphors in the effect body (Total War:
@@ -2187,7 +2218,9 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // (Smart Ass). Carry that scope through so a "they"/"that player"
         // anaphor in the same body resolves to the combat-relative defending
         // player instead of the generic `ParentTarget` fallback.
-        effect_ctx.relative_player_scope = Some(ControllerRef::DefendingPlayer);
+        effect_ctx.relative_player_scope = Some(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        });
     }
     // CR 701.22a + CR 603.2: The completed-scry predicate establishes the
     // provenance for its "that many" effect body. Keep this as a pure match on
@@ -3223,6 +3256,23 @@ pub(crate) fn lower_trigger_ir_with_provenance(
             crate::parser::oracle_effect::rewrite_player_quantity_refs_to_source_chosen(ability);
         }
     }
+    // CR 508.7a + CR 603.2: an attack-declaration head makes the body's
+    // context-free "that player" placeholders the player the attack was declared
+    // against (token destinations, "attacking that player" filters).
+    if matches!(
+        modifiers.relative_player_scope,
+        Some(
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            } | ControllerRef::EnchantedPlayer
+        )
+    ) {
+        if let Some(ability) = execute.as_deref_mut() {
+            crate::parser::oracle_effect::rebind_attack_anaphor_placeholders_to_attacked_player(
+                ability,
+            );
+        }
+    }
     // Sword of War and Peace class (issue #9280 follow-up): damage-done
     // triggers scope "that player" to the event player (`TriggeringPlayer`
     // via `relative_player_scope_for_condition`), so an anaphoric zone count
@@ -3394,10 +3444,11 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
-    // CR 508.5 + CR 603.2 + CR 603.4: resolve the intervening-if's "that player"
+    // CR 508.7a + CR 603.2 + CR 603.4: resolve the intervening-if's "that player"
     // anaphor against the trigger clause's own player nouns. On
     // "Whenever a creature attacks one of your opponents, if that player ...",
-    // the antecedent is the ATTACKED player, but `parse_inner_condition` cannot
+    // the antecedent is the player the attack DECLARED (a reselection does not
+    // change it), but `parse_inner_condition` cannot
     // see the trigger clause and emits the generic `ScopedPlayer` anchor — which
     // `targeting::extract_player_from_event` resolves to the ATTACKING player
     // for an `AttackersDeclared` event. Placed here, after the intervening-if
@@ -3405,9 +3456,9 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // produced `mode`/`valid_source`/`valid_target`/`attack_target_filter`,
     // because the condition parser can see none of them. Direct sibling of the
     // spell-cast anaphor remap directly above.
-    if attack_intervening_if_anaphor_is_defending_player(&def) {
+    if attack_intervening_if_anaphor_is_attacked_player(&def) {
         if let Some(cond) = def.condition.as_mut() {
-            rebind_attack_anaphor_to_defending_player(cond);
+            rebind_attack_anaphor_to_attacked_player(cond);
         }
     }
 
@@ -6966,7 +7017,9 @@ fn parse_unless_payer_subject(input: &str) -> OracleResult<'_, Option<TargetFilt
     alt((
         // CR 508.5: named role — the subject IS the payer.
         value(
-            Some(TargetFilter::DefendingPlayer),
+            Some(TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             alt((
                 tag("the defending player "),
                 tag::<_, _, OracleError<'_>>("defending player "),
@@ -7678,11 +7731,11 @@ fn remap_self_cast_scope_in_quantity(expr: &mut QuantityExpr) {
 ///   [`attack_clause_names_attacked_player`], which owns that question.
 ///
 /// When the attacked-player noun is the controller ("attacks you"), the attacked
-/// player IS the controller, so `DefendingPlayer` and the controller name the
+/// player IS the controller, so `DefendingPlayer { reading: AsDeclared }` and the controller name the
 /// same player and the rebind cannot diverge.
 // pub(crate) so the `AttackTargetFilter` variant matrix in `oracle_tests.rs`
 // can drive the production gate directly rather than a hand-built proxy.
-pub(crate) fn attack_intervening_if_anaphor_is_defending_player(def: &TriggerDefinition) -> bool {
+pub(crate) fn attack_intervening_if_anaphor_is_attacked_player(def: &TriggerDefinition) -> bool {
     def.mode == TriggerMode::Attacks
         && def
             .valid_source
@@ -7737,9 +7790,12 @@ fn attack_clause_names_attacked_player(def: &TriggerDefinition) -> bool {
     }
 }
 
-/// CR 508.5 + CR 603.2: Rebind [`PlayerScope::ScopedPlayer`] to
-/// [`PlayerScope::DefendingPlayer`] throughout an attack trigger's
-/// intervening-if.
+/// CR 508.7a + CR 603.2: Rebind [`PlayerScope::ScopedPlayer`] to
+/// [`PlayerScope::DefendingPlayer`] (`AsDeclared` reading) throughout an attack trigger's
+/// intervening-if. "That player" names the player the attack declared; a
+/// creature whose attack is reselected "is still considered to have attacked
+/// the player or permanent chosen as it was declared" (CR 508.7a), so the
+/// antecedent is not the live CR 508.5 defending player.
 ///
 /// `parse_inner_condition` cannot see the owning trigger, so the generic anaphor
 /// lands as `ScopedPlayer`, which resolves through
@@ -7756,18 +7812,26 @@ fn attack_clause_names_attacked_player(def: &TriggerDefinition) -> bool {
 /// `ControllerRef::ScopedPlayer` inside a nested `TargetFilter` is deliberately
 /// NOT rewritten — no "that player controls …" grammar currently produces one,
 /// and rewriting controller axes inside arbitrary filters would over-reach.
-fn rebind_attack_anaphor_to_defending_player(cond: &mut TriggerCondition) {
+fn rebind_attack_anaphor_to_attacked_player(cond: &mut TriggerCondition) {
     match cond {
         TriggerCondition::IsMonarch {
             player: player @ PlayerScope::ScopedPlayer,
-        } => *player = PlayerScope::DefendingPlayer,
-        // CR 508.5: "if that player is the defending player" on an attack
-        // trigger reads the attacked player, like the monarch arm above —
-        // the leaf then compares the anchor to itself (vacuously true, the
-        // faithful reading of the unprinted sentence).
+        } => {
+            *player = PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            }
+        }
+        // CR 508.5 + CR 508.7a: "if that player is the defending player" on an
+        // attack trigger binds "that player" to the declared attacked player,
+        // like the monarch arm above; the leaf's anchor stays the live
+        // defending player, so the two agree unless the attack was reselected.
         TriggerCondition::IsDefendingPlayer {
             player: player @ PlayerScope::ScopedPlayer,
-        } => *player = PlayerScope::DefendingPlayer,
+        } => {
+            *player = PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            }
+        }
         TriggerCondition::QuantityComparison { lhs, rhs, .. } => {
             rebind_attack_anaphor_in_quantity(lhs);
             rebind_attack_anaphor_in_quantity(rhs);
@@ -7779,11 +7843,11 @@ fn rebind_attack_anaphor_to_defending_player(cond: &mut TriggerCondition) {
         TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
             conditions
                 .iter_mut()
-                .for_each(rebind_attack_anaphor_to_defending_player);
+                .for_each(rebind_attack_anaphor_to_attacked_player);
         }
-        TriggerCondition::Not { condition } => rebind_attack_anaphor_to_defending_player(condition),
+        TriggerCondition::Not { condition } => rebind_attack_anaphor_to_attacked_player(condition),
         TriggerCondition::EventTime { condition } => {
-            rebind_attack_anaphor_to_defending_player(condition)
+            rebind_attack_anaphor_to_attacked_player(condition)
         }
         // All other variants are leaves that carry no `PlayerScope`, which
         // `TriggerCondition::evaluation_anchor` enforces exhaustively
@@ -7793,7 +7857,7 @@ fn rebind_attack_anaphor_to_defending_player(cond: &mut TriggerCondition) {
 }
 
 /// Recursive `QuantityExpr` companion of
-/// [`rebind_attack_anaphor_to_defending_player`]. Exhaustive over `QuantityExpr`
+/// [`rebind_attack_anaphor_to_attacked_player`]. Exhaustive over `QuantityExpr`
 /// — no wildcard — so a new arithmetic wrapper is a compile error rather than a
 /// silently skipped nested [`PlayerScope`]. The leaf question is delegated to
 /// the equally exhaustive [`QuantityRef::player_scope_mut`].
@@ -7801,7 +7865,9 @@ fn rebind_attack_anaphor_in_quantity(expr: &mut QuantityExpr) {
     match expr {
         QuantityExpr::Ref { qty } => {
             if let Some(player @ PlayerScope::ScopedPlayer) = qty.player_scope_mut() {
-                *player = PlayerScope::DefendingPlayer;
+                *player = PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                };
             }
         }
         QuantityExpr::Fixed { .. } => {}
@@ -9793,7 +9859,10 @@ fn extract_if_condition_with_card_name(
             let should_accept = if let Some(_scope) = attack_scope {
                 match condition.as_ref() {
                     TriggerCondition::IsPoisoned { player } => {
-                        *player == PlayerScope::DefendingPlayer
+                        *player
+                            == PlayerScope::DefendingPlayer {
+                                reading: AttackRelationReading::Current,
+                            }
                     }
                     _ => true,
                 }
@@ -11302,6 +11371,29 @@ enum InterveningExtraction {
     RefusedLeadingGuard,
 }
 
+/// CR 301.5a + CR 303.4 + CR 603.4: true when `sc` is an `Or`/`And` whose
+/// members are all bare attachment states of the source ("if it's enchanted or
+/// equipped", Warchanter Skald). Such a compound gate is not hoisted to the
+/// trigger condition: the trigger collector reads attachment state at the end
+/// of the resolution (an effect such as Croaking Curse taps the creature and
+/// then attaches a Role), not at the event CR 603.4 requires, so hoisting would
+/// fire on state the triggering event never had. The trigger stays unparsed
+/// (fail closed). Single-state forms (Krond the Dawn-Clad) and statics
+/// (Novice Knight's "as long as this creature is enchanted or equipped") are
+/// unaffected — statics evaluate continuously, never at a trigger event.
+fn is_compound_attachment_state_gate(sc: &StaticCondition) -> bool {
+    let (StaticCondition::Or { conditions } | StaticCondition::And { conditions }) = sc else {
+        return false;
+    };
+    !conditions.is_empty()
+        && conditions.iter().all(|condition| {
+            matches!(
+                condition,
+                StaticCondition::SourceIsEquipped | StaticCondition::SourceIsEnchanted
+            )
+        })
+}
+
 fn try_extract_intervening(
     tp: &TextPair<'_>,
     lower: &str,
@@ -11345,7 +11437,7 @@ fn try_extract_intervening(
     // self-token parser that bare `it` is a source reference.
     let normalized_fragment;
     let condition_input =
-        if let Some(tail) = source_zone_contraction_tail(cond_fragment, source_is_self) {
+        if let Some(tail) = source_state_contraction_tail(cond_fragment, source_is_self) {
             normalized_fragment = format!("this creature is{tail}");
             normalized_fragment.as_str()
         } else {
@@ -11354,6 +11446,11 @@ fn try_extract_intervening(
     let Ok((rest, sc)) = parse_inner_condition(condition_input) else {
         return InterveningExtraction::Absent;
     };
+    // CR 301.5a + CR 303.4 + CR 603.4: a compound attachment-state gate is not
+    // hoisted; the trigger stays unparsed rather than checked at the wrong time.
+    if is_compound_attachment_state_gate(&sc) {
+        return InterveningExtraction::Absent;
+    }
     // CR 201.5 + CR 603.4: the shared possessive composer binds "its"/"her"/
     // "his"/"it" to the ability source. On a non-self trigger that reading is
     // wrong for a STRICT P/T gate — the pronoun names the event object, whose
@@ -11384,7 +11481,7 @@ fn try_extract_intervening(
     let Some(inner) = static_condition_to_trigger_condition(&sc).map(wrap) else {
         return InterveningExtraction::Absent;
     };
-    // `source_zone_contraction_tail` changes only the consumed subject/copula;
+    // `source_state_contraction_tail` changes only the consumed subject/copula;
     // the unconsumed suffix is byte-for-byte the original suffix, so its length
     // gives the correct span in `cond_fragment` for `strip_condition_clause`.
     let consumed = cond_fragment.len() - rest.len();
@@ -11395,11 +11492,12 @@ fn try_extract_intervening(
 }
 
 /// Returns the unmodified suffix after a source-bound `it's` / `it’s` only
-/// when it immediately opens a zone predicate. This is deliberately narrower
+/// when it immediately opens a zone predicate or an attachment-state predicate
+/// (CR 301.5a "equipped", CR 303.4 "enchanted"). This is deliberately narrower
 /// than a global pronoun rule: an event-object condition such as `if it's a
 /// Goblin` must retain its existing event-subject meaning, and bare `it on ...`
 /// must decline rather than being guessed as the trigger source.
-fn source_zone_contraction_tail(input: &str, source_is_self: bool) -> Option<&str> {
+fn source_state_contraction_tail(input: &str, source_is_self: bool) -> Option<&str> {
     if !source_is_self {
         return None;
     }
@@ -11415,6 +11513,7 @@ fn source_zone_contraction_tail(input: &str, source_is_self: bool) -> Option<&st
         tag(" in the command zone"),
         tag(" in exile"),
         tag(" exiled"),
+        tag(" enchanted"),
     ))
     .parse(tail)
     .ok()?;
@@ -20969,7 +21068,7 @@ fn subject_attack_scope(subject_scope: Option<&ControllerRef>) -> Option<Subject
             | ControllerRef::ParentTargetController
             | ControllerRef::EventTargetController
             | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer
+            | ControllerRef::DefendingPlayer { .. }
             | ControllerRef::ChosenPlayer { .. }
             | ControllerRef::SourceChosenPlayer
             | ControllerRef::TriggeringPlayer
