@@ -318,6 +318,7 @@ mod composite_cost_shared_resources;
 mod compound_ward_cost_pays_every_part;
 mod conceded_halo_combat_ordering_reproposal;
 mod condition_gates_fail_closed;
+mod conditional_body_single_gate;
 mod conditional_cost_reduction_3223;
 mod conditional_entry_gate_projection;
 mod conditional_instead_mana;
