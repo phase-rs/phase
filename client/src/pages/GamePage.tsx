@@ -1031,6 +1031,7 @@ function GamePageContent({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const gameOver = waitingFor?.type === "GameOver";
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
@@ -1893,9 +1894,17 @@ function GamePageContent({
         menuTriggerRef={gameMenuTriggerRef}
         onHelpClick={() => setHelpSheetOpen(true)}
         onConcede={onShowConcedeDialog}
-        // Offered when the adapter carries takeback and this page renders its takeback events.
+        // CR 104.1 + CR 104.3a: conceding makes a player leave and lose the
+        // game, and once the game has ended there is no game left to leave; the
+        // engine refuses `Concede` at GameOver (`check_actor_authorization`). The menu
+        // stays usable after the game for its log and replay export, so it must
+        // not offer Concede then.
+        showConcede={!gameOver}
+        // Offered when the adapter carries takeback and this page renders its
+        // takeback events, while the game is unfinished: the engine refuses a
+        // takeback after the game has ended (`game/takeback.rs`).
         onRequestTakeback={
-          supportsTakeback(adapter) && receivesAdapterEvents && mode !== "spectate"
+          supportsTakeback(adapter) && receivesAdapterEvents && mode !== "spectate" && !gameOver
             ? handleRequestTakeback
             : undefined
         }
@@ -2486,7 +2495,7 @@ function GamePageContent({
             </>
           )}
 
-          {waitingFor?.type === "GameOver" && (
+          {gameOver && (
             <GameOverScreen
               winner={waitingFor.data.winner}
               mode={mode}
@@ -3124,7 +3133,7 @@ function VictoryParticles() {
   );
 }
 
-function GameOverScreen({
+export function GameOverScreen({
   winner,
   mode,
   seatMode,
@@ -3146,6 +3155,31 @@ function GameOverScreen({
   const gameState = useGameStore((s) => s.gameState);
   const players = gameState?.players;
   const [buttonsVisible, setButtonsVisible] = useState(false);
+  // Collapses the results overlay into a banner so the final board, the game
+  // log and the game menu (Help → Export Replay) stay reachable after the game.
+  // The screen stays mounted while collapsed: the draft result reporting below
+  // must run whether or not the player is looking at the board.
+  const [reviewingBoard, setReviewingBoard] = useState(false);
+  // The game menu's dropdown opens under the board's paint containment, below
+  // this screen's portal, so the review banner steps aside while it is open.
+  const gameMenuOpen = useUiStore((s) => s.gameMenuOpen);
+  const reviewBoard = () => {
+    // Close the menu first: a keyboard user can reach View Board with the
+    // dropdown still open, and the banner (with its focus target) must render.
+    useUiStore.getState().setGameMenuOpen(false);
+    setReviewingBoard(true);
+  };
+  const viewBoardButtonRef = useRef<HTMLButtonElement>(null);
+  const showResultsButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // The button the player pressed has just unmounted, so hand focus to its
+    // counterpart. On mount this is inert: View Board only renders once the
+    // title animation completes, after this effect has run.
+    (reviewingBoard ? showResultsButtonRef : viewBoardButtonRef).current?.focus();
+  }, [reviewingBoard]);
+  // The game's length is fixed when it ends, not each time the results render:
+  // reviewing the board re-renders this screen.
+  const [endedAt] = useState(() => Date.now());
 
   // Which seat this client holds is the mode census's answer, never a default:
   // a wire-assigned seat is authoritative only once the wire has delivered it.
@@ -3173,7 +3207,7 @@ function GameOverScreen({
 
   const turnCount = gameState?.turn_number ?? 0;
   const gameDuration = gameStartedAt
-    ? Math.floor((Date.now() - gameStartedAt) / 1000)
+    ? Math.floor((endedAt - gameStartedAt) / 1000)
     : null;
 
   const titleText = isDraw
@@ -3184,6 +3218,9 @@ function GameOverScreen({
         ? t("gamePage.gameOver.victory")
         : t("gamePage.gameOver.defeat");
   const titleColor = isDraw || outcomeUnknown ? "#B0B0B0" : isVictory ? "#C9B037" : "#991B1B";
+  // The review banner's small title has no glow behind it, so defeat takes a
+  // lighter red there to stay readable on the banner's dark ground.
+  const bannerTitleColor = !isDraw && !outcomeUnknown && !isVictory ? "#F87171" : titleColor;
 
   const glowColor = isDraw || outcomeUnknown
     ? "rgba(176,176,176,0.5)"
@@ -3272,6 +3309,39 @@ function GameOverScreen({
       .finally(() => navigate("/draft-pod"));
   };
 
+  if (reviewingBoard) {
+    if (gameMenuOpen) return null;
+    return (
+      <div
+        role="region"
+        aria-label={t("gamePage.gameOver.reviewBanner")}
+        className={`fixed left-1/2 ${GAME_Z_LAYER.dialogHost} flex max-w-[calc(100vw-7rem)] -translate-x-1/2 items-center gap-3 rounded-[10px] border border-white/10 bg-slate-950/90 py-1.5 pl-4 pr-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.38)] backdrop-blur-sm`}
+        // Placed where the targeting prompt is: the page's top offset clears
+        // the split layout's seat panes. The width cap keeps clear of the game
+        // menu trigger at the top left, which stays usable beside it. In a
+        // sandbox game it covers the Click Mode toggle (`DebugModeBanner`), as
+        // the targeting prompt does; `K` and the game menu still toggle it.
+        style={{ top: "var(--game-targeting-prompt-top, 0.25rem)" }}
+      >
+        {/* The title gives way on a narrow screen; the way back never does. */}
+        <span
+          className="min-w-0 truncate text-sm font-black tracking-[0.2em]"
+          style={{ color: bannerTitleColor }}
+        >
+          {titleText}
+        </span>
+        <button
+          ref={showResultsButtonRef}
+          type="button"
+          onClick={() => setReviewingBoard(false)}
+          className={gameButtonClass({ tone: "neutral", size: "sm", className: "shrink-0" })}
+        >
+          {t("gamePage.gameOver.showResults")}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col items-center justify-center px-4"
@@ -3340,7 +3410,7 @@ function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:items-center sm:justify-center"
+            className="relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}
@@ -3408,6 +3478,18 @@ function GameOverScreen({
                 </button>
               </>
             )}
+            <button
+              ref={viewBoardButtonRef}
+              type="button"
+              onClick={reviewBoard}
+              className={gameButtonClass({
+                tone: "neutral",
+                size: "lg",
+                className: "w-full justify-center sm:w-auto sm:min-w-[12rem]",
+              })}
+            >
+              {t("gamePage.gameOver.viewBoard")}
+            </button>
           </motion.div>
         )}
       </AnimatePresence>

@@ -1258,7 +1258,10 @@
       "backToDraft": "Powrót do draftu",
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
-      "rematch": "Rewanż"
+      "rematch": "Rewanż",
+      "viewBoard": "Zobacz pole bitwy",
+      "showResults": "Pokaż wyniki",
+      "reviewBanner": "Koniec gry: przegląd pola bitwy"
     },
     "abilityChoice": {
       "subtitleSneak": "Wybierz, którego atakującego zwrócić (koszt Sneak)",

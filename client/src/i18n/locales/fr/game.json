@@ -1258,7 +1258,10 @@
       "backToDraft": "Retour au Draft",
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Voir le plateau",
+      "showResults": "Voir les résultats",
+      "reviewBanner": "Partie terminée : consultation du plateau"
     },
     "abilityChoice": {
       "subtitleSneak": "Choisissez quel attaquant renvoyer (coût de Sneak)",

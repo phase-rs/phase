@@ -1294,7 +1294,10 @@
       "backToDraft": "Back to Draft",
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
-      "rematch": "Rematch"
+      "rematch": "Rematch",
+      "viewBoard": "View Board",
+      "showResults": "Show Results",
+      "reviewBanner": "Game over: reviewing the board"
     },
     "abilityChoice": {
       "subtitleSneak": "Choose which attacker to return (Sneak cost)",

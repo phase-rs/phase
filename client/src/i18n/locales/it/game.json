@@ -1258,7 +1258,10 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",

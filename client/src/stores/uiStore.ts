@@ -342,6 +342,10 @@ interface UiStoreState {
    *  any zone via the standard debug context menu. `null` when closed. */
   debugLibraryViewer: { playerId: number } | null;
   helpSheetOpen: boolean;
+  /** Whether the game menu's dropdown is open. The menu owns it; page chrome
+   *  painted above the board (the game-over review banner) reads it to step
+   *  out of the dropdown's way. */
+  gameMenuOpen: boolean;
   /** Whether the "Report a card problem" picker dialog is open. A plain boolean
    *  open-flag, mirroring the sandbox-tools / help-sheet open patterns. */
   cardReportDialogOpen: boolean;
@@ -459,6 +463,7 @@ interface UiStoreActions {
   closeDebugLibraryViewer: () => void;
   setHelpSheetOpen: (open: boolean) => void;
   toggleHelpSheet: () => void;
+  setGameMenuOpen: (open: boolean) => void;
   openCardReportDialog: () => void;
   closeCardReportDialog: () => void;
   /** Set or clear the debug-panel preview highlight for an object. */
@@ -524,6 +529,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   debugContextMenu: null,
   debugLibraryViewer: null,
   helpSheetOpen: false,
+  gameMenuOpen: false,
   cardReportDialogOpen: false,
   debugHighlightedObjectId: null,
   debugHighlightedPlayerId: null,
@@ -907,6 +913,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   closeDebugLibraryViewer: () => set({ debugLibraryViewer: null }),
   setHelpSheetOpen: (open) => set({ helpSheetOpen: open }),
   toggleHelpSheet: () => set((state) => ({ helpSheetOpen: !state.helpSheetOpen })),
+  setGameMenuOpen: (open) => set({ gameMenuOpen: open }),
   openCardReportDialog: () => set({ cardReportDialogOpen: true }),
   closeCardReportDialog: () => set({ cardReportDialogOpen: false }),
   // Engine-initiated visibility. Deliberately does NOT remember: the mount

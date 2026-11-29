@@ -1602,8 +1602,11 @@
       "duration": "时长：{{time}}",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "reviewBanner": "游戏结束：正在查看战场",
+      "showResults": "查看结果",
       "turns": "回合数：{{count}}",
-      "victory": "胜利"
+      "victory": "胜利",
+      "viewBoard": "查看战场"
     },
     "manaRestrictions": {
       "anySpell": "任意",

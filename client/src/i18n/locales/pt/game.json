@@ -1258,7 +1258,10 @@
       "backToDraft": "Voltar ao Draft",
       "continueRun": "Continuar Run",
       "backToLobby": "Voltar ao Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Ver o tabuleiro",
+      "showResults": "Ver resultados",
+      "reviewBanner": "Fim de jogo: revisando o tabuleiro"
     },
     "abilityChoice": {
       "subtitleSneak": "Escolha qual atacante retornar (custo de Sneak)",

@@ -1294,7 +1294,10 @@
       "backToDraft": "ドラフトに戻る",
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
-      "rematch": "再戦"
+      "rematch": "再戦",
+      "viewBoard": "盤面を表示",
+      "showResults": "結果を表示",
+      "reviewBanner": "ゲーム終了：盤面を確認中"
     },
     "abilityChoice": {
       "subtitleSneak": "戻す攻撃クリーチャーを選択（Sneakコスト）",

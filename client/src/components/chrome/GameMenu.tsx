@@ -1,7 +1,6 @@
 import {
   useEffect,
   useRef,
-  useState,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -15,6 +14,7 @@ import { VolumeControl } from "./VolumeControl.tsx";
 import { clearGame } from "../../stores/gameStore.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { displayedBuildHash } from "../../services/buildInfo.ts";
 import { useCardDataMeta } from "../../hooks/useCardDataMeta.ts";
 import { useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
@@ -49,6 +49,9 @@ interface GameMenuProps {
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   onHelpClick: () => void;
   onConcede?: () => void;
+  /** Offer the Concede entry. Defaults to `true`; GamePage turns it off once
+   *  the game has ended, when there is nothing left to concede. */
+  showConcede?: boolean;
   /** GH #1507: ask every other human player to approve rolling the game
    * back to the state before this player's last action. Online-only. */
   onRequestTakeback?: () => void;
@@ -89,6 +92,7 @@ export function GameMenu({
   menuTriggerRef,
   onHelpClick,
   onConcede,
+  showConcede = true,
   onRequestTakeback,
   takebackAudience = "table",
   showSandboxTools,
@@ -103,7 +107,12 @@ export function GameMenu({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const [open, setOpen] = useState(false);
+  // In the UI store rather than local state so page chrome painted above the
+  // board (the game-over review banner) can step out of the dropdown's way.
+  const open = useUiStore((s) => s.gameMenuOpen);
+  const setOpen = useUiStore((s) => s.setGameMenuOpen);
+  // A menu left open must not outlive this game page.
+  useEffect(() => () => setOpen(false), [setOpen]);
   const menuRef = useRef<HTMLDivElement>(null);
   const ownedMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const resolvedMenuTriggerRef = menuTriggerRef ?? ownedMenuTriggerRef;
@@ -144,7 +153,7 @@ export function GameMenu({
     }
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, [open]);
+  }, [open, setOpen]);
 
   return (
     <div
@@ -333,22 +342,24 @@ export function GameMenu({
             />
           )}
           <div className="my-1 border-t border-gray-700" />
-          <MenuButton
-            label={t("gameMenu.concede")}
-            variant="danger"
-            onClick={() => {
-              // Online concedes route through the confirmation dialog
-              // (`onConcede` opens it). All other modes go straight through
-              // the unified concede hook, which dispatches `Concede` to the
-              // engine before clearing local state — see useConcedeHandler.
-              if (isOnlineMode && onConcede) {
-                openSurfaceFromMenu(onConcede);
-                return;
-              }
-              setOpen(false);
-              handleConcede();
-            }}
-          />
+          {showConcede && (
+            <MenuButton
+              label={t("gameMenu.concede")}
+              variant="danger"
+              onClick={() => {
+                // Online concedes route through the confirmation dialog
+                // (`onConcede` opens it). All other modes go straight through
+                // the unified concede hook, which dispatches `Concede` to the
+                // engine before clearing local state — see useConcedeHandler.
+                if (isOnlineMode && onConcede) {
+                  openSurfaceFromMenu(onConcede);
+                  return;
+                }
+                setOpen(false);
+                handleConcede();
+              }}
+            />
+          )}
           <MenuButton
             label={isDraft || isDraftPodMatch ? t("gameMenu.backToDraft") : t("gameMenu.mainMenu")}
             onClick={() => {

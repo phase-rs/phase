@@ -1258,7 +1258,10 @@
       "backToDraft": "Volver al Draft",
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
-      "rematch": "Revancha"
+      "rematch": "Revancha",
+      "viewBoard": "Ver el tablero",
+      "showResults": "Ver resultados",
+      "reviewBanner": "Fin de la partida: revisando el tablero"
     },
     "abilityChoice": {
       "subtitleSneak": "Elige qué atacante devolver (coste de sigilo)",
