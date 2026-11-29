@@ -1715,9 +1715,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     let WaitingFor::TriggerTargetSelection { .. } = &state.waiting_for else {
         return None;
     };
-    let Some(entry_id) = state.pending_trigger_entry else {
-        return None;
-    };
+    let entry_id = state.pending_trigger_entry?;
     // CR 603.3d: only the topmost in-construction entry is the ability being
     // put on the stack; the helper returns false if another path already took
     // it or if a legal complete assignment for its required targets remains.
