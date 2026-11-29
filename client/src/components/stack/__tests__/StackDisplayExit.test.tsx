@@ -25,21 +25,30 @@ vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
 // AnimatePresence's two jobs, made observable instead of timed: retain the last
 // child while it leaves, and hand the test its exit-complete callback. The real
 // one runs a spring whose completion has no deterministic timing in happy-dom.
-vi.mock("framer-motion", async (original) => ({
-  ...await original<typeof Motion>(),
-  AnimatePresence: ({
-    children,
-    onExitComplete,
-  }: {
-    children?: ReactNode;
-    onExitComplete?: () => void;
-  }) => {
-    const present = Boolean(children);
-    if (present) presence.retained = children ?? null;
-    presence.complete = present ? null : onExitComplete ?? null;
-    return <>{present ? children : presence.retained}</>;
-  },
-}));
+vi.mock("framer-motion", async (original) => {
+  const { useRef } = await import("react");
+  return {
+    ...await original<typeof Motion>(),
+    // The panel's wrapper and the entry list each mount one, so what is
+    // retained is per instance; only the panel's reports exit completion.
+    AnimatePresence: function PresenceDouble({
+      children,
+      onExitComplete,
+    }: {
+      children?: ReactNode;
+      onExitComplete?: () => void;
+    }) {
+      const retained = useRef<ReactNode>(null);
+      const present = Boolean(children);
+      if (present) retained.current = children;
+      if (onExitComplete) {
+        presence.complete = present ? null : onExitComplete;
+        presence.retained = retained.current;
+      }
+      return <>{present ? children : retained.current}</>;
+    },
+  };
+});
 
 function seed(entryCount: number) {
   const entries = Array.from({ length: entryCount }, (_, index) =>
