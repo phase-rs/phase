@@ -25332,7 +25332,7 @@ fn record_trigger_fired(
 
 /// CR 201.5a + CR 603.2 + CR 603.4: the source context a trigger definition is
 /// matched, checked and instantiated with carries exactly that definition's granter stamp.
-pub(super) fn source_context_for_definition<'a>(
+pub(crate) fn source_context_for_definition<'a>(
     source_context: &'a TriggerSourceContext,
     trig_def: &TriggerDefinition,
 ) -> Cow<'a, TriggerSourceContext> {

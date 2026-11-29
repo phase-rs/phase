@@ -1,5 +1,5 @@
 //! CR 707.2 + CR 732.2a: a loop whose token copies each carry the trigger that made them is
-//! offered, and its take performs every repetition.
+//! offered, and its take applies the repetitions between its measured and last ones.
 //!
 //! Board G: Scute Swarm, Retreat to Coralhelm, Budoka Gardener and Forests under P0, Azorius
 //! Chancery in hand. One repetition activates the Gardener to put Chancery onto the battlefield;
@@ -8,11 +8,16 @@
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::repetition_delta::{
-    certified_leaf_for_tests, layout_for_tests, GrowthLeaf, ObjectLaw, Placement,
+    certified_leaf_for_tests, layout_for_tests, predicted_run_for_tests, repetition_state_diff,
+    GrowthLeaf, ObjectLaw, Placement,
 };
 use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
 use engine::game::engine::certify_object_growth_frames_for_tests;
-use engine::game::perf_counters::{reset_take_cost, take_cost_records};
+use engine::game::perf_counters::{
+    arm_repetition_capture, reset_take_cost, take_cost_records, take_repetition_captures,
+    RepetitionCapture, TakeCostRecord,
+};
+use engine::game::period_batch::PerformEveryRepetition;
 use engine::game::period_confirm::{confirm_for_tests, OfferRefusal};
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -153,6 +158,15 @@ enum Stop {
 impl Board {
     /// One repetition through `apply()`: the activation and every prompt it raises.
     fn repetition(&mut self, order: Order) -> Stop {
+        self.repetition_with(order, |_| None)
+    }
+
+    /// [`Board::repetition`], with `respond` answering first wherever it gives an action.
+    fn repetition_with(
+        &mut self,
+        order: Order,
+        mut respond: impl FnMut(&GameState) -> Option<GameAction>,
+    ) -> Stop {
         self.runner
             .act(GameAction::ActivateAbility {
                 source_id: self.gardener,
@@ -161,6 +175,12 @@ impl Board {
             })
             .expect("Budoka Gardener activates");
         for _ in 0..BEAT_CAP {
+            if let Some(action) = respond(self.runner.state()) {
+                self.runner
+                    .act(action)
+                    .unwrap_or_else(|error| panic!("rejected: {error:?}"));
+                continue;
+            }
             let action = match self.runner.state().waiting_for.clone() {
                 WaitingFor::LoopShortcut { .. } => return Stop::Offer,
                 WaitingFor::GameOver { .. } => return Stop::Over,
@@ -538,4 +558,144 @@ fn a_doubled_self_copy_is_counted_from_the_copies_it_made() {
     );
     assert_eq!(named(board.state(), SCUTE), 3);
     assert_eq!(offered_count(board.state()), Some(IterationCount::Fixed(7)));
+}
+
+/// A take of `count` from `offer`, batched with its performed repetitions captured, and the same
+/// take performed repetition by repetition.
+fn take_both_ways(
+    offer: &GameState,
+    count: u32,
+) -> (GameState, GameState, TakeCostRecord, Vec<RepetitionCapture>) {
+    reset_take_cost();
+    take_repetition_captures();
+    arm_repetition_capture();
+    let mut batched = offer.clone();
+    take_recorded(&mut batched, count);
+    let captures = take_repetition_captures();
+    let [record]: [TakeCostRecord; 1] = take_cost_records()
+        .try_into()
+        .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
+    let mut performed = offer.clone();
+    {
+        let _every = PerformEveryRepetition::enter();
+        take_recorded(&mut performed, count);
+    }
+    (batched, performed, record, captures)
+}
+
+/// A1 (R2): from the offer of `board`, a take of `count` measures two repetitions, applies the
+/// middle `count − 3` in closed form and performs the last, and reaches what performing all of
+/// them reaches. Every Scute trigger makes `factor − 1` copies that carry the trigger (CR 707.2),
+/// each its own object (CR 111.1), so a repetition multiplies the Scutes by `factor`.
+fn assert_take_applies(mut board: Board, order: Order, count: u32, factor: usize) {
+    assert_eq!(board.repetition(order), Stop::Offer);
+    let offer = board.state().clone();
+    let at_offer = named(&offer, SCUTE);
+    let (batched, performed, record, captures) = take_both_ways(&offer, count);
+    let applied = count - 3;
+    assert_eq!((record.applied, captures.len()), (applied, 3));
+    let measured = &captures[1].end;
+    let resumed = &captures[2].start;
+    let scutes = at_offer * factor.pow(2);
+    let grown = factor.pow(applied);
+    assert_eq!(named(measured, SCUTE), scutes);
+    assert_eq!(named(resumed, SCUTE), scutes * grown);
+    assert_eq!(
+        resumed.objects.len(),
+        measured.objects.len() + scutes * (grown - 1)
+    );
+    let taken = at_offer * factor.pow(count);
+    assert_eq!(
+        (named(&batched, SCUTE), named(&performed, SCUTE)),
+        (taken, taken)
+    );
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+}
+
+/// A1-G: two Scutes at the offer, 128 after a take of six.
+#[test]
+fn a_doubling_take_applies_its_middle_repetitions() {
+    assert_take_applies(
+        board(1, 6, &[], LoopDetectionMode::Interactive),
+        Order::Printed,
+        6,
+        2,
+    );
+}
+
+/// A1-DS: Doubling Season makes each Scute trigger create two copies (CR 614.1a), so three Scutes
+/// at the offer are 729 after a take of five.
+#[test]
+fn a_tripling_take_applies_its_middle_repetitions() {
+    assert_take_applies(
+        board(1, 6, &["Doubling Season"], LoopDetectionMode::Interactive),
+        Order::Printed,
+        5,
+        3,
+    );
+}
+
+/// A1-G5: with five Forests every Scute trigger resolves while Azorius Chancery is on the
+/// battlefield, so six lands are counted as each resolves (CR 608.2h) and every member copies,
+/// though the land count crosses six within each repetition.
+#[test]
+fn a_take_whose_copies_need_the_returning_land_applies_its_middle_repetitions() {
+    assert_take_applies(
+        board(1, 5, &[], LoopDetectionMode::Interactive),
+        Order::ScuteFirst,
+        6,
+        2,
+    );
+}
+
+/// L3: a Scute Swarm token sacrificed to Ashnod's Altar (CR 605.3a) while its trigger waits
+/// ceases to exist (CR 704.5d), yet its trigger still copies it from last known information
+/// (CR 113.7a + CR 608.2h), so the repetition's run is both triggers, one copy each.
+#[test]
+fn a_sacrificed_source_still_copies_and_counts_in_the_run() {
+    let mut board = board(1, 6, &["Ashnod's Altar"], LoopDetectionMode::Off);
+    let state = board.state();
+    let altar = *state
+        .battlefield
+        .iter()
+        .find(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|o| o.name == "Ashnod's Altar")
+        })
+        .expect("Ashnod's Altar");
+    assert_eq!(board.repetition(Order::Grown), Stop::Priority);
+    let start = board.state().clone();
+    assert_eq!(named(&start, SCUTE), 2);
+    let mut sacrificed = None;
+    let stop = board.repetition_with(Order::Grown, |state| match &state.waiting_for {
+        WaitingFor::Priority { .. } if sacrificed.is_none() => {
+            let waiting: Vec<ObjectId> = state
+                .stack
+                .iter()
+                .map(|entry| entry.source_id)
+                .filter(|id| state.objects.get(id).is_some_and(|o| o.name == SCUTE))
+                .collect();
+            (waiting.len() >= 2).then(|| {
+                sacrificed = waiting.last().copied();
+                GameAction::ActivateAbility {
+                    source_id: altar,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                }
+            })
+        }
+        WaitingFor::PayCost { .. } => sacrificed.map(|victim| GameAction::SelectCards {
+            cards: vec![victim],
+        }),
+        _ => None,
+    });
+    assert_eq!(stop, Stop::Priority);
+    let end = board.state();
+    let victim = sacrificed.expect("a Scute Swarm was sacrificed");
+    assert!(start.objects[&victim].is_token);
+    assert!(!end.objects.contains_key(&victim));
+    assert_eq!(named(end, SCUTE), 2 - 1 + 2);
+    assert_eq!(predicted_run_for_tests(&start, end), Some((2, 1)));
 }

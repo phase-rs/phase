@@ -22,6 +22,7 @@ use crate::game::combat::{
     AttackTarget, AttackerInfo, BlockHistoryPair, CombatParticipation, DamageAssignment,
     DamageTarget,
 };
+use crate::game::functioning_abilities::active_trigger_definitions;
 use crate::game::game_object::{AttachTarget, GameObject};
 use crate::game::mana_sources::ManaSourceOption;
 use crate::game::period_batch::{
@@ -29,6 +30,7 @@ use crate::game::period_batch::{
 };
 use crate::game::period_confirm::Label as PromptLabel;
 use crate::game::triggers::{
+    source_context_for_definition, trigger_source_context_for_latch,
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
 use crate::game::{filter, layers, quantity};
@@ -36,7 +38,7 @@ use crate::types::ability::{
     Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
     GameRestriction, KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext,
-    TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef,
+    TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
@@ -1555,6 +1557,14 @@ impl Footprint {
 
     fn len(&self, sequence: Sequence) -> Option<usize> {
         self.lengths.get(&sequence).copied()
+    }
+
+    /// The level [`levels`] reads for `key` on the state this footprint was taken of.
+    fn level(&self, key: SeqKey) -> i128 {
+        match key {
+            SeqKey::Alloc(allocator) => self.marks.numeric.get(&allocator).map_or(0, |&m| m.into()),
+            SeqKey::Len(sequence) => self.len(sequence).map_or(0, |len| len as i128),
+        }
     }
 }
 
@@ -8508,6 +8518,7 @@ fn layout(rest: usize, anchors: (usize, usize), members: usize) -> Vec<Item> {
 }
 
 /// A slice partitioned by its run (D1′).
+#[derive(Debug, Clone)]
 struct Laid {
     members: Vec<RunMember>,
     places: Places,
@@ -8654,14 +8665,18 @@ fn recorded_marks(entry: &ResolvedCommandJournalEntry) -> Vec<(Allocator, u64)> 
 /// A record's operand walk.
 type RecordWalk<'a> = dyn FnMut(&mut dyn FnMut(Operand<'_>)) + 'a;
 
-/// D3′'s law over the measured pair: every sequence's level at the slices' starts, what each
+/// D3′'s law over the measured pair: every sequence's level at `s0`, what each
 /// template part adds to it, the window the repetition before `s0` carried, and the place in
 /// slice 1 where each value at or above its start level was first drawn.
+#[derive(Debug, Clone)]
 struct Law {
-    starts: [BTreeMap<SeqKey, i128>; 2],
+    start: BTreeMap<SeqKey, i128>,
     added: BTreeMap<(Part, SeqKey), i128>,
     carried: BTreeMap<SeqKey, i128>,
     drawn: BTreeMap<(SeqKey, i128), Place>,
+    /// Each sequence's (R, M), and the interaction serial's in `increment_decimal` steps.
+    fit: BTreeMap<SeqKey, (i128, i128)>,
+    serial: (i128, i128),
 }
 
 impl Law {
@@ -8743,15 +8758,20 @@ impl Law {
             .iter()
             .flat_map(|levels| levels.keys().copied())
             .collect();
-        let mut carried = BTreeMap::new();
+        if m0 % factor != 0 {
+            return None;
+        }
+        let spread = m1 - m0;
+        let fit = |d0: i128, d1: i128| {
+            let per = ((d1 - d0) % spread == 0).then_some((d1 - d0) / spread)?;
+            Some((d0 - (m0 - 1) * per, per))
+        };
+        let (mut carried, mut fits) = (BTreeMap::new(), BTreeMap::new());
         for key in keys {
-            let d0 = level(&starts[1], key) - level(&starts[0], key);
-            let d1 = level(&starts[2], key) - level(&starts[1], key);
-            let spread = m1 - m0;
-            if (d1 - d0) % spread != 0 || m0 % factor != 0 {
-                return None;
-            }
-            let per = (d1 - d0) / spread;
+            let (remainder, per) = fit(
+                level(&starts[1], key) - level(&starts[0], key),
+                level(&starts[2], key) - level(&starts[1], key),
+            )?;
             let template = [Part::Push, Part::Block]
                 .iter()
                 .map(|part| added.get(&(*part, key)).copied().unwrap_or(0))
@@ -8759,15 +8779,36 @@ impl Law {
             if template != 0 && template != per {
                 return None;
             }
-            let remainder = d0 - (m0 - 1) * per;
             carried.insert(key, remainder + (m0 / factor - 1) * per);
+            fits.insert(key, (remainder, per));
         }
-        let [l0, l1, _] = starts;
+        let steps = |[a, b]: [&GameState; 2]| {
+            serial_steps(&a.next_interaction_serial, &b.next_interaction_serial).map(i128::from)
+        };
+        let serial = fit(steps([s0, frames[1]])?, steps([frames[1], frames[2]])?)?;
+        let [start, ..] = starts;
         Some(Self {
-            starts: [l0, l1],
+            start,
             added,
             carried,
             drawn,
+            fit: fits,
+            serial,
+        })
+    }
+
+    /// Each mark's stride over a repetition of run `run`: R + (run − 1)·M by the fit.
+    fn strides(&self, run: u64) -> Option<Strides> {
+        use strum::IntoEnumIterator;
+        let at = |(remainder, per): (i128, i128)| {
+            u64::try_from(remainder + (i128::from(run) - 1) * per).ok()
+        };
+        let numeric = Allocator::iter()
+            .map(|allocator| Some((allocator, at(*self.fit.get(&SeqKey::Alloc(allocator))?)?)))
+            .collect::<Option<_>>()?;
+        Some(Strides {
+            numeric,
+            interaction_serial: at(self.serial)?,
         })
     }
 
@@ -8787,16 +8828,25 @@ impl Law {
     }
 }
 
-/// D1′'s operand rule, from slice 1's records to slice 2's: a value at or above its sequence's
-/// start level moves by the starts' difference and by what the member parts laid before its
-/// place add, its place being where slice 1 first drew it (a mark, or a value no record draws,
-/// at its own record); one the repetition before `s0` carried moves by the law; an older one
-/// stays. `member` is the slice-2 member slice 1's template part moves to (0: the remainder).
+/// D1′'s operand rule, from slice 1's records to the destination's: a value at or above its
+/// sequence's start level moves by the destination's start level less `s0`'s and by what the
+/// member parts laid before its place add, its place being where slice 1 first drew it (a mark,
+/// or a value no record draws, at its own record); one the repetition before `s0` carried moves
+/// to the same offset in the destination's predecessor window; an older one stays. `member` is
+/// the destination member slice 1's template part moves to (0: the remainder).
 struct Mover<'a> {
     law: &'a Law,
     items: [&'a [Item]; 2],
     member: usize,
     renamed: Option<(&'a MemberBinding, &'a MemberBinding)>,
+    destination: &'a Destination<'a>,
+}
+
+/// D4a: the repetition a template is moved to: its start, and the start footprints of its
+/// predecessor and of itself.
+struct Destination<'a> {
+    start: &'a GameState,
+    footprints: [Footprint; 2],
 }
 
 impl Mover<'_> {
@@ -8825,15 +8875,15 @@ impl Mover<'_> {
     }
 
     fn shift(&self, key: SeqKey, from: Place) -> Option<i128> {
-        let [l0, l1] = &self.law.starts;
         Some(
-            level(l1, key) - level(l0, key) + self.before(1, self.to(from)?, key)?
+            self.destination.footprints[1].level(key) - level(&self.law.start, key)
+                + self.before(1, self.to(from)?, key)?
                 - self.before(0, from, key)?,
         )
     }
 
     fn drawn(&self, key: SeqKey, value: i128, own: Place, mark: bool) -> Option<i128> {
-        let start = level(&self.law.starts[0], key);
+        let start = level(&self.law.start, key);
         let carried = level(&self.law.carried, key);
         if value >= start {
             let from = match mark {
@@ -8842,9 +8892,29 @@ impl Mover<'_> {
             };
             Some(value + self.shift(key, from)?)
         } else if value >= start - carried {
-            Some(value + carried)
+            Some(value + carried + self.destination.footprints[0].level(key) - start)
         } else {
             Some(value)
+        }
+    }
+
+    /// Renames the renamed member, and moves every other identity by the operand rule.
+    fn object(&self, id: &mut ObjectId, own: Place) -> bool {
+        match self.renamed {
+            Some((from, to)) if *id == from.id() => {
+                *id = to.id();
+                true
+            }
+            _ => self
+                .drawn(
+                    SeqKey::Alloc(Allocator::Object),
+                    i128::from(id.0),
+                    own,
+                    false,
+                )
+                .and_then(|next| u64::try_from(next).ok())
+                .map(|next| id.0 = next)
+                .is_some(),
         }
     }
 
@@ -8865,22 +8935,23 @@ impl Mover<'_> {
                         .map(|next| *value = next)
                         .is_some()
                 }
-                Operand::Object(id, _) => match self.renamed {
-                    Some((from, to)) if *id == from.id() => {
-                        *id = to.id();
-                        true
+                Operand::Object(id, _) => self.object(id, own),
+                // An applied repetition has no measured offer to take; its targets move like any
+                // identity.
+                Operand::List(ListCarrier {
+                    order: ListOrder::Battlefield,
+                    list,
+                }) => {
+                    let mut listed = true;
+                    for at in 0..list.element_count() {
+                        list.element_operands(at, &mut |operand| {
+                            if let Operand::Object(id, _) = operand {
+                                listed &= self.object(id, own);
+                            }
+                        });
                     }
-                    _ => self
-                        .drawn(
-                            SeqKey::Alloc(Allocator::Object),
-                            i128::from(id.0),
-                            own,
-                            false,
-                        )
-                        .and_then(|next| u64::try_from(next).ok())
-                        .map(|next| id.0 = next)
-                        .is_some(),
-                },
+                    listed
+                }
                 Operand::Reading(subject, mut value) => match subject {
                     ReadingSubject::Sequence(sequence) => self
                         .drawn(SeqKey::Len(sequence), value.get(), own, false)
@@ -9192,39 +9263,44 @@ impl Inserter<'_> {
     }
 }
 
-/// Slice 1's run as the template every member of slice 2 is moved from (D1′, D3′).
-struct Template<'a> {
+/// Slice 1's run as the template every member of a later repetition is moved from (D1′, D3′).
+#[derive(Debug, Clone)]
+struct Template {
     law: Law,
     laid: Laid,
     /// Member 2's parts of slice 1, and their places.
     records: RepetitionSlice,
     places: Places,
     stepped: Footprint,
-    frames: [&'a GameState; 2],
+    /// `s0`, and its footprint.
+    start: GameState,
+    start_footprint: Footprint,
 }
 
-impl<'a> Template<'a> {
+impl Template {
     fn of(
-        frames: [&'a GameState; 3],
+        frames: [&GameState; 3],
         slice: &RepetitionSlice,
         laid: Laid,
         factor: u64,
     ) -> Option<Self> {
         let law = Law::of(frames, slice, &laid, factor)?;
         let template = |place: &Place| matches!(place, Place::Member(_, 1, _));
-        let stepped = law.stepped(&Footprint::of(frames[0], 0))?;
+        let start_footprint = Footprint::of(frames[0], 0);
+        let stepped = law.stepped(&start_footprint)?;
         Some(Self {
             records: laid.places.pick(slice, template),
             places: laid.places.only(template),
             law,
             laid,
             stepped,
-            frames: [frames[0], frames[1]],
+            start: frames[0].clone(),
+            start_footprint,
         })
     }
 
-    /// `records` at `places` moved to slice 2 by `mover`: identities and sequences by the operand
-    /// rule, every other value by its subject on the two starts (`subject_plan`), and the
+    /// `records` at `places` moved to the mover's destination: identities and sequences by the
+    /// operand rule, every other value by its subject on the two starts (`subject_plan`), and the
     /// member-bound slots written whole last.
     fn moved(
         &self,
@@ -9232,7 +9308,7 @@ impl<'a> Template<'a> {
         places: &Places,
         mover: &Mover<'_>,
     ) -> Option<RepetitionSlice> {
-        let [s0, s1] = self.frames;
+        let s0 = &self.start;
         let mut moved = records.clone();
         for (entry, own) in moved.entries.iter_mut().zip(&places.entries) {
             let marks = recorded_marks(entry);
@@ -9255,14 +9331,14 @@ impl<'a> Template<'a> {
         if !side.cards.is_empty() || !side.pool.is_empty() {
             return None;
         }
-        let (fp0, fp1) = (Footprint::of(s0, 0), Footprint::of(s1, 1));
+        let [predecessor, live] = &mover.destination.footprints;
         let mut plan = subject_plan(
             &side,
             [records, &moved],
             &side.ids,
-            [&self.stepped, &fp0],
-            [&fp0, &fp1],
-            [s0, s1],
+            [&self.stepped, &self.start_footprint],
+            [predecessor, live],
+            [s0, mover.destination.start],
         )
         .ok()?;
         for (step, (_, named)) in plan.iter_mut().zip(&side.slots) {
@@ -9294,6 +9370,7 @@ impl<'a> Template<'a> {
         anchors: (usize, usize),
         bindings: &[MemberBinding],
         first_entry: ObjectId,
+        destination: &Destination<'_>,
     ) -> Option<RepetitionSlice> {
         let items = layout(remainder.entries.len(), anchors, bindings.len());
         let template = &self.laid.members.get(1)?.binding;
@@ -9305,6 +9382,7 @@ impl<'a> Template<'a> {
                 items: [&self.laid.items, &items],
                 member: j,
                 renamed: Some((template, binding)),
+                destination,
             };
             let moved = self.moved(&self.records, &self.places, &mover)?;
             let to = |places: &[Place]| {
@@ -9378,7 +9456,7 @@ impl<'a> Template<'a> {
             })
             .collect();
         let mut inserter = Inserter {
-            frame: self.frames[1],
+            frame: destination.start,
             members,
             pushes,
             queued: BTreeMap::new(),
@@ -9438,11 +9516,64 @@ impl ObjectLaw {
     }
 }
 
-/// A multiplying delta's measurements (D3′) that U2a reads.
+/// A multiplying delta's measurements (D3′), and what its repetitions are applied from (D4).
 #[derive(Debug, Clone)]
 struct MultiplyingDelta {
     segment: Segment,
     objects: ObjectLaw,
+    template: Template,
+    /// Slice 1 without members 2..m.
+    remainder: RepetitionSlice,
+    /// Slice 2's anchors, which condition 3 certified.
+    anchors: (usize, usize),
+    /// The trigger every member fires, and its controller.
+    leaf: TriggerDefinition,
+    controller: PlayerId,
+    /// Slice 2's run, and each run's multiple of the one before.
+    count: u64,
+    factor: u64,
+    /// `s1`'s footprint: the start of the first applied repetition's predecessor.
+    predecessor: Footprint,
+}
+
+/// D4d: the members of the repetition starting at `frame`, bound from their sources as the
+/// trigger collection binds them, in resolution order; `None` unless `run` sources fire `leaf`.
+// CR 603.2 + CR 603.3b: every source of the trigger fires together; condition 3 certifies on the
+// measured slice that the controller's order resolves them newest first (CR 405.5).
+fn members(
+    frame: &GameState,
+    leaf: &TriggerDefinition,
+    controller: PlayerId,
+    run: u64,
+) -> Option<Vec<MemberBinding>> {
+    let mut members: Vec<MemberBinding> = frame
+        .battlefield
+        .iter()
+        .filter_map(|id| {
+            let source = frame
+                .objects
+                .get(id)
+                .filter(|o| o.controller == controller)?;
+            let active =
+                active_trigger_definitions(frame, source).find(|a| a.definition == leaf)?;
+            let context = trigger_source_context_for_latch(frame, source);
+            Some(MemberBinding {
+                source: source_context_for_definition(&context, active.definition).into_owned(),
+                definition: Some(active.definition_ref),
+                index: Some(active.live_index),
+            })
+        })
+        .collect();
+    if members.len() as u64 != run {
+        return None;
+    }
+    members.sort_by_key(|member| {
+        std::cmp::Reverse((
+            member.source.entered_battlefield_turn.unwrap_or(0),
+            member.id(),
+        ))
+    });
+    Some(members)
 }
 
 /// D3′: certifies `frames` as a multiplying pair (CR 707.2). Each slice has one run, the second
@@ -9464,22 +9595,35 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     }
     let laid = Laid::of(&second, run1)?;
     let template = Template::of(frames, &first, Laid::of(&first, run0)?, factor)?;
-    let reduced = [reduce(&first, &template.laid)?, reduce(&second, &laid)?];
+    let [remainder, reduced] = [reduce(&first, &template.laid)?, reduce(&second, &laid)?];
+    // D4d: the trigger slice 1's template member fired, read on `s0`, binds slice 2's members.
+    let named = &template.laid.members.get(1)?.binding;
+    let leaf = active_trigger_definitions(s0, s0.objects.get(&named.id())?)
+        .find(|active| named.definition.as_ref() == Some(&active.definition_ref))?
+        .definition
+        .clone();
+    let controller = named.source.lki.controller;
+    let bindings = members(s1, &leaf, controller, runs[1])?;
+    let destination = Destination {
+        start: s1,
+        footprints: [template.start_footprint.clone(), Footprint::of(s1, 1)],
+    };
     // Condition 2: member 1 of each slice binds whichever source the order resolves first.
     let mover = Mover {
         law: &template.law,
         items: [&template.laid.items, &laid.items],
         member: 0,
-        renamed: Some((&template.laid.members[0].binding, &laid.members[0].binding)),
+        renamed: Some((&template.laid.members[0].binding, &bindings[0])),
+        destination: &destination,
     };
     let rest = |place: &Place| matches!(place, Place::Rest(_));
-    let mut moved = template.moved(&reduced[0], &template.laid.places.only(rest), &mover)?;
-    if !take_offered(&mut moved, &reduced[1]) || !position_eq(&moved, &reduced[1]) {
+    let mut moved = template.moved(&remainder, &template.laid.places.only(rest), &mover)?;
+    if !take_offered(&mut moved, &reduced) || !position_eq(&moved, &reduced) {
         return None;
     }
-    // Condition 3: the layout is certified on the measured slice.
-    let bindings: Vec<MemberBinding> = laid.members.iter().map(|m| m.binding.clone()).collect();
-    let expanded = template.expand(&reduced[1], laid.anchors, &bindings, laid.members[0].entry)?;
+    // Condition 3: the layout and the frame's bindings are certified on the measured slice.
+    let entry = laid.members[0].entry;
+    let expanded = template.expand(&reduced, laid.anchors, &bindings, entry, &destination)?;
     if !position_eq(&expanded, &second) {
         return None;
     }
@@ -9503,6 +9647,14 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
         stride: Stride::Multiplying(MultiplyingDelta {
             segment: Segment::measure(frames, holder, watches.as_deref(), sampler, None),
             objects,
+            remainder,
+            anchors: laid.anchors,
+            leaf,
+            controller,
+            count: runs[1],
+            factor,
+            predecessor: destination.footprints[1].clone(),
+            template,
         }),
     })
 }
@@ -10185,27 +10337,30 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
         } => steady_breakpoint(positional, segment, frame, horizon),
         Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
             .unwrap_or_else(|(repetition, _)| Some(repetition)),
-        Stride::Multiplying(multiplying) => {
-            let segment = &multiplying.segment;
-            // CR 732.1b: a quantity a geometric law moves has no linear margin; any movement is
-            // performed.
-            let still = segment.watches.as_ref().is_some_and(|watches| {
-                watches.iter().all(|watch| {
-                    watch.offsets.iter().flatten().all(|offset| *offset == 0)
-                        && watch
-                            .margins
-                            .iter()
-                            .all(|margin| *margin == watch.margins[0])
-                })
-            }) && segment
-                .loss
-                .seat_life_charge
-                .iter()
-                .chain(&segment.loss.seat_life_charge_growth)
-                .all(|(_, charge)| *charge == 0);
-            (!still && horizon >= 1).then_some(1)
-        }
+        Stride::Multiplying(multiplying) => multiplying_breakpoint(&multiplying.segment, horizon),
     }
+}
+
+/// D7′: `Some(1)` within `horizon` unless every watch's margins are equal across the three
+/// frames and every life charge and its growth is 0.
+fn multiplying_breakpoint(segment: &Segment, horizon: u32) -> Option<u32> {
+    // CR 608.2h: each member's answer is determined as it resolves; certification fixed those
+    // answers at the measured repetition's boundaries, which every later repetition repeats, so
+    // only margins, life charges and growth are read here.
+    let still = segment.watches.as_ref().is_some_and(|watches| {
+        watches.iter().all(|watch| {
+            watch
+                .margins
+                .iter()
+                .all(|margin| *margin == watch.margins[0])
+        })
+    }) && segment
+        .loss
+        .seat_life_charge
+        .iter()
+        .chain(&segment.loss.seat_life_charge_growth)
+        .all(|(_, charge)| *charge == 0);
+    (!still && horizon >= 1).then_some(1)
 }
 
 /// What [`apply_to_breakpoint`] left on the state it was given.
@@ -10231,23 +10386,13 @@ pub(crate) fn apply_to_breakpoint(
     if !delta.starts_at(state) {
         return Batched::Applied(0);
     }
-    match &delta.stride {
+    let breakpoint = match &delta.stride {
         Stride::Steady {
             positional,
             segment,
             ..
-        } => {
-            let k = steady_breakpoint(positional, segment, state, horizon)
-                .map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
-            if k >= 1 {
-                let restore = state.clone();
-                if crate::game::period_batch::apply(state, delta, k).is_err() {
-                    *state = restore;
-                    return Batched::Refused;
-                }
-            }
-            Batched::Applied(k)
-        }
+        } => steady_breakpoint(positional, segment, state, horizon),
+        Stride::Multiplying(multiplying) => multiplying_breakpoint(&multiplying.segment, horizon),
         Stride::Grouped(_) => {
             let walked = grouped_walk(delta, state, horizon);
             let k = match walked {
@@ -10257,14 +10402,21 @@ pub(crate) fn apply_to_breakpoint(
             if k >= 1 {
                 recompute_derived(state);
             }
-            match walked {
+            return match walked {
                 Ok(_) => Batched::Applied(k),
                 Err(_) => Batched::Ended(k),
-            }
+            };
         }
-        // No multiplying repetition is applied; the rest are performed.
-        Stride::Multiplying(_) => Batched::Ended(0),
+    };
+    let k = breakpoint.map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
+    if k >= 1 {
+        let restore = state.clone();
+        if crate::game::period_batch::apply(state, delta, k).is_err() {
+            *state = restore;
+            return Batched::Refused;
+        }
     }
+    Batched::Applied(k)
 }
 
 /// The least of the loss arm's first departure, the first watched crossing, and the positional
@@ -10414,7 +10566,13 @@ impl CertifiedDelta {
                 repetition: grouped.repetition,
                 member: None,
             }),
-            Stride::Multiplying(_) => Advancing(Next::Multiplying),
+            Stride::Multiplying(delta) => Advancing(Next::Multiplying {
+                delta,
+                run: delta.count,
+                repetition: 2,
+                predecessor: delta.predecessor.clone(),
+                strides: None,
+            }),
         }
     }
 }
@@ -10444,8 +10602,15 @@ enum Next<'a> {
         /// The member last advanced: its group and its positional cards at its start.
         member: Option<(Rc<CertifiedGroup>, Vec<Positional>)>,
     },
-    /// A multiplying delta, whose repetitions are not advanced.
-    Multiplying,
+    /// A multiplying delta: the last advanced repetition's run, the next one's index from `s0`,
+    /// its predecessor's start footprint, and the last advance's strides.
+    Multiplying {
+        delta: &'a MultiplyingDelta,
+        run: u64,
+        repetition: u32,
+        predecessor: Footprint,
+        strides: Option<Strides>,
+    },
 }
 
 impl Advancing<'_> {
@@ -10531,7 +10696,62 @@ impl Advancing<'_> {
                 *member = Some((group, positional));
                 Ok(slice)
             }
-            Next::Multiplying => Err(BatchRefusal::Unrepresentable),
+            // D4e: repetition r + 1 is the remainder moved onto `frame` and expanded over the
+            // members its sources bind there.
+            Next::Multiplying {
+                delta,
+                run,
+                repetition,
+                predecessor,
+                strides,
+            } => {
+                const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+                let template = &delta.template;
+                *run = run.checked_mul(delta.factor).ok_or(REFUSED)?;
+                let bindings =
+                    members(frame, &delta.leaf, delta.controller, *run).ok_or(REFUSED)?;
+                let live = Footprint::of(frame, *repetition);
+                let destination = Destination {
+                    start: frame,
+                    footprints: [predecessor.clone(), live.clone()],
+                };
+                let items = layout(delta.remainder.entries.len(), delta.anchors, bindings.len());
+                let mover = Mover {
+                    law: &template.law,
+                    items: [&template.laid.items, &items],
+                    member: 0,
+                    renamed: Some((&template.laid.members[0].binding, &bindings[0])),
+                    destination: &destination,
+                };
+                let rest = |place: &Place| matches!(place, Place::Rest(_));
+                let remainder = template
+                    .moved(&delta.remainder, &template.laid.places.only(rest), &mover)
+                    .ok_or(REFUSED)?;
+                // U2a D1′: member 1's entry id is not bound; it moves by the operand rule.
+                let entry = i128::from(template.laid.members[0].entry.0);
+                let first_entry = mover
+                    .drawn(
+                        SeqKey::Alloc(Allocator::Object),
+                        entry,
+                        Place::Rest(delta.anchors.0),
+                        false,
+                    )
+                    .and_then(|next| u64::try_from(next).ok())
+                    .ok_or(REFUSED)?;
+                let slice = template
+                    .expand(
+                        &remainder,
+                        delta.anchors,
+                        &bindings,
+                        ObjectId(first_entry),
+                        &destination,
+                    )
+                    .ok_or(REFUSED)?;
+                *strides = Some(template.law.strides(*run).ok_or(REFUSED)?);
+                *predecessor = live;
+                *repetition += 1;
+                Ok(slice)
+            }
         }
     }
 
@@ -10540,7 +10760,7 @@ impl Advancing<'_> {
         match &self.0 {
             Next::Steady { strides, .. } => Some(strides),
             Next::Grouped { member, .. } => member.as_ref().map(|(group, _)| &group.strides),
-            Next::Multiplying => None,
+            Next::Multiplying { strides, .. } => strides.as_ref(),
         }
     }
 
@@ -10551,14 +10771,14 @@ impl Advancing<'_> {
             Next::Grouped { member, .. } => member
                 .as_ref()
                 .map_or(&[][..], |(_, positional)| positional.as_slice()),
-            Next::Multiplying => &[],
+            Next::Multiplying { .. } => &[],
         }
     }
 
     /// Whether the last advanced member's group regime holds on `state`; a steady delta has none.
     pub(crate) fn regime_holds(&self, state: &GameState) -> bool {
         match &self.0 {
-            Next::Steady { .. } | Next::Multiplying => true,
+            Next::Steady { .. } | Next::Multiplying { .. } => true,
             Next::Grouped { member, .. } => member
                 .as_ref()
                 .is_none_or(|(group, _)| group.regime_holds(state)),
@@ -11576,6 +11796,12 @@ pub fn certified_leaf_for_tests(
     certify(frames, normalize, holder).map(|delta| (delta.leaf(), delta.object_law()))
 }
 
+/// The run D2 predicts on the slice from `a` to `b`: its member count and each member's copies.
+#[cfg(feature = "test-support")]
+pub fn predicted_run_for_tests(a: &GameState, b: &GameState) -> Option<(usize, u64)> {
+    predicted_run(a, &slice_between(a, b)?).map(|(run, copies)| (run.len(), copies))
+}
+
 /// What certification measured on edited frames, for rows that check its conditions apart.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11688,49 +11914,43 @@ mod tests {
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
 
-    /// K4: a multiplying delta applies nothing, and is performed from its first repetition
-    /// unless every watched margin and every life charge stays still.
+    /// K4′: a multiplying segment is performed from its first repetition unless every watch's
+    /// margins stay equal and no life charge or growth moves; a boundary offset certification
+    /// fixed is not read.
     #[test]
-    fn a_multiplying_delta_performs_any_moving_quantity() {
-        let frame = GameState::new_two_player(7);
-        let watch = |offset| SampledWatch {
-            comparator: Comparator::GT,
-            margins: [3, 3, 3],
-            offsets: vec![[0, offset]],
+    fn a_multiplying_segment_performs_any_moving_quantity() {
+        let segment = |watches: Option<Vec<SampledWatch>>, charge| Segment {
+            holder: PlayerId(0),
+            loss: PeriodicDelta {
+                seat_life_charge: vec![(PlayerId(1), charge)],
+                ..Default::default()
+            },
+            watches,
         };
-        let delta = |watches: Option<Vec<SampledWatch>>, charge| CertifiedDelta {
-            start: Marks::of(&frame),
-            start_lengths: JournalLengths::of(&frame.resolved_rules_journal),
-            settles: Settles::AtEachPoint,
-            budget: Default::default(),
-            stride: Stride::Multiplying(MultiplyingDelta {
-                segment: Segment {
-                    holder: PlayerId(0),
-                    loss: PeriodicDelta {
-                        seat_life_charge: vec![(PlayerId(1), charge)],
-                        ..Default::default()
-                    },
-                    watches,
-                },
-                objects: ObjectLaw {
-                    first: 2,
-                    factor: 2,
-                    remainder: 0,
-                    member: 1,
-                },
-            }),
+        let watch = |margins, offsets| {
+            Some(vec![SampledWatch {
+                comparator: Comparator::GE,
+                margins,
+                offsets,
+            }])
         };
-        let deltas = [
-            (delta(Some(vec![watch(0)]), 0), None),
-            (delta(Some(vec![watch(1)]), 0), Some(1)),
-            (delta(Some(vec![watch(0)]), 2), Some(1)),
-            (delta(None, 0), Some(1)),
+        let legs = [
+            ("G-shaped", watch([0, 0, 0], vec![[1, 1], [0, 0]]), 0, None),
+            (
+                "interior crossing",
+                watch([0, 0, 0], vec![[-1, -1]]),
+                0,
+                None,
+            ),
+            ("moving margins", watch([3, 4, 5], vec![[0, 0]]), 0, Some(1)),
+            ("life charge", watch([0, 0, 0], vec![[0, 0]]), 2, Some(1)),
+            ("no watches", None, 0, Some(1)),
         ];
-        for (delta, breakpoint) in &deltas {
-            assert_eq!(first_breakpoint(delta, &frame, 10), *breakpoint);
+        for (name, watches, charge, breakpoint) in legs {
             assert_eq!(
-                apply_to_breakpoint(delta, &mut frame.clone(), 10),
-                Batched::Ended(0)
+                multiplying_breakpoint(&segment(watches, charge), 10),
+                breakpoint,
+                "{name}"
             );
         }
     }

@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
     apply_to_breakpoint, certify, draws_between, recompute_derived, survival_crossing, two_frame,
-    Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer, Groups, JournalLengths, Marks,
-    MeasuredRepetition, Predecessor, RepetitionSlice,
+    Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer, Groups, GrowthLeaf, JournalLengths,
+    Marks, MeasuredRepetition, Predecessor, RepetitionSlice,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
@@ -688,8 +688,11 @@ pub(crate) fn perform(
                 let mut reads = [first_read, second_read];
                 let mut slid = false;
                 loop {
-                    // CR 603.3b: the run's order memory is no part of the state a delta certifies.
-                    if repetition.orders_applied() != orders {
+                    // CR 603.3b: each repetition of a self-multiplying segment orders its new copies'
+                    // triggers, so the run's order memory grows by one; any other growth is no
+                    // part of a certified state.
+                    let grown = repetition.orders_applied() - orders;
+                    if grown > 1 || (grown == 1 && draws_between(&s0, state)) {
                         batching = false;
                         continue 'segments;
                     }
@@ -706,10 +709,18 @@ pub(crate) fn perform(
                             .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
                         };
                         match answer {
-                            GroupAnswer::Certified(delta) => break delta,
+                            GroupAnswer::Certified(delta)
+                                if grown == 0 || delta.leaf() == GrowthLeaf::SelfMultiplying =>
+                            {
+                                break delta
+                            }
                             GroupAnswer::Learning => learning = true,
-                            GroupAnswer::Refused => {}
+                            GroupAnswer::Certified(_) | GroupAnswer::Refused => {}
                         }
+                    }
+                    if grown != 0 {
+                        batching = false;
+                        continue 'segments;
                     }
                     if let Some(MeasuredRepetition::First | MeasuredRepetition::Second) =
                         two_frame([&s0, &s1, state])
