@@ -5485,8 +5485,13 @@ fn conditional_mana_keyword_grant_applies_to_matching_spell() {
         expiry: None,
     };
 
-    apply_mana_spell_grants(&mut state, dragon_id, std::slice::from_ref(&unit));
-    apply_mana_spell_grants(&mut state, goblin_id, &[unit]);
+    apply_mana_spell_grants(
+        &mut state,
+        PlayerId(0),
+        dragon_id,
+        std::slice::from_ref(&unit),
+    );
+    apply_mana_spell_grants(&mut state, PlayerId(0), goblin_id, &[unit]);
 
     assert_eq!(state.transient_continuous_effects.len(), 1);
     let effect = &state.transient_continuous_effects[0];
@@ -5548,7 +5553,12 @@ fn mana_keyword_grants_apply_both_temporary_and_permanent_durations() {
         expiry: None,
     };
 
-    apply_mana_spell_grants(&mut state, dragon_id, &[eot_unit, permanent_unit]);
+    apply_mana_spell_grants(
+        &mut state,
+        PlayerId(0),
+        dragon_id,
+        &[eot_unit, permanent_unit],
+    );
 
     assert_eq!(
         state.transient_continuous_effects.len(),
@@ -5652,14 +5662,19 @@ fn mana_spend_trigger_fires_only_on_matching_spell() {
     let deferred_before = state.deferred_triggers.len();
     // Spent on a Dragon creature spell → trigger is queued for the
     // post-announcement trigger dispatcher.
-    apply_mana_spell_grants(&mut state, dragon_id, std::slice::from_ref(&unit));
+    apply_mana_spell_grants(
+        &mut state,
+        PlayerId(0),
+        dragon_id,
+        std::slice::from_ref(&unit),
+    );
     assert_eq!(
         state.deferred_triggers.len(),
         deferred_before + 1,
         "spending on a Dragon creature spell must queue the reflexive trigger"
     );
     // Spent on a non-Dragon creature spell → no trigger.
-    apply_mana_spell_grants(&mut state, goblin_id, &[unit]);
+    apply_mana_spell_grants(&mut state, PlayerId(0), goblin_id, &[unit]);
     assert_eq!(
         state.stack.len(),
         before,
@@ -5787,21 +5802,26 @@ fn mana_spend_trigger_shares_creature_type_with_commander() {
 
     let base = state.deferred_triggers.len();
     // Elf creature spell shares the Elf creature type → reflexive scry queued.
-    apply_mana_spell_grants(&mut state, elf_id, std::slice::from_ref(&unit));
+    apply_mana_spell_grants(&mut state, PlayerId(0), elf_id, std::slice::from_ref(&unit));
     assert_eq!(
         state.deferred_triggers.len(),
         base + 1,
         "an Elf creature spell shares a type with the Elf commander"
     );
     // Goblin creature spell shares no creature type → no trigger.
-    apply_mana_spell_grants(&mut state, goblin_id, std::slice::from_ref(&unit));
+    apply_mana_spell_grants(
+        &mut state,
+        PlayerId(0),
+        goblin_id,
+        std::slice::from_ref(&unit),
+    );
     assert_eq!(
         state.deferred_triggers.len(),
         base + 1,
         "a Goblin creature spell shares no type with the Elf commander"
     );
     // Elf-typed noncreature spell is not a creature → no trigger.
-    apply_mana_spell_grants(&mut state, elf_instant_id, &[unit]);
+    apply_mana_spell_grants(&mut state, PlayerId(0), elf_instant_id, &[unit]);
     assert_eq!(
         state.deferred_triggers.len(),
         base + 1,
@@ -59810,7 +59830,7 @@ fn path_of_ancestry_fires_for_a_deck_pool_registered_commander() {
 
     let unit = path_of_ancestry_unit(path);
     let base = state.deferred_triggers.len();
-    apply_mana_spell_grants(&mut state, elf_id, std::slice::from_ref(&unit));
+    apply_mana_spell_grants(&mut state, PlayerId(0), elf_id, std::slice::from_ref(&unit));
     assert_eq!(
         state.deferred_triggers.len(),
         base + 1,
@@ -59870,7 +59890,7 @@ fn path_of_ancestry_fires_for_a_commander_an_opponent_controls() {
 
     let unit = path_of_ancestry_unit(path);
     let base = state.deferred_triggers.len();
-    apply_mana_spell_grants(&mut state, elf_id, std::slice::from_ref(&unit));
+    apply_mana_spell_grants(&mut state, PlayerId(0), elf_id, std::slice::from_ref(&unit));
     assert_eq!(
         state.deferred_triggers.len(),
         base + 1,

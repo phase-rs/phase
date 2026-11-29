@@ -1,0 +1,161 @@
+{
+  "meta": {
+    "date": "2026-11-03",
+    "version": "5.3.0+20261103"
+  },
+  "data": {
+    "Lapis Orb of Dragonkind": [
+      {
+        "colorIdentity": [
+          "U"
+        ],
+        "colors": [
+          "U"
+        ],
+        "convertedManaCost": 3.0,
+        "identifiers": {
+          "scryfallOracleId": "c61ab8e1-ef23-465d-bcd3-f771434988b2"
+        },
+        "keywords": [
+          "Scry"
+        ],
+        "layout": "normal",
+        "manaCost": "{2}{U}",
+        "manaValue": 3.0,
+        "name": "Lapis Orb of Dragonkind",
+        "producedMana": [
+          "U"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "text": "{T}: Add {U}. When you spend this mana to cast a Dragon creature spell, scry 2. (Look at the top two cards of your library, then put any number of them on the bottom and the rest on top in any order.)",
+        "type": "Artifact",
+        "types": [
+          "Artifact"
+        ]
+      }
+    ],
+    "Shivan Dragon": [
+      {
+        "colorIdentity": [
+          "R"
+        ],
+        "colors": [
+          "R"
+        ],
+        "convertedManaCost": 6.0,
+        "identifiers": {
+          "scryfallOracleId": "711eea87-0fa3-46e0-a42b-fa5a86455f04"
+        },
+        "keywords": [
+          "Flying"
+        ],
+        "layout": "normal",
+        "manaCost": "{4}{R}{R}",
+        "manaValue": 6.0,
+        "name": "Shivan Dragon",
+        "power": "5",
+        "subtypes": [
+          "Dragon"
+        ],
+        "supertypes": [],
+        "text": "Flying\n{R}: This creature gets +1/+0 until end of turn.",
+        "toughness": "5",
+        "type": "Creature — Dragon",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Wear // Tear": [
+      {
+        "colorIdentity": [
+          "R",
+          "W"
+        ],
+        "colors": [
+          "R"
+        ],
+        "convertedManaCost": 3.0,
+        "faceConvertedManaCost": 2.0,
+        "faceManaValue": 2.0,
+        "faceName": "Wear",
+        "identifiers": {
+          "scryfallOracleId": "9842734c-1eac-4509-a731-4c22017ae586"
+        },
+        "keywords": [
+          "Fuse"
+        ],
+        "layout": "split",
+        "manaCost": "{1}{R}",
+        "manaValue": 3.0,
+        "name": "Wear // Tear",
+        "side": "a",
+        "subtypes": [],
+        "supertypes": [],
+        "text": "Destroy target artifact.\nFuse (You may cast one or both halves of this card from your hand.)",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ]
+      },
+      {
+        "colorIdentity": [
+          "R",
+          "W"
+        ],
+        "colors": [
+          "W"
+        ],
+        "convertedManaCost": 3.0,
+        "faceConvertedManaCost": 1.0,
+        "faceManaValue": 1.0,
+        "faceName": "Tear",
+        "identifiers": {
+          "scryfallOracleId": "9842734c-1eac-4509-a731-4c22017ae586"
+        },
+        "keywords": [
+          "Fuse"
+        ],
+        "layout": "split",
+        "manaCost": "{W}",
+        "manaValue": 3.0,
+        "name": "Wear // Tear",
+        "side": "b",
+        "subtypes": [],
+        "supertypes": [],
+        "text": "Destroy target enchantment.\nFuse (You may cast one or both halves of this card from your hand.)",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ]
+      }
+    ],
+    "Zoetic Cavern": [
+      {
+        "colorIdentity": [],
+        "colors": [],
+        "convertedManaCost": 0.0,
+        "identifiers": {
+          "scryfallOracleId": "3763de30-28e1-4689-a71c-07d2fea3a466"
+        },
+        "keywords": [
+          "Morph"
+        ],
+        "layout": "normal",
+        "manaValue": 0.0,
+        "name": "Zoetic Cavern",
+        "producedMana": [
+          "C"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "text": "{T}: Add {C}.\nMorph {2} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)",
+        "type": "Land",
+        "types": [
+          "Land"
+        ]
+      }
+    ]
+  }
+}

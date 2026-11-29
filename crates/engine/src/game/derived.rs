@@ -8,7 +8,9 @@ use crate::game::functioning_abilities::game_active_statics;
 use crate::game::mana_abilities;
 use crate::game::mana_sources::display_land_mana_pips;
 use crate::game::static_abilities::top_of_library_look_owners;
-use crate::types::ability::{AbilityBlockEntry, AbilityKind, StaticCondition};
+use crate::types::ability::{
+    AbilityBlockEntry, AbilityKind, ContinuousModification, StaticCondition, TargetFilter,
+};
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
@@ -338,9 +340,7 @@ pub fn sync_continuous_reveals(state: &mut GameState) {
 pub fn continuously_revealed_cards(state: &GameState) -> HashSet<ObjectId> {
     let mut reveal_top_all = false;
     let mut reveal_top_controllers = HashSet::<PlayerId>::new();
-    let mut reveal_hand_all = false;
-    let mut reveal_hand_controllers = HashSet::<PlayerId>::new();
-    let mut reveal_hand_opponents_of = HashSet::<PlayerId>::new();
+    let mut hand_reveals = HandReveals::default();
 
     for (source, def) in game_active_statics(state) {
         match &def.mode {
@@ -351,17 +351,49 @@ pub fn continuously_revealed_cards(state: &GameState) -> HashSet<ObjectId> {
                     reveal_top_controllers.insert(source.controller);
                 }
             }
-            StaticMode::RevealHand { who } => match who {
-                ProhibitionScope::AllPlayers => reveal_hand_all = true,
-                ProhibitionScope::Controller => {
-                    reveal_hand_controllers.insert(source.controller);
-                }
-                ProhibitionScope::Opponents => {
-                    reveal_hand_opponents_of.insert(source.controller);
-                }
-                ProhibitionScope::EnchantedCreatureController => {}
-            },
+            StaticMode::RevealHand { who } => hand_reveals.record(who, source.controller),
             _ => {}
+        }
+    }
+
+    // CR 400.2 + CR 611.2a: a resolution-created "that player plays with their
+    // hand revealed this turn" (Sen Triplets) is a player-bound transient effect:
+    // its `affected` filter is the `SpecificPlayer` it was bound to at resolution,
+    // and that player's hand is revealed for the effect's duration. `who` is read
+    // from the bound player's own perspective — the TCE's `controller` is the
+    // effect's creator, not the player whose hand is public.
+    for tce in &state.transient_continuous_effects {
+        let TargetFilter::SpecificPlayer { id: bound } = tce.affected else {
+            continue;
+        };
+        let reveals = tce.modifications.iter().any(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::RevealHand { .. }
+                }
+            )
+        });
+        if !reveals
+            || !crate::game::layers::transient_gate_conditions(tce).all(|condition| {
+                crate::game::layers::evaluate_condition(
+                    state,
+                    condition,
+                    tce.controller,
+                    tce.source_id,
+                )
+            })
+        {
+            continue;
+        }
+        for modification in &tce.modifications {
+            let ContinuousModification::AddStaticMode {
+                mode: StaticMode::RevealHand { who },
+            } = modification
+            else {
+                continue;
+            };
+            hand_reveals.record(who, bound);
         }
     }
 
@@ -386,25 +418,56 @@ pub fn continuously_revealed_cards(state: &GameState) -> HashSet<ObjectId> {
     }
 
     // Hand reveals.
-    if reveal_hand_all
-        || !reveal_hand_controllers.is_empty()
-        || !reveal_hand_opponents_of.is_empty()
-    {
+    if !hand_reveals.is_empty() {
         revealed.extend(
             state
                 .players
                 .iter()
-                .filter(|player| {
-                    reveal_hand_all
-                        || reveal_hand_controllers.contains(&player.id)
-                        || reveal_hand_opponents_of
-                            .iter()
-                            .any(|controller| player.id != *controller)
-                })
+                .filter(|player| hand_reveals.covers(player.id))
                 .flat_map(|player| player.hand.iter().copied()),
         );
     }
     revealed
+}
+
+/// CR 400.2: the hands a set of "play with … hand revealed" effects keeps
+/// public, accumulated from printed statics and player-bound transient effects
+/// alike. `record` is the one place a `RevealHand` scope is read, so a new
+/// `ProhibitionScope` variant is handled once for both sources.
+#[derive(Default)]
+struct HandReveals {
+    all: bool,
+    /// Players whose own hand is revealed ("you play with your hand revealed").
+    owners: HashSet<PlayerId>,
+    /// Players each of whose opponents' hands are revealed.
+    opponents_of: HashSet<PlayerId>,
+}
+
+impl HandReveals {
+    /// Record a `RevealHand { who }` read from `player`'s perspective — the
+    /// static's controller, or the player a transient effect was bound to.
+    fn record(&mut self, who: &ProhibitionScope, player: PlayerId) {
+        match who {
+            ProhibitionScope::AllPlayers => self.all = true,
+            ProhibitionScope::Controller => {
+                self.owners.insert(player);
+            }
+            ProhibitionScope::Opponents => {
+                self.opponents_of.insert(player);
+            }
+            ProhibitionScope::EnchantedCreatureController => {}
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.all && self.owners.is_empty() && self.opponents_of.is_empty()
+    }
+
+    fn covers(&self, player: PlayerId) -> bool {
+        self.all
+            || self.owners.contains(&player)
+            || self.opponents_of.iter().any(|viewer| *viewer != player)
+    }
 }
 
 /// Commander damage received by `victim`, grouped by the commander's
