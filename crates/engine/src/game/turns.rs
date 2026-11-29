@@ -2042,6 +2042,12 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // without an id names no minted turn and binds nothing.
     state.current_extra_turn = extra_turn.filter(|id| *id != ExtraTurnId::default());
 
+    // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
+    // gates returned above). Arm "until the end of that player's next turn"
+    // prohibitions now, not at the untap step: a skipped untap step (Stasis,
+    // SkipNextStep) still begins this turn. Idempotent.
+    arm_next_turn_restrictions(state, state.active_player);
+
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;
     // CR 613.4a + CR 604.3: `turns_taken` is a layer-7a characteristic-defining
@@ -2810,12 +2816,14 @@ fn untap_permanents(
     hold_turn_based_action_triggers(state, events, untap_start);
 }
 
-/// CR 611.2a: end or arm the durations whose deadline is the start of
-/// `active`'s turn, as that turn's untap step begins (with the untap-step
-/// casting-permission deadline, CR 500.4, which that seam also runs). An
-/// untap step an effect adds (CR 500.8 + CR 500.9 + CR 500.10) is not the
-/// start of a turn, so it runs none of these; it runs only
-/// `layers::prune_added_untap_step_casting_permissions`.
+/// CR 611.2a: end the durations whose deadline is the start of `active`'s
+/// turn, as that turn's untap step begins (with the untap-step
+/// casting-permission deadline, CR 500.4, which that seam also runs).
+/// `ProhibitActivity` "until the end of that player's next turn" arming is
+/// NOT here: it belongs to `begin_next_turn`, so a skipped untap step still
+/// begins its turn. An untap step an effect adds (CR 500.8 + CR 500.9 +
+/// CR 500.10) is not the start of a turn, so it runs none of these; it runs
+/// only `layers::prune_added_untap_step_casting_permissions`.
 fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     // CR 611.2a: Prune "until your next turn" transient effects for the active player.
     super::layers::prune_until_next_turn_effects(state, active);
@@ -2866,22 +2874,6 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     state.pending_damage_replacements.retain(|r| {
         !matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
     });
-    // CR 514.2 + CR 500.7: Arm "until the end of the player's next turn"
-    // restrictions (Kang's power-up prohibition) when that player's next turn
-    // begins — convert to `EndOfTurn` so the cleanup-step prune (`execute_cleanup`)
-    // ends them at THIS turn's cleanup, persisting through the whole turn.
-    // Mirrors `prune_until_next_turn_effects` (layers.rs). NOTE: if the granted
-    // turn is SKIPPED/PREVENTED before its untap step, this conversion never runs
-    // and the restriction is never armed/pruned — a documented narrow edge shared
-    // with the analogous `Duration::UntilEndOfNextTurnOf` arming.
-    for restriction in state.restrictions.iter_mut() {
-        if let GameRestriction::ProhibitActivity { expiry, .. } = restriction {
-            if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { player } if *player == active)
-            {
-                *expiry = RestrictionExpiry::EndOfTurn;
-            }
-        }
-    }
     state.restrictions.retain(|restriction| match restriction {
         GameRestriction::ProhibitActivity { expiry, .. } => {
             !matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { player } if *player == active)
@@ -2891,6 +2883,44 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
         GameRestriction::DamagePreventionDisabled { .. }
         | GameRestriction::CantEnterBattlefieldFrom { .. } => true,
     });
+}
+
+/// CR 514.2 + CR 500.7 + CR 805.4a: arm every "until the end of that player's
+/// next turn" prohibition at the start of that player's next turn. Converts the
+/// pre-armed marker to `EndOfTurn`, so `execute_cleanup` (CR 514.2) ends it at
+/// THIS turn's cleanup; CR 500.7 makes an extra turn one of those turns.
+///
+/// CR 805.4a: a shared team takes ONE turn and the team whose turn it is is the
+/// active team, so the restricted seat need not be the side's representative
+/// (`active_player`). Compare through `topology::normalize_shared_turn_recipient`;
+/// the ban itself stays SEAT-specific at enforcement
+/// (`combat::attack_passes_temporary_prohibition`).
+///
+/// CR 500.11 + CR 614.10a: a fully skipped turn does not arm — the call site is
+/// after both turn-skip gates, so nothing scheduled for the skipped occurrence
+/// happens. Idempotent: an armed `EndOfTurn` restriction no longer matches, so a
+/// second call is a no-op and nothing is pruned twice.
+pub(crate) fn arm_next_turn_restrictions(state: &mut GameState, active: PlayerId) {
+    let active_key = super::topology::normalize_shared_turn_recipient(state, active);
+    // `mem::take` avoids an index loop (clippy::needless_range_loop) and lets the
+    // guard consult `state` while the vector is held mutably: the taken vector is
+    // owned, and `state.restrictions` stays empty until it is put back.
+    // `normalize_shared_turn_recipient` reads players/teams, never
+    // `state.restrictions`, so the temporary emptiness is unobservable.
+    let mut restrictions = std::mem::take(&mut state.restrictions);
+    for restriction in &mut restrictions {
+        if let GameRestriction::ProhibitActivity { expiry, .. } = restriction {
+            if matches!(
+                expiry,
+                RestrictionExpiry::UntilEndOfNextTurnOf { player }
+                    if super::topology::normalize_shared_turn_recipient(state, *player)
+                        == active_key
+            ) {
+                *expiry = RestrictionExpiry::EndOfTurn;
+            }
+        }
+    }
+    state.restrictions = restrictions;
 }
 
 /// CR 502.3: Collect the active `MaxUntapPerType` restrictions (Smoke /
@@ -4897,7 +4927,7 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::CastFrequency;
-    use crate::types::triggers::TriggerMode;
+    use crate::types::triggers::{AttackTargetFilter, TriggerMode};
     use crate::types::zones::{EtbTapState, Zone};
     use crate::types::AbilityContinuationFrame;
     use std::sync::Arc;
@@ -11646,16 +11676,18 @@ card into your hand at the beginning of your next end step.";
     }
 
     /// CR 611.2a + CR 500.10: an untap step an effect added begins no turn, so
-    /// nothing whose deadline is P0's next turn ends or is armed in it — the
-    /// "until your next turn" effect, goad (CR 701.15a), detain (CR 701.35a),
-    /// the delayed trigger (CR 603.7b), the replacement and damage
-    /// replacement, the restriction, the player's phase-in, and the "until
-    /// your next turn" permission; the "until the end of your next turn"
-    /// effect, restriction and permission stay unarmed. CR 500.4: the
-    /// permission that lasts until the next untap step still ends there.
+    /// nothing whose deadline is P0's next turn ends in it — the "until your
+    /// next turn" effect, goad (CR 701.15a), detain (CR 701.35a), the delayed
+    /// trigger (CR 603.7b), the replacement and damage replacement, the
+    /// restriction, the player's phase-in, and the "until your next turn"
+    /// permission; the "until the end of your next turn" effect, restriction
+    /// and permission stay unarmed. CR 500.4: the permission that lasts until
+    /// the next untap step still ends there.
     ///
-    /// Paired positive: the same board through the untap step that begins
-    /// P0's turn ends or arms every one of them.
+    /// The untap step that begins a turn ends the step/turn deadlines and the
+    /// casting-permission windows; it no longer arms the end-of-next-turn
+    /// prohibition (that is `begin_next_turn`). Paired positive: the same
+    /// board through `start_next_turn` arms it.
     #[test]
     fn an_added_untap_step_ends_and_arms_no_next_turn_duration() {
         let (mut added, foe, exiled) = next_turn_durations_board();
@@ -11706,10 +11738,241 @@ card into your hand at the beginning of your next end step.";
                 replacements: 0,
                 damage_replacements: 0,
                 next_turn_restrictions: 0,
-                end_of_next_turn_restriction: RestrictionExpiry::EndOfTurn,
+                end_of_next_turn_restriction: RestrictionExpiry::UntilEndOfNextTurnOf {
+                    player: PlayerId(0),
+                },
                 phased_out: false,
                 permissions: vec![Some(Duration::UntilEndOfTurn)],
             }
+        );
+
+        // A real turn start is what arms the prohibition now. Read the marker
+        // straight off `state.restrictions` so this assertion does not depend on
+        // `next_turn_durations`' other expectations.
+        let (mut turn_start, _, _) = next_turn_durations_board();
+        turn_start.active_player = PlayerId(1);
+        start_next_turn(&mut turn_start, &mut Vec::new());
+        assert_eq!(
+            turn_start.active_player,
+            PlayerId(0),
+            "reach guard: P0's next real turn began"
+        );
+        let armed = turn_start
+            .restrictions
+            .iter()
+            .filter_map(|restriction| match restriction {
+                GameRestriction::ProhibitActivity { expiry, .. }
+                    if !matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { .. }) =>
+                {
+                    Some(expiry.clone())
+                }
+                _ => None,
+            })
+            .next()
+            .expect("the end-of-next-turn restriction is still present");
+        assert_eq!(
+            armed,
+            RestrictionExpiry::EndOfTurn,
+            "begin_next_turn arms the end-of-next-turn prohibition"
+        );
+    }
+
+    fn prohibit_attack(player: PlayerId, expiry: RestrictionExpiry) -> GameRestriction {
+        GameRestriction::ProhibitActivity {
+            source: ObjectId(0),
+            affected_players: RestrictionPlayerScope::SpecificPlayer(player),
+            expiry,
+            activity: ProhibitedActivity::Attack {
+                defended: AttackTargetFilter::Player,
+                protected_player: None,
+                protected_scope: None,
+            },
+        }
+    }
+
+    fn prohibit_cast(player: PlayerId, expiry: RestrictionExpiry) -> GameRestriction {
+        GameRestriction::ProhibitActivity {
+            source: ObjectId(0),
+            affected_players: RestrictionPlayerScope::SpecificPlayer(player),
+            expiry,
+            activity: ProhibitedActivity::CastSpells { spell_filter: None },
+        }
+    }
+
+    fn specific_player_expiries(state: &GameState, player: PlayerId) -> Vec<RestrictionExpiry> {
+        state
+            .restrictions
+            .iter()
+            .filter_map(|restriction| match restriction {
+                GameRestriction::ProhibitActivity {
+                    affected_players: RestrictionPlayerScope::SpecificPlayer(affected),
+                    expiry,
+                    ..
+                } if *affected == player => Some(expiry.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 514.2 + CR 805.4a: the arming pass matches the restricted SEAT through
+    /// the shared-turn recipient, so a non-representative teammate's ban arms on
+    /// the team's turn while an opponent's ban stays dormant. Individual-turn
+    /// sides have no teammates, so only the active seat itself arms.
+    #[test]
+    fn arm_next_turn_restrictions_arms_the_active_side_only() {
+        use crate::types::format::FormatConfig;
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        // P0/P1 are team A (representative P0); P2/P3 are team B.
+        state.active_player = PlayerId(0);
+        state.restrictions.push(prohibit_attack(
+            PlayerId(1),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            },
+        ));
+        state.restrictions.push(prohibit_cast(
+            PlayerId(1),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            },
+        ));
+        state.restrictions.push(prohibit_attack(
+            PlayerId(2),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(2),
+            },
+        ));
+        state
+            .restrictions
+            .push(GameRestriction::DamagePreventionDisabled {
+                source: ObjectId(0),
+                expiry: RestrictionExpiry::EndOfTurn,
+                scope: None,
+            });
+        state.restrictions.push(prohibit_cast(
+            PlayerId(1),
+            RestrictionExpiry::UntilPlayerNextTurn {
+                player: PlayerId(0),
+            },
+        ));
+
+        arm_next_turn_restrictions(&mut state, PlayerId(0));
+
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(1)),
+            vec![
+                RestrictionExpiry::EndOfTurn,
+                RestrictionExpiry::EndOfTurn,
+                RestrictionExpiry::UntilPlayerNextTurn {
+                    player: PlayerId(0),
+                },
+            ],
+            "P1's next-turn prohibitions arm on the team's turn; the \
+             UntilPlayerNextTurn marker belongs to another seam"
+        );
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(2)),
+            vec![RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(2),
+            }],
+            "the opponent's ban does not arm on team A's turn"
+        );
+        assert_eq!(
+            state
+                .restrictions
+                .iter()
+                .filter(|restriction| matches!(
+                    restriction,
+                    GameRestriction::DamagePreventionDisabled { .. }
+                ))
+                .count(),
+            1,
+            "the arming pass leaves non-prohibition restrictions in place"
+        );
+
+        arm_next_turn_restrictions(&mut state, PlayerId(0));
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(1)),
+            vec![
+                RestrictionExpiry::EndOfTurn,
+                RestrictionExpiry::EndOfTurn,
+                RestrictionExpiry::UntilPlayerNextTurn {
+                    player: PlayerId(0),
+                },
+            ],
+            "a second arming pass is a no-op (idempotence)"
+        );
+
+        let mut single = GameState::new_two_player(42);
+        single.active_player = PlayerId(0);
+        single.restrictions.push(prohibit_attack(
+            PlayerId(1),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            },
+        ));
+        single.restrictions.push(prohibit_attack(
+            PlayerId(0),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(0),
+            },
+        ));
+        arm_next_turn_restrictions(&mut single, PlayerId(0));
+        assert_eq!(
+            specific_player_expiries(&single, PlayerId(1)),
+            vec![RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            }],
+            "an individual-turn side has no teammates: P1's ban waits for P1's turn"
+        );
+        assert_eq!(
+            specific_player_expiries(&single, PlayerId(0)),
+            vec![RestrictionExpiry::EndOfTurn],
+            "the active seat's own ban arms"
+        );
+    }
+
+    /// CR 500.11 + CR 614.10a: a fully skipped turn does not arm; the next real
+    /// turn does. The call site sits after both turn-skip gates in
+    /// `begin_next_turn`, so nothing scheduled for the skipped occurrence happens.
+    #[test]
+    fn skipped_turn_does_not_arm_but_the_next_real_turn_does() {
+        let mut state = setup();
+        state.active_player = PlayerId(0);
+        state.phase = Phase::PreCombatMain;
+        state.turns_to_skip[1] = 1;
+        state.restrictions.push(prohibit_attack(
+            PlayerId(1),
+            RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            },
+        ));
+
+        start_next_turn(&mut state, &mut Vec::new());
+        assert_eq!(
+            state.active_player,
+            PlayerId(0),
+            "reach guard: P1's skipped turn hands the turn back to P0"
+        );
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(1)),
+            vec![RestrictionExpiry::UntilEndOfNextTurnOf {
+                player: PlayerId(1),
+            }],
+            "a skipped turn must not arm the prohibition"
+        );
+
+        start_next_turn(&mut state, &mut Vec::new());
+        assert_eq!(
+            state.active_player,
+            PlayerId(1),
+            "reach guard: P1's next real turn began"
+        );
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(1)),
+            vec![RestrictionExpiry::EndOfTurn],
+            "the real turn start arms the prohibition"
         );
     }
 

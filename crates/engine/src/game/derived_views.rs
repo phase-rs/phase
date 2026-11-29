@@ -3190,8 +3190,9 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
         };
         // CR 514.2 + CR 500.7: a `UntilEndOfNextTurnOf` prohibition (Kang's "during
         // that [extra] turn, power-up abilities can't be activated") is created
-        // pre-armed and only takes force during the granted turn, after the untap
-        // step converts it to `EndOfTurn` (turns.rs). Suppress the HUD status badge
+        // pre-armed and only takes force during the granted turn, after the start
+        // of the restricted player's next turn converts it to `EndOfTurn`
+        // (`turns.rs::begin_next_turn`). Suppress the HUD status badge
         // while it is still dormant so this display seam agrees with the activation
         // gate (`is_blocked_by_cant_activate_abilities`) — they share the expiry
         // variant as the single source of truth.

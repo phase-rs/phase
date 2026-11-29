@@ -5001,13 +5001,14 @@ pub enum RestrictionExpiry {
     UntilPlayerNextTurn {
         player: PlayerId,
     },
-    /// CR 514.2 + CR 500.7: Mirrors `Duration::UntilEndOfNextTurnOf`. Created
-    /// pre-armed; at `player`'s next untap step it is CONVERTED to
-    /// `RestrictionExpiry::EndOfTurn` (mirroring `prune_until_next_turn_effects`),
-    /// so the existing cleanup-step prune ends it at THAT turn's cleanup — it
-    /// persists through `player`'s entire next turn (Kang's extra turn). It
-    /// survives the creating turn's own cleanup because that turn's untap step
-    /// already passed before creation.
+    /// CR 514.2 + CR 500.7 + CR 805.4a: Mirrors `Duration::UntilEndOfNextTurnOf`.
+    /// Created pre-armed; at the start of `player`'s next turn (their team's turn
+    /// in a shared-team-turn format) `turns::begin_next_turn` CONVERTS it to
+    /// `RestrictionExpiry::EndOfTurn`, so the existing cleanup-step prune ends it
+    /// at THAT turn's cleanup — it persists through `player`'s entire next turn
+    /// (Kang's extra turn) and arms even when that turn's untap step is skipped.
+    /// It survives the creating turn's own cleanup because creation follows that
+    /// turn's arming point.
     UntilEndOfNextTurnOf {
         player: PlayerId,
     },

@@ -41,8 +41,8 @@ pub fn resolve(
 /// and a controller-anchored marker stays dormant through every opponent's turn
 /// (`casting.rs` skips a still-pre-armed `UntilEndOfNextTurnOf`) and only arms on
 /// the controller's own next turn — when no opponent has a turn — so the ban
-/// never takes force. Splitting per opponent lets each marker arm on its own
-/// player's untap step (`turns.rs`).
+/// never takes force. Splitting per opponent lets each marker arm at the start
+/// of its own player's turn (`turns.rs::begin_next_turn`).
 ///
 /// Only the `OpponentsOfSourceController` + next-turn combination is fanned out;
 /// every other shape (including Kang's `AllPlayers` self-anchored power-up ban,
@@ -325,9 +325,9 @@ fn fill_runtime_fields(
                 // CR 514.2 + CR 500.7: "during [the controller's] next turn …"
                 // (Kang) persists through that entire turn and expires at its
                 // cleanup. Lower to the pre-armed `UntilEndOfNextTurnOf` marker,
-                // which the untap step converts to `EndOfTurn` (mirroring
-                // `prune_until_next_turn_effects`) so the existing cleanup prune
-                // ends it at THAT turn's cleanup.
+                // which the start of that player's next turn converts to
+                // `EndOfTurn` (`turns.rs::begin_next_turn`) so the existing
+                // cleanup prune ends it at THAT turn's cleanup.
                 Some(Duration::UntilEndOfNextTurnOf {
                     player: PlayerScope::Controller,
                 }) => {

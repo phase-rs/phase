@@ -1444,9 +1444,9 @@ fn is_blocked_by_cant_cast_spells_for(
         // CR 514.2 + CR 500.7: a still-pre-armed `UntilEndOfNextTurnOf` cast ban
         // ("Each opponent can't cast … during that player's next turn" — Sphinx's
         // Decree / Azor, fanned out per opponent) is not yet in force; it takes
-        // effect only once the restricted player's untap step converts it to
-        // `EndOfTurn` (turns.rs). Mirror the activate-abilities gate so the ban
-        // does not leak onto the creating turn.
+        // effect only once the start of the restricted player's next turn
+        // converts it to `EndOfTurn` (turns.rs::begin_next_turn). Mirror the
+        // activate-abilities gate so the ban does not leak onto the creating turn.
         if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { .. }) {
             return false;
         }
@@ -1605,10 +1605,10 @@ fn cant_activate_abilities_restriction_hits(
     // CR 514.2 + CR 500.7: A `UntilEndOfNextTurnOf` prohibition (Kang's "during
     // that turn, power-up abilities can't be activated") is created PRE-ARMED and
     // only takes force during the granted extra turn. It stays dormant on the
-    // creating turn until that player's next untap step CONVERTS it to
-    // `EndOfTurn` (turns.rs). While still pre-armed it is not yet in force, so it
-    // must not block activations on the creation turn — the expiry variant is the
-    // single source of truth shared with the untap-step arming.
+    // creating turn until the start of that player's next turn CONVERTS it to
+    // `EndOfTurn` (turns.rs::begin_next_turn). While still pre-armed it is not yet
+    // in force, so it must not block activations on the creation turn — the expiry
+    // variant is the single source of truth shared with the begin-next-turn arming.
     if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { .. }) {
         return false;
     }

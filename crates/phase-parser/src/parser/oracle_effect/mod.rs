@@ -8333,7 +8333,7 @@ fn try_parse_cant_activate_non_mana_abilities_effect(
 /// one." Prohibits the controller's power-up activations throughout the granted
 /// extra turn. The restriction is pre-armed (`Duration::UntilEndOfNextTurnOf`,
 /// lowered to `RestrictionExpiry::UntilEndOfNextTurnOf` and converted to
-/// `EndOfTurn` at the extra turn's untap step), so it persists through that whole
+/// `EndOfTurn` at the extra turn's start), so it persists through that whole
 /// turn and expires at its cleanup.
 fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     nom_on_lower(tp.original, tp.lower, |input| {

@@ -55842,7 +55842,7 @@ fn tinybones_3player_cast_restricted_to_damaged_player_graveyard() {
 /// cast … during that player's next turn." The ban must be dormant on the
 /// creating turn (opponents may still respond that turn) and take force on each
 /// opponent's OWN next turn. Resolving the restriction fans it out per opponent;
-/// the pre-armed marker only bites once that opponent's untap step arms it.
+/// the pre-armed marker only bites once that opponent's turn start arms it.
 #[test]
 fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     use crate::types::ability::{
@@ -55897,13 +55897,12 @@ fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(1), None));
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(0), None));
 
-    // Advance to the opponent's next turn and run their untap step, which arms
-    // the marker (UntilEndOfNextTurnOf{P1} -> EndOfTurn).
+    // Advance to the opponent's next turn: the turn start arms the marker
+    // (UntilEndOfNextTurnOf{P1} -> EndOfTurn) in `begin_next_turn`.
     state.active_player = PlayerId(1);
     state.turn_number += 1;
-    state.phase = Phase::Untap;
-    let mut untap_events = Vec::new();
-    crate::game::turns::execute_untap(&mut state, &mut untap_events);
+    let active = state.active_player;
+    crate::game::turns::arm_next_turn_restrictions(&mut state, active);
 
     // Now the prohibited spell is rejected for the opponent during their own turn.
     assert!(

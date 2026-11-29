@@ -695,8 +695,8 @@ fn marvel_boy_triggers_only_on_power_up_activation() {
 /// Drive the real apply()/turn pipeline forward until the active player reaches
 /// `Phase::PreCombatMain` of turn number `target_turn`, declaring no
 /// attackers/blockers when combat opens. Crossing turns this way runs the
-/// untap-step arming (turns.rs converts `UntilEndOfNextTurnOf` → `EndOfTurn`)
-/// and the cleanup-step prune exactly as in production.
+/// turn-start arming (turns.rs::begin_next_turn converts `UntilEndOfNextTurnOf`
+/// → `EndOfTurn`) and the cleanup-step prune exactly as in production.
 fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
     for _ in 0..400 {
         if runner.state().turn_number >= target_turn
@@ -744,8 +744,8 @@ fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
 /// CR 500.7 + CR 514.2 + CR 602.5: Kang's "during that turn, power-up abilities
 /// can't be activated" scopes the prohibition to the GRANTED EXTRA TURN ONLY. The
 /// restriction is created pre-armed (`UntilEndOfNextTurnOf`) when Kang resolves on
-/// turn N, must stay DORMANT for the rest of turn N, arms (converts to
-/// `EndOfTurn`) at the extra turn's untap step, blocks power-up throughout that
+/// must stay DORMANT for the rest of turn N, arms (converts to
+/// `EndOfTurn`) at the extra turn's start, blocks power-up throughout that
 /// turn, then is pruned at the extra turn's cleanup.
 ///
 /// This drives the full resolve→extra-turn→post-extra-turn pipeline. Discriminating
@@ -870,7 +870,7 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     );
     runner.advance_until_stack_empty();
 
-    // === Step 2: enter the granted extra turn (N+1). Its untap step arms the
+    // === Step 2: enter the granted extra turn (N+1). Its turn start arms the
     // prohibition (converts to EndOfTurn); power-up is now BLOCKED throughout.
     advance_to_main_of_turn(&mut runner, creation_turn + 1);
     assert_eq!(
@@ -946,20 +946,24 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Kang skipped-extra-turn arming-leak edge (FIX 3) — documented known leak.
+// 8. Kang skipped-extra-turn arming.
 // ---------------------------------------------------------------------------
 
-/// FIX 3 (documented narrow edge): the arming conversion fires only at the
-/// granted turn's untap step. If that turn is SKIPPED before its untap step, the
-/// `UntilEndOfNextTurnOf` restriction is never converted to `EndOfTurn` and never
-/// pruned — it wrongly persists. This test records the KNOWN LEAK as a regression
-/// anchor for a future shared robust-arming fix (it asserts the leak EXISTS, so
-/// it will start failing once the edge is fixed, prompting an update).
+/// CR 500.7 + CR 500.11 + CR 614.10a + CR 514.2: the prohibition arms at the
+/// start of the restricted player's next turn (`turns::begin_next_turn`), not at
+/// the untap step. A granted extra turn that is SKIPPED before it begins does not
+/// arm it; the next real turn does, and that turn's cleanup prunes it. Driven
+/// through `start_next_turn` (past both turn-skip gates), never through
+/// `execute_untap`.
 #[test]
-fn kang_skipped_extra_turn_leaks_prohibition_known_edge() {
+fn kang_skipped_extra_turn_arms_only_on_the_next_real_turn() {
+    use engine::game::turns::{execute_cleanup, start_next_turn};
     use engine::types::ability::{
         GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
     };
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::ExtraTurn;
+    use engine::types::identifiers::ExtraTurnId;
     use engine::types::statics::ActivationExemption;
 
     let mut scenario = GameScenario::new();
@@ -968,9 +972,7 @@ fn kang_skipped_extra_turn_leaks_prohibition_known_edge() {
     let mut runner = scenario.build();
 
     // Inject the pre-armed prohibition keyed to P0, as Kang's lowering would after
-    // granting P0 an extra turn. The arming conversion only fires at P0's untap
-    // step (when `player == active`). If the granted P0 turn is skipped/prevented,
-    // that untap never runs, so the restriction is never converted/pruned.
+    // granting P0 an extra turn, and grant the extra turn after this one.
     runner
         .state_mut()
         .restrictions
@@ -983,23 +985,30 @@ fn kang_skipped_extra_turn_leaks_prohibition_known_edge() {
                 only_tag: Some(AbilityTag::PowerUp),
             },
         });
+    runner.state_mut().extra_turns.push(ExtraTurn {
+        player: P0,
+        anchor: P0,
+        id: ExtraTurnId::default(),
+    });
+    runner.state_mut().turns_to_skip[0] = 1;
 
-    // Simulate the OPPONENT's (P1's) untap step running while the restriction is
-    // keyed to P0 — exactly the "skipped P0 extra turn" condition (no P0 untap
-    // runs). The untap pre-pass converts only matching `player == active`, so a
-    // P1 untap must NOT arm P0's restriction.
-    runner.state_mut().active_player = P1;
-    let mut events = Vec::new();
-    engine::game::turns::execute_untap_with_choices(
-        runner.state_mut(),
-        &mut events,
-        &std::collections::HashSet::new(),
+    let creation_turn = runner.state().turn_number;
+    let mut events: Vec<GameEvent> = Vec::new();
+    start_next_turn(runner.state_mut(), &mut events);
+
+    // Reach guards: the granted P0 extra turn was skipped, then P1's natural turn
+    // began.
+    assert_eq!(
+        runner.state().turn_number,
+        creation_turn + 2,
+        "the skipped extra turn still advanced the turn number"
     );
-
-    // KNOWN LEAK: the restriction is still present, un-armed (still
-    // `UntilEndOfNextTurnOf`, not converted to `EndOfTurn`), because no untap step
-    // matching `player: P0` ran.
-    let still_present = runner.state().restrictions.iter().any(|r| {
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "P1's natural turn begins after the skipped extra turn"
+    );
+    let still_prearmed = runner.state().restrictions.iter().any(|r| {
         matches!(
             r,
             GameRestriction::ProhibitActivity {
@@ -1009,9 +1018,41 @@ fn kang_skipped_extra_turn_leaks_prohibition_known_edge() {
         )
     });
     assert!(
-        still_present,
-        "documented edge: when the granted extra turn's untap never runs, the \
-         un-armed prohibition persists (remove this assertion once robust arming \
-         is implemented and convert it to assert the restriction is gone)"
+        still_prearmed,
+        "a skipped turn must not arm the prohibition (CR 500.11 + CR 614.10a)"
+    );
+
+    // P0's next real natural turn begins and arms the prohibition.
+    start_next_turn(runner.state_mut(), &mut events);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "P0's next real turn began"
+    );
+    let armed = runner.state().restrictions.iter().any(|r| {
+        matches!(
+            r,
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::EndOfTurn,
+                ..
+            }
+        )
+    });
+    assert!(armed, "the real turn start arms the prohibition");
+
+    // CR 514.2: that turn's cleanup prunes it.
+    execute_cleanup(runner.state_mut(), &mut events);
+    let remains = runner.state().restrictions.iter().any(|r| {
+        matches!(
+            r,
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::EndOfTurn,
+                ..
+            }
+        )
+    });
+    assert!(
+        !remains,
+        "the armed prohibition ends at this turn's cleanup"
     );
 }

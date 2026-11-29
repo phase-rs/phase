@@ -5,8 +5,9 @@
 //!
 //! The census read the parsed duration as the *creating controller's* next turn. At runtime
 //! the window belongs to the restricted player: the restriction snapshots that player and the
-//! pre-armed `UntilEndOfNextTurnOf` marker is converted to `EndOfTurn` at that player's own
-//! untap step (`game/turns.rs`, `game/layers.rs`), then pruned at their cleanup. Every
+//! pre-armed `UntilEndOfNextTurnOf` marker is converted to `EndOfTurn` at the start of that
+//! player's own turn — their team's turn in a shared-team-turn format — in
+//! `game/turns.rs::begin_next_turn`, then pruned at their cleanup. Every
 //! witness below therefore measures two windows of the same effect:
 //!
 //! 1. the restricted player's next turn — the effect is in force;
@@ -25,9 +26,12 @@
 use engine::game::combat::{declare_attackers, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{GameRestriction, ProhibitedActivity};
+use engine::types::ability::{
+    GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -36,6 +40,9 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
@@ -78,6 +85,12 @@ fn plain(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> Obje
     s.add_real_card(player, name, zone, db())
 }
 
+/// Stasis (CR 614.10a): every player skips their untap step; at its controller's
+/// upkeep it is sacrificed unless {U} is paid.
+fn stasis(s: &mut GameScenario, controller: PlayerId) -> ObjectId {
+    plain(s, controller, "Stasis", Zone::Battlefield)
+}
+
 /// Pool mana for every printed cost used below, so a cast pays exactly its printed cost.
 fn pool() -> Vec<ManaUnit> {
     let mut kinds = Vec::new();
@@ -104,6 +117,30 @@ fn table() -> GameScenario {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, pool());
     scenario
+}
+
+/// Two-Headed Giant: P0/P1 are team A (representative P0), P2/P3 are team B
+/// (representative P2), P0 acting in the precombat main phase with `pool()`.
+fn two_headed_giant_table() -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool());
+    stock_seats(&mut scenario, &[P0, P1, P2, P3]);
+    scenario
+}
+
+/// Textless library filler for each seat. The 2HG walk crosses several team turns; with
+/// empty libraries a player would lose by drawing from an empty library.
+fn stock_seats(s: &mut GameScenario, seats: &[PlayerId]) {
+    for &seat in seats {
+        s.with_library_top(
+            seat,
+            &[
+                "Filler 1", "Filler 2", "Filler 3", "Filler 4", "Filler 5", "Filler 6", "Filler 7",
+                "Filler 8",
+            ],
+        );
+    }
 }
 
 /// Textless library fillers for both players. The turn walks cross several draw steps; with
@@ -168,7 +205,7 @@ fn settle(r: &mut GameRunner, what: &str) {
             }
             WaitingFor::Priority { .. } if r.state().stack.is_empty() => return,
             WaitingFor::Priority { .. } => {
-                r.act(GameAction::PassPriority)
+                r.pass_holding_team()
                     .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
             }
             other => panic!("{what}: unexpected prompt {other:?}"),
@@ -190,6 +227,11 @@ fn drive_to_priority(r: &mut GameRunner, phase: Phase, what: &str) {
             && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
         {
             return;
+        }
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.pass_holding_team()
+                .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
+            continue;
         }
         let action = match r.state().waiting_for.clone() {
             WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
@@ -218,7 +260,6 @@ fn drive_to_priority(r: &mut GameRunner, phase: Phase, what: &str) {
             WaitingFor::OrderTriggers { ref triggers, .. } => GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
             },
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
             ref other => panic!(
                 "{what}: unexpected prompt {other:?} in {:?} (turn {})",
                 r.state().phase,
@@ -239,6 +280,11 @@ fn drive_to_phase_boundary(r: &mut GameRunner, phase: Phase, what: &str) {
         if r.state().phase == phase {
             return;
         }
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.pass_holding_team()
+                .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
+            continue;
+        }
         let action = match r.state().waiting_for.clone() {
             WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
                 attacks: vec![],
@@ -250,7 +296,6 @@ fn drive_to_phase_boundary(r: &mut GameRunner, phase: Phase, what: &str) {
             WaitingFor::OrderTriggers { ref triggers, .. } => GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
             },
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
             ref other => panic!(
                 "{what}: unexpected prompt {other:?} in {:?} (turn {})",
                 r.state().phase,
@@ -271,6 +316,90 @@ fn advance_to_player_main(r: &mut GameRunner, player: PlayerId, what: &str) {
         drive_to_priority(r, Phase::End, what);
         drive_to_priority(r, Phase::Upkeep, what);
         drive_to_priority(r, Phase::PreCombatMain, what);
+        if r.state().active_player == player {
+            assert_eq!(
+                r.state().phase,
+                Phase::PreCombatMain,
+                "{what}: reaches {player:?}'s precombat main"
+            );
+            return;
+        }
+    }
+    panic!("{what}: never reached {player:?}'s precombat main");
+}
+
+/// [`drive_to_priority`] for a turn whose upkeep raises Stasis's "pay {U} or
+/// sacrifice" poll: `payer`'s unless-payment is declined explicitly.
+fn drive_to_priority_declining_unless(
+    r: &mut GameRunner,
+    phase: Phase,
+    payer: PlayerId,
+    what: &str,
+) {
+    for _ in 0..400 {
+        if r.state().phase == phase
+            && r.state().stack.is_empty()
+            && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.pass_holding_team()
+                .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
+            continue;
+        }
+        let action = match r.state().waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                ref blockers,
+                ..
+            } => GameAction::AssignCombatDamage {
+                mode: Default::default(),
+                assignments: vec![(blockers[0].blocker_id, total_damage)],
+                trample_damage: 0,
+                controller_damage: 0,
+            },
+            WaitingFor::AbilityModeChoice { ref modal, .. } if modal.min_choices == 0 => {
+                GameAction::SelectModes { indices: vec![] }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            WaitingFor::OrderTriggers { ref triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::UnlessPayment { player, .. } => {
+                assert_eq!(
+                    player, payer,
+                    "{what}: the unless-payment poll belongs to {payer:?}"
+                );
+                GameAction::PayUnlessCost { pay: false }
+            }
+            ref other => panic!(
+                "{what}: unexpected prompt {other:?} in {:?} (turn {})",
+                r.state().phase,
+                r.state().turn_number
+            ),
+        };
+        r.act(action)
+            .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+    }
+    panic!("{what}: never reached {phase:?}");
+}
+
+/// [`advance_to_player_main`] that declines Stasis's upkeep `{U}` poll.
+fn advance_to_player_main_declining_unless(r: &mut GameRunner, player: PlayerId, what: &str) {
+    for _ in 0..8 {
+        drive_to_priority_declining_unless(r, Phase::End, player, what);
+        drive_to_priority_declining_unless(r, Phase::Upkeep, player, what);
+        drive_to_priority_declining_unless(r, Phase::PreCombatMain, player, what);
         if r.state().active_player == player {
             assert_eq!(
                 r.state().phase,
@@ -334,7 +463,7 @@ fn combat_without_blocks(r: &mut GameRunner, what: &str) -> Outcome {
                 break;
             }
             WaitingFor::Priority { .. } => {
-                r.act(GameAction::PassPriority)
+                r.pass_holding_team()
                     .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
             }
             WaitingFor::OrderTriggers { ref triggers, .. } => {
@@ -347,6 +476,25 @@ fn combat_without_blocks(r: &mut GameRunner, what: &str) -> Outcome {
         }
     }
     r.combat_damage()
+}
+
+/// The seat each live `ProhibitActivity { Attack }` restriction is keyed to and its
+/// expiry. The restriction is seat-specific (`SpecificPlayer`), so a shared-team turn
+/// must show the restricted seat, not the side's representative.
+fn prohibition_expiries(r: &GameRunner) -> Vec<(PlayerId, RestrictionExpiry)> {
+    r.state()
+        .restrictions
+        .iter()
+        .filter_map(|restriction| match restriction {
+            GameRestriction::ProhibitActivity {
+                activity: ProhibitedActivity::Attack { .. },
+                affected_players: RestrictionPlayerScope::SpecificPlayer(player),
+                expiry,
+                ..
+            } => Some((*player, expiry.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Number of live `ProhibitActivity { Attack }` restrictions (Willie's accepted draw).
@@ -407,31 +555,28 @@ fn answer_optional(
         .unwrap_or_else(|err| panic!("{what}: answer the optional effect: {err:?}"));
 }
 
-/// Drive Zagorka's beginning-of-end-step trigger: every seat is asked once, in its own name,
-/// and answers with the per-seat decision. Returns after both seats have answered and the
-/// trigger has finished resolving.
+/// Drive Zagorka's beginning-of-end-step trigger: every expected seat is asked once, in its
+/// own name, and answers with the per-seat decision. Returns after they have answered and the
+/// trigger has finished resolving. An individual-table witness passes two seats; a shared-team
+/// witness passes all four (the card says "each player").
 fn answer_zagorka_end_step(
     r: &mut GameRunner,
     zagorka: ObjectId,
-    p0_accepts: bool,
-    p1_accepts: bool,
+    decisions: &[(PlayerId, bool)],
     what: &str,
 ) {
     let mut prompted: Vec<PlayerId> = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..80 {
         match r.state().waiting_for.clone() {
             WaitingFor::OptionalEffectChoice {
                 player, source_id, ..
             } => {
                 assert_eq!(source_id, zagorka, "{what}: the prompt belongs to Zagorka");
+                let accept = decisions
+                    .iter()
+                    .find_map(|(seat, accept)| (*seat == player).then_some(*accept))
+                    .unwrap_or_else(|| panic!("{what}: unexpected seat {player:?}"));
                 prompted.push(player);
-                let accept = if player == P0 {
-                    p0_accepts
-                } else if player == P1 {
-                    p1_accepts
-                } else {
-                    panic!("{what}: unexpected seat {player:?}")
-                };
                 r.act(GameAction::DecideOptionalEffect { accept })
                     .unwrap_or_else(|err| panic!("{what}: answer {player:?}: {err:?}"));
             }
@@ -447,17 +592,24 @@ fn answer_zagorka_end_step(
                 break;
             }
             WaitingFor::Priority { .. } => {
-                r.act(GameAction::PassPriority)
+                r.pass_holding_team()
                     .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
             }
             other => panic!("{what}: unexpected prompt {other:?}"),
         }
     }
-    assert_eq!(prompted.len(), 2, "{what}: each player is asked once");
-    assert!(
-        prompted.contains(&P0) && prompted.contains(&P1),
-        "{what}: both seats answer their own opt-in, got {prompted:?}"
+    assert_eq!(
+        prompted.len(),
+        decisions.len(),
+        "{what}: each expected player is asked once, got {prompted:?}"
     );
+    for (seat, _) in decisions {
+        assert_eq!(
+            prompted.iter().filter(|prompted| *prompted == seat).count(),
+            1,
+            "{what}: {seat:?} answers their own opt-in, got {prompted:?}"
+        );
+    }
 }
 
 // =============================================================================================
@@ -478,7 +630,12 @@ fn zagorka_opted_in_sanctum_binds_only_the_next_turn_attack() {
 
     drive_to_phase_boundary(&mut r, Phase::End, "Zagorka: end step");
     assert_eq!(r.state().phase, Phase::End, "reach: P0's end step began");
-    answer_zagorka_end_step(&mut r, zagorka, true, true, "Zagorka: accept");
+    answer_zagorka_end_step(
+        &mut r,
+        zagorka,
+        &[(P0, true), (P1, true)],
+        "Zagorka: accept",
+    );
 
     let p0_sanctums = sanctums_of(&r, P0);
     let p1_sanctums = sanctums_of(&r, P1);
@@ -539,7 +696,12 @@ fn zagorka_declined_sanctum_leaves_the_next_turn_attack_free() {
     let mut r = scenario.build();
 
     drive_to_phase_boundary(&mut r, Phase::End, "Zagorka decline: end step");
-    answer_zagorka_end_step(&mut r, zagorka, true, false, "Zagorka: decline");
+    answer_zagorka_end_step(
+        &mut r,
+        zagorka,
+        &[(P0, true), (P1, false)],
+        "Zagorka: decline",
+    );
 
     assert_eq!(
         sanctums_of(&r, P0).len(),
@@ -707,4 +869,371 @@ fn willie_lumpkin_declined_draw_leaves_next_turn_attacks_free() {
         .expect("the declined draw leaves P1 free to attack");
     combat_without_blocks(&mut r, "Willie decline: next turn");
     assert_eq!(life_of(&r, P0), p0_life - 2, "P1's next-turn attack landed");
+}
+
+// =============================================================================================
+// CR 805.4a: a shared team takes one turn. A ban on a non-representative teammate must arm on
+// that team's turn and stay SEAT-specific (the representative's own creatures are unaffected).
+// =============================================================================================
+
+/// Zagorka in Two-Headed Giant: P3 (team B's non-representative seat) accepts the Sanctum.
+/// The ban arms when team B's turn begins (representative P2), and only P3's creatures are
+/// blocked. A positive control on P2's identical creature rules out a team-wide ban.
+#[test]
+fn zagorka_two_headed_giant_non_representative_seat_binds_only_the_team_turn() {
+    let mut scenario = two_headed_giant_table();
+    let zagorka = card(&mut scenario, P0, ZAGORKA, Zone::Battlefield);
+    let p2_bear = plain(&mut scenario, P2, "Grizzly Bears", Zone::Battlefield);
+    let p3_bear = plain(&mut scenario, P3, "Grizzly Bears", Zone::Battlefield);
+    let jace = plain(&mut scenario, P0, "Jace Beleren", Zone::Battlefield);
+    let mut r = scenario.build();
+
+    drive_to_phase_boundary(&mut r, Phase::End, "Zagorka 2HG: end step");
+    assert_eq!(r.state().phase, Phase::End, "reach: P0's end step began");
+    answer_zagorka_end_step(
+        &mut r,
+        zagorka,
+        &[(P0, false), (P1, false), (P2, false), (P3, true)],
+        "Zagorka 2HG: accept",
+    );
+
+    assert_eq!(
+        attack_prohibitions(&r),
+        1,
+        "accepting installs one attack prohibition"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P3, RestrictionExpiry::UntilEndOfNextTurnOf { player: P3 })],
+        "the ban is anchored on the non-representative seat"
+    );
+    assert_eq!(
+        sanctums_of(&r, P3).len(),
+        1,
+        "the accepting seat created its Sanctum"
+    );
+    assert!(
+        r.state().objects[&sanctums_of(&r, P3)[0]].tapped,
+        "the Sanctum token enters tapped"
+    );
+    for seat in [P0, P1, P2] {
+        assert!(
+            sanctums_of(&r, seat).is_empty(),
+            "{seat:?} declined, so no Sanctum"
+        );
+    }
+
+    // Team B's turn begins; its representative P2 is active, but P3's ban arms with it.
+    advance_to_player_main(&mut r, P2, "Zagorka 2HG: team B turn");
+    assert_eq!(
+        r.state().active_player,
+        P2,
+        "team B's representative begins the team's turn"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P3, RestrictionExpiry::EndOfTurn)],
+        "the team turn start arms the non-representative seat's ban"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P2, "Zagorka 2HG: declare attackers");
+    assert!(
+        attack_legal(&r, P2, p2_bear, AttackTarget::Player(P0)),
+        "positive control: the representative's creature is not banned"
+    );
+    assert!(
+        !attack_legal(&r, P2, p3_bear, AttackTarget::Player(P0)),
+        "the banned seat's creature cannot attack the protected player"
+    );
+    assert!(
+        attack_legal(&r, P2, p3_bear, AttackTarget::Planeswalker(jace)),
+        "Zagorka's Player-only scope leaves the protected player's planeswalker attackable"
+    );
+    assert!(
+        r.declare_attackers(&[(p3_bear, AttackTarget::Player(P0))])
+            .is_err(),
+        "the banned seat's declaration is rejected, not merely filtered"
+    );
+    r.declare_attackers(&[])
+        .expect("team B is under no must-attack requirement");
+
+    // Team A's turn intervenes (Zagorka's repeat is auto-declined), then team B's following
+    // turn: the one-turn window has expired.
+    advance_to_player_main(&mut r, P2, "Zagorka 2HG: following team turn");
+    assert_eq!(
+        attack_prohibitions(&r),
+        0,
+        "the prohibition spans exactly one team turn"
+    );
+    assert!(
+        prohibition_expiries(&r).is_empty(),
+        "the armed prohibition was pruned at the team turn's cleanup"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P2, "Zagorka 2HG: following team turn");
+    assert!(
+        attack_legal(&r, P2, p3_bear, AttackTarget::Player(P0)),
+        "the following team turn's attack is legal"
+    );
+    r.declare_attackers(&[(p3_bear, AttackTarget::Player(P0))])
+        .expect("the following team turn's attack is accepted");
+}
+
+/// Willie in Two-Headed Giant: P3 (team B's non-representative seat) accepts the optional
+/// draw. The ban arms on team B's turn and covers the protected player AND permanents;
+/// P2's identical creature remains free (seat-specific, not team-wide).
+#[test]
+fn willie_lumpkin_two_headed_giant_non_representative_seat_binds_only_the_team_turn() {
+    let mut scenario = two_headed_giant_table();
+    let willie = card(&mut scenario, P0, WILLIE_LUMPKIN, Zone::Battlefield);
+    let p2_bear = plain(&mut scenario, P2, "Grizzly Bears", Zone::Battlefield);
+    let p3_bear = plain(&mut scenario, P3, "Grizzly Bears", Zone::Battlefield);
+    let jace = plain(&mut scenario, P0, "Jace Beleren", Zone::Battlefield);
+    let mut r = scenario.build();
+
+    r.advance_to_combat();
+    expect_declare_prompt(&r, P0, "Willie 2HG: attack step");
+    r.declare_attackers(&[(willie, AttackTarget::Player(P3))])
+        .expect("Willie attacks P3");
+    combat_without_blocks(&mut r, "Willie 2HG: combat damage");
+    answer_optional(&mut r, P3, willie, true, "Willie 2HG: accepted draw");
+    settle(&mut r, "Willie 2HG: trigger chain");
+    assert_eq!(
+        attack_prohibitions(&r),
+        1,
+        "accepting installs one attack prohibition"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P3, RestrictionExpiry::UntilEndOfNextTurnOf { player: P3 })],
+        "the ban is anchored on the damaged, non-representative seat"
+    );
+
+    advance_to_player_main(&mut r, P2, "Willie 2HG: team B turn");
+    assert_eq!(
+        r.state().active_player,
+        P2,
+        "team B's representative begins the team's turn"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P3, RestrictionExpiry::EndOfTurn)],
+        "the team turn start arms the non-representative seat's ban"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P2, "Willie 2HG: declare attackers");
+    assert!(
+        !attack_legal(&r, P2, p3_bear, AttackTarget::Player(P0)),
+        "the damaged seat cannot attack the protected player"
+    );
+    assert!(
+        !attack_legal(&r, P2, p3_bear, AttackTarget::Planeswalker(jace)),
+        "Willie's PlayerOrPermanents scope covers the protected planeswalker"
+    );
+    assert!(
+        attack_legal(&r, P2, p2_bear, AttackTarget::Player(P0)),
+        "positive control: the representative's creature is not banned"
+    );
+    assert!(
+        r.declare_attackers(&[(p3_bear, AttackTarget::Player(P0))])
+            .is_err(),
+        "the banned seat's declaration is rejected, not merely filtered"
+    );
+    r.declare_attackers(&[])
+        .expect("team B is under no must-attack requirement");
+
+    advance_to_player_main(&mut r, P2, "Willie 2HG: following team turn");
+    assert_eq!(
+        attack_prohibitions(&r),
+        0,
+        "the prohibition spans exactly one team turn"
+    );
+    assert!(
+        prohibition_expiries(&r).is_empty(),
+        "the armed prohibition was pruned at the team turn's cleanup"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P2, "Willie 2HG: following team turn");
+    assert!(
+        attack_legal(&r, P2, p3_bear, AttackTarget::Player(P0)),
+        "the following team turn's attack is legal"
+    );
+    r.declare_attackers(&[(p3_bear, AttackTarget::Player(P0))])
+        .expect("the following team turn's attack is accepted");
+}
+
+// =============================================================================================
+// CR 500.11 + CR 614.10a: a skipped untap step still begins the turn, so the prohibition arms
+// at the turn start (not at an untap step that never ran) and expires at that turn's cleanup.
+// =============================================================================================
+
+/// Zagorka with Stasis on P1: P1's untap step is skipped, yet P1's ban arms at the turn start.
+/// The tapped marker proves the untap step really was skipped; the following turn (Stasis gone)
+/// proves the one-turn window expired.
+#[test]
+fn zagorka_skipped_untap_still_arms_and_expires_the_ban() {
+    let mut scenario = table();
+    let zagorka = card(&mut scenario, P0, ZAGORKA, Zone::Battlefield);
+    let p1_bear = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let p1_marker = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let stasis_card = stasis(&mut scenario, P1);
+    stock(&mut scenario);
+    let mut r = scenario.build();
+    r.state_mut()
+        .objects
+        .get_mut(&p1_marker)
+        .expect("the marker is on the battlefield")
+        .tapped = true;
+
+    drive_to_phase_boundary(&mut r, Phase::End, "Zagorka Stasis: end step");
+    answer_zagorka_end_step(
+        &mut r,
+        zagorka,
+        &[(P0, false), (P1, true)],
+        "Zagorka Stasis: accept",
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P1, RestrictionExpiry::UntilEndOfNextTurnOf { player: P1 })],
+        "the ban is pre-armed on P1"
+    );
+
+    advance_to_player_main_declining_unless(&mut r, P1, "Zagorka Stasis: skipped untap");
+    assert_eq!(
+        r.state().objects[&stasis_card].zone,
+        Zone::Graveyard,
+        "P1 declined Stasis's upkeep payment, so it was sacrificed"
+    );
+    assert!(
+        r.state().objects[&p1_marker].tapped,
+        "the untap step really was skipped"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P1, RestrictionExpiry::EndOfTurn)],
+        "the skipped untap step still begins the turn and arms the ban"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Zagorka Stasis: declare attackers");
+    assert!(
+        !attack_legal(&r, P1, p1_bear, AttackTarget::Player(P0)),
+        "the ban is in force on the skipped-untap turn"
+    );
+    assert!(
+        r.declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+            .is_err(),
+        "the declaration is rejected, not merely filtered"
+    );
+    r.declare_attackers(&[])
+        .expect("P1 is under no must-attack requirement");
+
+    advance_to_player_main(&mut r, P1, "Zagorka Stasis: following turn");
+    assert!(
+        !r.state().objects[&p1_marker].tapped,
+        "the marker untaps once an untap step runs again"
+    );
+    assert_eq!(
+        attack_prohibitions(&r),
+        0,
+        "the prohibition spans exactly one turn"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Zagorka Stasis: following turn");
+    assert!(
+        attack_legal(&r, P1, p1_bear, AttackTarget::Player(P0)),
+        "the following turn's attack is legal"
+    );
+    let p0_life = life_of(&r, P0);
+    r.declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+        .expect("the following turn's attack is accepted");
+    combat_without_blocks(&mut r, "Zagorka Stasis: following turn");
+    assert_eq!(
+        life_of(&r, P0),
+        p0_life - 2,
+        "the following turn's attack landed"
+    );
+}
+
+/// Willie with Stasis on P1: the skipped-untap turn still arms the ban, which covers the
+/// protected player and permanents, then expires on the following turn.
+#[test]
+fn willie_skipped_untap_still_arms_and_expires_the_ban() {
+    let mut scenario = table();
+    let willie = card(&mut scenario, P0, WILLIE_LUMPKIN, Zone::Battlefield);
+    let p1_bear = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let p1_marker = plain(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let stasis_card = stasis(&mut scenario, P1);
+    let jace = plain(&mut scenario, P0, "Jace Beleren", Zone::Battlefield);
+    stock(&mut scenario);
+    let mut r = scenario.build();
+    r.state_mut()
+        .objects
+        .get_mut(&p1_marker)
+        .expect("the marker is on the battlefield")
+        .tapped = true;
+
+    r.advance_to_combat();
+    expect_declare_prompt(&r, P0, "Willie Stasis: attack step");
+    r.declare_attackers(&[(willie, AttackTarget::Player(P1))])
+        .expect("Willie attacks P1");
+    combat_without_blocks(&mut r, "Willie Stasis: combat damage");
+    answer_optional(&mut r, P1, willie, true, "Willie Stasis: accepted draw");
+    settle(&mut r, "Willie Stasis: trigger chain");
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P1, RestrictionExpiry::UntilEndOfNextTurnOf { player: P1 })],
+        "the ban is pre-armed on P1"
+    );
+
+    advance_to_player_main_declining_unless(&mut r, P1, "Willie Stasis: skipped untap");
+    assert_eq!(
+        r.state().objects[&stasis_card].zone,
+        Zone::Graveyard,
+        "P1 declined Stasis's upkeep payment, so it was sacrificed"
+    );
+    assert!(
+        r.state().objects[&p1_marker].tapped,
+        "the untap step really was skipped"
+    );
+    assert_eq!(
+        prohibition_expiries(&r),
+        vec![(P1, RestrictionExpiry::EndOfTurn)],
+        "the skipped untap step still begins the turn and arms the ban"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Willie Stasis: declare attackers");
+    assert!(
+        !attack_legal(&r, P1, p1_bear, AttackTarget::Player(P0)),
+        "the ban is in force on the skipped-untap turn"
+    );
+    assert!(
+        !attack_legal(&r, P1, p1_bear, AttackTarget::Planeswalker(jace)),
+        "Willie's PlayerOrPermanents scope covers the protected planeswalker"
+    );
+    assert!(
+        r.declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+            .is_err(),
+        "the declaration is rejected, not merely filtered"
+    );
+    r.declare_attackers(&[])
+        .expect("P1 is under no must-attack requirement");
+
+    advance_to_player_main(&mut r, P1, "Willie Stasis: following turn");
+    assert!(
+        !r.state().objects[&p1_marker].tapped,
+        "the marker untaps once an untap step runs again"
+    );
+    assert_eq!(
+        attack_prohibitions(&r),
+        0,
+        "the prohibition spans exactly one turn"
+    );
+    r.advance_to_phase(Phase::DeclareAttackers);
+    expect_declare_prompt(&r, P1, "Willie Stasis: following turn");
+    assert!(
+        attack_legal(&r, P1, p1_bear, AttackTarget::Player(P0)),
+        "the following turn's attack is legal"
+    );
+    r.declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+        .expect("the following turn's attack is accepted");
 }
