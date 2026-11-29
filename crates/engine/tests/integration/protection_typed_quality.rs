@@ -19,25 +19,27 @@
 //! claiming a protection the matcher cannot evaluate. The same fence keeps Spare
 //! from Evil's GRANTED "non-Human creatures" quality raw.
 //!
-//! The Ronom Hulk witnesses drive the public actions of a printed card from the
-//! committed card fixture (`add_real_card`): attackers are declared, blockers
-//! are offered by the engine's `DeclareBlockers` prompt (actor and options
-//! asserted), an illegal block is refused, a legal one is accepted. A control
-//! run with the same blockers against an unprotected attacker proves each
-//! exclusion comes from the protection and not from the blocker. The Spara's
-//! Adjudicators witness activates an ability whose source exiles itself from
-//! hand and shows the target stops being legal at resolution (CR 608.2b +
-//! CR 702.16b); the Changeling-token witness needs no combat and proves the
-//! token's characteristic-defining ability through the layer pass alone.
+//! The Ronom Hulk witnesses drive the public actions of printed cards from the
+//! committed card fixture (`add_real_card`). Declared attackers and the engine's
+//! `DeclareBlockers` prompt (actor and options asserted) prove the blocking
+//! exclusion (CR 702.16f): an illegal block is refused, a legal one is accepted.
+//! A combat-damage witness proves the damage prevention (CR 702.16e), and a
+//! control run with the same cards against an unprotected creature proves each
+//! exclusion comes from the protection, not from the other card. A Goblin
+//! Rimerunner witness activates a printed Snow creature's targeting ability and
+//! reads the engine's target-selection prompt: the snow source may target an
+//! ordinary creature and may not target Ronom Hulk (CR 702.16b), and resolving
+//! the ability on the ordinary creature applies the restriction. The
+//! Changeling-token witness needs no combat and proves the token's
+//! characteristic-defining ability through the layer pass alone.
 
 use std::collections::HashMap;
 
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
-use engine::game::mana_abilities::is_mana_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -45,6 +47,7 @@ use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -232,82 +235,78 @@ fn ronom_hulk_takes_no_combat_damage_from_a_snow_creature() {
     );
 }
 
-/// The exiled source is a live object and is blue in both zones (hand and
-/// exile), so this witness passes on a live read of it; it does not probe a
-/// snapshot of the source at resolution.
+/// CR 702.16b: an ability whose source has the protected-from quality can't
+/// target the protected permanent. Goblin Rimerunner is a printed Snow creature;
+/// its "{T}: Target creature can't block this turn." may target Grizzly Bears and
+/// may not target Ronom Hulk ("Protection from snow"). Resolving it on the
+/// ordinary creature applies the restriction, so the exclusion is the
+/// protection's, not a broken ability.
 #[test]
-fn protection_stops_an_ability_whose_source_exiled_itself_from_hand() {
+fn ronom_hulk_is_not_a_legal_target_for_a_snow_sources_ability() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
-    for response in [None, Some("Stave Off")] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let source = scenario.add_real_card(P0, "Spara's Adjudicators", Zone::Hand, db);
-        let arbor = scenario.add_real_card(P1, "Dryad Arbor", Zone::Battlefield, db);
-        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
-        let spell = response.map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
-        scenario.with_mana_pool(
-            P0,
-            vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 2],
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // `add_real_card` places battlefield creatures as pre-existing permanents
+    // (`summoning_sick = false`), so the {T} cost is payable this turn.
+    let rimerunner = scenario.add_real_card(P0, "Goblin Rimerunner", Zone::Battlefield, db);
+    let hulk = scenario.add_real_card(P1, "Ronom Hulk", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    assert_settled(&runner);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: rimerunner,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the {T} targeting ability");
+    let WaitingFor::TargetSelection { target_slots, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected a target-selection prompt, got {}",
+            runner.waiting_for_kind()
         );
-        scenario.with_mana_pool(
-            P1,
-            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2],
-        );
-        let mut runner = scenario.build();
-        let mana_ability_count = |runner: &GameRunner| {
-            runner.state().objects[&arbor]
-                .abilities
-                .iter()
-                .filter(|ability| is_mana_ability(ability))
-                .count()
-        };
-        let before = mana_ability_count(&runner);
-        let ability_index = runner.state().objects[&source]
-            .abilities
+    };
+    assert_eq!(target_slots.len(), 1, "the ability has one target slot");
+    let legal = &target_slots[0].legal_targets;
+    assert!(
+        legal.contains(&TargetRef::Object(bears)),
+        "control: the snow source may target an ordinary creature, got {legal:?}"
+    );
+    assert!(
+        !legal.contains(&TargetRef::Object(hulk)),
+        "CR 702.16b: protection from snow keeps Ronom Hulk from being targeted, got {legal:?}"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("Grizzly Bears is a legal target");
+    runner.resolve_top();
+    assert_settled(&runner);
+    // Control: the restriction landed on the chosen target, so the ability
+    // itself works and the Hulk's exclusion is the protection's.
+    assert!(
+        runner
+            .state()
+            .transient_continuous_effects
             .iter()
-            .position(|ability| ability.activation_zone == Some(Zone::Hand))
-            .expect("Adjudicators can activate from hand");
-        runner
-            .act(GameAction::ActivateAbility {
-                source_id: source,
-                ability_index,
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("announce the ability");
-        runner
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(arbor)),
-            })
-            .expect("Dryad Arbor is a legal target before gaining protection");
-        assert_eq!(runner.state().objects[&source].zone, Zone::Exile);
-        assert_eq!(runner.state().stack.len(), 1);
-
-        if let Some(spell) = spell {
-            runner.act(GameAction::PassPriority).expect("P0 passes");
-            runner.cast(spell).target_object(arbor).commit();
-            runner.resolve_top();
-            runner
-                .act(GameAction::ChooseOption {
-                    choice: "Blue".to_owned(),
-                })
-                .expect("choose protection from blue");
-            assert_eq!(runner.state().stack.len(), 1);
-            assert!(runner.state().objects[&arbor]
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword, Keyword::Protection(_))));
-        }
-
-        // CR 608.2b + CR 702.16b: the sole target is now illegal against
-        // the live exile object, which is still blue.
-        runner.resolve_top();
-        assert_settled(&runner);
-        assert_eq!(
-            mana_ability_count(&runner),
-            before + usize::from(spell.is_none()),
-            "unexpected mana ability grant after {response:?}"
-        );
-    }
+            .any(|effect| {
+                effect.source_id == rimerunner
+                    && effect.affected == TargetFilter::SpecificObject { id: bears }
+                    && effect.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddStaticMode {
+                                mode: StaticMode::CantBlock
+                            }
+                        )
+                    })
+            }),
+        "control: resolving the ability applies the can't-block restriction to Grizzly Bears"
+    );
 }
 
 /// The Black Market Connections "Hire a Mercenary" token (3/2 colorless

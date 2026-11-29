@@ -302,10 +302,10 @@ fn damage_from_tapping_forest(mut sc: GameScenario) -> i32 {
 /// counts prevention applications.
 const SELFLESS_SQUIRE_TEXT: &str = "Flash\nWhen this creature enters, prevent all damage that would be dealt to you this turn.\nWhenever damage that would be dealt to you is prevented, put that many +1/+1 counters on this creature.";
 
-/// Verbatim Hardened Scales (Scryfall): one application of N yields N + 1
-/// counters, so two 1-damage applications yield 4 and one 2-damage application
-/// yields 3.
-const HARDENED_SCALES_TEXT: &str = "If one or more +1/+1 counters would be put on a creature you control, put that many plus one +1/+1 counters on it instead.";
+/// Verbatim Hardened Scales (printed Oracle text from
+/// `client/public/card-data.json`): one application of N yields N + 1 counters,
+/// so two 1-damage applications yield 4 and one 2-damage application yields 3.
+const HARDENED_SCALES_TEXT: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 
 /// CR 805.10a: make team B (P2 active, P3 teammate) the active team at its
 /// precombat main, so both teammates' creatures can attack in one combat.

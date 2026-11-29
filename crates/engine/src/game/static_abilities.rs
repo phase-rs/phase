@@ -4381,12 +4381,12 @@ mod tests {
     fn player_protection_from_opponent_grants_against_opponent_sources() {
         let mut state = setup();
 
-        // The granting permanent, controlled by PlayerId(0), carries the static.
+        // Synthetic: this bare object carries only the static below, not a real card.
         let grantor = create_object(
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Absolute Virtue".to_string(),
+            "Synthetic Opponent-Protection Grantor".to_string(),
             Zone::Battlefield,
         );
         state
@@ -4445,11 +4445,12 @@ mod tests {
             4,
             42,
         );
+        // Synthetic: this bare object carries only the static below, not a real card.
         let grantor = create_object(
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Absolute Virtue".to_string(),
+            "Synthetic Opponent-Protection Grantor".to_string(),
             Zone::Battlefield,
         );
         state
