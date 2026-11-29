@@ -4304,6 +4304,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: u32::MAX,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
         let segments = format_segments(&added, &state);
         assert_eq!(segments[0], LogSegment::Text("4294967295".into()));

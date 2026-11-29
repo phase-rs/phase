@@ -387,6 +387,31 @@ enum FlipRunStart {
     },
 }
 
+impl FlipRunStart {
+    /// CR 705.2 + CR 608.2c: whether an `Exactly` run's per-flip branch is the
+    /// "for each flip you win" quantity expansion of one instruction ("Flip
+    /// three coins. For each flip you win, ...") rather than one flip's
+    /// conditional result ("Flip a coin. If you win the flip, ..."): the run
+    /// settles more than one flip in this action. A resumed run's earlier
+    /// flips settled in the action that parked it and were collected there,
+    /// so after a resume only the flips still owed count. An `UntilLoss` run
+    /// never repeats its per-flip branch; its rewards repeat in `complete_run`.
+    fn repeats_per_flip_branch(&self) -> bool {
+        match self {
+            FlipRunStart::Fresh(PendingCoinFlipKind::Exactly { remaining }) => *remaining > 1,
+            FlipRunStart::Kept {
+                kind: PendingCoinFlipKind::Exactly { remaining },
+                ..
+            } => *remaining > 0,
+            FlipRunStart::Fresh(PendingCoinFlipKind::UntilLoss { .. })
+            | FlipRunStart::Kept {
+                kind: PendingCoinFlipKind::UntilLoss { .. },
+                ..
+            } => false,
+        }
+    }
+}
+
 /// What the run owes next.
 enum FlipRunStep {
     /// Another flip is owed; the position is the one before that flip.
@@ -431,13 +456,22 @@ fn next_step(kind: PendingCoinFlipKind) -> FlipRunStep {
 fn settle_flip(
     state: &mut GameState,
     run: &FlipRun<'_>,
+    start: &FlipRunStart,
     kind_after: PendingCoinFlipKind,
     won: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<FlipRunStep, EffectError> {
     match kind_after {
         PendingCoinFlipKind::Exactly { .. } => {
-            run.run_branch(state, won, events)?;
+            // CR 608.2c: the branches of a multi-flip run are one instruction
+            // expanded by a count, so they share the counted-repeat fence.
+            if start.repeats_per_flip_branch() {
+                super::within_counted_repeat_iteration(state, |state| {
+                    run.run_branch(state, won, events)
+                })?;
+            } else {
+                run.run_branch(state, won, events)?;
+            }
             // CR 608.2c: stop only for an interactive resolution choice. A token branch
             // hands priority back without suspending, and must not truncate the remaining
             // coin flips.
@@ -480,7 +514,9 @@ fn drive_flip_run(
 ) -> Result<FlipRunOutcome, EffectError> {
     let mut step = match &start {
         FlipRunStart::Fresh(kind) => next_step(kind.clone()),
-        FlipRunStart::Kept { kind, won } => settle_flip(state, run, kind.clone(), *won, events)?,
+        FlipRunStart::Kept { kind, won } => {
+            settle_flip(state, run, &start, kind.clone(), *won, events)?
+        }
     };
     // CR 705.3: a fresh run has flipped no coin yet. A resumed run continues a set
     // whose first coin was the paused doubled flip, which was not fixed — a set
@@ -509,7 +545,7 @@ fn drive_flip_run(
                 };
                 step = match flip_through_replacement(state, run.flipper, &mut set, events) {
                     CoinFlipOutcome::Resolved(won) => {
-                        settle_flip(state, run, kind_after, won, events)?
+                        settle_flip(state, run, &start, kind_after, won, events)?
                     }
                     CoinFlipOutcome::Prevented => match kind_after {
                         PendingCoinFlipKind::Exactly { .. } => next_step(kind_after),
@@ -544,7 +580,9 @@ fn complete_run(
     events: &mut Vec<GameEvent>,
 ) -> Result<FlipRunOutcome, EffectError> {
     for _ in 0..owed_wins {
-        run.run_branch(state, true, events)?;
+        // CR 608.2c + CR 705.2: "for each flip you won" is one instruction
+        // expanded by a count, so every reward shares the counted-repeat fence.
+        super::within_counted_repeat_iteration(state, |state| run.run_branch(state, true, events))?;
         if super::waits_for_resolution_choice(&state.waiting_for) {
             break;
         }
@@ -3234,5 +3272,92 @@ mod branch_context_tests {
             "the announced opponent skips one turn per heads"
         );
         assert_eq!(skips(1), 0);
+    }
+
+    /// Runs "Flip <count> coins. For each flip you win, put a +1/+1 counter on
+    /// ~" through `resolve_effect` (which opens the node's instruction scope)
+    /// with the given draws, and returns the `CounterAdded` leads on the source.
+    /// No printed fixed-count run of more than one flip in the checked corpus
+    /// places counters in a per-flip branch. Goblin Traprunner has that
+    /// structure with a token reward. Chaotic Goo places a counter after a
+    /// single flip, and Crazed Firecat places counters after an until-loss run.
+    fn per_flip_counter_leads(
+        count: i32,
+        draws: &[bool],
+    ) -> (
+        Vec<GameEvent>,
+        Vec<Option<crate::types::game_state::InstructionLead>>,
+    ) {
+        let (mut state, _creature, source) = game_losing_the_flip();
+        state.rng = GameRng::seed_from_u64(seed_for(draws));
+        let win = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PutCounter {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
+            },
+        );
+        let ability = bound_coin(
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    count: QuantityExpr::Fixed { value: count },
+                },
+                win_effect: Some(Box::new(win)),
+                lose_effect: None,
+                flipper: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            P0,
+        );
+        let mut events = Vec::new();
+        crate::game::effects::resolve_effect(&mut state, &ability, &mut events).unwrap();
+        let leads = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterAdded {
+                    object_id,
+                    instruction_lead,
+                    ..
+                } if *object_id == source => Some(*instruction_lead),
+                _ => None,
+            })
+            .collect();
+        (events, leads)
+    }
+
+    /// CR 705.2 + CR 608.2c: the per-flip branches of a multi-flip run ("Flip
+    /// two coins. For each flip you win, ...") are one instruction expanded by
+    /// a count, so their placements share the counted-repeat fence (no lead,
+    /// one group per recipient). A single flip ("Flip a coin. If you win the
+    /// flip, ...") is no repetition: its placement keeps its own lead.
+    #[test]
+    fn exactly_run_branch_placements_share_the_fence() {
+        let (events, leads) = per_flip_counter_leads(2, &[true, true]);
+        let wins = events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::CoinFlipped { won: true, .. }))
+            .count();
+        assert_eq!(wins, 2, "reach: both flips were won");
+        assert_eq!(leads.len(), 2, "reach: each won flip placed a counter");
+        assert_eq!(
+            leads,
+            vec![None, None],
+            "the branches of a multi-flip run carry no instruction lead"
+        );
+
+        let (events, leads) = per_flip_counter_leads(1, &[true]);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, GameEvent::CoinFlipped { won: true, .. })),
+            "reach: the single flip was won"
+        );
+        assert_eq!(leads.len(), 1, "reach: the won flip placed a counter");
+        assert!(
+            leads[0].is_some(),
+            "a single flip is no repetition, so its placement keeps its lead"
+        );
     }
 }
