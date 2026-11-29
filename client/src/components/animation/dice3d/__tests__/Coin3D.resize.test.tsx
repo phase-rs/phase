@@ -5,6 +5,7 @@ interface RecordingRendererInstance {
   domElement: HTMLCanvasElement;
   disposed: boolean;
   sizes: Array<[number, number]>;
+  painted: boolean;
 }
 
 // The real component with WebGL stubbed: construction and `setSize` are
@@ -23,10 +24,14 @@ vi.mock("three", async (importOriginal) => {
     }
     setSize(width: number, height: number) {
       this.sizes.push([width, height]);
+      this.painted = false;
     }
     setPixelRatio() {}
+    /** Whether the drawing buffer holds a picture; a resize clears it. */
+    painted = false;
     render() {
       if (this.disposed) throw new Error("rendered a disposed coin");
+      this.painted = true;
     }
     dispose() {
       this.disposed = true;
@@ -77,6 +82,8 @@ describe("Coin3D resize", () => {
     expect(renderer.disposed).toBe(false);
     expect(renderer.domElement.parentElement).not.toBeNull();
     expect(renderer.sizes[renderer.sizes.length - 1]).toEqual([80, 80]);
+    // No further frame is coming, so the resize itself repaints the coin.
+    expect(renderer.painted).toBe(true);
 
     act(() => vi.advanceTimersByTime(TOTAL_MS * 2));
     expect(onSettle).toHaveBeenCalledTimes(1);

@@ -82,7 +82,7 @@ export function Coin3D({
   const onSettleRef = useRef(onSettle);
   onSettleRef.current = onSettle;
   const failFrame = useFrameFailure();
-  const rendererRef = useRef<WebGLRenderer | null>(null);
+  const resizeRef = useRef<((size: number) => void) | null>(null);
   // The size this render starts at. Reading it through a ref keeps `size` out
   // of the mount effect's dependencies: a resize must not tear the flip down
   // and replay an already landed coin.
@@ -107,7 +107,6 @@ export function Coin3D({
     renderer.setSize(sizeRef.current, sizeRef.current);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.appendChild(renderer.domElement);
-    rendererRef.current = renderer;
 
     scene.add(new AmbientLight(0xffffff, 0.7));
     const dirLight = new DirectionalLight(0xffffff, 0.9);
@@ -195,9 +194,21 @@ export function Coin3D({
 
     rafId = requestAnimationFrame(guardedTick);
 
+    // Resizing clears the drawing buffer, and a landed coin has no next frame:
+    // repaint the scene as it stands, without touching the flip.
+    resizeRef.current = (next) => {
+      try {
+        renderer.setSize(next, next);
+        renderer.render(scene, camera);
+      } catch (error) {
+        cancelAnimationFrame(rafId);
+        failFrame(error);
+      }
+    };
+
     return () => {
       disposed = true;
-      rendererRef.current = null;
+      resizeRef.current = null;
       cancelAnimationFrame(rafId);
       geometry.dispose();
       sideMaterial.dispose();
@@ -217,8 +228,11 @@ export function Coin3D({
   // live renderer in place — never remount it, which would replay the flip and
   // report a second landing. Layout timing keeps the canvas from overflowing
   // its newly smaller box for a frame.
+  const paintedSizeRef = useRef(size);
   useLayoutEffect(() => {
-    rendererRef.current?.setSize(size, size);
+    if (paintedSizeRef.current === size) return;
+    paintedSizeRef.current = size;
+    resizeRef.current?.(size);
   }, [size]);
 
   return (
