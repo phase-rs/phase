@@ -999,9 +999,8 @@ fn granted_turn_restriction_ids(runner: &GameRunner) -> Vec<ExtraTurnId> {
         .collect()
 }
 
-/// Pass priority to `phase`, declaring no attackers/blockers and declining any
-/// Stasis upkeep `{U}` poll (its printed "sacrifice unless you pay"). Panics on
-/// any other prompt so an unhandled decision fails loudly.
+/// Pass priority to `phase`, declaring no attackers/blockers. Panics on any
+/// other prompt so an unhandled decision fails loudly.
 fn drive_to_priority(runner: &mut GameRunner, phase: Phase, what: &str) {
     for _ in 0..400 {
         if runner.state().phase == phase
@@ -1027,10 +1026,6 @@ fn drive_to_priority(runner: &mut GameRunner, phase: Phase, what: &str) {
             WaitingFor::OrderTriggers { ref triggers, .. } => GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
             },
-            WaitingFor::UnlessPayment { player, .. } => {
-                assert_eq!(player, P0, "{what}: the unless-payment poll belongs to P0");
-                GameAction::PayUnlessCost { pay: false }
-            }
             ref other => panic!(
                 "{what}: unexpected prompt {other:?} in {:?} (turn {})",
                 runner.state().phase,
@@ -1044,8 +1039,8 @@ fn drive_to_priority(runner: &mut GameRunner, phase: Phase, what: &str) {
     panic!("{what}: never reached {phase:?}");
 }
 
-/// Advance to P0's next precombat main, declining Stasis's `{U}` poll.
-fn advance_to_p0_main_declining_stasis(runner: &mut GameRunner, what: &str) {
+/// Advance to P0's next precombat main.
+fn advance_to_p0_main(runner: &mut GameRunner, what: &str) {
     for _ in 0..8 {
         drive_to_priority(runner, Phase::End, what);
         drive_to_priority(runner, Phase::Upkeep, what);
@@ -1067,9 +1062,9 @@ fn advance_to_p0_main_declining_stasis(runner: &mut GameRunner, what: &str) {
 /// taken. With Time Warp granting E2 later in the same turn, E2 is taken first
 /// (LIFO): power-up is legal on E2, blocked on E1, and legal again after E1.
 ///
-/// Printed cards: real Kang the Conqueror, Stasis and Time Warp
-/// (`add_real_card`). Revert-to-red: the old player-untap mapping arms the ban
-/// on E2 (the first extra turn), so probe A is rejected.
+/// Printed cards: real Kang the Conqueror and Time Warp (`add_real_card`).
+/// Revert-to-red: the old player-untap mapping arms the ban on E2 (the first
+/// extra turn), so probe A is rejected.
 #[test]
 fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     let mut scenario = GameScenario::new();
@@ -1081,7 +1076,6 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     }
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
-    scenario.add_real_card(P0, "Stasis", Zone::Battlefield, db());
     let warp = scenario.add_real_card(P0, "Time Warp", Zone::Hand, db());
     let probe_a = scenario
         .add_creature_from_oracle(
@@ -1129,7 +1123,7 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     );
 
     // E2 (Time Warp's, taken first): the ban bound to E1 is dormant.
-    advance_to_p0_main_declining_stasis(&mut runner, "E2 main");
+    advance_to_p0_main(&mut runner, "E2 main");
     assert_eq!(
         runner.state().turn_number,
         creation_turn + 1,
@@ -1159,7 +1153,7 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     runner.advance_until_stack_empty();
 
     // E1 (Kang's): the bound window is in force.
-    advance_to_p0_main_declining_stasis(&mut runner, "E1 main");
+    advance_to_p0_main(&mut runner, "E1 main");
     assert_eq!(
         runner.state().turn_number,
         creation_turn + 2,
@@ -1187,7 +1181,7 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     );
 
     // After E1: P0's next natural main. The restriction has ended.
-    advance_to_p0_main_declining_stasis(&mut runner, "post-E1 natural main");
+    advance_to_p0_main(&mut runner, "post-E1 natural main");
     assert_eq!(
         runner.state().active_player,
         P0,
@@ -1238,10 +1232,10 @@ fn kang_skipped_granted_turn_retires_the_ban() {
     let probe = scenario
         .add_creature_from_oracle(
             P0,
-            "Probe",
+            "Probe C",
             2,
             2,
-            "Power-up — {1}: Put a +1/+1 counter on Probe.",
+            "Power-up — {1}: Put a +1/+1 counter on Probe C.",
         )
         .id();
 
