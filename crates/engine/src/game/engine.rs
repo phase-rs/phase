@@ -9342,6 +9342,35 @@ pub(super) fn resume_pending_continuation_if_priority(
     }
 }
 
+/// CR 603.3c + CR 603.3d + CR 603.12a: close out a reducer action whose answer
+/// completed a triggered ability's construction — its mode choice, its last
+/// manual target, or its announced division.
+///
+/// A completed repeated-payment frame (its payment driver gone) survives
+/// only so its payment count stays readable as the reflexive modal's "up to
+/// that many" cap while that reflexive is being put on the stack (CR 603.12a +
+/// CR 700.2b). The answer that finishes the construction ends that need, so
+/// when such a frame is on top and the finished wait is `Priority`, the
+/// common priority boundary retires it and resumes the resolution beneath it
+/// (CR 608.2c); no player receives priority while that resolution is still
+/// following its instructions (CR 117.2e). Without that frame the boundary is
+/// not run here, so every other construction seam keeps its existing
+/// hand-off. Intermediate construction prompts are returned unchanged.
+pub(super) fn finish_trigger_construction_at_priority_boundary(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    produced: WaitingFor,
+) -> Result<WaitingFor, EngineError> {
+    let construction_held_completed_payment_frame = state
+        .active_repeated_optional_payment_frame()
+        .is_some_and(|frame| frame.pending.is_none());
+    state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
+    if construction_held_completed_payment_frame {
+        resume_pending_continuation_if_priority(state, events)?;
+    }
+    Ok(state.waiting_for.clone())
+}
+
 /// CR 117.2e + CR 608.2 + CR 614.6: whether the frame on top owes unfinished
 /// resolving work — a copy owner or a post-replacement drain (a substitute's
 /// drain retired, or an inner copy owner completed). The work that frame belongs
@@ -17906,8 +17935,14 @@ fn apply_non_priority_pass_action(
                         // wait — dangling recovery, deferred sibling, or success — goes
                         // through the construction finisher exactly once. The
                         // resolution-time and cast-time distribution arms below are not
-                        // trigger-owned and are deliberately untouched.
-                        triggers::finish_trigger_construction_action(state, &mut events, produced)
+                        // trigger-owned and are deliberately untouched. CR 603.12a:
+                        // the division answer of a reflexive sized by a completed
+                        // repeated-payment frame retires that frame and resumes its owner.
+                        finish_trigger_construction_at_priority_boundary(
+                            state,
+                            &mut events,
+                            produced,
+                        )?
                     } else {
                         // CR 601.2d: an announced division is always owned by a pending
                         // cast or a pending trigger; with neither there is nothing to
