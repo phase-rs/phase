@@ -23,12 +23,12 @@
 //!
 //! Each card gets a positive witness on its printed clause, plus the control
 //! its clause can distinguish. The Nine-Ringed Bo cleanup-lapse test pairs its
-//! negative control with a positive replacement outcome in the same test: the
-//! rider exiles the Spirit pinged before the rollover and lapses for the one
-//! pinged after it. The other controls are standalone controls set alongside
-//! positive witnesses: the unactivated Bo exiles nothing, and every
-//! enters-with-counter test rejects an opponent's creature while its
-//! controller's own creature is countered.
+//! negative control with a positive replacement outcome in the same test: both
+//! Spirits are pinged before the rollover, the one killed before cleanup is
+//! exiled, and the one killed after cleanup reaches the graveyard. The other
+//! controls are standalone controls set alongside positive witnesses: the
+//! unactivated Bo exiles nothing, and every enters-with-counter test rejects
+//! an opponent's creature while its controller's own creature is countered.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -380,7 +380,9 @@ fn bramblewood_paragon_does_not_counter_an_opponents_warrior() {
     let mut r = s.build();
 
     // The control Warrior of the Paragon's controller gets the printed count
-    // and trample in this same scenario ...
+    // and trample in this same scenario ... CR 702.19a: trample is a static
+    // ability that modifies combat damage assignment; here the Paragon grants
+    // it only to its controller's creatures with a +1/+1 counter.
     cast_plain(&mut r, woe);
     assert_eq!(plus_counters(&r, woe), 1);
     assert!(r.state().objects[&woe].has_keyword(&Keyword::Trample));
