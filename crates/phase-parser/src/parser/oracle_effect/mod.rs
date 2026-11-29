@@ -10174,7 +10174,7 @@ fn try_parse_put_counter_choice(
                 "counter-choice branch already carries a chained sub-ability"
             );
             // Same recipient as the chosen half — see `names_optional_slot`.
-            let fixed = AbilityDefinition::new(
+            let mut fixed = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::PutCounter {
                     counter_type,
@@ -10182,6 +10182,10 @@ fn try_parse_put_counter_choice(
                     target: TargetFilter::ParentTargetSlot { index: 0 },
                 },
             );
+            // CR 608.2c: the fixed counter is a further kind of the one
+            // placement instruction the chosen kind began ("placed on the
+            // target creature at the same time"), not an instruction of its own.
+            fixed.instruction_join = InstructionJoin::ListSlot;
             def.sub_ability = Some(Box::new(fixed));
         }
         branches.push(def);
