@@ -146,6 +146,7 @@ mod game_over_clears_pending_resolution_choice;
 mod giggling_skitterspike_issue_890;
 mod gimbal_gremlin_prodigy;
 mod goaded_creature_under_pacifism_visible;
+mod gorbag_assault_suit_when_you_do;
 mod graveyard_permission_announcement;
 mod grim_repriser_restriction;
 mod grub_storied_matriarch_769;

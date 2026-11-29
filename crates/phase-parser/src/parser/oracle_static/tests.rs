@@ -8,6 +8,7 @@ use super::*;
 use crate::parser::oracle_keyword::{
     classify_cant_be_targeted, is_source_qualified_cant_be_targeted, CantBeTargetedScope,
 };
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     ActivationRestriction, AggregateFunction, AttackedYouScope, AttackerBlockStatus,
@@ -4693,6 +4694,51 @@ fn static_muraganda_petroglyphs() {
     assert!(def
         .modifications
         .contains(&ContinuousModification::AddToughness { value: 2 }));
+}
+
+/// CR 113.1 + CR 113.3 + CR 509.1b: Jasmine Boreal of the Seven's static line.
+/// The affected population is this player's creatures with no abilities; the
+/// blocker filter is creatures with abilities, i.e. `Not(HasNoAbilities)` — the
+/// "with abilities" predicate that the type-phrase suffix arm must read.
+#[test]
+fn static_jasmine_boreal_blockers_with_abilities() {
+    let def = parse_static_line(
+        "Creatures you control with no abilities can't be blocked by creatures with abilities.",
+    )
+    .expect("static def");
+    let StaticMode::CantBeBlockedBy { filter } = &def.mode else {
+        panic!("expected CantBeBlockedBy, got {:?}", def.mode);
+    };
+    let TargetFilter::Typed(blocker) = filter else {
+        panic!("expected Typed blocker filter, got {filter:?}");
+    };
+    assert!(
+        blocker.type_filters.contains(&TypeFilter::Creature),
+        "blocker filter must be creatures, got {:?}",
+        blocker.type_filters
+    );
+    assert!(
+        blocker.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Not { prop } if matches!(prop.as_ref(), FilterProp::HasNoAbilities)
+        )),
+        "blocker filter must be Not(HasNoAbilities), got {:?}",
+        blocker.properties
+    );
+    let Some(TargetFilter::Typed(affected)) = &def.affected else {
+        panic!("expected Typed affected filter, got {:?}", def.affected);
+    };
+    assert!(
+        affected.type_filters.contains(&TypeFilter::Creature),
+        "affected must be creatures, got {:?}",
+        affected.type_filters
+    );
+    assert_eq!(affected.controller, Some(ControllerRef::You));
+    assert!(
+        affected.properties.contains(&FilterProp::HasNoAbilities),
+        "affected must be HasNoAbilities, got {:?}",
+        affected.properties
+    );
 }
 
 /// CR 509.1b + CR 609.4 + CR 702.14c: Ur-Drago's landwalk canceller produces
@@ -9491,23 +9537,6 @@ fn static_top_of_library_black_gate_vampire_nocturnus() {
 }
 
 #[test]
-fn static_enchanted_or_equipped_stays_unrecognized() {
-    // Novice Knight: "As long as this creature is enchanted or equipped, ~ has
-    // first strike." The rhs "equipped" elides its subject, so the disjunction
-    // cannot be decomposed — the whole condition falls through to Unrecognized
-    // (no regression: it is Unrecognized today, and the new bare "is enchanted"
-    // arm intentionally does NOT salvage half of it).
-    let def =
-        parse_static_line("As long as this creature is enchanted or equipped, ~ has first strike.")
-            .unwrap();
-    assert_eq!(def.mode, StaticMode::Continuous);
-    assert!(matches!(
-        def.condition,
-        Some(StaticCondition::Unrecognized { .. })
-    ));
-}
-
-#[test]
 fn static_has_keyword_as_long_as() {
     // CR 611.3a: "as long as a land card is in a graveyard" is a graveyard-presence
     // gate — it must type to IsPresent(land card in a graveyard), never the
@@ -11174,7 +11203,9 @@ fn cant_untap_gate_rejects_every_unenforceable_leaf_at_any_depth() {
             player: PlayerScope::ScopedPlayer,
         },
         StaticCondition::IsMonarch {
-            player: PlayerScope::DefendingPlayer,
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
         },
         // Nested Boolean forms — the specific escape route flagged in round 5.
         StaticCondition::And {
@@ -30141,6 +30172,46 @@ fn static_cant_pay_life_or_sacrifice_nonland_permanents_emits_cost_locks() {
     )));
 }
 
+/// CR 701.21a + CR 101.2: Quark, Humble Proprietor's printed static line. The
+/// subject is the controller and the object phrase is Treasure tokens; no other
+/// static mode claims the line.
+#[test]
+fn static_cant_sacrifice_treasure_tokens_is_a_player_scoped_prohibition() {
+    let def = parse_static_line("You can't sacrifice Treasure tokens.").unwrap();
+    let StaticMode::CantSacrifice {
+        who: ProhibitionScope::Controller,
+        filter: TargetFilter::Typed(filter),
+    } = &def.mode
+    else {
+        panic!(
+            "expected a controller-scoped CantSacrifice, got {:?}",
+            def.mode
+        );
+    };
+    assert!(filter
+        .type_filters
+        .contains(&TypeFilter::Subtype("Treasure".to_string())));
+    assert!(filter.properties.contains(&FilterProp::Token));
+}
+
+/// CR 701.21a + CR 101.2: the player-scoped prohibition consumes the whole
+/// sentence. Call for Aid's one-shot "You can't sacrifice those creatures this
+/// turn." (an object-scoped transient on a spell, not a static) leaves a
+/// non-empty object phrase, so it is never claimed as `CantSacrifice`. The
+/// positive reach guard is Quark's line parsed in the same test, so the negative
+/// cannot be satisfied by the parser refusing every "can't sacrifice" sentence.
+#[test]
+fn static_cant_sacrifice_prohibition_rejects_the_one_shot_object_phrase() {
+    let quark = parse_static_line("You can't sacrifice Treasure tokens.")
+        .expect("REACH: Quark's line parses");
+    assert!(matches!(quark.mode, StaticMode::CantSacrifice { .. }));
+    assert!(
+        !parse_static_line("You can't sacrifice those creatures this turn.")
+            .is_some_and(|def| matches!(def.mode, StaticMode::CantSacrifice { .. })),
+        "a trailing duration is not part of the barred population"
+    );
+}
+
 #[test]
 fn static_life_total_cant_change_emits_both_locks_self_scope() {
     // CR 119.7 + CR 119.8: Platinum Emperion — "Your life total can't change."
@@ -33074,12 +33145,16 @@ fn parse_commander_creatures_you_own_grant_attack_trigger() {
                         QuantityExpr::Ref {
                             qty:
                                 QuantityRef::LifeTotal {
-                                    player: PlayerScope::DefendingPlayer,
+                                    player:
+                                        PlayerScope::DefendingPlayer {
+                                            reading: AttackRelationReading::AsDeclared,
+                                        },
                                 },
                         },
                     ..
                 }) => {}
-                other => panic!("expected defending-player life condition, got {other:?}"),
+                // CR 508.7a: "that player" is the player the attack declared.
+                other => panic!("expected attacked-player life condition, got {other:?}"),
             }
             let execute = trigger.execute.as_ref().expect("trigger must have effect");
             match execute.effect.as_ref() {
@@ -42821,18 +42896,27 @@ fn word_boundary_guard_refuses_the_attackers_minimal_pair() {
 /// `parse_static_condition(..).unwrap_or(Unrecognized{..})` fallback turned a printed
 /// gate it could not type into an UNCONDITIONAL attack permission. Four corpus cards
 /// print this shape — Novice Knight, Karsus Depthguard, Ichor Aberration and
-/// Surveillance Phantasm — and all four attacked without regard to their gate.
+/// Surveillance Phantasm — and all four attacked without regard to their gate before
+/// the fix.
 ///
 /// The fallback now routes through `unenforceable_gate_marker`, whose
 /// `Not(Unrecognized)` reads FALSE forever while `contains_unrecognized` and
-/// `coverage::check_statics` still report the clause as an unimplemented gap. The
-/// permission is therefore withheld rather than granted when the engine does not
-/// understand the condition — wrong in the safe direction, and visible.
+/// `coverage::check_statics` still report the clause as an unimplemented gap.
+/// Novice Knight's gate now parses to the typed attachment disjunction
+/// (`SourceIsEnchanted`/`SourceIsEquipped`; see
+/// `novice_knight_leading_condition_form_parses_the_attachment_gate`) and
+/// Surveillance Phantasm's scry-or-surveil gate types through the condition
+/// authority, so neither needs the marker. Karsus Depthguard and Ichor Aberration
+/// keep a gate the parser cannot type, so they keep the inert marker
+/// (`karsus_depthguard_unsupported_power_gate_stays_inert`). The permission is
+/// withheld rather than granted when the engine does not understand the condition —
+/// wrong in the safe direction, and visible.
 ///
-/// This MOVES those four cards in the card-data artifact (condition shape) and at
-/// runtime (permission now withheld). That is the intended correction, not a
-/// regression: see `unsupported_trailing_gate_on_the_defender_permission_fails_closed`
-/// for the runtime half.
+/// This MOVES the remaining card-data artifact entries (condition shape) and their
+/// runtime behavior (permission now withheld). That is the intended correction, not
+/// a regression: see
+/// `unsupported_trailing_gate_on_the_defender_permission_fails_closed` for the
+/// runtime half.
 /// CR 702.3b + CR 509.1b: a RULES-BEARING remainder after the defender-exception
 /// clause must COMPOSE both statics; a PUNCTUATION-ONLY tail stays on production (b).
 ///
@@ -43129,7 +43213,7 @@ fn defender_exception_rules_bearing_remainder_composes_both_halves() {
 }
 
 #[test]
-fn novice_knight_leading_condition_form_fails_closed() {
+fn novice_knight_leading_condition_form_parses_the_attachment_gate() {
     let def = parse_static_line(
         "As long as this creature is enchanted or equipped, it can attack as though it didn't have defender.",
     )
@@ -43138,13 +43222,43 @@ fn novice_knight_leading_condition_form_fails_closed() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert_eq!(
         def.condition,
-        Some(StaticCondition::Not {
-            condition: Box::new(StaticCondition::Unrecognized {
-                text: "this creature is enchanted or equipped".to_string(),
-            }),
+        Some(StaticCondition::Or {
+            conditions: vec![
+                StaticCondition::SourceIsEnchanted,
+                StaticCondition::SourceIsEquipped,
+            ],
         }),
-        "the inert marker, NOT a bare Unrecognized: a bare one evaluates TRUE, which \
-         made this printed gate an unconditional attack permission"
+        "the gate is the typed attachment disjunction; the former inert `Not(Unrecognized)` \
+         marker (which kept the permission off) is no longer needed once it parses"
+    );
+
+    // FULL PRINTED TEXT: Novice Knight prints the "Defender" keyword line with its
+    // reminder text ahead of the gated permission (see the `novice knight`
+    // fixture, whose `oracle_text` matches this string). Parsing the whole card
+    // proves the keyword line does not mask the static and that the gate is the
+    // same typed disjunction as the bare line above.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Defender (This creature can't attack.)\nAs long as this creature is enchanted or equipped, it can attack as though it didn't have defender.",
+        "Novice Knight",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Knight".to_string()],
+    );
+    let full = parsed
+        .statics
+        .iter()
+        .filter(|d| d.mode == StaticMode::CanAttackWithDefender)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        full.len(),
+        1,
+        "the full printed text must produce exactly one defender-exception static: {:?}",
+        parsed.statics
+    );
+    assert_eq!(full[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        full[0].condition, def.condition,
+        "full-card dispatch must carry the same typed attachment disjunction as the bare line"
     );
 
     // PAIRED POSITIVE CONTROL, SAME PRODUCTION, SAME FIXTURE: arm 1's plain form.
@@ -43153,6 +43267,78 @@ fn novice_knight_leading_condition_form_fails_closed() {
             .expect("control")
             .condition,
         None
+    );
+}
+
+/// Karsus Depthguard's printed gate — "As long as this creature's power is 5 or
+/// greater, …" — names a power threshold the static-condition authority cannot
+/// type, so the leading-condition rewrite must still land the permission on the
+/// INERT `Not(Unrecognized)` marker rather than a bare `Unrecognized`.
+///
+/// The bare shape evaluates TRUE (`game/layers.rs`) and would grant the attack
+/// unconditionally. `Not(Unrecognized)` reads FALSE forever while
+/// `contains_unrecognized`/`coverage::check_statics` still report the gap, so the
+/// permission is withheld and visible (CR 611.3a). This is the companion witness
+/// to Novice Knight above: that gate now TYPES, this one cannot.
+#[test]
+fn karsus_depthguard_unsupported_power_gate_stays_inert() {
+    let def = parse_static_line(
+        "As long as this creature's power is 5 or greater, it can attack as though it didn't have defender.",
+    )
+    .expect("Karsus Depthguard's verbatim printed line must still parse");
+    assert_eq!(def.mode, StaticMode::CanAttackWithDefender);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(
+        !matches!(def.condition, Some(StaticCondition::Unrecognized { .. })),
+        "a bare `Unrecognized` evaluates TRUE and would grant the attack \
+         unconditionally; got {:?}",
+        def.condition
+    );
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::Unrecognized {
+                text: "this creature's power is 5 or greater".to_string(),
+            }),
+        }),
+        "an untypeable power gate must take the INERT `Not(Unrecognized)` marker"
+    );
+
+    // FULL PRINTED TEXT: Karsus Depthguard prints the "Defender" keyword line ahead of
+    // the gated permission (no reminder text). The full
+    // pipeline normalizes the self-reference to `~` before static parsing (the
+    // same normalization visible in the `k` fixture's `"~'s power is even"`
+    // condition), so the inert marker names the normalized clause. The shape —
+    // and therefore the fail-closed behaviour — is unchanged.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Defender\nAs long as this creature's power is 5 or greater, it can attack as though it didn't have defender.",
+        "Karsus Depthguard",
+        &[],
+        &["Creature".to_string()],
+        &["Lizard".to_string(), "Warrior".to_string()],
+    );
+    let full = parsed
+        .statics
+        .iter()
+        .filter(|d| d.mode == StaticMode::CanAttackWithDefender)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        full.len(),
+        1,
+        "the full printed text must produce exactly one defender-exception static: {:?}",
+        parsed.statics
+    );
+    assert_eq!(full[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        full[0].condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::Unrecognized {
+                text: "~'s power is 5 or greater".to_string(),
+            }),
+        }),
+        "full-card dispatch must land the same inert `Not(Unrecognized)` marker \
+         on the normalized self-reference: {:?}",
+        full[0].condition
     );
 }
 
@@ -44568,11 +44754,12 @@ fn static_gaeas_liege_complementary_forest_setters() {
         },
         StaticCondition::SourceIsAttacking,
     ];
-    for ((def, gate), controller) in defs
-        .iter()
-        .zip(gates)
-        .zip([ControllerRef::You, ControllerRef::DefendingPlayer])
-    {
+    for ((def, gate), controller) in defs.iter().zip(gates).zip([
+        ControllerRef::You,
+        ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+    ]) {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::ObjectCount {
                 filter: TargetFilter::Typed(

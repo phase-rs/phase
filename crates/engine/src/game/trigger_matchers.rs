@@ -1152,7 +1152,7 @@ pub(super) fn target_filter_matches_object(
         | TargetFilter::TriggeringSource
         | TargetFilter::CastingSpell
         | TargetFilter::EventTarget
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::ParentTarget
@@ -3239,6 +3239,7 @@ pub(super) fn match_counter_added(
         counter_type,
         count,
         actor,
+        instruction_lead: _,
     } = event
     {
         if !valid_card_matches(trigger, state, *object_id, source_context) {
@@ -14865,6 +14866,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Lore,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
 
         // Trigger for chapter 1 (threshold=1) should fire: 0 < 1 <= 1
@@ -14934,6 +14936,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Lore,
             count: 3,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
         assert!(
             match_counter_added(
@@ -14982,6 +14985,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Lore,
             count: 3,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
         assert!(
             match_counter_added(
@@ -15008,6 +15012,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Plus1Plus1,
             count: 2,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
         let p1p1_trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
             .valid_card(TargetFilter::SelfRef)
@@ -15047,6 +15052,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Lore,
             count: 2, // Added 2 at once
             actor: PlayerId(0),
+            instruction_lead: None,
         };
 
         // Both chapter 1 (threshold=1) and chapter 2 (threshold=2) should fire
@@ -15118,6 +15124,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Plus1Plus1,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
 
         let trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
@@ -15159,6 +15166,7 @@ mod tests {
             counter_type: crate::types::counter::CounterType::Lore,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
 
         // Filter with no threshold fires on any addition of the matching type

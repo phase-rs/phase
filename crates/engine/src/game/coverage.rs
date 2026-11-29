@@ -21,6 +21,7 @@ use crate::parser::oracle_ir::diagnostic::{
     ClauseGap, ClauseGapKind, OracleDiagnostic, OracleItemId, OracleSourceSpan, SpanPrecision,
 };
 use crate::parser::oracle_util::normalize_card_name_refs;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
 };
@@ -109,6 +110,11 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             | StaticMode::ImposeAdditionalCost { .. }
             | StaticMode::DefilerCostReduction { .. }
             | StaticMode::CantPayCost { .. }
+            // CR 701.21a: CantSacrifice carries `who` + the per-permanent
+            // `filter` (Quark, Humble Proprietor). Runtime enforcement is
+            // static_abilities.rs::player_cant_sacrifice, consulted by the
+            // sacrifice-effect choice and the sacrifice-cost authority.
+            | StaticMode::CantSacrifice { .. }
             | StaticMode::CantBeTargeted { .. }
             | StaticMode::CantBeCast { .. }
             // CR 601.3 + CR 109.5: CantCastFrom carries `who`; the prohibited-zone
@@ -855,7 +861,12 @@ fn fmt_target(filter: &TargetFilter) -> String {
         TargetFilter::EventTargetController => {
             "controller of the object targeted by the triggering event".into()
         }
-        TargetFilter::DefendingPlayer => "defending player".into(),
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => "defending player".into(),
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => "the attacked player".into(),
         TargetFilter::AttackedPlayerOrPlaneswalker => {
             "the player or planeswalker it's attacking".into()
         }
@@ -961,7 +972,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                     // below would name a DIFFERENT concept — `ControllerRef::
                     // ScopedPlayer` is the resolution-iteration player, not the
                     // player this creature is attacking.
-                    Some(ControllerRef::DefendingPlayer) => "attacking defending player",
+                    Some(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    }) => "attacking defending player",
+                    // CR 508.7a: the player the triggering attack declared.
+                    Some(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::AsDeclared,
+                    }) => "attacking the attacked player",
                     Some(_) => "attacking scoped player",
                 };
                 // CR 508.1b + CR 508.5: a direct attack excludes the defending player's permanents.
@@ -1208,7 +1225,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                     ControllerRef::ParentTargetController => "parent target's",
                     ControllerRef::EventTargetController => "the damaged object's controller's",
                     ControllerRef::ParentTargetOwner => "parent target owner's",
-                    ControllerRef::DefendingPlayer => "defending player's",
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    } => "defending player's",
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::AsDeclared,
+                    } => "the attacked player's",
                     ControllerRef::SourceChosenPlayer => "the chosen player's",
                     ControllerRef::ChosenPlayer { .. } => "chosen player's",
                     ControllerRef::TriggeringPlayer => "triggering player's",
@@ -1406,7 +1428,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                     "controller of the object the triggering event targeted"
                 }
                 ControllerRef::ParentTargetOwner => "parent target's owner",
-                ControllerRef::DefendingPlayer => "defending player",
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                } => "defending player",
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                } => "the attacked player",
                 ControllerRef::SourceChosenPlayer => "the chosen player",
                 ControllerRef::ChosenPlayer { .. } => "chosen player",
                 ControllerRef::TriggeringPlayer => "triggering player",
@@ -1488,7 +1515,12 @@ fn fmt_controller(ctrl: &ControllerRef) -> String {
             "the controller of the object the triggering event targeted controls"
         }
         ControllerRef::ParentTargetOwner => "parent target's owner controls",
-        ControllerRef::DefendingPlayer => "defending player controls",
+        ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => "defending player controls",
+        ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => "the attacked player controls",
         ControllerRef::SourceChosenPlayer => "the chosen player controls",
         ControllerRef::ChosenPlayer { .. } => "chosen player controls",
         ControllerRef::TriggeringPlayer => "triggering player controls",
@@ -1632,7 +1664,12 @@ fn fmt_player_scope(scope: &PlayerScope) -> String {
         PlayerScope::ScopedPlayer => "scoped player".to_string(),
         PlayerScope::Target => "target player".to_string(),
         PlayerScope::RecipientController => "recipient's controller".to_string(),
-        PlayerScope::DefendingPlayer => "defending player".to_string(),
+        PlayerScope::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => "defending player".to_string(),
+        PlayerScope::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => "the attacked player".to_string(),
         PlayerScope::SourceChosenPlayer => "the chosen player".to_string(),
         PlayerScope::AnyTurn => "any turn".to_string(),
         // CR 109.4 + CR 611.2: display label for a snapshotted duration scope.
@@ -1671,7 +1708,7 @@ fn fmt_player_is_poisoned(player: &PlayerScope) -> String {
             "that player is poisoned".into()
         }
         PlayerScope::Target
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
         | PlayerScope::SpecificPlayer { .. }
@@ -3683,6 +3720,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile,
             library_position,
             library_shuffle,
@@ -3714,6 +3752,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 d.push((
                     "enter_with_counters".into(),
                     format!("{enter_with_counters:?}"),
+                ));
+            }
+            if !conditional_enter_with_counters.is_empty() {
+                d.push((
+                    "conditional_enter_with_counters".into(),
+                    format!("{conditional_enter_with_counters:?}"),
                 ));
             }
             if let Some(fd) = face_down_profile {
@@ -4746,6 +4790,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         }
         Effect::BecomeSaddled { target }
         | Effect::BecomeBlocked { target }
+        | Effect::ReselectAttackTarget { target }
         | Effect::PairWith { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -5725,7 +5770,12 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
                 ControllerRef::ParentTargetController => "the parent target's controller",
                 ControllerRef::EventTargetController => "the event target's controller",
                 ControllerRef::ParentTargetOwner => "the parent target's owner",
-                ControllerRef::DefendingPlayer => "the defending player",
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                } => "the defending player",
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                } => "the attacked player",
                 ControllerRef::ChosenPlayer { .. } => "the chosen player",
                 ControllerRef::DeclaredPlayer { .. } => "the declared player",
                 ControllerRef::SourceChosenPlayer => "the source-chosen player",
@@ -13614,7 +13664,7 @@ fn pt_cost_qualifier_covered(
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }
@@ -19046,7 +19096,9 @@ mod tests {
         let unnamed = token_detail(&token(TokenAttackDestination::ControllerChooses));
         assert!(!unnamed.contains("attacking"), "{unnamed}");
         let named = token_detail(&token(TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         }));
         assert!(named.contains("attacking Player"), "{named}");
@@ -19144,7 +19196,9 @@ mod tests {
             "{unnamed:?}"
         );
         let named = effect_details(&copy_token(TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         }));
         assert!(
@@ -19701,6 +19755,7 @@ mod tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -19732,6 +19787,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle,
@@ -28538,7 +28594,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
         for scope in [
             PlayerScope::ScopedPlayer,
-            PlayerScope::DefendingPlayer,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
             PlayerScope::Target,
             PlayerScope::Opponent {
                 aggregate: AggregateFunction::Max,
@@ -29090,6 +29151,36 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             "CantHaveKeyword(Flying) should be covered by is_data_carrying_static()"
         );
     }
+
+    /// CR 701.21a: a player-scoped "can't sacrifice <filter>" static parses to
+    /// `CantSacrifice` and is covered by `is_data_carrying_static()` (Quark,
+    /// Humble Proprietor: "You can't sacrifice Treasure tokens.").
+    #[test]
+    fn cant_sacrifice_static_has_no_coverage_gap() {
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the helper carries core types only, so the subtypes and
+        // P/T live in this comment.
+        let face = counter_rider_face(
+            "Quark, Humble Proprietor",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
+            &[],
+            &["Creature"],
+        );
+        assert!(
+            face.static_abilities
+                .iter()
+                .any(|s| matches!(s.mode, StaticMode::CantSacrifice { .. })),
+            "REACH: the line parses to a CantSacrifice static: {:?}",
+            face.static_abilities
+        );
+        assert!(
+            card_face_gaps(&face).is_empty(),
+            "CantSacrifice should be covered by is_data_carrying_static(): {:?}",
+            card_face_gaps(&face)
+        );
+    }
+
     /// The `fmt_quantity_ref` `PreviousEffectAmount` arms are ORDER-DEPENDENT:
     /// the `(_, Sum)` arm must stay first so every Excess-channel corpus card
     /// (all of which are `Sum`) keeps rendering the pre-change string. Nothing

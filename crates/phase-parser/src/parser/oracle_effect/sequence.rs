@@ -1804,6 +1804,12 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
     // of turn."), so it stays in the trigger's chunk and reaches the delayed
     // parser with its anaphors bound. See `continues_inline_delayed_body`.
     let mut inline_delayed_sticky = false;
+    // CR 608.2c: once a self-reference possessive (`~'s`) appears in the
+    // current chunk, a bare " and " in that chunk stays inside it ("~'s
+    // controller sacrifices it and draws a card" is one instruction for one
+    // subject). Cleared whenever a chunk is pushed and at every sentence
+    // boundary. See the bare-and site below.
+    let mut self_possessive_holds_bare_and = false;
 
     while let Some(ch) = chars.next() {
         match ch {
@@ -1816,21 +1822,32 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 current.push(ch);
             }
             '\'' if !in_double_quote => {
-                if is_possessive_apostrophe(&current, chars.peek().copied()) {
-                    current.push(ch);
-                } else {
-                    if in_single_quote {
-                        in_single_quote = false;
-                        single_quote_is_ability = false;
-                    } else {
-                        in_single_quote = true;
-                        // Anchor mirrors `extract_token_static_abilities`'s
-                        // single-quote pass: only `with '` / `and '` / `or '` /
-                        // `, '` opens a genuine nested ability span.
-                        single_quote_is_ability = ends_with_single_quote_ability_anchor(&current);
+                match classify_apostrophe(&current, chars.peek().copied()) {
+                    Apostrophe::WordPossessive => {}
+                    // CR 201.5 + CR 201.5c: `~` is the normalized name of the
+                    // object the text is on, so `~'s` is that object's
+                    // possessive, not quoted text (an opening quote follows a
+                    // space or an anchor, never `~`). It opens no quote span;
+                    // it only holds bare-and splitting for the rest of the
+                    // chunk.
+                    Apostrophe::SelfReferencePossessive => {
+                        self_possessive_holds_bare_and = true;
                     }
-                    current.push(ch);
+                    Apostrophe::QuoteMark => {
+                        if in_single_quote {
+                            in_single_quote = false;
+                            single_quote_is_ability = false;
+                        } else {
+                            in_single_quote = true;
+                            // Anchor mirrors `extract_token_static_abilities`'s
+                            // single-quote pass: only `with '` / `and '` / `or '` /
+                            // `, '` opens a genuine nested ability span.
+                            single_quote_is_ability =
+                                ends_with_single_quote_ability_anchor(&current);
+                        }
+                    }
                 }
+                current.push(ch);
             }
             '"' if !in_single_quote => {
                 in_double_quote = !in_double_quote;
@@ -1840,6 +1857,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     if quote_closes_sentence_before_sequence(&current, &remainder) {
                         push_clause_chunk(&mut chunks, &current, Some(ClauseBoundary::Sentence));
                         current.clear();
+                        self_possessive_holds_bare_and = false;
                         while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
                             chars.next();
                         }
@@ -1872,6 +1890,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     push_clause_chunk(&mut chunks, &current, Some(boundary));
                     current.clear();
                     compound_subject_each_sticky = false;
+                    self_possessive_holds_bare_and = false;
                     for _ in 0..chars_to_skip {
                         chars.next();
                     }
@@ -1880,12 +1899,14 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 }
             }
             // A sentence-ending period closes the clause (text-structure rule;
-            // no governing CR). Real quoted ability text in Oracle text always
-            // uses DOUBLE quotes, so a dangling single-quote here can only have
-            // been opened by a possessive/contraction apostrophe (e.g. "~'s
-            // power gains skulk until end of turn. Goad it." — The Master,
-            // Mesmerist). Such a "quote" must not swallow a sentence boundary:
-            // split here and reset the phantom single-quote state.
+            // no governing CR). Top-level quoted ability text uses DOUBLE
+            // quotes, so an open single quote here is either an apostrophe
+            // `classify_apostrophe` reads as a quote mark or an unanchored
+            // nested ability quote (Bloodrage Alpha's "it gains 'When this
+            // creature enters, …'"). Either way the period splits here and the
+            // single-quote state resets; splitting inside such a nested quote
+            // is a known gap. A self-reference possessive (`~'s`) never opens
+            // a quote (see `classify_apostrophe`).
             // `in_double_quote` (a genuine quoted ability) still suppresses the
             // split.
             // CR 111.3 (issue #4605): inside a genuine nested ability quote
@@ -1900,6 +1921,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
             {
                 in_single_quote = false;
                 single_quote_is_ability = false;
+                self_possessive_holds_bare_and = false;
                 let remainder = chars.clone().collect::<String>();
                 if (inline_delayed_sticky
                     || opens_inline_delayed_trigger(&current.to_ascii_lowercase()))
@@ -1941,13 +1963,15 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 if paren_depth == 0 && !in_double_quote && current_ends_with_bare_and(&current) {
                     let remainder: String = chars.clone().collect();
                     let remainder_trimmed = remainder.trim_start();
-                    // CR 608.2c: Card-name possessives like "~'s controller …" open
-                    // quote mode on the apostrophe; suppress bare-and splitting inside
-                    // that quote so "~'s controller sacrifices it and draws a card"
-                    // stays one clause (Hold for Ransom). Zack Fair's counter-move +
-                    // attach tail is the sole exception: split at " and attach an
-                    // Equipment that was attached …" even inside quote mode.
-                    let allow_single_quote_attach_split = in_single_quote
+                    // CR 608.2c: Card-name possessives like "~'s controller …" hold
+                    // bare-and splitting for the rest of their chunk, so "~'s
+                    // controller sacrifices it and draws a card" stays one clause
+                    // (Hold for Ransom); an open single quote holds it too. Zack
+                    // Fair's counter-move + attach tail is the sole exception:
+                    // split at " and attach an Equipment that was attached …" even
+                    // while bare-and splitting is held.
+                    let holds_bare_and = in_single_quote || self_possessive_holds_bare_and;
+                    let allow_held_bare_and_split = holds_bare_and
                         && (starts_attach_equipment_was_attached_clause(remainder_trimmed)
                             // CR 608.2c + CR 113.7a: `~'s controller` is a
                             // complete player predicate, so its chained action
@@ -1958,7 +1982,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 &current,
                                 remainder_trimmed,
                             ));
-                    if !in_single_quote || allow_single_quote_attach_split {
+                    if !holds_bare_and || allow_held_bare_and_split {
                         // Suppress split when "and put" follows "from among" — the
                         // "put into hand / onto battlefield" is part of the same
                         // compound action, not a separate clause.
@@ -2278,6 +2302,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                             push_clause_chunk(&mut chunks, before_and, Some(ClauseBoundary::Comma));
                             current.clear();
                             compound_subject_each_sticky = false;
+                            self_possessive_holds_bare_and = false;
                         } else if !suppress {
                             // CR 508.1d / CR 509.1c: "<subj> gains <keyword> until end
                             // of turn and <attack|must-be-blocked> ... if able" — the
@@ -2315,6 +2340,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 );
                                 current.clear();
                                 compound_subject_each_sticky = false;
+                                self_possessive_holds_bare_and = false;
                                 current.push_str(&prepend);
                             }
                         }
@@ -2851,6 +2877,32 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
             || starts_do_the_same_for_type_before_then(after_then)
         {
             return Some((ClauseBoundary::Then, whitespace_len + "then ".len()));
+        }
+        // Digital-only Alchemy (no CR entry): "draft a card from ~'s spellbook,
+        // then exile it" (Arms Scavenger, Tibalt, Wicked Tormentor) — the
+        // destination rider completes the draft and is consumed by
+        // `try_parse_spellbook_draft`, exactly like the bare-"and" form guarded
+        // by `spellbook_draft_continuation` in `split_clause_sequence`.
+        if is_spellbook_draft_bare_and_prefix(&current_lower)
+            && parse_spellbook_draft_destination_rider(after_then_lower).is_ok()
+        {
+            return None;
+        }
+        // CR 608.2c: "~'s controller sacrifices it, then draws two cards" (Soul
+        // Ransom) / "~'s owner draws a card, then that player may put …"
+        // (Pendant of Prosperity) — the continuation belongs to the source's
+        // controller or owner, a player the chain anchor cannot carry into a
+        // split chunk. Splitting would hand the continuation to the ability's
+        // controller, so keep it glued to its subject (like the Vulcan Mind-Meld
+        // guard above).
+        if alt((
+            tag::<_, _, OracleError<'_>>("~'s controller "),
+            tag("~'s owner "),
+        ))
+        .parse(current_lower.as_str())
+        .is_ok()
+        {
+            return None;
         }
         if starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
@@ -3668,7 +3720,7 @@ fn controlled_creature_each_subject_starts(lower: &str) -> bool {
 }
 
 /// CR 608.2c: Zack Fair — "put ~'s counters … and attach an Equipment that was
-/// attached …". Recognized as a bare-and tail even when ~'s quote mode is active.
+/// attached …". Recognized as a bare-and tail even while a self-reference possessive holds bare-and splitting (`self_possessive_holds_bare_and`).
 fn starts_attach_equipment_was_attached_clause(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let result = tag::<_, _, OracleError<'_>>("attach an equipment that was attached ")
@@ -3705,7 +3757,7 @@ pub(crate) fn starts_bare_and_clause(text: &str) -> bool {
 }
 
 /// CR 608.2c + CR 113.7a: `~'s controller loses 2 life and you draw a card`
-/// contains two actions. Card-name possessives otherwise keep quote mode to
+/// contains two actions. Card-name possessives otherwise hold bare-and splitting to
 /// protect object predicates such as "~'s controller sacrifices it and draws a
 /// card"; admit only the self-source player predicate followed by a normal
 /// imperative clause start.
@@ -4953,13 +5005,32 @@ fn ends_with_single_quote_ability_anchor(current: &str) -> bool {
         .any(|anchor| current.ends_with(anchor))
 }
 
-pub(super) fn is_possessive_apostrophe(current: &str, next: Option<char>) -> bool {
-    let prev = current.chars().last();
-    matches!(
-        (prev, next),
-        (Some(prev), Some(next)) if prev.is_alphanumeric() && next.is_alphanumeric()
-            || prev == 's' && next.is_whitespace()
-    )
+/// How `split_clause_sequence` reads an apostrophe in the text it scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Apostrophe {
+    /// A word's possessive or contraction ("opponent's", "can't", "players'").
+    WordPossessive,
+    /// CR 201.5 + CR 201.5c: the possessive of `~`, the normalized name of the
+    /// object the text is on ("~'s power").
+    SelfReferencePossessive,
+    /// A single quotation mark that opens or closes quoted text.
+    QuoteMark,
+}
+
+/// Classifies the apostrophe that follows `current` (the chunk scanned so far)
+/// and precedes `next`. A structural character test inside the char scanner,
+/// not phrase dispatch.
+fn classify_apostrophe(current: &str, next: Option<char>) -> Apostrophe {
+    match (current.chars().last(), next) {
+        (Some('~'), Some(next)) if next.is_alphanumeric() => Apostrophe::SelfReferencePossessive,
+        (Some(prev), Some(next))
+            if prev.is_alphanumeric() && next.is_alphanumeric()
+                || prev == 's' && next.is_whitespace() =>
+        {
+            Apostrophe::WordPossessive
+        }
+        _ => Apostrophe::QuoteMark,
+    }
 }
 
 pub(super) fn push_clause_chunk(
@@ -6345,6 +6416,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -6393,6 +6465,7 @@ pub(super) fn apply_clause_continuation(
                             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                             enters_attacking: false,
                             enter_with_counters: vec![],
+                            conditional_enter_with_counters: vec![],
                             face_down_profile: None,
                             library_position,
                             library_shuffle: Default::default(),
@@ -6529,6 +6602,7 @@ pub(super) fn apply_clause_continuation(
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: (destination == Zone::Library)
                         .then_some(LibraryPosition::Bottom),
@@ -6871,6 +6945,7 @@ pub(super) fn apply_clause_continuation(
                                 ),
                                 enters_attacking,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile,
                                 library_position: None,
                                 library_shuffle: Default::default(),
@@ -7230,6 +7305,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -7636,6 +7712,7 @@ pub(super) fn apply_clause_continuation(
                                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                                 enters_attacking: false,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile: None,
                                 library_position: (destination == Zone::Library)
                                     .then_some(LibraryPosition::Bottom),
@@ -9356,6 +9433,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::BecomeUnprepared { .. }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::CreateDelayedTrigger { .. }
         | Effect::CreateBoon { .. }
@@ -13356,6 +13434,148 @@ mod tests {
         assert_eq!(
             chunks,
             vec!["~'s controller sacrifices it and draws a card"]
+        );
+    }
+
+    /// Building block: the apostrophe classifier separates the three readings
+    /// across its input range.
+    #[test]
+    fn classify_apostrophe_reads_self_reference_word_possessives_and_quote_marks() {
+        // CR 201.5 + CR 201.5c: `~` is the object's normalized name.
+        assert_eq!(
+            classify_apostrophe("where X is ~", Some('s')),
+            Apostrophe::SelfReferencePossessive
+        );
+        assert_eq!(
+            classify_apostrophe("an opponent", Some('s')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("can", Some('t')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("your opponents", Some(' ')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("a token with ", Some('W')),
+            Apostrophe::QuoteMark
+        );
+        assert_eq!(classify_apostrophe("~", Some(' ')), Apostrophe::QuoteMark);
+        assert_eq!(classify_apostrophe("~", None), Apostrophe::QuoteMark);
+    }
+
+    /// CR 608.2c + CR 701.24a: a self-reference possessive no longer hides the
+    /// ", then shuffle" boundary (Rampant Rejuvenator's dies trigger; Sisay,
+    /// Weatherlight Captain's activated ability).
+    #[test]
+    fn self_reference_possessive_keeps_later_comma_then_boundary() {
+        assert_eq!(
+            clause_texts(
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield, then shuffle"
+            ),
+            vec![
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield",
+                "shuffle",
+            ]
+        );
+        assert_eq!(
+            clause_texts(
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield, then shuffle"
+            ),
+            vec![
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Parity control (Boundless Realms): the same search with no `~'s` has
+    /// the same two-chunk shape.
+    #[test]
+    fn where_x_search_without_self_possessive_splits_then_shuffle() {
+        assert_eq!(
+            clause_texts(
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped, then shuffle"
+            ),
+            vec![
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Building block: double quotes after `~'s` are tracked, so a period
+    /// inside a granted ability's quotes does not cut a stray `"` chunk. No
+    /// printed card reaches the splitter with this shape: the created-token
+    /// head span keeps the printed name in the nearest printed card, Tamiyo,
+    /// Compleated Sage's −7 ("Create Tamiyo's Notebook, … with "Spells you
+    /// cast cost {2} less to cast" and "{T}: Draw a card.""), and Volo,
+    /// Itinerant Scholar's `~'s` sits inside a double-quoted grant.
+    #[test]
+    fn self_reference_possessive_keeps_double_quote_tracking() {
+        let chunks = clause_texts(
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\"",
+        );
+        assert_eq!(chunks.len(), 1, "one token-creation chunk: {chunks:?}");
+        assert_eq!(
+            chunks[0],
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\""
+        );
+    }
+
+    /// Digital-only Alchemy (no CR entry): the draft's destination rider stays
+    /// in the draft chunk on the comma path too (Arms Scavenger, Tibalt,
+    /// Wicked Tormentor), while a non-rider continuation still splits (Key to
+    /// the Archive).
+    #[test]
+    fn spellbook_draft_then_exile_rider_stays_one_chunk() {
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then exile it"),
+            vec!["draft a card from ~'s spellbook, then exile it"]
+        );
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then discard a card"),
+            vec!["draft a card from ~'s spellbook", "discard a card"]
+        );
+    }
+
+    /// CR 608.2c: a ", then" continuation of a source-possessive player head
+    /// stays glued to that head (Soul Ransom; Pendant of Prosperity).
+    #[test]
+    fn source_possessive_player_head_keeps_then_continuation() {
+        assert_eq!(
+            clause_texts("~'s controller sacrifices it, then draws two cards"),
+            vec!["~'s controller sacrifices it, then draws two cards"]
+        );
+        assert_eq!(
+            clause_texts(
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ),
+            vec![
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ]
+        );
+    }
+
+    /// CR 608.2c: a bare "and" in the chunk that holds `~'s` stays held
+    /// (Sokrates, Athenian Teacher; Lesser Werewolf).
+    #[test]
+    fn self_reference_possessive_holds_bare_and_in_its_chunk() {
+        assert_eq!(
+            clause_texts(
+                "~'s controller and that player each draw half that many cards, rounded down"
+            ),
+            vec!["~'s controller and that player each draw half that many cards, rounded down"]
+        );
+        assert_eq!(
+            clause_texts(
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ),
+            vec![
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ]
         );
     }
 
