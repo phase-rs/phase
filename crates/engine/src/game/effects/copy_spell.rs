@@ -1006,6 +1006,15 @@ fn triggering_spell_stack_entry(state: &GameState) -> Option<StackEntry> {
     fallback
 }
 
+/// CR 608.2b + CR 101.2: only live, copyable members create a copy event.
+pub(super) fn is_copyable_stack_member(state: &GameState, id: ObjectId) -> bool {
+    state
+        .stack
+        .iter()
+        .find(|entry| entry.id == id)
+        .is_some_and(|entry| !stack_entry_cant_be_copied(state, entry, state.objects.get(&id)))
+}
+
 /// `object` is the copy source's object, resolved by the caller — the
 /// departed record's object once the spell has left the stack, never a fresh
 /// `state.objects.get(&entry.id)` lookup, which could now name an unrelated

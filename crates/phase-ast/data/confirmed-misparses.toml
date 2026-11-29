@@ -531,7 +531,6 @@ face = [
   { key = "diseased vermin", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, this creature deals X damage to target opponent previously dealt damage by it, where X is the number of infection counters on it."] },
   { key = "disorienting choice", class = "wrong_player", clauses = ["For each opponent, choose up to one target artifact or enchantment that player controls.", "For each permanent chosen this way, its controller may exile it.", "Then if one or more of the chosen permanents are still on the battlefield, you search your library for up to that many land cards, put them onto the battlefield tapped, then shuffle."] },
   { key = "display of dominance", class = "extra_effect", clauses = ["Permanents you control can't be the targets of blue or black spells your opponents control this turn."] },
-  { key = "display of power", class = "wrong_count", clauses = ["Copy any number of target instant and/or sorcery spells."] },
   { key = "disrupting shoal", class = "wrong_count", clauses = ["Counter target spell if its mana value is X."] },
   { key = "dissonant wave", class = "dropped_qualifier", clauses = ["Counter target activated or triggered ability from a noncreature source."] },
   { key = "distortion strike", class = "target_wrong", clauses = ["and can't be blocked this turn."] },
