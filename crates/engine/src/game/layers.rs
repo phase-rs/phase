@@ -9688,7 +9688,8 @@ fn expand_granted_activated_abilities(
                     host_source_id,
                     recipient_controller,
                 );
-                // CR 607.2a: the provider scan reads the host's pile once, not per provider.
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
                 let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
                 let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids
@@ -9868,7 +9869,8 @@ fn expand_granted_triggered_abilities(
                     host_source_id,
                     recipient_controller,
                 );
-                // CR 607.2a: the provider scan reads the host's pile once, not per provider.
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
                 let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
                 let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids

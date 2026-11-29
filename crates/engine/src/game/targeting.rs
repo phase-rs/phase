@@ -2998,8 +2998,9 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
                 }
                 _ => state.battlefield.iter().copied().collect(),
             };
-            // CR 607.2a: a tracked set can hold exile cards; a pile filter over it reads the
-            // link store once for the scan.
+            // CR 607.2a: a tracked set can hold exile cards; a pile filter over it reads
+            // direct `ExiledBySource` membership from the link store once for the scan, not
+            // per candidate.
             super::filter::with_scan_linked_pile(state, &effective_filter, ctx, |scan_ctx| {
                 target_ids
                     .into_iter()

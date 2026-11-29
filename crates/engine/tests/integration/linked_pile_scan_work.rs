@@ -170,7 +170,8 @@ fn scans_of<R>(measured: impl FnOnce() -> R) -> (R, usize) {
 }
 
 /// CR 607.2a + CR 400.7: the live-link reading (no trigger source) of Idol's pool over an exile
-/// population reads the link store once, at 4 and at 40 non-pile exile cards alike.
+/// population: its direct `ExiledBySource` membership reads the link store once, and still does
+/// at 4 and at 40 non-pile exile cards alike.
 #[test]
 fn linked_pile_scan_work_live_reading_is_independent_of_candidate_count() {
     let filter = idol_pile_filter();
@@ -192,7 +193,7 @@ fn linked_pile_scan_work_live_reading_is_independent_of_candidate_count() {
 }
 
 /// CR 603.10a + CR 607.2a + CR 400.7: the trigger-bound reading (the ability carries its latched
-/// source) reads the link store once per scan too.
+/// source): its direct `ExiledBySource` membership reads the link store once per scan too.
 #[test]
 fn linked_pile_scan_work_trigger_bound_reading_is_independent_of_candidate_count() {
     let filter = idol_pile_filter();
