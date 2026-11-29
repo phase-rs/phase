@@ -25,7 +25,8 @@ use super::identifiers::{
 };
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
-    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, ZoneSpend,
+    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, SpellProperty,
+    ZoneSpend,
 };
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
@@ -4545,6 +4546,14 @@ pub enum ManaSpendRestriction {
     /// colors" (also "N or more / N or fewer"; colorless = 0). Parameterized over
     /// [`Comparator`] — one variant per color-count reading. `count` is N.
     SpellWithColorCount { comparator: Comparator, count: u32 },
+    /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
+    /// "Spend this mana only to cast your commander" / "spells you don't own" /
+    /// "creature spells with no abilities" / "a spell that's one or more colors
+    /// without {X} in its mana cost". Lowered to
+    /// [`ManaRestriction::OnlyForSpellProperty`](super::mana::ManaRestriction::OnlyForSpellProperty)
+    /// and evaluated against the payment-time
+    /// [`SpellMeta`](super::mana::SpellMeta) snapshot.
+    SpellProperty(SpellProperty),
     /// CR 105.2 + CR 106.6: "Spend this mana only to cast spells of the
     /// source's chosen color." Resolved when the mana is produced; a missing
     /// choice lowers to `ManaRestriction::Impossible`, never to no restriction.
@@ -4658,6 +4667,9 @@ impl ManaSpendRestriction {
             | ManaSpendRestriction::SpellWithManaValue { .. }
             | ManaSpendRestriction::SpellMatchingCostCriteria { .. }
             | ManaSpendRestriction::SpellWithColorCount { .. }
+            // LIVE — the four leaves read facts `build_spell_meta` populates at
+            // every `PaymentContext::Spell` site.
+            | ManaSpendRestriction::SpellProperty(_)
             | ManaSpendRestriction::SpellOfSourceChosenColor
             | ManaSpendRestriction::SpellFromZone(_)
             | ManaSpendRestriction::CannotCastSpellFromZone(_)
@@ -10352,6 +10364,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -11219,6 +11232,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -12848,6 +12862,8 @@ pub enum ObjectScope {
     /// the per-iteration id is absent (a condition/layer read) it reads null →
     /// 0, mirroring [`ObjectScope::Target`]'s fail-closed null read.
     BatchSource,
+    /// CR 701.54a + CR 109.5: The current Ring-bearer of the ability controller.
+    RingBearer,
     /// CR 601.2c + CR 608.2c: The **chain-root** spell/ability's declared object
     /// target — the referent of a demonstrative back-reference ("that artifact",
     /// "that creature") made by a LATER instruction in the same resolution, from
@@ -13491,6 +13507,7 @@ fn object_scope_is_selected_dependent(scope: &ObjectScope) -> bool {
         | ObjectScope::EventSource
         | ObjectScope::EventTarget
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         | ObjectScope::SpecificObject { .. } => false,
     }
 }
@@ -13669,6 +13686,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::Devotion { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::TurnsTaken
@@ -15119,6 +15137,8 @@ pub enum QuantityRef {
     },
     /// CR 700.13: Number of crimes the controller has committed this turn.
     CrimesCommittedThisTurn,
+    /// CR 701.54d + CR 109.5: Completed Ring temptations of the ability controller this game.
+    RingTemptCount,
     /// CR 107.14 + CR 122.1: Number of energy counters the controller has paid
     /// or lost this turn. Reads `Player::energy_paid_or_lost_this_turn`, bumped
     /// on every energy decrement (cost payment or any other removal) and reset
@@ -15633,6 +15653,7 @@ impl QuantityRef {
             | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
             | QuantityRef::EnteredThisTurn { .. }
             | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::TurnsTaken
@@ -15793,6 +15814,7 @@ impl QuantityRef {
             | QuantityRef::EventContextSourceCostX
             | QuantityRef::EventContextSourceModesChosen
             | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::LifeGainedThisTurn { .. }
@@ -15907,6 +15929,7 @@ impl QuantityRef {
             | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
             | QuantityRef::EnteredThisTurn { .. }
             | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::TurnsTaken
@@ -16813,6 +16836,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::PreviousEffectCount | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn | QuantityRef::TurnsTaken | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber | QuantityRef::DescendedThisTurn
@@ -20138,9 +20162,17 @@ impl TapCreaturesAggregate {
 pub enum TapCreaturesRequirement {
     #[serde(rename = "count")]
     Count {
-        #[serde(default = "default_one")]
+        #[serde(
+            default = "default_one",
+            serialize_with = "serialize_fixed_tap_count",
+            deserialize_with = "deserialize_fixed_tap_count"
+        )]
         count: u32,
     },
+    /// CR 107.3a: bind to the X announced before choosing targets.
+    AnnouncedX,
+    /// CR 107.3f: bind to the number selected during resolution.
+    ResolutionX,
     Aggregate {
         stat: TapCreaturesAggregateStat,
         comparator: Comparator,
@@ -20177,10 +20209,10 @@ impl Default for TapCreaturesRequirement {
 /// exists to make unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TapCreaturesSelectionMode {
-    /// A fixed, non-X requirement (`count != u32::MAX`). The chosen count must
+    /// A concrete requirement. The chosen count must
     /// equal `count` exactly (`min_count == count`).
     Fixed,
-    /// CR 107.3a's `u32::MAX` X-sentinel ("Tap X untapped … you control"). The
+    /// CR 107.3f: "Tap X untapped … you control" during resolution. The
     /// chosen count ranges freely over `[0, eligible]` and — if and only if the
     /// mode is `VariableX` — the completion handler binds the resolving
     /// ability's X to the chosen count.
@@ -20212,7 +20244,15 @@ impl TapCreaturesRequirement {
     pub fn fixed_count(&self) -> Option<u32> {
         match self {
             Self::Count { count } => Some(*count),
-            Self::Aggregate { .. } => None,
+            Self::AnnouncedX | Self::ResolutionX | Self::Aggregate { .. } => None,
+        }
+    }
+
+    /// Substitute the X of this activation before surfacing payment.
+    pub fn bind_announced_x(&self, count: u32) -> Self {
+        match self {
+            Self::AnnouncedX => Self::count(count),
+            Self::Count { .. } | Self::ResolutionX | Self::Aggregate { .. } => *self,
         }
     }
 
@@ -20225,13 +20265,11 @@ impl TapCreaturesRequirement {
     /// carries the result through `PayCostKind::TapCreatures`, so downstream
     /// seams never re-derive "is this an X cost" from `min_count == 0` (which an
     /// aggregate selection also has).
-    pub fn selection_mode(&self) -> TapCreaturesSelectionMode {
+    pub fn selection_mode(&self) -> Option<TapCreaturesSelectionMode> {
         match self {
-            // CR 107.3a: `u32::MAX` is the X-sentinel for "Tap X untapped … you
-            // control", whose value the controller announces as the chosen
-            // count rather than reading it off the requirement.
-            Self::Count { count } if *count == u32::MAX => TapCreaturesSelectionMode::VariableX,
-            Self::Count { .. } => TapCreaturesSelectionMode::Fixed,
+            Self::AnnouncedX => None,
+            Self::ResolutionX => Some(TapCreaturesSelectionMode::VariableX),
+            Self::Count { .. } => Some(TapCreaturesSelectionMode::Fixed),
             Self::Aggregate {
                 stat,
                 comparator,
@@ -20242,11 +20280,13 @@ impl TapCreaturesRequirement {
                 // prompt, and a multi-seat team's per-hero prompts are built
                 // directly as VariableX by the payment authority.
                 ..
-            } => TapCreaturesSelectionMode::Aggregate(TapCreaturesAggregate {
-                stat: *stat,
-                comparator: *comparator,
-                value: *value,
-            }),
+            } => Some(TapCreaturesSelectionMode::Aggregate(
+                TapCreaturesAggregate {
+                    stat: *stat,
+                    comparator: *comparator,
+                    value: *value,
+                },
+            )),
         }
     }
 }
@@ -22194,7 +22234,14 @@ where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize as _;
-    let raw: serde_json::Value = serde_json::Value::deserialize(d)?;
+    let mut raw = serde_json::Value::deserialize(d)?;
+    let cost = if raw["type"] == "AbilityCost" {
+        &mut raw["cost"]
+    } else {
+        &mut raw
+    };
+    normalize_legacy_tap_count(cost, Some(LegacyTapCountOwner::Resolution), "PayCost.cost")
+        .map_err(serde::de::Error::custom)?;
     // Try the modern AbilityCost shape first.
     if let Ok(cost) = serde_json::from_value::<AbilityCost>(raw.clone()) {
         return Ok(cost);
@@ -22203,6 +22250,71 @@ where
     let legacy: LegacyPaymentCost =
         serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
     Ok(legacy.into_ability_cost())
+}
+
+// LEGACY_TAP_COUNT_X_2026Q4: the count was shared by two distinct timings.
+const _LEGACY_TAP_COUNT_X_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 149,
+        "LEGACY_TAP_COUNT_X_2026Q4: remove contextual tap-count decoding; see docs/LEGACY-COMPAT.md"
+    );
+};
+
+/// Recognize only the two historical encodings on a TapCreatures cost leaf.
+pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
+    let max = Some(u64::from(u32::MAX));
+    value["type"] == "TapCreatures"
+        && (value["count"].as_u64() == max
+            || value["requirement"].as_u64() == max
+            || (value["requirement"]["requirement"] == "count"
+                && value["requirement"]["count"].as_u64() == max))
+}
+
+#[derive(Clone, Copy)]
+enum LegacyTapCountOwner {
+    Activation,
+    Resolution,
+}
+
+fn normalize_legacy_tap_count(
+    value: &mut serde_json::Value,
+    owner: Option<LegacyTapCountOwner>,
+    path: &str,
+) -> Result<(), String> {
+    if is_legacy_tap_count_x(value) {
+        let tag = match owner {
+            Some(LegacyTapCountOwner::Activation) => "announced_x",
+            Some(LegacyTapCountOwner::Resolution) => "resolution_x",
+            None => {
+                return Err(format!(
+                    "{path}: legacy tap X has no supported payment owner"
+                ))
+            }
+        };
+        let Some(fields) = value.as_object_mut() else {
+            return Err(format!("{path}: legacy tap X must be an object"));
+        };
+        if fields.contains_key("count") && fields.contains_key("requirement") {
+            return Err(format!("{path}: duplicate legacy tap X requirement"));
+        }
+        fields.remove("count");
+        fields.insert(
+            "requirement".into(),
+            serde_json::json!({ "requirement": tag }),
+        );
+    } else if matches!(value["type"].as_str(), Some("Composite" | "OneOf")) {
+        if let Some(legs) = value
+            .get_mut("costs")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for (index, leg) in legs.iter_mut().enumerate() {
+                normalize_legacy_tap_count(leg, owner, &format!("{path}.costs[{index}]"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// CR 118.1: Legacy shadow type used ONLY by `deserialize_pay_cost_compat` to
@@ -22377,6 +22489,28 @@ impl LibraryPosition {
             Self::BeneathTop { depth } => matches!(depth, QuantityExpr::Fixed { .. }),
             Self::RandomWithinTop { .. } => false,
         }
+    }
+}
+
+/// How [`Effect::RememberCard`] combines a new record with the source's earlier
+/// `ChosenAttribute::Card` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "type")]
+pub enum RememberRetention {
+    /// CR 608.2c: "the last chosen card" (Koh, the Face Stealer) — the new
+    /// record supersedes any earlier one.
+    #[default]
+    Replace,
+    /// CR 607.1: a linked ability refers to every object its paired ability
+    /// affected, so each record joins the earlier ones ("the Borg assimilated
+    /// with this Saga" after a copied chapter I — The Best of Both Worlds).
+    Accumulate,
+}
+
+impl RememberRetention {
+    /// Serde skip-helper: `Replace` is the default and is omitted from JSON.
+    pub fn is_replace(&self) -> bool {
+        matches!(self, Self::Replace)
     }
 }
 
@@ -24590,6 +24724,12 @@ pub enum Effect {
         /// graveyard to the battlefield. They enter with a finality counter."
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 122.1 + CR 614.1c: Entry-time counters gated on each entering
+        /// object's characteristics during a mass zone move. Each entry is
+        /// `(filter, counter_type, count)` and is resolved independently per
+        /// member, before that member enters the destination zone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditional_enter_with_counters: Vec<(TargetFilter, CounterType, QuantityExpr)>,
         /// CR 708.2a + CR 708.3: when `Some`, each object that enters the
         /// battlefield via this move is turned face down (before entry, CR
         /// 708.3) with these characteristics. `None` = normal face-up entry.
@@ -26993,14 +27133,21 @@ pub enum Effect {
     /// `target` reads the chosen object(s) — Koh passes
     /// `TrackedSet { id: TrackedSetId(0) }` (the resolution chain's published
     /// pick, resolved via `resolve_tracked_set_sentinel`); the single recorded
-    /// card replaces any prior `ChosenAttribute::Card` (replace-on-rechoose).
+    /// card replaces any prior `ChosenAttribute::Card` (replace-on-rechoose)
+    /// unless `retention` says to accumulate.
     /// CR 400.7: the stored value is the chosen object's
     /// `ObjectIncarnationRef` pin (id + incarnation at choice time), so an
     /// object that left and returned at the same storage id is a new object and
     /// no longer matches; a reader that needs the object in a specific zone
     /// composes `FilterProp::InZone` at its emission site.
+    /// `retention` decides whether the record replaces the source's earlier
+    /// record (Koh's "the last chosen card") or joins it (CR 607.1: every
+    /// object a linked ability affected — "the Borg assimilated with this
+    /// Saga").
     RememberCard {
         target: TargetFilter,
+        #[serde(default, skip_serializing_if = "RememberRetention::is_replace")]
+        retention: RememberRetention,
     },
     /// CR 106.1b + CR 602.2b + CR 608.2c: Record the mana type(s) spent to pay
     /// this resolving ability's OWN activation cost onto its source as
@@ -30105,6 +30252,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::TurnsTaken
@@ -30139,6 +30287,7 @@ fn object_scope_recipient_read(scope: &ObjectScope) -> RecipientRead {
         | ObjectScope::OtherRevealedCard
         | ObjectScope::OwnedLinkedExileCard
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         | ObjectScope::ChainRootTarget
         | ObjectScope::GrantingObject
         | ObjectScope::SpecificObject { .. } => RecipientRead::Unread,
@@ -30509,9 +30658,39 @@ where
         Tagged(TapCreaturesRequirement),
     }
     Ok(match Repr::deserialize(deserializer)? {
-        Repr::Legacy(count) => TapCreaturesRequirement::Count { count },
+        Repr::Legacy(count) => {
+            TapCreaturesRequirement::count(validate_fixed_tap_count::<D::Error>(count)?)
+        }
         Repr::Tagged(req) => req,
     })
+}
+
+fn deserialize_fixed_tap_count<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    validate_fixed_tap_count(u32::deserialize(deserializer)?)
+}
+
+fn serialize_fixed_tap_count<S>(count: &u32, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    if *count == u32::MAX {
+        return Err(serde::ser::Error::custom(
+            "legacy tap X cannot be serialized as a fixed count",
+        ));
+    }
+    serializer.serialize_u32(*count)
+}
+
+fn validate_fixed_tap_count<E: serde::de::Error>(count: u32) -> Result<u32, E> {
+    if count == u32::MAX {
+        return Err(E::custom(
+            "legacy tap-X count requires a verified cost owner",
+        ));
+    }
+    Ok(count)
 }
 
 fn default_player_filter_controller() -> PlayerFilter {
@@ -31694,6 +31873,24 @@ impl TargetFilter {
                 .iter()
                 .all(TargetFilter::references_exiled_by_source),
             TargetFilter::TrackedSetFiltered { filter, .. } => filter.references_exiled_by_source(),
+            _ => false,
+        }
+    }
+
+    /// Whether this filter reads the source's remembered-object record
+    /// (`TargetFilter::ChosenCard`) — the companion of
+    /// [`Self::references_exiled_by_source`] for a record written by
+    /// `Effect::RememberCard` instead of the linked exile ledger.
+    pub fn references_chosen_card(&self) -> bool {
+        match self {
+            TargetFilter::ChosenCard => true,
+            TargetFilter::And { filters } => {
+                filters.iter().any(TargetFilter::references_chosen_card)
+            }
+            TargetFilter::Or { filters } => {
+                filters.iter().all(TargetFilter::references_chosen_card)
+            }
+            TargetFilter::TrackedSetFiltered { filter, .. } => filter.references_chosen_card(),
             _ => false,
         }
     }
@@ -33247,7 +33444,7 @@ impl Effect {
             | Effect::Scry { target, .. }
             | Effect::Surveil { target, .. }
             | Effect::Pump { target, .. }
-            | Effect::RememberCard { target }
+            | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
             | Effect::Regenerate { target, .. }
@@ -33925,7 +34122,7 @@ impl Effect {
             | Effect::Scry { target, .. }
             | Effect::Surveil { target, .. }
             | Effect::Pump { target, .. }
-            | Effect::RememberCard { target }
+            | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
             | Effect::Regenerate { target, .. }
@@ -35536,10 +35733,14 @@ macro_rules! define_effect_quantity_walk {
             }
             Effect::ChangeZoneAll {
                 enter_with_counters,
+                conditional_enter_with_counters,
                 library_position,
                 ..
             } => {
                 for (_, q) in enter_with_counters {
+                    f(q);
+                }
+                for (_, _, q) in conditional_enter_with_counters {
                     f(q);
                 }
                 if let Some(position) = library_position {
@@ -39038,7 +39239,7 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
     #[serde(default)]
-    cost: Option<AbilityCost>,
+    cost: Option<serde_json::Value>,
     #[serde(default)]
     sub_ability: Option<Box<AbilityDefinition>>,
     #[serde(default)]
@@ -39140,6 +39341,17 @@ struct AbilityDefinitionDe {
 impl<'de> Deserialize<'de> for AbilityDefinition {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let de = AbilityDefinitionDe::deserialize(deserializer)?;
+        let cost = de
+            .cost
+            .map(|mut raw| {
+                let owner =
+                    (de.kind == AbilityKind::Activated).then_some(LegacyTapCountOwner::Activation);
+                normalize_legacy_tap_count(&mut raw, owner, "AbilityDefinition.cost")?;
+                serde_json::from_value(raw)
+                    .map_err(|error| format!("AbilityDefinition.cost: {error}"))
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
         let mut activation_restrictions = de.activation_restrictions;
         // CR 602.5d: migrate the legacy `sorcery_speed: bool` into the single
         // authority `activation_restrictions` (dedup if already present).
@@ -39154,7 +39366,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             reads_chosen_group: de.reads_chosen_group,
             declares_return_result: de.declares_return_result,
             reads_return_result: de.reads_return_result,
-            cost: de.cost,
+            cost,
             sub_ability: de.sub_ability,
             else_ability: de.else_ability,
             duration: de.duration,
@@ -39364,12 +39576,15 @@ impl SiblingCondition {
 }
 
 /// CR 608.2c: whether a chained node is its own instruction or one slot of the
-/// target list its previous sibling opened. "Destroy target artifact, target
+/// list its previous sibling opened. "Destroy target artifact, target
 /// creature, target enchantment, and target land" (Decimate) is one instruction
 /// lowered as four chained `Destroy` nodes; every node after the first is a
-/// `ListSlot`. Minted only by the parser's list splitters
-/// (`multi_target_list::try_split_multi_target_list` and the verbless conjunct
-/// of `try_split_targeted_compound`), never by a "then" chain, which is a
+/// `ListSlot`. So is every later kind of a counter list ("Put a +1/+1 counter
+/// and a lifelink counter on target creature", Unexpected Fangs). Minted only
+/// by the parser's list splitters (`multi_target_list::try_split_multi_target_list`,
+/// the verbless conjunct of `try_split_targeted_compound`, the counter-kind list
+/// `imperative::lower_put_counter_list`, and the fixed conjunct of
+/// `try_parse_put_counter_choice`), never by a "then" chain, which is a
 /// sequence of separate instructions. Orthogonal to `SubAbilityLink`, whose
 /// `ContinuationStep` covers both "," and "then" joins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -39377,8 +39592,9 @@ pub enum InstructionJoin {
     /// The node is an instruction of its own.
     #[default]
     Own,
-    /// The node is a further target slot of the instruction its immediately
-    /// preceding sibling began (same verb, same sentence).
+    /// The node is a further slot of the instruction its immediately
+    /// preceding sibling began (same verb, same sentence): a further target of
+    /// a target list, or a further kind of a counter list.
     ListSlot,
 }
 
@@ -42154,6 +42370,139 @@ pub enum TriggerConditionAnchor<'a> {
 }
 
 impl TriggerCondition {
+    /// THE `TriggerCondition` tree traversal: visits every LEAF in Oracle order,
+    /// descending through the combinators (`And`, `Or`, `Not`, `EventTime`), and
+    /// stops early when `visit` returns `ControlFlow::Break`. Mirrors
+    /// `StaticCondition::walk_leaves`.
+    ///
+    /// Exhaustive by design — no wildcard arm. A future variant that nests a
+    /// `TriggerCondition` is a COMPILE ERROR here, forcing an explicit
+    /// descend-or-leaf decision instead of a silent "no such leaf".
+    ///
+    /// `EventTime` is structure, not a leaf: it changes WHEN the wrapped
+    /// condition is read (CR 603.4), not what it reads.
+    ///
+    /// Unmigrated ad-hoc recursions remain (`trigger_condition_reads_filter_population`,
+    /// `extract_trigger_condition_features`, `ability_visit::trigger_condition`);
+    /// they are candidate future consumers.
+    ///
+    /// Takes `&mut dyn FnMut`: the recursive call would otherwise monomorphize
+    /// infinitely.
+    fn walk_leaves<'a>(
+        &'a self,
+        visit: &mut dyn FnMut(&'a TriggerCondition) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        match self {
+            // Boolean combinators and the evaluation-time wrapper are STRUCTURE,
+            // not leaves: descend, never visit.
+            TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
+                for condition in conditions {
+                    condition.walk_leaves(visit)?;
+                }
+                ControlFlow::Continue(())
+            }
+            TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
+                condition.walk_leaves(visit)
+            }
+            // Every non-combinator variant is a leaf, listed one by one.
+            TriggerCondition::GainedLife { .. }
+            | TriggerCondition::LostLife
+            | TriggerCondition::Descended
+            | TriggerCondition::ControlsType { .. }
+            | TriggerCondition::NoSpellsCastLastTurn
+            | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+            | TriggerCondition::DuringPlayersTurn { .. }
+            | TriggerCondition::SourceEnteredThisTurn
+            | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::ChoseOtherRingBearer
+            | TriggerCondition::ChoseRingBearer
+            | TriggerCondition::EchoDue
+            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::SolveConditionMet
+            | TriggerCondition::ClassLevelGE { .. }
+            | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::AttractionVisitRoll { .. }
+            | TriggerCondition::WasCast { .. }
+            | TriggerCondition::WasPlayed
+            | TriggerCondition::AdditionalCostPaid { .. }
+            | TriggerCondition::SourceIsAttacking { .. }
+            | TriggerCondition::CastVariantPaid { .. }
+            | TriggerCondition::CastVariantPaidPersistent { .. }
+            | TriggerCondition::ActivatedAbilityIsNonMana
+            | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+            | TriggerCondition::DealtDamageBySourceThisTurn
+            | TriggerCondition::DealtDamageThisTurnBySource { .. }
+            | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+            | TriggerCondition::WasType { .. }
+            | TriggerCondition::LifeTotalGE { .. }
+            | TriggerCondition::ControlCount { .. }
+            | TriggerCondition::ControlsNone { .. }
+            | TriggerCondition::AttackedThisTurn
+            | TriggerCondition::FirstCombatPhaseOfTurn
+            | TriggerCondition::CastSpellThisTurn { .. }
+            | TriggerCondition::QuantityComparison { .. }
+            | TriggerCondition::QuantityQuality { .. }
+            | TriggerCondition::HasMaxSpeed
+            | TriggerCondition::IsMonarch { .. }
+            | TriggerCondition::IsPoisoned { .. }
+            | TriggerCondition::IsDefendingPlayer { .. }
+            | TriggerCondition::HasBoon { .. }
+            | TriggerCondition::IsInitiative
+            | TriggerCondition::NoMonarch
+            | TriggerCondition::WasStartingPlayer { .. }
+            | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+            | TriggerCondition::HasCityBlessing
+            | TriggerCondition::HasEnduringStory
+            | TriggerCondition::CompletedDungeon { .. }
+            | TriggerCondition::SourceIsTapped
+            | TriggerCondition::SourceIsTransformed
+            | TriggerCondition::SourceIsFaceUp
+            | TriggerCondition::SourceIsFaceDown
+            | TriggerCondition::SourceInZone { .. }
+            | TriggerCondition::CounterAddedThisTurn
+            | TriggerCondition::LostLifeLastTurn
+            | TriggerCondition::DefendingPlayerControlsNone { .. }
+            | TriggerCondition::TributeNotPaid
+            | TriggerCondition::CastDuringPhase { .. }
+            | TriggerCondition::CurrentPhaseIs { .. }
+            | TriggerCondition::CastTimingPermission { .. }
+            | TriggerCondition::ManaColorSpent { .. }
+            | TriggerCondition::ManaSpentCondition { .. }
+            | TriggerCondition::HadCounters { .. }
+            | TriggerCondition::ControlsCommander { .. }
+            | TriggerCondition::IsRenowned { .. }
+            | TriggerCondition::HasCounters { .. }
+            | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+            | TriggerCondition::ZoneChangeObjectIsTapped
+            | TriggerCondition::SourceMatchesFilter { .. }
+            | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+            | TriggerCondition::EventObjectMatchesFilter { .. }
+            | TriggerCondition::DamagedPlayerIsEventSourceOwner
+            | TriggerCondition::ChosenLabelIs { .. }
+            | TriggerCondition::AttackersDeclaredCount { .. }
+            | TriggerCondition::ExceptFirstDrawInDrawStep
+            | TriggerCondition::PlacedByAbilitySource
+            | TriggerCondition::AddedManaWithThisAbilityThisTurn
+            | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+            | TriggerCondition::TriggeringSpellMatchesFilter { .. } => visit(self),
+        }
+    }
+
+    /// True when some LEAF of this condition satisfies `predicate`.
+    /// Short-circuiting projection of `walk_leaves`; combinator nodes are never
+    /// passed to `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&TriggerCondition) -> bool) -> bool {
+        self.walk_leaves(&mut |leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
@@ -42302,6 +42651,10 @@ pub enum ReplacementCondition {
     /// Every child condition must match for the replacement to apply.
     And {
         conditions: Vec<ReplacementCondition>,
+    },
+    /// Invert a recognized replacement applicability check before ordering (CR 616.1).
+    Not {
+        condition: Box<ReplacementCondition>,
     },
     /// "unless you control a [subtype] or a [subtype]"
     /// Replacement is suppressed if the controller controls any permanent with a listed subtype.
@@ -42594,6 +42947,51 @@ pub enum ReplacementCondition {
     /// Using this variant lets the replacement be recognized for coverage while deferring
     /// the condition evaluation.
     Unrecognized { text: String },
+}
+
+impl ReplacementCondition {
+    /// Find the first unsupported predicate for eligibility and coverage checks.
+    pub fn first_unrecognized(&self) -> Option<&str> {
+        match self {
+            Self::Unrecognized { text } => Some(text),
+            Self::And { conditions } => conditions.iter().find_map(Self::first_unrecognized),
+            Self::Not { condition } => condition.first_unrecognized(),
+            Self::OnlyIfStatic { condition } => condition.unrecognized_texts().into_iter().next(),
+            Self::UnlessControlsSubtype { .. }
+            | Self::UnlessControlsOtherLeq { .. }
+            | Self::UnlessControlsMatching { .. }
+            | Self::UnlessControlsCountMatching { .. }
+            | Self::UnlessPlayerLifeAtMost { .. }
+            | Self::UnlessMultipleOpponents
+            | Self::UnlessYourTurn
+            | Self::UnlessQuantity { .. }
+            | Self::OnlyIfQuantity { .. }
+            | Self::HasMaxSpeed
+            | Self::CastViaEscape
+            | Self::CastVariantPaid { .. }
+            | Self::TurnUpCostSourcePaid { .. }
+            | Self::CastFromZone { .. }
+            | Self::EnteredFromZone { .. }
+            | Self::YouAttackedThisTurn
+            | Self::OpponentDamagedThisTurn
+            | Self::CastViaKicker { .. }
+            | Self::SourceTappedState { .. }
+            | Self::DealtDamageThisTurnBySource { .. }
+            | Self::EventSourceControlledBy { .. }
+            | Self::EffectCausedDiscard
+            | Self::EffectCausedPlacement
+            | Self::OnlyExtraTurn
+            | Self::TokenSubtypeMatches { .. }
+            | Self::TokenCoreTypeMatches { .. }
+            | Self::FirstTokenCreationEachTurn { .. }
+            | Self::ExceptFirstDrawInDrawStep
+            | Self::IfControlsMatching { .. }
+            | Self::ClassLevelGE { .. }
+            | Self::DuringUntapStep
+            | Self::DuringDrawStep { .. }
+            | Self::ControllerControlsSource { .. } => None,
+        }
+    }
 }
 
 /// The historical wire shape of `NthSpellThisTurn` (and `NthDrawThisTurn`) represented an
@@ -49776,6 +50174,11 @@ mod tests {
             count: 2,
         }
         .is_coverage_supported());
+        // CR 106.6: the four spell-property leaves are all production-live —
+        // `build_spell_meta` populates the facts at every spell payment site.
+        assert!(
+            ManaSpendRestriction::SpellProperty(SpellProperty::NoAbilities).is_coverage_supported()
+        );
         assert!(ManaSpendRestriction::SpellFromZone(ZoneSpend {
             zone: Zone::Graveyard,
             polarity: ZoneSpendPolarity::From,
@@ -51581,6 +51984,68 @@ mod tests {
         let json = serde_json::to_string(&costs).unwrap();
         let deserialized: Vec<AbilityCost> = serde_json::from_str(&json).unwrap();
         assert_eq!(costs, deserialized);
+    }
+
+    #[test]
+    fn tap_x_requirement_roundtrip_preserves_binding_time() {
+        for (requirement, tag, mode) in [
+            (TapCreaturesRequirement::AnnouncedX, "announced_x", None),
+            (
+                TapCreaturesRequirement::ResolutionX,
+                "resolution_x",
+                Some(TapCreaturesSelectionMode::VariableX),
+            ),
+        ] {
+            let cost = AbilityCost::TapCreatures {
+                requirement,
+                filter: TypedFilter::new(TypeFilter::Artifact)
+                    .controller(ControllerRef::You)
+                    .into(),
+            };
+            let encoded = serde_json::to_value(&cost).unwrap();
+            assert_eq!(
+                encoded["requirement"],
+                serde_json::json!({"requirement": tag})
+            );
+            assert_eq!(
+                serde_json::from_value::<AbilityCost>(encoded).unwrap(),
+                cost
+            );
+            assert_eq!(requirement.selection_mode(), mode);
+        }
+        assert_eq!(
+            TapCreaturesRequirement::AnnouncedX
+                .bind_announced_x(0)
+                .selection_mode(),
+            Some(TapCreaturesSelectionMode::Fixed)
+        );
+        assert_eq!(
+            TapCreaturesRequirement::ResolutionX.bind_announced_x(2),
+            TapCreaturesRequirement::ResolutionX
+        );
+    }
+
+    #[test]
+    fn standalone_tap_cost_rejects_legacy_symbolic_count() {
+        for legacy in [
+            r#"{"type":"TapCreatures","count":4294967295,"filter":{"type":"Any"}}"#,
+            r#"{"type":"TapCreatures","requirement":{"requirement":"count","count":4294967295},"filter":{"type":"Any"}}"#,
+        ] {
+            assert!(serde_json::from_str::<AbilityCost>(legacy).is_err());
+        }
+        let invalid = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(u32::MAX),
+            filter: TargetFilter::Any,
+        };
+        assert!(serde_json::to_value(invalid).is_err());
+        let fixed = r#"{"type":"TapCreatures","count":2,"filter":{"type":"Any"}}"#;
+        assert_eq!(
+            serde_json::from_str::<AbilityCost>(fixed).unwrap(),
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::count(2),
+                filter: TargetFilter::Any,
+            }
+        );
     }
 
     #[test]
@@ -55029,6 +55494,7 @@ mod static_condition_traversal_tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::PerObject,
@@ -55049,6 +55515,7 @@ mod static_condition_traversal_tests {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -55837,6 +56304,110 @@ mod cycling_quantity_serde_tests {
                 scope: CountScope::Controller,
                 filter: None
             },
+        );
+    }
+}
+
+/// CR 603.4: `TriggerCondition::walk_leaves` / `any_leaf` find a leaf under
+/// every combinator (`And`, `Or`, `Not`, `EventTime`), visit siblings in
+/// Oracle order, and stop early.
+#[cfg(test)]
+mod trigger_condition_traversal_tests {
+    use super::*;
+
+    /// `And[ Or[ Not(EventTime(probe)), <filler> ], <filler> ]`: the probe sits
+    /// under all four structural variants, with sibling leaves on both sides.
+    fn nested_under_every_combinator(probe: TriggerCondition) -> TriggerCondition {
+        TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::Or {
+                    conditions: vec![
+                        TriggerCondition::Not {
+                            condition: Box::new(TriggerCondition::EventTime {
+                                condition: Box::new(probe),
+                            }),
+                        },
+                        TriggerCondition::LostLife,
+                    ],
+                },
+                TriggerCondition::Descended,
+            ],
+        }
+    }
+
+    fn is_first_time_counters(leaf: &TriggerCondition) -> bool {
+        matches!(leaf, TriggerCondition::FirstTimeObjectCountersAddedThisTurn)
+    }
+
+    #[test]
+    fn any_leaf_finds_a_leaf_under_every_combinator() {
+        let tree =
+            nested_under_every_combinator(TriggerCondition::FirstTimeObjectCountersAddedThisTurn);
+        assert!(
+            tree.any_leaf(is_first_time_counters),
+            "the leaf under And(Or(Not(EventTime(..)))) must be found, got {tree:?}"
+        );
+    }
+
+    #[test]
+    fn any_leaf_is_false_when_no_leaf_matches() {
+        let tree = nested_under_every_combinator(TriggerCondition::SourceIsTapped);
+        assert!(
+            !tree.any_leaf(is_first_time_counters),
+            "no leaf of {tree:?} is the probe"
+        );
+    }
+
+    #[test]
+    fn any_leaf_visits_a_root_leaf() {
+        assert!(
+            TriggerCondition::FirstTimeObjectCountersAddedThisTurn.any_leaf(is_first_time_counters)
+        );
+    }
+
+    #[test]
+    fn walk_leaves_visits_in_oracle_order_and_stops_early() {
+        let tree = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Not {
+                    condition: Box::new(TriggerCondition::Or {
+                        conditions: vec![TriggerCondition::Descended, TriggerCondition::EchoDue],
+                    }),
+                },
+            ],
+        };
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert!(flow.is_continue());
+        assert_eq!(
+            seen,
+            vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Descended,
+                TriggerCondition::EchoDue,
+            ],
+            "every leaf, in Oracle order, and no combinator"
+        );
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            if *leaf == TriggerCondition::Descended {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert!(flow.is_break());
+        assert_eq!(
+            seen,
+            vec![TriggerCondition::LostLife, TriggerCondition::Descended],
+            "the walk stops at the breaking leaf and never visits the later sibling"
         );
     }
 }

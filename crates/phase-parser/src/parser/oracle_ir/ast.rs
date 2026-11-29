@@ -959,14 +959,7 @@ pub(crate) enum ImperativeFamilyAst {
     /// invent one, and do not reuse Recruit's `CR 701.70a` — that number is
     /// Recruit's, not assimilate's.
     Assimilate {
-        /// The card the keyword action moves — "target creature card from an
-        /// opponent's graveyard" (CR 115.2: a non-battlefield-zone target).
-        target: TargetFilter,
-        /// CR 115.2 + CR 607.2a: `None` for the graveyard form (the zone
-        /// constraint travels on the target filter); `Some(Exile)` for the
-        /// linked-exile form ("a creature card exiled with it"), an untargeted
-        /// off-battlefield pick made while the ability resolves (CR 608.2d).
-        origin: Option<Zone>,
+        operand: AssimilateOperand,
     },
     /// CR 509.1c: Block this turn/combat if able.
     ForceBlock {
@@ -1997,6 +1990,34 @@ pub(crate) enum HandRevealImperativeAst {
     RevealObject { target: TargetFilter },
 }
 
+/// What an `assimilate` instruction acts on. The two printed reminder texts
+/// split on where the object is: a card outside the battlefield is "put onto
+/// the battlefield under your control with a +1/+1 counter"; a permanent is
+/// "gain control of it and put a +1/+1 counter on it". Both then make it "a
+/// Borg artifact creature [that] loses all other creature types".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) enum AssimilateOperand {
+    /// CR 110.2a + CR 122.1: a card the instruction puts onto the battlefield —
+    /// a graveyard target (Borg Queen, Perfection Manifest), a card linked to
+    /// the source by exile (CR 607.2a: "a creature card exiled with it" —
+    /// Assimilation Assessor, Borg Cube), or the card an earlier instruction
+    /// found (CR 608.2c: "that card" — The Borg Queen). `origin` is the zone the
+    /// card is moved from when the operand fixes it (`Exile` for the linked
+    /// exile set); `None` leaves the zone on the filter.
+    Card {
+        target: TargetFilter,
+        origin: Option<Zone>,
+    },
+    /// CR 701.20a + CR 608.2d: "one of the [type] cards revealed this way" —
+    /// the controller chooses one card from the pool a preceding reveal
+    /// revealed (Gift of Perfection), then assimilates it as a `Card`.
+    ChosenRevealed { choose: Box<ChooseImperativeAst> },
+    /// CR 613.1b + CR 122.1: a permanent the instruction's controller gains
+    /// control of (The Best of Both Worlds: "assimilate target nonartifact
+    /// creature an opponent controls").
+    Permanent { target: TargetFilter },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) enum ChooseImperativeAst {
     /// CR 609.7a: "choose a source [you control|...]" — interactive damage-source
@@ -2089,6 +2110,17 @@ pub(crate) enum ChooseImperativeAst {
         target: TargetFilter,
         domain: CounterKindDomain,
         chooser: CounterKindChooser,
+    },
+    /// CR 115.1 + CR 608.2d + CR 122.1: "choose a counter on target <object>"
+    /// (Dathon, His Heart Open; Ichormoon Gauntlet; Clockspinning). The object
+    /// is a declared target, designated when the ability is put on the stack;
+    /// the kind of counter on it is chosen while the ability resolves. The
+    /// clause itself lowers to both: a `TargetOnly` owning the declared slot
+    /// and, chained beneath it, a `ChooseCounterKind` over that same target
+    /// (`ParentTarget`), so the choice's object is bound by the clause that
+    /// prints it rather than inferred from neighbouring instructions.
+    CounterKindOnTarget {
+        target: TargetFilter,
     },
     /// CR 115.1 + CR 608.2d: A standalone, NON-target battlefield-object choice
     /// ("choose a creature an opponent controls"). The chooser is the ability's
@@ -2462,9 +2494,12 @@ pub(crate) enum ZoneCounterImperativeAst {
     },
     /// CR 122.1 + CR 608.2d (Clockspinning sentence 2): "Remove that counter ...
     /// or put another of those counters on it." The single target object is
-    /// established by the preceding `TargetOnly` clause; this clause only records
-    /// the operation set the controller may choose among at resolution. Lowers to
-    /// `Effect::ChooseCounterAdjustment` (which has no target slot of its own).
+    /// established by the preceding `TargetOnly` clause, and the counter kind by
+    /// the `ChooseCounterKind` chained beneath it (sentence 1, "Choose a counter
+    /// on target ...", `ChooseImperativeAst::CounterKindOnTarget`); this clause
+    /// only records the operation set the controller may choose among at
+    /// resolution, over that chosen kind. Lowers to `Effect::ChooseCounterAdjustment`
+    /// (which has no target slot of its own).
     ChooseCounterAdjustment {
         adjustment: CounterAdjustment,
         counter_type: Option<CounterType>,

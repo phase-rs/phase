@@ -57,10 +57,10 @@ use super::lower::{
     fold_exile_resolving_rider, fold_search_choose_type_conditional_destination,
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
-    is_exile_until_cast_bottom_cleanup, is_land_enters_tapped_rider,
+    is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
-    normalize_exile_until_cast_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
+    normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     parse_controlled_by_different_players_target_constraint,
     parse_same_zone_owner_target_constraint, parse_total_mana_value_target_constraint,
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
@@ -833,6 +833,10 @@ pub(super) enum AntecedentSelector {
     /// selector is accepted KNOWINGLY: the alternative is leaving a raw positional
     /// scan in the assembler, which reintroduces exactly the coupling U6 removes.
     Between { anchor: NodeId },
+    /// The node a clause body emitted, named by the parser's declared antecedent
+    /// `ClauseId` (CR 608.2c). Resolved over emission provenance, never by a
+    /// shape search of the output: the parser has already said which clause.
+    Clause(ClauseId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1411,6 +1415,12 @@ impl AssemblyEnv {
                 }
                 anchor_pos.and_then(|a| ((a + 1)..defs.len()).find(|i| passes(*i)))
             }
+            AntecedentSelector::Clause(clause) => self
+                .arena
+                .order
+                .iter()
+                .position(|id| self.arena.node(*id).prov.origin == Some(clause))
+                .filter(|i| passes(*i)),
             // "The most recent node with the role" IS the last member of the same
             // membership set the fan-out enumerates — one authority, two arities.
             AntecedentSelector::LastWithRole(role) => {
@@ -3181,7 +3191,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         }
                         true
                     }
-                    ReplaceMeaningKind::Instead(instead_def) => {
+                    ReplaceMeaningKind::Instead {
+                        def: instead_def,
+                        antecedent: declared_antecedent,
+                    } => {
                         // CR 614.1a + CR 608.2c: assemble a multi-clause base + an
                         // "instead" override so the runtime can produce both
                         // branches. Clause 1 becomes the root and is the Cow-swap
@@ -3202,7 +3215,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         // FirstEmitted. Its one structural refinement is an optional
                         // payment: there, the override replaces the immediate
                         // `IfYouDo` continuation, not the payment instruction.
-                        // Do not unify it with the `Last*` selectors.
+                        // Do not unify it with the `Last*` selectors. An override
+                        // whose anaphor names an earlier clause ("create two of
+                        // those tokens instead") begins from the clause the parser
+                        // declared for it instead (`instead_antecedent_index`).
                         let bound = env.resolve(
                             &defs,
                             AntecedentSelector::FirstEmitted,
@@ -3216,10 +3232,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                             // instructions before it (Goblin Charbelcher's reveal) are
                             // performed regardless and supply the quantity it reads.
                             let mut instead = *instead_def.clone();
-                            let base_index = instead_damage_antecedent_index(
+                            let base_index = instead_antecedent_index(
                                 &env,
                                 &defs,
                                 instead_override_body_mut(&mut instead),
+                                *declared_antecedent,
                             );
                             // Identity: the base is MOVED out of `defs` and back in —
                             // it keeps its NodeId (U6-C2 ruling). Capture before the take.
@@ -5055,6 +5072,16 @@ pub(crate) fn assemble_effect_chain_with_provenance(
 
     mark_independent_mana_spent_gates(&mut defs);
 
+    // CR 608.2c: an anaphor after a mass zone move names every object
+    // that move affected.
+    for index in 1..defs.len() {
+        let (before, after) = defs.split_at_mut(index);
+        super::lower::widen_sentinel_move_after_mass_move(
+            &before[index - 1].effect,
+            &mut after[0].effect,
+        );
+    }
+
     // Chain: last has no sub_ability, each earlier one chains to next.
     // When a def already has a sub_ability (e.g., TargetOnly with attached Explore),
     // append to the deepest sub rather than overwriting.
@@ -5685,29 +5712,70 @@ fn normalize_linked_exile_cast_pair(
         prev.else_ability = Some(Box::new(chain.clone()));
         return true;
     }
-    // CR 608.2c + CR 701.13a: Jodah, the Unifier — the head-aware companion
-    // gate. `prev` is `ExileFromTopUntil { NextMatches }`; `chain` is its
-    // `CastFromZone { ParentTarget }` with the bottom cleanup already nested
-    // beneath it. Rewrite that cleanup to the linked exile set, preserving the
-    // hit in exile.
-    if let Some(cleanup) = chain.sub_ability.as_deref().cloned() {
-        if is_exile_until_cast_bottom_cleanup(&prev.effect, &chain.effect, &cleanup.effect) {
-            if let Some(cleanup_mut) = chain.sub_ability.as_deref_mut() {
-                // The "the rest of those exiled cards" rewrite is a property of
-                // the WORDING, so it runs for a standing permission too.
-                normalize_exile_until_cast_bottom_cleanup(&mut cleanup_mut.effect);
-                // CR 608.2d: only a resolution-time offer has a decline branch. A
-                // lingering permission (The Day of the Doctor) is never declined as
-                // the ability resolves, so an else branch there would publish a
-                // second, unreachable copy of the cleanup to the chain scanners.
-                if chain.optional {
-                    chain.else_ability = Some(Box::new(cleanup_mut.clone()));
-                }
-                return true;
+    // CR 608.2c + CR 701.13a: Jodah, the Unifier / The Borg Queen — the
+    // head-aware companion gate. `prev` is `ExileFromTopUntil { NextMatches }`;
+    // `chain` is the instruction acting on its hit through `ParentTarget`, with
+    // the bottom cleanup already nested beneath it. Rewrite that cleanup to the
+    // linked exile set, preserving the hit in exile.
+    //
+    // CR 608.2c: the hit instruction's own resolution steps (`ContinuationStep`
+    // subs — assimilate's retype after its move) are part of that instruction,
+    // so the cleanup is the node after the instruction's LAST step.
+    let cleanup_is_rest = instruction_last_step(chain)
+        .sub_ability
+        .as_deref()
+        .is_some_and(|cleanup| {
+            is_exile_until_hit_bottom_cleanup(&prev.effect, &chain.effect, &cleanup.effect)
+        });
+    if cleanup_is_rest {
+        let chain_optional = chain.optional;
+        if let Some(cleanup) = instruction_last_step_mut(chain).sub_ability.as_deref_mut() {
+            // The "the rest of those exiled cards" rewrite is a property of
+            // the WORDING, so it runs for a standing permission too.
+            normalize_exile_until_hit_bottom_cleanup(&mut cleanup.effect);
+            let cleanup = cleanup.clone();
+            // CR 608.2d: only a resolution-time offer has a decline branch. A
+            // lingering permission (The Day of the Doctor) is never declined as
+            // the ability resolves, so an else branch there would publish a
+            // second, unreachable copy of the cleanup to the chain scanners.
+            if chain_optional {
+                chain.else_ability = Some(Box::new(cleanup));
             }
+            return true;
         }
     }
     false
+}
+
+/// CR 608.2c: the last resolution step of the instruction `def` heads — `def`
+/// itself, or the deepest node reached through `ContinuationStep` subs. The
+/// first `SequentialSibling` sub below it is the next printed instruction.
+fn instruction_last_step(def: &AbilityDefinition) -> &AbilityDefinition {
+    let mut cursor = def;
+    while let Some(sub) = cursor
+        .sub_ability
+        .as_deref()
+        .filter(|sub| sub.sub_link == SubAbilityLink::ContinuationStep)
+    {
+        cursor = sub;
+    }
+    cursor
+}
+
+/// Mutable companion of [`instruction_last_step`].
+fn instruction_last_step_mut(def: &mut AbilityDefinition) -> &mut AbilityDefinition {
+    let mut cursor = def;
+    while cursor
+        .sub_ability
+        .as_deref()
+        .is_some_and(|sub| sub.sub_link == SubAbilityLink::ContinuationStep)
+    {
+        cursor = cursor
+            .sub_ability
+            .as_deref_mut()
+            .expect("sub_ability checked above");
+    }
+    cursor
 }
 
 /// R3 — CR 120.1 + CR 208.1 + CR 608.2c: a "Then it deals damage equal to
@@ -5759,12 +5827,28 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
 /// "that damage" anaphor — `DealDamage` over a multiple of the event-context
 /// amount ("deals double that damage instead") — names the DAMAGE instruction
 /// it restates, so it binds to the nearest preceding `DamageDealer` instead.
-/// Falls back to the first def when no later damage instruction exists.
-fn instead_damage_antecedent_index(
+/// An override whose anaphor names an earlier clause ("create two of those
+/// tokens instead") binds to the clause the parser declared for it. Other
+/// overrides, and a declared clause that is gone, fall back to the first def.
+fn instead_antecedent_index(
     env: &AssemblyEnv,
     defs: &[AbilityDefinition],
     instead_def: &AbilityDefinition,
+    declared: Option<ClauseId>,
 ) -> usize {
+    // CR 111.1 + CR 608.2c: the declared clause is the token creation the
+    // override restates, never the chain's first instruction (Conquest Mission
+    // puts a quest counter first).
+    if let Some(clause) = declared {
+        return env
+            .resolve(
+                defs,
+                AntecedentSelector::Clause(clause),
+                None,
+                OnMiss::Ignore,
+            )
+            .unwrap_or(0);
+    }
     let restates_damage = matches!(
         instead_def.effect.as_ref(),
         Effect::DealDamage {
@@ -7410,5 +7494,124 @@ mod arena_tests {
             }),
             "the attached set carries the Host relation: {target:?}"
         );
+    }
+
+    /// Every def reachable down `sub_ability` / `else_ability`, root first.
+    fn chain_nodes(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        let mut nodes = vec![def];
+        for child in [def.sub_ability.as_deref(), def.else_ability.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            nodes.extend(chain_nodes(child));
+        }
+        nodes
+    }
+
+    /// The printed name of a `Token` instruction, if it is one.
+    fn token_name(def: &AbilityDefinition) -> Option<&str> {
+        if let Effect::Token { name, .. } = def.effect.as_ref() {
+            Some(name.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// The def an "instead" override was attached to: the node whose
+    /// `sub_ability` carries the `ConditionInstead` override.
+    fn instead_antecedent(def: &AbilityDefinition) -> (&AbilityDefinition, &AbilityDefinition) {
+        chain_nodes(def)
+            .into_iter()
+            .find_map(|node| {
+                let sub = node.sub_ability.as_deref()?;
+                matches!(
+                    sub.condition,
+                    Some(AbilityCondition::ConditionInstead { .. })
+                )
+                .then_some((node, sub))
+            })
+            .expect("the chain carries an instead override")
+    }
+
+    /// CR 111.1 + CR 608.2c: Conquest Mission, verbatim. "Create two of those
+    /// tokens instead" restates the Borg creation, which the parser declares by
+    /// `ClauseId`; the quest-counter instruction, printed first, stays the
+    /// unconditional head.
+    #[test]
+    fn conquest_mission_instead_binds_its_declared_token_clause() {
+        use crate::parser::oracle::parse_oracle_text;
+        let parsed = parse_oracle_text(
+            "Whenever a nontoken artifact you control enters, put a quest counter on this enchantment. Create a 1/1 colorless Borg artifact creature token. If this enchantment has six or more quest counters on it, create two of those tokens instead.",
+            "Conquest Mission",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        let def = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("the trigger has an effect");
+        assert!(
+            matches!(def.effect.as_ref(), Effect::PutCounter { .. }),
+            "the counter stays the unconditional head: {def:?}"
+        );
+        let (antecedent, override_def) = instead_antecedent(def);
+        assert_eq!(
+            token_name(antecedent),
+            Some("Borg"),
+            "the override replaces the token creation, got {antecedent:?}"
+        );
+        assert_eq!(
+            token_name(override_def),
+            Some("Borg"),
+            "the override restates the Borg token: {override_def:?}"
+        );
+    }
+
+    #[test]
+    fn throne_of_empires_terminal_override_keeps_its_activated_kind() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "{1}, {T}: Create a 1/1 white Soldier creature token. Create five of those tokens instead if you control artifacts named Crown of Empires and Scepter of Empires.",
+            "Throne of Empires",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        let (base, replacement) = instead_antecedent(&parsed.abilities[0]);
+        assert_eq!(base.kind, AbilityKind::Activated);
+        assert_eq!(replacement.kind, base.kind);
+        assert!(matches!(
+            replacement.effect.as_ref(),
+            Effect::Token { name, count: QuantityExpr::Fixed { value: 5 }, .. } if name == "Soldier"
+        ));
+        assert!(replacement.sub_ability.is_none());
+    }
+
+    /// The declaration itself, read off the parsed IR: the override clause names
+    /// the Borg clause's `ClauseId`, not the counter clause's.
+    #[test]
+    fn those_tokens_instead_declares_the_token_clause_id() {
+        let ir = parse_effect_chain_ir(
+            "Put a quest counter on ~. Create a 1/1 colorless Borg artifact creature token. If ~ has six or more quest counters on it, create two of those tokens instead.",
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        );
+        let token_clause = ir
+            .clauses
+            .iter()
+            .find(|clause| matches!(clause.parsed.effect, Effect::Token { .. }))
+            .expect("the Borg clause")
+            .id;
+        let declared = ir.clauses.iter().find_map(|clause| {
+            if let ClauseDisposition::ReplaceMeaning {
+                kind: ReplaceMeaningKind::Instead { antecedent, .. },
+            } = &clause.disposition
+            {
+                Some(*antecedent)
+            } else {
+                None
+            }
+        });
+        assert_eq!(declared, Some(Some(token_clause)));
     }
 }

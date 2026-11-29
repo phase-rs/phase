@@ -1473,6 +1473,10 @@ pub(crate) fn apply_counter_addition(
         .record_object_counter(command)
         .expect("resolved counter addition must have a live journal cause");
 
+    // CR 608.2c: stamp the open instruction so placements of different
+    // instructions of one resolution stay separate events (mirrors
+    // `apply_counter_removal`).
+    let instruction_lead = crate::game::zones::open_placement_lead(state, events.len());
     events.push(GameEvent::CounterAdded {
         object_id,
         counter_type,
@@ -1480,6 +1484,7 @@ pub(crate) fn apply_counter_addition(
         // CR 122.1 + CR 603.2c: record who placed the counters so actor-gated
         // "whenever you/an opponent put counters" triggers can match.
         actor,
+        instruction_lead,
     });
 }
 
@@ -10659,6 +10664,7 @@ mod same_number_overflow_tests {
             counter_type,
             count,
             actor: PlayerId(1),
+            instruction_lead: None,
         }
     }
 

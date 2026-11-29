@@ -20,6 +20,9 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
+import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
+import { triggerArrival } from "./triggerArrival.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
@@ -143,6 +146,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       ? pendingCast.cost
       : sourceObj?.mana_cost;
   const isTriggered = entry.kind.type === "TriggeredAbility";
+  const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   // CR 400.7 + CR 704.5d: the card identity an `AllCopies` yield matches on.
   // Prefer the engine-stamped `source_card_id` (set on triggered abilities so it
   // survives the source ceasing — a token that left the battlefield is gone from
@@ -178,12 +182,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     : isTriggered && triggerSourceName
       ? t("stack.triggeredFrom", { source: displaySourceName })
       : t("stack.triggered"));
-  const triggerDescription =
-    details?.ability_description
-      ? renderDescription(details.ability_description, sourceName)
-      : entry.kind.type === "TriggeredAbility"
-        ? entry.kind.data.description && renderDescription(entry.kind.data.description, sourceName)
-        : undefined;
+  const triggerDescription = stackEntryDescription(entry, details, sourceName);
   const targetLabels = details?.targets?.map((target) => target.label) ?? [];
   const selectedModeLabels = isSpell ? details?.selected_mode_labels ?? [] : [];
   // The chosen {X} is a resolved value (like a chosen color), not just a cost —
@@ -247,10 +246,15 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       initial={flightHidden ? false : { opacity: 0, x: 30, scale: 0.9 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={{ opacity: 0, x: 30, scale: 0.9 }}
-      transition={{
-        delay: index * 0.03 * pacingMultiplier,
-        duration: pacingMultiplier === 0 ? 0 : undefined,
-      }}
+      transition={
+        // A triggered ability arrives a beat after the tag on its card.
+        isTriggered
+          ? triggerArrival(index, pacingMultiplier, animationSpeed)
+          : {
+              delay: index * 0.03 * pacingMultiplier,
+              duration: pacingMultiplier === 0 ? 0 : undefined,
+            }
+      }
       style={flightHidden ? { ...style, visibility: "hidden" } : style}
       data-stack-entry={entry.id}
       data-object-id={entry.id}

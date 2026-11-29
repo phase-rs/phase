@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
+import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
@@ -8,7 +9,9 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
-import type { StepEffect } from "../../types.ts";
+import type { AnimationEvent, StepEffect } from "../../types.ts";
+import type { BatchTiming } from "../../batchTiming.ts";
+import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { presentEffect } from "../index.ts";
@@ -419,4 +422,185 @@ describe("event choreographies under both presenters", () => {
       expect(accept.knockbacks).toBe(testCase.knockbacks?.accept ?? 0);
     });
   }
+});
+
+function boardObjectElement(): HTMLElement {
+  const element = document.createElement("div");
+  element.getBoundingClientRect = rect;
+  return element;
+}
+
+describe("a combat pair's returning hit", () => {
+  const band = COMBAT_STRIKE_BANDS.heavy;
+  const strike = (source: number, target: number): StepEffect => ({
+    ...effectFor({
+      type: "DamageDealt",
+      data: { source_id: source, target: { Object: target }, amount: 3, is_combat: true },
+    }),
+    strikeBand: band,
+  });
+
+  function present(cardElement: (objectId: number) => HTMLElement | null) {
+    const out = strike(X, Y);
+    const back = strike(Y, X);
+    const calls: string[] = [];
+    const scheduled: { callback: () => void; delay: number }[] = [];
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const context: ChoreographyContext = {
+      stepEffects: [out, back],
+      owningStepMs: 900,
+      snapshotSeq: 1,
+      pace: 0.5,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic: {
+        ...recordingClassic(calls, cardElement),
+        scheduleStepTimeout: (callback, delay) => {
+          scheduled.push({ callback, delay });
+        },
+      },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    presentEffect(out, context);
+    const afterSlamStart = calls.length;
+    presentEffect(back, context);
+    sfx.mockRestore();
+    const floats = () => calls.slice(afterSlamStart).filter((call) => call.startsWith("float"));
+    return { calls, scheduled, floats };
+  }
+
+  it("shows its number when the slam lands, not when the step starts", () => {
+    const { scheduled, floats } = present(() => boardObjectElement());
+
+    expect(floats()).toEqual([]);
+    // The heavy band flies 540 ms; at pace 0.5 the return lands at 270 ms.
+    expect(scheduled.map((timer) => timer.delay)).toEqual([270]);
+    scheduled[0].callback();
+    expect(floats()).toEqual(["float:-3:#ef4444"]);
+  });
+
+  it("shows both numbers at once when no card can slam", () => {
+    const { calls, scheduled } = present(() => null);
+
+    expect(scheduled).toEqual([]);
+    expect(calls.filter((call) => call.startsWith("float"))).toHaveLength(2);
+  });
+});
+
+describe("a step's mill batch", () => {
+  const STEP_MS = 400;
+
+  /** 8 players milling 3 cards each, or `count` cards spread over the seats. */
+  function millEvents(count: number): AnimationEvent[] {
+    return Array.from({ length: count }, (_, index): AnimationEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: 100 + index, from: "Library", to: "Graveyard" },
+    }));
+  }
+
+  function ownedCard(id: number, zone: "Library" | "Graveyard", owner: number): GameObject {
+    return buildGameObject({
+      id,
+      name: `Milled ${id}`,
+      zone,
+      owner,
+      display_visible_to_viewer: true,
+    });
+  }
+
+  /** Present every mill in one step and record what each presenter was told. */
+  function presentMills(events: AnimationEvent[], mode: "none" | "accept") {
+    seed(
+      gameState(...events.map((_, i) => ownedCard(100 + i, "Library", Math.floor(i / 3)))),
+      gameState(...events.map((_, i) => ownedCard(100 + i, "Graveyard", Math.floor(i / 3)))),
+    );
+    const calls: string[] = [];
+    const timings: BatchTiming[] = [];
+    const classic: ClassicPresenter = {
+      ...recordingClassic(calls),
+      spawnMillReveal: (_cards, timing) => {
+        timings.push(timing);
+      },
+    };
+    const layer = mode === "accept" ? layerFor("accept") : null;
+    const context: ChoreographyContext = {
+      stepEffects: events.map(effectFor),
+      owningStepMs: STEP_MS,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => layer?.handle ?? null),
+    };
+    for (const effect of context.stepEffects) presentEffect(effect, context);
+    return { calls, specs: layer?.specs ?? [], timings };
+  }
+
+  it("tells a mill handed back late how far into its step it is", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    seed(
+      gameState(ownedCard(100, "Library", 0)),
+      gameState(ownedCard(100, "Graveyard", 0)),
+    );
+    const timings: BatchTiming[] = [];
+    const handedBack: (() => void)[] = [];
+    const context: ChoreographyContext = {
+      stepEffects: millEvents(1).map(effectFor),
+      owningStepMs: STEP_MS,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic: {
+        ...recordingClassic([]),
+        spawnMillReveal: (_cards, timing) => {
+          timings.push(timing);
+        },
+      },
+      cardVfx: {
+        available: true,
+        present: (_spec, classic) => {
+          handedBack.push(classic);
+        },
+        presentBlow: (_spec, classic) => classic,
+      },
+    };
+    presentEffect(context.stepEffects[0]!, context);
+    expect(handedBack).toHaveLength(1);
+
+    now.mockReturnValue(1120);
+    handedBack[0]!();
+
+    expect(timings.map((timing) => timing.elapsedMs)).toEqual([120]);
+    now.mockRestore();
+  });
+
+  it("gives 8 players' three-card mills one table-wide batch to stagger inside the step", () => {
+    const { timings } = presentMills(millEvents(24), "none");
+
+    expect(timings.map((timing) => timing.index)).toEqual(Array.from({ length: 24 }, (_, i) => i));
+    expect(timings.every((timing) => timing.size === 24)).toBe(true);
+    expect(timings.every((timing) => timing.stepMs === STEP_MS)).toBe(true);
+  });
+
+  it("gives the New style's Classic overflow the same batch, so its last cards leave inside the step", () => {
+    const count = FLIGHT_BATCH_MAX + 2;
+    const { specs, timings } = presentMills(millEvents(count), "accept");
+
+    // The first 12 fly in the WebGL layer; the rest present Classic.
+    expect(specs).toHaveLength(FLIGHT_BATCH_MAX);
+    expect(timings.map((timing) => timing.index)).toEqual([FLIGHT_BATCH_MAX, FLIGHT_BATCH_MAX + 1]);
+    expect(timings.every((timing) => timing.size === count)).toBe(true);
+    expect(timings.every((timing) => timing.stepMs === STEP_MS)).toBe(true);
+
+    // Every WebGL flight, and the Classic cards after the cap, leaves inside
+    // the step's first half; none inherits an uncapped index * stagger.
+    const lastFlightIndex = FLIGHT_BATCH_MAX - 1;
+    const lastFlight = specs[lastFlightIndex];
+    const lastFlightDelay = lastFlight?.kind === "flight" ? lastFlight.delayMs : Number.NaN;
+    expect(lastFlightDelay).toBeCloseTo((lastFlightIndex * (STEP_MS / 2)) / (count - 1), 8);
+    expect(lastFlightDelay).toBeLessThanOrEqual(STEP_MS / 2);
+    expect(timings[timings.length - 1]?.index).toBe(count - 1);
+  });
 });
