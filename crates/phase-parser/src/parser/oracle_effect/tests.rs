@@ -42031,13 +42031,37 @@ fn not_effect_performed() -> Option<AbilityCondition> {
     })
 }
 
+/// The trigger whose clause sacrifices an announced target opponent. Its
+/// sacrifice node carries no `player_scope` (the opponent is a target), so
+/// `scoped_trigger_root` cannot find it.
+fn announced_opponent_sacrifice_trigger_root(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> &AbilityDefinition {
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| {
+            std::iter::successors(Some(*execute), |node| node.sub_ability.as_deref()).any(|node| {
+                matches!(
+                    &*node.effect,
+                    Effect::Sacrifice { target, .. }
+                        if super::target_filter_controller_ref(target)
+                            == Some(ControllerRef::TargetOpponent)
+                )
+            })
+        })
+        .expect("REACH: the trigger sacrifices an announced target opponent")
+}
+
 /// P1′ — CR 118.12 + CR 109.5 + CR 608.2c: Braids's Frightful Return chapter
 /// III. "If they don't, they lose 2 life and you draw a card": the draw is a
 /// continuation step of the gated life loss, and its "you" is the printed
-/// controller (`OriginalController`), not the per-opponent seat. The gate is
-/// NOT copied onto the step (the engine keeps the step with its gated
-/// instruction). Re-anchored from Tell Me What You See, which leaves the
-/// scoped path (it declares its target opponent instead).
+/// controller (`Controller` — the ability's controller, since chapter III no
+/// longer rebinds it through a seat fan-out). The gate is NOT copied onto the
+/// step (the engine keeps the step with its gated instruction). Chapter III now
+/// binds the ONE announced target opponent (no `player_scope`), like Invoke
+/// Despair.
 #[test]
 fn braids_frightful_return_decline_draw_is_a_continuation_step_with_no_gate_copy() {
     use crate::types::ability::SubAbilityLink;
@@ -42048,13 +42072,29 @@ fn braids_frightful_return_decline_draw_is_a_continuation_step_with_no_gate_copy
         &["Enchantment".to_string()],
         &["Saga".to_string()],
     );
-    let root = scoped_trigger_root(&parsed);
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
     assert!(
         !chain_has_unimplemented(root),
         "REACH: chapter III fully parses"
     );
-    assert_eq!(root.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        root.player_scope, None,
+        "chapter III binds one announced target opponent, not a seat fan-out"
+    );
     assert!(root.optional);
+    assert_eq!(
+        root.optional_player,
+        Some(TargetFilter::Opponent),
+        "only the announced target opponent decides"
+    );
+    let Effect::Sacrifice { target, .. } = &*root.effect else {
+        panic!("chapter III is a Sacrifice, got {:?}", root.effect);
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent),
+        "the printed target opponent sacrifices"
+    );
     let lose_life = root.sub_ability.as_deref().expect("decline LoseLife");
     assert!(matches!(&*lose_life.effect, Effect::LoseLife { .. }));
     assert_eq!(lose_life.condition, not_effect_performed());
@@ -42064,16 +42104,17 @@ fn braids_frightful_return_decline_draw_is_a_continuation_step_with_no_gate_copy
     assert_eq!(draw.condition, None, "no gate copy onto the step");
     assert_eq!(draw.player_scope, None);
     assert!(
-        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController),
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
         "CR 109.5: \"you draw a card\" is the printed controller, got {:?}",
         draw.effect
     );
 }
 
-/// P2 — CR 118.12 + CR 109.5: Braids's Frightful Return chapter III. "If they
-/// don't, they lose 2 life and you draw a card": the draw continuation's "you"
-/// is the printed controller. The face is a confirmed misparse witness: its
-/// `wrong_player` row records the chapter III fan-out, not an unsupported parse.
+/// P2 — CR 115.1 + CR 701.21a: Braids's Frightful Return chapter III names ONE
+/// target opponent as the sacrificing player, exactly like the mandatory
+/// "Target opponent sacrifices …" (Cruel Edict). This is no longer a
+/// `wrong_player` witness: no `player_scope` fans the may-choice out. The
+/// decline tail's "you" stays the printed controller (`Controller`).
 #[test]
 fn braids_frightful_return_decline_draw_binds_printed_controller() {
     let parsed = parse_oracle_text(
@@ -42083,21 +42124,72 @@ fn braids_frightful_return_decline_draw_binds_printed_controller() {
         &["Enchantment".to_string()],
         &["Saga".to_string()],
     );
-    let root = scoped_trigger_root(&parsed);
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
     assert!(
         !chain_has_unimplemented(root),
         "REACH: chapter III fully parses"
     );
-    assert!(matches!(&*root.effect, Effect::Sacrifice { .. }));
-    assert_eq!(root.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(root.player_scope, None, "no seat fan-out");
+    assert!(root.optional);
+    assert_eq!(root.optional_player, Some(TargetFilter::Opponent));
+    let Effect::Sacrifice { target, .. } = &*root.effect else {
+        panic!("expected Sacrifice, got {:?}", root.effect);
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent)
+    );
     let lose_life = root.sub_ability.as_deref().expect("decline LoseLife");
     assert!(matches!(&*lose_life.effect, Effect::LoseLife { .. }));
     assert_eq!(lose_life.condition, not_effect_performed());
     let draw = lose_life.sub_ability.as_deref().expect("decline Draw");
     assert_eq!(draw.condition, None);
     assert!(
-        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController),
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
         "CR 109.5: \"you draw a card\" is the printed controller, got {:?}",
+        draw.effect
+    );
+}
+
+/// CR 115.1 + CR 701.21a: the "target opponent may sacrifice …" class binds the
+/// ONE announced target opponent as the sacrificing player, mirroring the
+/// mandatory "target opponent sacrifices …" (Cruel Edict). Rakdos, Patron of
+/// Chaos is a second printed member of the class (a distinct sacrifice phrase
+/// and count), so the building block is exercised beyond Braids's Frightful
+/// Return.
+#[test]
+fn target_opponent_may_sacrifice_binds_the_announced_actor_class() {
+    let parsed = parse_oracle_text(
+        "Flying, trample\nAt the beginning of your end step, target opponent may sacrifice two nonland, nontoken permanents of their choice. If they don't, you draw two cards.",
+        "Rakdos, Patron of Chaos",
+        &["Flying".to_string(), "Trample".to_string()],
+        &["Creature".to_string()],
+        &["Demon".to_string()],
+    );
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
+    assert_eq!(
+        root.player_scope, None,
+        "the announced target opponent is not a seat fan-out"
+    );
+    assert!(root.optional);
+    assert_eq!(root.optional_player, Some(TargetFilter::Opponent));
+    let Effect::Sacrifice { target, count, .. } = &*root.effect else {
+        unreachable!("found above");
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent)
+    );
+    assert_eq!(
+        count.count_expr(),
+        Some(&QuantityExpr::Fixed { value: 2 }),
+        "the printed count survives"
+    );
+    let draw = root.sub_ability.as_deref().expect("decline Draw");
+    assert_eq!(draw.condition, not_effect_performed());
+    assert!(
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
+        "CR 109.5: \"you draw two cards\" is the printed controller, got {:?}",
         draw.effect
     );
 }
@@ -42106,7 +42198,8 @@ fn braids_frightful_return_decline_draw_binds_printed_controller() {
 /// `Mill{OriginalController}` → gated `DealDamage{ScopedPlayer}` shape when the
 /// rewrites run twice. No printed scoped card keeps a gated continuation after
 /// a gated decline node once Combustible Gearhulk declares its target opponent;
-/// nearest printed card: Braids's Frightful Return chapter III.
+/// nearest printed card: Braids, Arisen Nightmare ("For each opponent who
+/// doesn't, that player loses 2 life and you draw a card").
 #[test]
 fn scoped_decline_body_gated_continuation_is_idempotent_under_rewrites() {
     let mut root = AbilityDefinition::new(
@@ -110068,10 +110161,16 @@ mod targeted_opponent_causative_tests {
     /// Q7 — the classifier: announced actor vs causative vs neither.
     #[test]
     fn classifier_separates_the_two_targeted_forms_from_everything_else() {
-        assert_eq!(
-            classify_targeted_opponent_may("target opponent may draw a card"),
-            Some(TargetedOpponentMay::AnnouncedActor)
-        );
+        for announced in [
+            "target opponent may draw a card",
+            "target opponent may sacrifice a nonland, nontoken permanent of their choice",
+        ] {
+            assert_eq!(
+                classify_targeted_opponent_may(announced),
+                Some(TargetedOpponentMay::AnnouncedActor),
+                "{announced}"
+            );
+        }
         for causative in [
             "target opponent may have you draw a card",
             "target opponent may have you create two lander tokens",
@@ -110084,7 +110183,7 @@ mod targeted_opponent_causative_tests {
             );
         }
         for other in [
-            "target opponent may sacrifice a nonland, nontoken permanent of their choice",
+            "target opponent may exile a card from their hand",
             "target opponent may have it deal 4 damage to them",
             "defending player may have you draw a card",
             "you may have target opponent draw a card",

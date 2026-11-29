@@ -2544,86 +2544,219 @@ fn an_x_deferred_modal_spell_faces_one_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R25 — CR 700.17 + CR 603.3c: Summon: Magus Sisters with no other creature
-/// on the battlefield. Whichever mode the seeded draw picks has at most one
-/// legal target (the Saga itself for the counter modes, none for "fights up to
-/// one target creature an opponent controls"), so no mode prompts for a target
-/// and the construction finishes inside the dispatch window. The chapter still
-/// faces exactly one dilemma, read from the per-turn history (no observer is
-/// needed, and every creature observer would be a second legal target). Fails
-/// if the no-prompt random route records no dilemma, or two.
+/// R25 — CR 700.17 + CR 603.3c + CR 115.6: Summon: Magus Sisters with no other
+/// creature on the battlefield. "Fights up to one target creature an opponent
+/// controls" is a min-0 declaration, so with no legal opposing creature the
+/// mode is still eligible for the random draw and is placed with no target and
+/// no prompt (the printed ruling: the third mode "doesn't require a target" and
+/// "is always eligible to be chosen"). The two counter modes have the Saga
+/// itself as their only legal target, auto-selected. Whichever mode the seeded
+/// draw picks, no mode prompts for a target and the construction finishes
+/// inside the dispatch window; the chapter faces exactly one dilemma, read from
+/// the per-turn history (no observer is needed, and every creature observer
+/// would be a second legal target). This row scans seeds for one that draws
+/// Fight! and pins its empty placement. Fails if the draw marks Fight!
+/// unavailable (never observed), prompts for its empty slot, or records no or
+/// two dilemmas.
 #[test]
 fn a_random_modal_trigger_without_a_target_prompt_faces_one_dilemma() {
     let Some(db) = shared_card_db() else { return };
-    let mut scenario = board();
-    // Summon: Magus Sisters {4}{G}.
-    for _ in 0..5 {
-        scenario.add_basic_land(P0, ManaColor::Green);
+    let mut observed_fight = false;
+    for seed in 0..=128u64 {
+        let mut scenario = GameScenario::new_n_player(2, seed);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            for index in 0..5 {
+                scenario.add_spell_to_library_top(
+                    player,
+                    &format!("Library {}-{index}", player.0),
+                    false,
+                );
+            }
+        }
+        // Summon: Magus Sisters {4}{G}.
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Green);
+        }
+        let saga = scenario.add_real_card(P0, "Summon: Magus Sisters", Zone::Hand, db);
+        let mut runner = scenario.build();
+        cast(&mut runner, saga);
+        for _ in 0..16 {
+            // The chapter I trigger is a triggered ability of the Saga: stop the
+            // moment it sits on the stack, before it can resolve.
+            if runner.state().stack.iter().any(|entry| {
+                entry.source_id == saga
+                    && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+            }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority so the Saga resolves");
+        }
+        let chapter = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| {
+                entry.source_id == saga
+                    && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+            })
+            .unwrap_or_else(|| panic!("seed {seed}: REACH: the chapter is on the stack"));
+        let StackEntryKind::TriggeredAbility { ability, .. } = &chapter.kind else {
+            unreachable!("the chapter was found as a triggered ability above");
+        };
+        assert!(
+            !matches!(
+                runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { .. }
+            ),
+            "seed {seed}: the drawn mode needed no target prompt: {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            dilemmas(&runner, P0),
+            1,
+            "seed {seed}: the chapter faced its dilemma when it was placed, not when it resolved"
+        );
+        if matches!(&ability.effect, Effect::Fight { .. }) {
+            observed_fight = true;
+            assert!(
+                ability.targets.is_empty(),
+                "seed {seed}: the no-creature Fight! draw announces no target: {:?}",
+                ability.targets
+            );
+        }
     }
-    let saga = scenario.add_real_card(P0, "Summon: Magus Sisters", Zone::Hand, db);
-    let mut runner = scenario.build();
-    cast(&mut runner, saga);
-    for _ in 0..8 {
-        // The chapter I trigger is a triggered ability of the Saga: stop the
-        // moment it sits on the stack, before it can resolve.
-        if runner.state().stack.iter().any(|entry| {
-            entry.source_id == saga && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-        }) {
+    assert!(
+        observed_fight,
+        "REACH: some seed draws the printed Fight! mode with no legal target"
+    );
+}
+
+/// R25b — CR 700.2b + CR 603.3c + CR 115.6 + CR 115.1: Summon: Magus Sisters
+/// draws the printed Fight! mode while P1 owns exactly ONE creature. "Fights up
+/// to one target creature an opponent controls" is a min-0 declaration, so with
+/// one legal target the zero-or-one choice is the controller's: the mode must
+/// PROMPT (a lone legal target is not auto-chosen, unlike a mandatory slot) and
+/// `ChooseTarget { target: None }` must be accepted. The chapter faces exactly
+/// one dilemma when the target step finishes and the trigger is placed with no
+/// target. Fails if the slot is not optional (decline refused), if the prompt
+/// is missing, or if the dilemma is not recorded exactly once.
+#[test]
+fn a_random_modal_fight_with_one_legal_target_prompts_and_allows_none() {
+    let Some(db) = shared_card_db() else { return };
+    let mut reach = None;
+    for seed in 0..=128u64 {
+        let mut scenario = GameScenario::new_n_player(2, seed);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            for index in 0..5 {
+                scenario.add_spell_to_library_top(
+                    player,
+                    &format!("Library {}-{index}", player.0),
+                    false,
+                );
+            }
+        }
+        // Summon: Magus Sisters {4}{G}.
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Green);
+        }
+        let victim = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
+        let saga = scenario.add_real_card(P0, "Summon: Magus Sisters", Zone::Hand, db);
+        let mut runner = scenario.build();
+        cast(&mut runner, saga);
+        for _ in 0..16 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::TriggerTargetSelection { .. } => {
+                    let is_fight = runner
+                        .state()
+                        .pending_trigger
+                        .as_ref()
+                        .is_some_and(|trigger| {
+                            matches!(&trigger.ability.effect, Effect::Fight { .. })
+                        });
+                    if is_fight {
+                        reach = Some((runner, saga, victim));
+                    }
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority so the Saga resolves");
+                }
+                _ => break,
+            }
+        }
+        if reach.is_some() {
             break;
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass priority so the Saga resolves");
     }
-    let chapter = runner
-        .state()
-        .stack
-        .iter()
-        .find(|entry| {
-            entry.source_id == saga && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-        })
-        .expect("REACH: the chapter is still on the stack at the first count");
-    // This row asserts the seeded counter-mode result. With no creature an
-    // opponent controls, the Fight! mode has no legal target and is unavailable,
-    // so the draw settles on a counter mode whose sole declared target is the
-    // Saga itself, preserved at placement.
-    let StackEntryKind::TriggeredAbility { ability, .. } = &chapter.kind else {
-        unreachable!("the chapter was found as a triggered ability above");
-    };
-    assert_eq!(
-        ability.targets,
-        vec![TargetRef::Object(saga)],
-        "REACH: the chosen counter mode declares the Saga as its sole target"
+    let (mut runner, saga, victim) = reach.expect(
+        "REACH: some seed draws the printed Fight! mode for chapter I with one legal target",
     );
-    assert!(
-        !matches!(
-            runner.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { .. }
-        ),
-        "REACH: the drawn mode needed no target prompt: {:?}",
-        runner.state().waiting_for
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "REACH: the Fight! draw prompts for its target: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(target_slots.len(), 1, "one 'up to one' declaration");
+    assert_eq!(
+        selection.current_slot, 0,
+        "the lone legal target is offered, never auto-chosen"
+    );
+    assert!(target_slots[0].optional, "the min-0 slot permits zero");
+    assert_eq!(
+        target_slots[0].legal_targets,
+        vec![TargetRef::Object(victim)],
+        "the lone opposing creature is the only legal target"
     );
     assert_eq!(
         dilemmas(&runner, P0),
-        1,
-        "REACH: the chapter faced its dilemma when it was placed, not when it resolved"
+        0,
+        "the dilemma is recorded when the construction finishes"
     );
-    // Let the chapter resolve; the history still holds the one dilemma.
-    while !runner.state().stack.is_empty() {
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass priority so the chapter resolves");
-    }
-    assert_eq!(dilemmas(&runner, P0), 1);
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("declining an 'up to one' fight is legal");
+    assert_eq!(
+        dilemmas(&runner, P0),
+        1,
+        "the placed chapter faced exactly one dilemma"
+    );
+    let placed = runner
+        .state()
+        .stack
+        .iter()
+        .rev()
+        .find(|entry| entry.source_id == saga)
+        .expect("REACH: the Fight! trigger is on the stack");
+    let StackEntryKind::TriggeredAbility { ability, .. } = &placed.kind else {
+        unreachable!("the chapter is a triggered ability");
+    };
+    assert!(
+        ability.targets.is_empty(),
+        "the declined fight announces no target: {:?}",
+        ability.targets
+    );
 }
 
 /// Build a three-player board with Summon: Magus Sisters on the battlefield and
 /// TWO creatures owned by P1 (the conceding player), then fire chapter I in a
-/// game seeded with `seed`. Two candidates are required: the min-0 fight
-/// declaration is treated as required while it is being announced, and a lone
-/// legal target is auto-selected with no prompt. Returns the runner only when
-/// the seeded random mode is the printed Fight! mode and its target prompt is
-/// open.
+/// game seeded with `seed`. The two candidates make the min-0 fight declaration
+/// offer both at its target prompt, so the departure test can assert the
+/// prompt's legal-target set. Returns the runner only when the seeded random
+/// mode is the printed Fight! mode and its target prompt is open.
 fn sisters_fight_prompt(
     db: &CardDatabase,
     seed: u64,

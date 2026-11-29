@@ -5537,14 +5537,16 @@ fn collect_target_slots_inner(
                     },
                     acc.built(),
                 );
-                if legal_targets.is_empty() && !ability.optional_targeting {
+                // CR 115.6 + CR 601.2c: targeting_is_optional() is the zero-target
+                // authority — a min-0 multi_target ("up to one") is legal with none.
+                if legal_targets.is_empty() && !ability.targeting_is_optional() {
                     return Err(no_legal_target_slots());
                 }
                 acc.push(
                     role.filter(),
                     TargetSelectionSlot {
                         legal_targets,
-                        optional: ability.optional_targeting,
+                        optional: ability.targeting_is_optional(),
                         chooser: None,
                         effect_kind: acc.current_effect_kind,
                         effect_detail: acc.current_effect_detail,
@@ -5554,14 +5556,14 @@ fn collect_target_slots_inner(
         } else if let Some(src_leaf) = damage_replacement_source_slot_filter(&ability.effect) {
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, src_leaf, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 src_leaf,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5659,7 +5661,10 @@ fn collect_target_slots_inner(
             // cast (Malamet Battle Glyph).
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            let optional = ability.optional_targeting;
+            // CR 115.6 + CR 601.2c: zero-target authority is targeting_is_optional() —
+            // a min-0 multi_target ("fights up to one target creature an opponent
+            // controls", Summon: Magus Sisters) is legal with no target.
+            let optional = ability.targeting_is_optional();
             if legal_targets.is_empty() && !optional {
                 return Err(no_legal_target_slots());
             }
@@ -5690,14 +5695,14 @@ fn collect_target_slots_inner(
             }
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5719,14 +5724,14 @@ fn collect_target_slots_inner(
         for (_slot, filter) in role.surfaced_filters() {
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5922,14 +5927,14 @@ fn collect_target_slots_inner(
                 .filter;
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, &filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 &filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5942,14 +5947,14 @@ fn collect_target_slots_inner(
             let filter = parent_target_combat_relation_slot_filter();
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, &filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 &filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -5969,14 +5974,14 @@ fn collect_target_slots_inner(
             if let Some(filter) = become_copy_recipient_slot_filter(&ability.effect) {
                 let legal_targets =
                     legal_targets_for_ability_filter(state, ability, filter, acc.built());
-                if legal_targets.is_empty() && !ability.optional_targeting {
+                if legal_targets.is_empty() && !ability.targeting_is_optional() {
                     return Err(no_legal_target_slots());
                 }
                 acc.push(
                     filter,
                     TargetSelectionSlot {
                         legal_targets,
-                        optional: ability.optional_targeting,
+                        optional: ability.targeting_is_optional(),
                         chooser: None,
                         effect_kind: acc.current_effect_kind,
                         effect_detail: acc.current_effect_detail,
@@ -6015,14 +6020,16 @@ fn collect_target_slots_inner(
                         );
                     }
                 } else {
-                    if legal_targets.is_empty() && !ability.optional_targeting {
+                    // CR 115.6 + CR 601.2c: min-0 multi_target permits zero
+                    // targets too, so an empty legal set is not an error.
+                    if legal_targets.is_empty() && !ability.targeting_is_optional() {
                         return Err(no_legal_target_slots());
                     }
                     acc.push(
                         filter,
                         TargetSelectionSlot {
                             legal_targets,
-                            optional: ability.optional_targeting,
+                            optional: ability.targeting_is_optional(),
                             chooser: None,
                             effect_kind: acc.current_effect_kind,
                             effect_detail: acc.current_effect_detail,
@@ -7839,7 +7846,8 @@ fn collect_target_slot_specs(
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: role.filter().clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: same skip authority as the slot builder's arm.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -7851,7 +7859,8 @@ fn collect_target_slot_specs(
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: src_leaf.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7893,7 +7902,9 @@ fn collect_target_slot_specs(
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: filter.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same authority as collect_target_slots_inner's
+                // Fight arm (a min-0 "fights up to one" declaration).
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -7917,7 +7928,8 @@ fn collect_target_slot_specs(
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: same skip authority as the slot builder's arm.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -7937,7 +7949,8 @@ fn collect_target_slot_specs(
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: filter.clone(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -8078,7 +8091,8 @@ fn collect_target_slot_specs(
                 filter: effect_target_slot_filter(&ability.effect)
                     .expect("slot filter present when gate true")
                     .filter,
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -8092,7 +8106,8 @@ fn collect_target_slot_specs(
             specs.push(TargetSlotSpec {
                 shared_qualities: Vec::new(),
                 filter: parent_target_combat_relation_slot_filter(),
-                optional: ability.optional_targeting,
+                // CR 115.6: same skip authority as the slot builder's arm.
+                optional: ability.targeting_is_optional(),
                 instance: id,
                 group: ability.declares_chosen_group,
                 path: Vec::new(),
@@ -8119,7 +8134,8 @@ fn collect_target_slot_specs(
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: same skip authority as the slot builder's arm.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -8163,7 +8179,9 @@ fn collect_target_slot_specs(
                     specs.push(TargetSlotSpec {
                         shared_qualities: Vec::new(),
                         filter: filter.clone(),
-                        optional: ability.optional_targeting,
+                        // CR 115.6: same skip authority as the slot builder's
+                        // generic single-target arm.
+                        optional: ability.targeting_is_optional(),
                         instance: id,
                         group: ability.declares_chosen_group,
                         path: Vec::new(),
@@ -11073,7 +11091,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11214,7 +11232,7 @@ fn assign_targets_recursive(
             if let Some(chosen) = targets.get(*next_target) {
                 ability.push_chosen_target(chosen.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11244,7 +11262,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11266,7 +11284,7 @@ fn assign_targets_recursive(
                 if let Some(target) = targets.get(*next_target) {
                     ability.push_chosen_target(target.clone());
                     *next_target += 1;
-                } else if !ability.optional_targeting {
+                } else if !ability.targeting_is_optional() {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
                     ));
@@ -11283,7 +11301,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11317,7 +11335,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11329,7 +11347,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11352,7 +11370,7 @@ fn assign_targets_recursive(
         if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11392,7 +11410,7 @@ fn assign_targets_recursive(
         } else if let Some(target) = targets.get(*next_target) {
             ability.push_chosen_target(target.clone());
             *next_target += 1;
-        } else if !ability.optional_targeting {
+        } else if !ability.targeting_is_optional() {
             return Err(EngineError::InvalidAction(
                 "Missing required target".to_string(),
             ));
@@ -11491,7 +11509,7 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11520,7 +11538,7 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11644,7 +11662,9 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(chosen) => ability.push_chosen_target(chosen.clone()),
-                None if ability.optional_targeting => {}
+                // CR 115.6 + CR 601.2c: min-0 "fights up to one target"
+                // (Summon: Magus Sisters) declines its empty slot cleanly.
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -11669,7 +11689,7 @@ fn assign_selected_slots_recursive(
                 };
                 match selected_slot {
                     Some(target) => ability.push_chosen_target(target.clone()),
-                    None if ability.optional_targeting => {}
+                    None if ability.targeting_is_optional() => {}
                     None => {
                         return Err(EngineError::InvalidAction(
                             "Missing required target".to_string(),
@@ -11693,7 +11713,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11738,7 +11758,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11757,7 +11777,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11784,7 +11804,7 @@ fn assign_selected_slots_recursive(
         };
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
-            None if ability.optional_targeting => {}
+            None if ability.targeting_is_optional() => {}
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -11866,7 +11886,7 @@ fn assign_selected_slots_recursive(
 
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),

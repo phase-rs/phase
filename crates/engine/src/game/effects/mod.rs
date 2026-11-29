@@ -69807,11 +69807,16 @@ mod tests {
         assert_eq!(state.players[0].mana_pool.total(), 0, "nothing was spent");
     }
 
-    const BRAIDS_FRIGHTFUL_RETURN: &str = "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may sacrifice a creature. If you do, each opponent discards a card.\nII — Return target creature card from your graveyard to your hand.\nIII — Target opponent may sacrifice a nonland, nontoken permanent of their choice. If they don't, they lose 2 life and you draw a card.";
+    /// Braids, Arisen Nightmare's end-step body (the printed Oracle text minus
+    /// the trigger clause), parsed through the effect-chain entry point. The
+    /// `player_scope: Opponent` node is the "each opponent may sacrifice …"
+    /// instruction; "For each opponent who doesn't, that player loses 2 life and
+    /// you draw a card" is its per-seat gated decline consequence.
+    const BRAIDS_ARISEN_NIGHTMARE_BODY: &str = "you may sacrifice an artifact, creature, enchantment, land, or planeswalker. If you do, each opponent may sacrifice a permanent of their choice that shares a card type with it. For each opponent who doesn't, that player loses 2 life and you draw a card.";
 
     /// The resolved chain of the first trigger whose `execute` carries a
     /// `player_scope`, parsed from verbatim Oracle text, for a face with its
-    /// printed keywords and subtypes (a Saga's "Read ahead").
+    /// printed keywords and subtypes.
     fn scoped_trigger_resolved_with(
         text: &str,
         name: &str,
@@ -69863,27 +69868,27 @@ mod tests {
         steps
     }
 
-    /// Braids's Frightful Return chapter III's resolved chain.
-    fn braids_iii_resolved() -> ResolvedAbility {
-        scoped_trigger_resolved_with(
-            BRAIDS_FRIGHTFUL_RETURN,
-            "Braids's Frightful Return",
-            &["Read ahead"],
-            &["Enchantment"],
-            &["Saga"],
-        )
+    /// Braids, Arisen Nightmare's end-step body as a resolved chain. The
+    /// `player_scope` sits on the each-opponent sacrifice node, so
+    /// `split_at_first_scope` walks to it.
+    fn braids_arisen_nightmare_resolved() -> ResolvedAbility {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            BRAIDS_ARISEN_NIGHTMARE_BODY,
+            AbilityKind::Spell,
+        );
+        build_resolved_from_def(&def, ObjectId(100), PlayerId(0))
     }
 
     /// U1 — CR 608.2c + CR 118.12: a per-seat gated instruction keeps its
-    /// continuation steps in the seat template. Braids's Frightful Return
-    /// chapter III: "If they don't, they lose 2 life and you draw a card" — the
-    /// draw stays with the gated life loss instead of detaching as the
-    /// once-after-all-seats tail. This covers the splitter rule on a misparsed
-    /// AST: chapter III's fan-out is the face's recorded `wrong_player` shape,
-    /// so the row pins splitter behavior, not the printed instruction.
+    /// continuation steps in the seat template. Braids, Arisen Nightmare: "For
+    /// each opponent who doesn't, that player loses 2 life and you draw a card"
+    /// — the draw stays with the gated life loss instead of detaching as the
+    /// once-after-all-seats tail. This is a correctly parsed `each opponent`
+    /// fan-out; it anchors the splitter rule now that Braids's Frightful
+    /// Return chapter III binds one announced target opponent instead.
     #[test]
     fn player_scope_gated_instruction_keeps_its_continuation_steps() {
-        let resolved = braids_iii_resolved();
+        let resolved = braids_arisen_nightmare_resolved();
         let (template, tail) = split_at_first_scope(&resolved);
         assert!(matches!(template.effect, Effect::Sacrifice { .. }));
         let steps = template_steps(&template);

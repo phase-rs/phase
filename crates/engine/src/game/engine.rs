@@ -19230,6 +19230,50 @@ pub(super) fn begin_pending_trigger_target_selection(
         drop_mid_construction_pending_trigger(state);
         return Ok(None);
     };
+    // CR 115.6 + CR 603.3d: every remaining declaration is an optional "up to N"
+    // slot with no legal target, so the progress walk auto-skipped past the end
+    // (`selection.current_slot == target_slots.len()`). No target is announced
+    // for those declarations and there is nothing to choose, so COMPLETE the
+    // construction instead of installing a prompt whose `selection.current_slot`
+    // indexes past `target_slots` (the client `ChooseTarget` walk would index
+    // out of bounds). Same outcome as the answered final `ChooseTarget` with a
+    // declined slot: the trigger goes on the stack with an empty target record.
+    // This is what a reflexive min-0 "fights up to one" reaches when it has no
+    // legal opposing creature; the mandatory host that precedes it never reaches
+    // here because its slot build fails (`No legal targets available`).
+    if selection.current_slot >= target_slots.len() {
+        let mut completed = ability.clone();
+        // The assignment recomputes each spec's legality, so re-establish the
+        // firing event window it was built under (mirrors the answered-final-
+        // prompt authority in `engine_stack::complete_trigger_target_selection`).
+        let assignment_snapshot = super::triggers::push_trigger_event_context(
+            state,
+            trigger_event.as_ref(),
+            &trigger_events,
+            subject_match_count,
+        );
+        let assignment = ability_utils::assign_selected_slots_in_chain(
+            state,
+            &mut completed,
+            &selection.selected_slots,
+        );
+        super::triggers::restore_trigger_event_context(state, assignment_snapshot);
+        assignment?;
+        if state.pending_trigger_entry.is_some() {
+            if !super::triggers::finalize_pending_trigger_entry(state, &completed) {
+                super::triggers::abandon_ceased_pending_trigger(state, &completed);
+            }
+        } else {
+            // No mid-construction entry to finalize (manual/legacy state): just
+            // release the carrier so the caller can hand priority back.
+            super::triggers::release_pending_trigger_construction(state);
+        }
+        priority::clear_priority_passes(state);
+        // No prompt: `None` lets the caller continue (a mid-resolution reflexive
+        // keeps resolving) or fall through to a priority window; the trigger is
+        // already finalized on the stack either way.
+        return Ok(None);
+    }
     Ok(Some(WaitingFor::TriggerTargetSelection {
         player,
         trigger_controller: Some(trigger_controller),

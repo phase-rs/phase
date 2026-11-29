@@ -166,27 +166,37 @@ fn subject_phrase_ast(application: Option<SubjectApplication>) -> SubjectPhraseA
     }
 }
 
-/// CR 121.1 + CR 608.2c: the may-axis player-action verb for a `target opponent
-/// may <verb>` clause whose actor is the announced target opponent. Pinned to the
-/// corpus-proven `draw` (five cards: Tataru Taru, Kuroki, Thief of Talents,
-/// Phelddagrif, Questing Phelddagrif, Soldevi Heretic). The axis is deliberately
-/// draw-only. The causative `may have <you | ~> …` is routed by the classifier's
-/// causative arm (`parse_causative_head`), not by this axis. The remaining corpus
-/// `target opponent may <verb>` shapes (`may sacrifice …`, `may choose …`, `may
-/// pay …`, `may exile …`, …) keep the base `player_scope: Opponent` fan-out (two of
-/// them, Gravestorm and Rakdos, Patron of Chaos, still fan the "may" out to every
-/// opponent). Widening the axis requires a real card AND a verified subject-path
-/// lowering for its actor. Its other reader, the bare-`and` splitter in
-/// `sequence.rs`, relies on it staying draw-only.
+/// CR 121.1 + CR 701.21a + CR 608.2c: the may-axis player-action verbs for a
+/// `target opponent may <verb>` clause whose actor is the announced target
+/// opponent. The axis is the corpus-proven `draw` (Tataru Taru, Kuroki, Thief of
+/// Talents, Phelddagrif, Questing Phelddagrif, Soldevi Heretic) and `sacrifice`
+/// (Braids's Frightful Return; Rakdos, Patron of Chaos), both of which lower on
+/// the subject path to the announced actor: `Sacrifice` carries
+/// `ControllerRef::TargetOpponent` (CR 701.21a), and `Draw` keeps its announced
+/// `Typed { controller: Opponent }` player target. The causative
+/// `may have <you | ~> …` is routed by the classifier's causative arm
+/// (`parse_causative_head`), not by this axis. The remaining corpus
+/// `target opponent may <verb>` shapes (`may choose …`, `may pay …`,
+/// `may exile …`, …) keep the base `player_scope: Opponent` fan-out (Gravestorm
+/// still fans its `may exile` out to every opponent). Widening the axis further
+/// requires a real card AND a verified subject-path lowering for its actor. Its
+/// other reader, the bare-`and` splitter in `sequence.rs`
+/// (`starts_targeted_opponent_predicate_clause_lower`), splits on the same
+/// announced-actor verbs.
 pub(crate) fn parse_player_action_verb(input: &str) -> OracleResult<'_, ()> {
-    value((), tag("draw")).parse(input)
+    value(
+        (),
+        alt((tag::<_, _, OracleError<'_>>("draw"), tag("sacrifice"))),
+    )
+    .parse(input)
 }
 
 /// CR 608.2d + CR 115.1: the two "target opponent may …" forms whose decider is
 /// the announced target opponent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetedOpponentMay {
-    /// "target opponent may draw …": the targeted opponent decides and acts.
+    /// "target opponent may draw / sacrifice …": the targeted opponent decides
+    /// and acts.
     AnnouncedActor,
     /// "target opponent may have <you | ~> <predicate>": the targeted opponent
     /// decides; the causee (the controller or the source) acts.
@@ -214,13 +224,14 @@ pub(crate) fn parse_causative_head(input: &str) -> OracleResult<'_, ()> {
 /// CR 608.2d + CR 115.1: classify a lowercase clause that begins with a
 /// "target opponent may …" form whose decider is the announced target opponent,
 /// or `None` for every other clause (including shape 3, "target opponent may
-/// sacrifice / exile / pay …", which keeps its `player_scope` fan-out). The
+/// exile / pay / choose …", which keeps its `player_scope` fan-out). The
 /// single authority for its four readers, so they cannot drift:
 /// - the clause-shell peel (`clause_shell::try_peel_opponent_may_prefix`),
 /// - the subject witness in `try_parse_subject_predicate_ast`,
 /// - the causative lowering in `lower_subject_predicate_ast_body`,
-/// - the `optional_player = TargetFilter::DeclaredPlayer { group }` stamp in
-///   `assembly::assemble_effect_chain`.
+/// - the `optional_player` stamp in `assembly::assemble_effect_chain`
+///   (`DeclaredPlayer { group }` when the clause declares one, else `Opponent`,
+///   which the prompt resolver reads back as the announced target).
 pub(crate) fn classify_targeted_opponent_may(lower: &str) -> Option<TargetedOpponentMay> {
     preceded(
         tag::<_, _, OracleError<'_>>("target opponent may "),
@@ -474,7 +485,7 @@ pub(super) fn try_parse_subject_predicate_ast(
         // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
         // "target opponent may have <you | ~> …" both make this clause optional
         // for the announced target opponent (CR 608.2d). The subject text alone
-        // cannot tell either from shape 3 ("target opponent may sacrifice …"),
+        // cannot tell either from shape 3 ("target opponent may exile …"),
         // since all present the identical subject `"target opponent may"` to
         // `parse_subject_application`, so the witness reads the WHOLE printed
         // clause through the shared `classify_targeted_opponent_may` authority.

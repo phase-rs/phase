@@ -17,9 +17,10 @@
 //!
 //! Two further printed decline witnesses live in this file: Braids's
 //! Frightful Return (a Read-ahead Saga whose chapter III asks ONE target
-//! opponent, CR 702.155a; its three-player row is an open-defect witness for
-//! the face's `wrong_player` confirmed-misparse row) and Minn, Wily
-//! Illusionist (whose dies-trigger puts only from the controller's own hand).
+//! opponent, CR 702.155a; its three-player row proves only the chosen opponent
+//! is asked and its accept row proves the chosen permanent is sacrificed) and
+//! Minn, Wily Illusionist (whose dies-trigger puts only from the controller's
+//! own hand).
 //!
 //! Every other row seats three players and targets the SECOND opponent, P2, so
 //! neither seat order (P1 first) nor a controller fallback (P0) can satisfy an
@@ -1000,12 +1001,10 @@ fn risk_factor_without_legal_target_cannot_be_cast() {
 // ── Braids's Frightful Return ──────────────────────────────────────────────
 
 /// The printed Saga and P1's two printed creatures on a two-player board.
-/// With one opponent the controller-scoped sacrifice fan-out coincides with
-/// the printed "target opponent", so this board cannot prove targeting; the
-/// three-player row below witnesses the `wrong_player` misparse.
 /// P0 holds the Saga with the Swamps for its printed {2}{B}; P1 controls
 /// Grizzly Bears, Hill Giant and a Forest, so chapter III's "nonland,
-/// nontoken permanent" pool has exactly the two creatures,
+/// nontoken permanent" pool has exactly the two creatures. The accept row
+/// uses this board; the three-player row proves the target is announced.
 struct BraidsSagaBoard {
     runner: GameRunner,
     saga: ObjectId,
@@ -1043,10 +1042,9 @@ fn braids_cast_and_drive(board: &mut BraidsSagaBoard, answers: Answers) -> Recor
     cast_braids(&mut board.runner, board.saga, answers)
 }
 
-/// Three players, P1 and P2 each with one printed creature: the printed
-/// chapter III says "Target opponent", so the fan-out over both opponents is
-/// the recorded misparse, not the printed instruction.
-fn braids_fanout_board(db: &CardDatabase) -> (GameRunner, ObjectId) {
+/// Three players, P1 and P2 each with one printed creature, so chapter III's
+/// "Target opponent" has two legal targets: the controller must pick ONE.
+fn braids_three_player_board(db: &CardDatabase) -> (GameRunner, ObjectId) {
     let mut scenario = three_players();
     for _ in 0..3 {
         scenario.add_basic_land(P0, ManaColor::Black);
@@ -1058,18 +1056,15 @@ fn braids_fanout_board(db: &CardDatabase) -> (GameRunner, ObjectId) {
     (scenario.build(), saga)
 }
 
-/// T-BFR-w — open-defect witness for `braids's frightful return`
-/// (`Misparse:wrong_player` in confirmed-misparses.toml): CR 714.3b +
-/// CR 702.155a/b + CR 118.12 + CR 115.1d. The printed chapter III is "Target
-/// opponent may sacrifice a nonland, nontoken permanent of their choice. If
-/// they don't, they lose 2 life and you draw a card." The engine fans the
-/// may-choice out over every opponent instead of binding the one declared
-/// target: both P1 and P2 are asked, both decline, each loses 2 life, and P0
-/// draws 2. This test asserts the CURRENT wrong result and must be inverted
-/// (one actor, one life loss, one draw) when the targeting follow-up lands.
+/// T-BFR-w — CR 714.3b + CR 702.155a/b + CR 118.12 + CR 115.1d: the printed
+/// chapter III is "Target opponent may sacrifice a nonland, nontoken
+/// permanent of their choice. If they don't, they lose 2 life and you draw a
+/// card." The ability announces ONE target opponent, so only that opponent is
+/// asked; the old fan-out asked every opponent. P0 picks P2: only P2 is asked,
+/// P2 loses 2 life once, P1 is untouched, and P0 draws exactly one card.
 /// CR 714.4: once chapter III has left the stack, the Saga is sacrificed.
 #[test]
-fn braids_frightful_return_iii_fans_out_and_draws_per_declining_opponent() {
+fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -1077,36 +1072,46 @@ fn braids_frightful_return_iii_fans_out_and_draws_per_declining_opponent() {
         .get_face_by_name("Braids's Frightful Return")
         .expect("Braids's Frightful Return is in the integration fixture");
     assert!(
-        card_face_gaps(face)
+        !card_face_gaps(face)
             .iter()
-            .any(|gap| gap == "Misparse:wrong_player"),
-        "the witness is tied to the face's wrong_player row"
+            .any(|gap| gap.starts_with("Misparse:")),
+        "the face is claimed after chapter III binds the announced opponent"
     );
-    let (mut runner, saga) = braids_fanout_board(db);
+    let (mut runner, saga) = braids_three_player_board(db);
     let before = lives(&runner);
     let p0_hand = hand_len(&runner, P0);
-    let record = cast_braids(&mut runner, saga, Answers::new(&[], &[false, false]));
+    let record = cast_braids(
+        &mut runner,
+        saga,
+        Answers::new(&[TargetRef::Player(P2)], &[false]),
+    );
     // REACH: the read-ahead chapter choice is P0's, bounded by chapter III.
     assert_eq!(
         record.named_choices,
         vec![(P0, vec!["1".to_string(), "2".to_string(), "3".to_string()])],
         "{record:?}"
     );
-    // REACH: the engine binds no target, so no target prompt is raised.
-    assert!(record.target_prompts.is_empty(), "{record:?}");
-    // The misparse: both opponents make the may-choice.
-    assert_eq!(record.optional_actors, vec![P1, P2], "{record:?}");
+    // CR 115.1d + CR 601.2c: one announced target slot, both opponents legal.
+    assert_eq!(record.target_prompts.len(), 1, "{record:?}");
+    let legal = &record.target_prompts[0];
+    assert!(
+        opponents_legal(legal),
+        "both opponents, and only opponents, are legal: {legal:?}"
+    );
+    assert_eq!(legal.len(), 2, "only opponents are legal: {legal:?}");
+    // CR 608.2d: only the chosen opponent makes the may-choice.
+    assert_eq!(record.optional_actors, vec![P2], "{record:?}");
     assert!(record.zone_choices.is_empty(), "{record:?}");
     assert_eq!(
         lives(&runner),
-        [before[0], before[1] - 2, before[2] - 2],
-        "both declining opponents lose 2 life"
+        [before[0], before[1], before[2] - 2],
+        "only the chosen declining opponent loses 2 life"
     );
-    // The cast spent the Saga; one draw per declining seat.
+    // The cast spent the Saga; exactly one card is drawn for the one decline.
     assert_eq!(
         hand_len(&runner, P0),
-        p0_hand + 1,
-        "cast -1, then one draw for each of the two declining opponents"
+        p0_hand,
+        "cast -1, then exactly one draw"
     );
     // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
@@ -1115,24 +1120,28 @@ fn braids_frightful_return_iii_fans_out_and_draws_per_declining_opponent() {
 /// T-BFR-a — CR 118.12 + CR 608.2d: P1 accepts, so no life is lost and no
 /// card is drawn; the "of their choice" pool is exactly P1's two printed
 /// creatures — P1's Forest is a land, and P0's Saga and Swamps are not P1's
-/// permanents — and the chosen permanent is sacrificed. On a two-player board
-/// the controller-scoped fan-out and the printed "target opponent" coincide,
-/// so this accept row is a coincidence and does NOT prove targeting; the
-/// three-player witness above records the actual fan-out.
+/// permanents — and the chosen permanent is sacrificed. The three-player row
+/// above proves the target opponent is announced; this row proves the accept
+/// branch touches only the declared opponent.
 #[test]
-fn braids_frightful_return_iii_accept_on_two_players_is_a_coincidence() {
+fn braids_frightful_return_iii_accept_sacrifices_the_chosen_permanent() {
     let Some(db) = shared_card_db() else {
         return;
     };
     let mut board = braids_saga_board(db);
     let before = [board.runner.life(P0), board.runner.life(P1)];
     let p0_hand = hand_len(&board.runner, P0);
-    let mut answers = Answers::new(&[TargetRef::Player(P1)], &[true, true]);
-    answers.zone_picks.push_back(vec![board.giant]);
+    let mut answers = Answers::new(&[TargetRef::Player(P1)], &[true]);
     answers.zone_picks.push_back(vec![board.giant]);
     let record = braids_cast_and_drive(&mut board, answers);
     assert_eq!(record.named_choices.len(), 1, "{record:?}");
-    assert!(record.target_prompts.is_empty(), "{record:?}");
+    for legal in &record.target_prompts {
+        assert_eq!(
+            legal.as_slice(),
+            &[TargetRef::Player(P1)][..],
+            "P1 is the only opponent: {record:?}"
+        );
+    }
     assert_eq!(record.optional_actors, vec![P1], "{record:?}");
     let [(player, cards)] = record.zone_choices.as_slice() else {
         panic!("expected exactly one sacrifice choice: {record:?}");
@@ -1268,17 +1277,17 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// above leave them. Shakedown Heavy keeps its `wrong_object` row (its accept
 /// branch still binds "untap this creature" to the draw's parent target),
 /// Bane keeps `dropped_qualifier` (the "equal or lesser toughness" qualifier is
-/// not witnessed), Palantír of Orthanc is marked `wrong_object` (its "total
+/// not witnessed), and Palantír of Orthanc is marked `wrong_object` (its "total
 /// mana value of those cards" also counts the card itself, see the Palantír
-/// rows), and Braids's Frightful Return is marked `wrong_player` (chapter III
-/// asks every opponent instead of the one declared target; the three-player
-/// row above is its open-defect witness). Each committed row must agree with
-/// the regenerated integration fixture's face, and coverage must report the
-/// matching misparse gap, so a row deleted or a fixture left stale is caught.
-/// The unmarked members of the class are the paired positive control that the
-/// same readers report no misparse gap for a face that is claimed. Tell Me What
-/// You See now sits with them: its draw-allowance defect is fixed, so its
-/// `condition_wrong` row was deleted with that change.
+/// rows). Each committed row must agree with the regenerated integration
+/// fixture's face, and coverage must report the matching misparse gap, so a row
+/// deleted or a fixture left stale is caught. The unmarked members of the class
+/// are the paired positive control that the same readers report no misparse gap
+/// for a face that is claimed. Braids's Frightful Return now sits with them:
+/// chapter III binds one announced target opponent, so its `wrong_player` row
+/// and fixture marker were deleted with that change. Tell Me What You See also
+/// sits here: its draw-allowance defect is fixed, so its `condition_wrong` row
+/// was deleted with that change.
 #[test]
 fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
@@ -1299,11 +1308,6 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
             "Palantír of Orthanc",
             MisparseClass::WrongObject,
         ),
-        (
-            "braids's frightful return",
-            "Braids's Frightful Return",
-            MisparseClass::WrongPlayer,
-        ),
     ] {
         assert_eq!(registry.class_of(key), Some(class), "registry row {key}");
         let face = db
@@ -1322,6 +1326,7 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         );
     }
     for name in [
+        "Braids's Frightful Return",
         "Combustible Gearhulk",
         "Terrapact Intimidator",
         "Risk Factor",
