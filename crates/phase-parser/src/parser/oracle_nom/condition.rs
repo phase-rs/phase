@@ -9269,12 +9269,13 @@ fn parse_died_subject_filter(type_text: &str) -> Option<TargetFilter> {
 ///
 /// CR 400.7d: the subject anaphora selects the scope — "this spell" on a
 /// resolving sorcery (e.g. Devour Intellect) is `SelfObject`, "that spell" on a
-/// triggered ability is `TriggeringSpell`.
+/// triggered ability is `TriggeringSpell`. CR 602.2b: "was spent to activate this
+/// ability" (Jetmir's Fixer) reads the resolving activation's own payment.
 fn parse_source_qualified_mana_spent_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("mana from ").parse(input)?;
     let (rest, source_filter) = nom_quantity::parse_mana_source_filter(rest)?;
-    let (rest, _) = tag(" was spent to cast ").parse(rest)?;
-    let (rest, scope) = nom_quantity::parse_mana_spent_self_subject(rest)?;
+    let (rest, _) = tag(" was ").parse(rest)?;
+    let (rest, scope) = nom_quantity::parse_mana_spent_payment_subject(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
@@ -9330,8 +9331,8 @@ fn parse_source_qualified_mana_spent_threshold(input: &str) -> OracleResult<'_, 
     let (rest, (n, comparator)) = parse_amount_threshold(input)?;
     let (rest, _) = tag(" mana from ").parse(rest)?;
     let (rest, source_filter) = nom_quantity::parse_mana_source_filter(rest)?;
-    let (rest, _) = tag(" was spent to cast ").parse(rest)?;
-    let (rest, scope) = nom_quantity::parse_mana_spent_self_subject(rest)?;
+    let (rest, _) = tag(" was ").parse(rest)?;
+    let (rest, scope) = nom_quantity::parse_mana_spent_payment_subject(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
@@ -9568,7 +9569,9 @@ fn parse_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticCondition> 
 /// (Steel Exemplar's "unless two or more colors of mana were spent to cast
 /// it"). Measures `CastManaSpentMetric::DistinctColors` — how many distinct
 /// colors of mana paid the cost — against a fixed threshold. CR 400.7d: the
-/// subject anaphora selects the scope (mirrors `parse_mana_spent_threshold`).
+/// subject anaphora selects the scope (mirrors `parse_mana_spent_threshold`);
+/// CR 602.2b: "were spent to activate this ability" reads the resolving
+/// activation's payment (Paragon of Modernity's "exactly three colors").
 fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticCondition> {
     // "two or more colors" / "at least two colors" carry an explicit comparator;
     // the singular "one color" is a bare count that reads as `>= 1` (any colored
@@ -9576,15 +9579,18 @@ fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticC
     // consumed as a bare N.
     let (rest, (n, comparator)) = alt((
         parse_amount_threshold,
+        // "exactly three colors" (Paragon of Modernity) is an exact count.
+        map(preceded(tag("exactly "), parse_number), |n| {
+            (n, Comparator::EQ)
+        }),
         map(parse_number, |n| (n, Comparator::GE)),
     ))
     .parse(input)?;
     // "color" / "colors" — singular ("one color") and plural ("two or more colors").
     let (rest, _) = (tag(" color"), opt(tag("s"))).parse(rest)?;
     let (rest, _) = tag(" of mana ").parse(rest)?;
-    let (rest, _) = alt((tag("were"), tag("was"))).parse(rest)?;
-    let (rest, _) = tag(" spent to cast ").parse(rest)?;
-    let (rest, scope) = nom_quantity::parse_mana_spent_self_subject(rest)?;
+    let (rest, _) = alt((tag("were "), tag("was "))).parse(rest)?;
+    let (rest, scope) = nom_quantity::parse_mana_spent_payment_subject(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
@@ -25252,33 +25258,53 @@ mod tests {
         ));
     }
 
-    /// Negative sibling: "spent to activate this ability" must NOT parse via the
-    /// colors-spent-to-cast arm (it lacks the "spent to cast <subject>" tail).
-    /// Reach-guard: the parseable "…to cast it" sibling in
-    /// `colors_of_mana_spent_threshold_singular` proves the arm is live.
+    /// CR 602.2b: "spent to activate this ability" reads the resolving
+    /// activation's own payment, across the threshold forms that name it.
     #[test]
-    fn colors_of_mana_spent_threshold_rejects_activate_ability() {
-        let parsed =
-            parse_inner_condition("two or more colors of mana were spent to activate this ability");
-        let is_colors_metric = matches!(
-            parsed,
+    fn mana_spent_to_activate_this_ability_reads_the_activation() {
+        let activation = |text: &str| match parse_inner_condition(text) {
             Ok((
-                _,
+                "",
                 StaticCondition::QuantityComparison {
-                    lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::ManaSpentToCast {
-                            metric: CastManaSpentMetric::DistinctColors,
-                            ..
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::ManaSpentToCast { scope, metric },
                         },
-                    },
-                    ..
-                }
-            ))
-        );
-        assert!(
-            !is_colors_metric,
-            "activate-ability text must not parse as colors-spent-to-cast"
-        );
+                    comparator,
+                    rhs: QuantityExpr::Fixed { value },
+                },
+            )) => (scope, metric, comparator, value),
+            other => panic!("{text:?} did not parse as a mana-spent check: {other:?}"),
+        };
+        let (scope, metric, comparator, value) =
+            activation("two or more colors of mana were spent to activate this ability");
+        assert_eq!(scope, CastManaObjectScope::ResolvingActivation);
+        assert_eq!(metric, CastManaSpentMetric::DistinctColors);
+        assert_eq!((comparator, value), (Comparator::GE, 2));
+
+        let (scope, metric, comparator, value) =
+            activation("exactly three colors of mana were spent to activate this ability");
+        assert_eq!(scope, CastManaObjectScope::ResolvingActivation);
+        assert_eq!(metric, CastManaSpentMetric::DistinctColors);
+        assert_eq!((comparator, value), (Comparator::EQ, 3));
+
+        let (scope, metric, comparator, value) =
+            activation("mana from a treasure was spent to activate this ability");
+        assert_eq!(scope, CastManaObjectScope::ResolvingActivation);
+        assert!(matches!(metric, CastManaSpentMetric::FromSource { .. }));
+        assert_eq!((comparator, value), (Comparator::GT, 0));
+
+        // The cast reading is unchanged beside it.
+        let (scope, ..) = activation("mana from a treasure was spent to cast this spell");
+        assert_eq!(scope, CastManaObjectScope::SelfObject);
+        let (scope, ..) = activation("exactly two colors of mana were spent to cast it");
+        assert_eq!(scope, CastManaObjectScope::SelfObject);
+
+        // Another ability's payment has no reading.
+        assert!(!matches!(
+            parse_inner_condition("mana from a treasure was spent to activate that ability"),
+            Ok(("", _))
+        ));
     }
 
     // -----------------------------------------------------------------------

@@ -19377,6 +19377,9 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
                 },
                 // CR 400.7: the source object, which both readers carry.
                 CastManaObjectScope::SelfObject => false,
+                // CR 602.2b: the payment record rides on the activation itself,
+                // which neither reader carries.
+                CastManaObjectScope::ResolvingActivation => true,
                 // CR 603.2: the spell named by the matched event.
                 CastManaObjectScope::TriggeringSpell => match reader {
                     // Resolved from the matched event itself.

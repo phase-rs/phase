@@ -2106,7 +2106,8 @@ pub(crate) fn authority_is_aura(
         AttachmentAuthority::Stored => state.objects.get(&attachment_id),
         AttachmentAuthority::Projected(projection) => Some(projection),
     };
-    attachment.is_some_and(|obj| obj.card_types.subtypes.iter().any(|s| s == "Aura"))
+    attachment
+        .is_some_and(|obj| crate::types::token_spec::is_aura_subtype(&obj.card_types.subtypes))
 }
 
 /// [`can_attach_to_object`] against an explicit [`AttachmentAuthority`].

@@ -55,7 +55,7 @@ use crate::types::ability::{
     PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
     RepeatForTiming, RestrictionPlayerScope, RoundingMode, SpellStackToGraveyardReplacement,
     StaticCondition, StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    TargetSelectionMode, TokenCreationMember, TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -4139,7 +4139,8 @@ pub(super) fn resolve_populated_unsuspect_anaphors(defs: &mut [AbilityDefinition
 
 /// CR 111.1 + CR 707.10: If `cur` is an `Unimplemented` "create N of those
 /// tokens" anaphor, rewrite it as a clone of the `antecedent` token-creation
-/// effect with count set to N. No-op when the shapes don't match.
+/// effect with count set to N; if it is "create that token and <token>", as the
+/// antecedent creation with those members added. No-op when the shapes don't match.
 ///
 /// `pub(crate)` (rather than `pub(super)`) so `oracle::apply_self_replacement_override`
 /// — a sibling module OUTSIDE `oracle_effect` — can call this same single
@@ -4153,6 +4154,25 @@ pub(super) fn resolve_populated_unsuspect_anaphors(defs: &mut [AbilityDefinition
 /// override's effect is left as the raw `Unimplemented` placeholder and the
 /// "instead" swap never produces a real token count (Gather the Townsfolk).
 pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent: &Effect) {
+    if let Some(members) = match_create_that_token_and_members(cur) {
+        // CR 111.1 + CR 608.2c: "create that token and a Treasure token" restates
+        // the replaced creation and adds members to the same instruction.
+        if let Effect::Token {
+            additional_members, ..
+        } = antecedent
+        {
+            let mut restated = antecedent.clone();
+            if let Effect::Token {
+                additional_members: restated_members,
+                ..
+            } = &mut restated
+            {
+                *restated_members = additional_members.iter().cloned().chain(members).collect();
+            }
+            *cur = restated;
+        }
+        return;
+    }
     let Some(count) = match_create_of_those_tokens(cur) else {
         return;
     };
@@ -4272,6 +4292,31 @@ pub(super) fn rewrite_counter_instead_target_from_antecedent(
         return true;
     }
     false
+}
+
+/// CR 111.1 + CR 608.2c: the members an `Unimplemented` "create that token and
+/// <token>[ and <token>]" anaphor adds to the creation it restates (Mr. House,
+/// President and CEO: "instead create that token and a Treasure token"). `None`
+/// unless every added member parses as a token.
+fn match_create_that_token_and_members(effect: &Effect) -> Option<Vec<TokenCreationMember>> {
+    let text = effect.unimplemented_description()?;
+    let lower = text.to_lowercase();
+    let (_, rest) = nom_on_lower(text, &lower, |i| {
+        value((), (tag("create that token"), tag(" and "))).parse(i)
+    })?;
+    let rest = rest.trim().trim_end_matches('.');
+    let rest_lower = rest.to_lowercase();
+    let mut ctx = ParseContext::default();
+    match super::split_create_token_sequence(TextPair::new(rest, &rest_lower)) {
+        Some(items) => items
+            .into_iter()
+            .map(|(original, lower)| {
+                super::token::parse_token_creation_member(original, lower, &mut ctx)
+            })
+            .collect(),
+        None => super::token::parse_token_creation_member(rest, &rest_lower, &mut ctx)
+            .map(|member| vec![member]),
+    }
 }
 
 /// Match an `Unimplemented` effect whose description is
@@ -9386,7 +9431,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `DealDamage`, `MoveCounters`, `Token` and `Transform` decline. These effects
+/// `DealDamage`, `MoveCounters` and `Transform` decline. These effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9417,9 +9462,6 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   so the stamped spec would be dropped and a declined target still demanded
 ///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
 ///   Hereafter and the other stamped carriers).
-/// - `Token` treats a declined `attach_to` host as named and creates no token
-///   (Cut In; Eriette's Whisper; Gadwick's First Duel; Living Lectern; Shatter
-///   the Oath; Twisted Fealty; Witch's Mark).
 /// - `Transform` cannot tell a declined DECLARED target from its printed
 ///   no-target self-transform: `transform_effect::resolve` maps an empty subject
 ///   list to `ability.source_id` (`[] => source_id`), so "Transform up to one
@@ -9433,8 +9475,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// `MoveCounters` arms must move to `targeting_is_optional()`; `become_copy.rs`
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
-/// `token.rs`'s host-request derivation must treat a declined optional host as
-/// `NotRequested`; `copy_spell.rs` needs an explicit zero-target decline; and the
+/// `copy_spell.rs` needs an explicit zero-target decline; and the
 /// `DealDamage` / `Transform` follow-ups named above.
 ///
 /// The write-side guards (no existing authority, announced non-context target)
@@ -9454,7 +9495,6 @@ pub(crate) fn extract_optional_target_multi_target(
             | Effect::BecomeCopy { .. }
             | Effect::DealDamage { .. }
             | Effect::MoveCounters { .. }
-            | Effect::Token { .. }
             | Effect::Transform { .. }
     ) {
         return None;
@@ -9486,7 +9526,7 @@ pub(crate) fn extract_optional_target_multi_target(
 /// CR 115.6 + CR 601.2c: whether the printed text carries an optional-count
 /// quantifier ("up to N", "any number of") in front of any target phrase,
 /// independent of the effect kind. `extract_optional_target_multi_target`
-/// declines the eight effects that cannot represent a declined optional target
+/// declines the effects that cannot represent a declined optional target
 /// (`Counter`, `Attach`, …), so `ParsedEffectClause::multi_target` is `None`
 /// for them even though zero targets is legal; a caller that must know whether
 /// the target is optional reads this instead of the stamped field. Shares
@@ -9531,10 +9571,10 @@ pub(crate) fn text_declares_optional_target_count(text: &str) -> bool {
 ///   count on it would be inert (Razorgrass Invoker's subject `Pump`).
 ///   `EachSourceDealsDamage` is the one live carve-out: its untyped recipient
 ///   is the printed one ("any target", CR 115.4), so it keeps the spec.
-/// - `extract_optional_target_multi_target` declines the eight effects that
-///   cannot yet represent a declined optional target (`Counter`, `Attach`,
-///   `CopySpell`, `BecomeCopy`, `DealDamage`, `MoveCounters`, `Token`,
-///   `Transform`), keeping their base behavior.
+/// - `extract_optional_target_multi_target` declines the effects that cannot
+///   yet represent a declined optional target (`Counter`, `Attach`,
+///   `CopySpell`, `BecomeCopy`, `DealDamage`, `MoveCounters`, `Transform`),
+///   keeping their base behavior.
 ///
 /// This function never writes `optional_targeting`; that flag belongs to the
 /// Attach HOST frame captured in `imperative.rs`, and non-Attach clauses are
