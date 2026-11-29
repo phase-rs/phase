@@ -4,7 +4,7 @@
 // card VFX offer goes through here, so the same body runs above the Classic
 // DOM presentation and above the card VFX layer.
 
-import type { ObjectId, TargetRef } from "../../adapter/types.ts";
+import type { ObjectId, PlayerId, TargetRef } from "../../adapter/types.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";

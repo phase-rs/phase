@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DiceRollOverlay } from "../DiceRollOverlay";
 import { useUiStore } from "../../../stores/uiStore";
@@ -33,6 +33,8 @@ async function showCoin(): Promise<void> {
 }
 
 beforeEach(() => {
+  // No WebGL in happy-dom: static faces, which land at once.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   // happy-dom lays out no media queries; pin them so `useMediaQuery` answers
   // the phone (log docks below the board) deterministically.
   window.matchMedia = ((query: string) => ({
@@ -50,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useUiStore.getState().resetDiceRoll();
   useUiStore.setState({ logPanelOpen: false });
   if (innerHeightDescriptor) Object.defineProperty(window, "innerHeight", innerHeightDescriptor);

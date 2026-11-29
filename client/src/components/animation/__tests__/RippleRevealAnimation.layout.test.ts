@@ -38,7 +38,8 @@ describe("rippleFanLayout", () => {
     const layout = rippleFanLayout(FIVE, null);
     const span = FIVE * layout.cardWidth + (FIVE - 1) * layout.gap;
 
-    expect(layout.startX).toBeCloseTo(window.innerWidth / 2, 5);
+    // `startX` is the first card's centre; the row as a whole is centred.
+    expect(layout.startX - layout.cardWidth / 2 + span / 2).toBeCloseTo(window.innerWidth / 2, 5);
     expect(layout.rowY).toBeCloseTo(window.innerHeight * 0.3, 5);
     expect(span).toBe(488);
   });
