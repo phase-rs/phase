@@ -1538,7 +1538,6 @@ face = [
   { key = "niko, light of hope", class = "wrong_object", clauses = ["When Niko enters, create two Shard tokens."] },
   { key = "nim deathmantle", class = "missing_effect", clauses = ["Equipped creature gets +2/+2, has intimidate, and is a black Zombie."] },
   { key = "nimbleclaw adept", class = "wrong_count", clauses = ["Bigby's Hand — {T}: Untap two other target permanents."] },
-  { key = "nine-ringed bo", class = "wrong_object", clauses = ["If that creature would die this turn, exile it instead."] },
   { key = "ninja's blades", class = "wrong_object", clauses = ["That player loses life equal to the discarded card's mana value.\""] },
   { key = "nissa of shadowed boughs", class = "wrong_zone", clauses = ["[−5]: You may put a creature card with mana value less than or equal to the number of lands you control onto the battlefield from your hand or graveyard with two +1/+1 counters on it."] },
   { key = "nissa's encouragement", class = "wrong_zone", clauses = ["Search your library and graveyard for a card named Forest, a card named Brambleweft Behemoth, and a card named Nissa, Genesis Mage."] },
