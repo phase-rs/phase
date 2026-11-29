@@ -3909,6 +3909,7 @@ fn a_resident_rider_from_another_recipient_is_not_lost() {
                         counter_type: CounterType::Plus1Plus1,
                         count,
                         actor,
+                        instruction_lead: _,
                     } if *object_id == hydra => Some((*count, *actor)),
                     _ => None,
                 })

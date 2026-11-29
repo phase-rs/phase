@@ -5708,6 +5708,7 @@ mod tests {
             counter_type: CounterType::Lore,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         }];
 
         check_state_based_actions(&mut state, &mut events);
