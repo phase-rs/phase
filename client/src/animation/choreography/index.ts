@@ -42,7 +42,9 @@ function presentClassicEffect(effect: StepEffect, context: ChoreographyContext):
  *  each effect is shown exactly once. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): void {
   const { event } = effect;
-  const classic = () => presentClassicEffect(effect, context);
+  const offeredAtMs = performance.now();
+  const classic = () =>
+    presentClassicEffect(effect, { ...context, elapsedMs: performance.now() - offeredAtMs });
   const spec = context.cardVfx.available
     ? cardVfxSpecFor(event, {
         pre: useGameStore.getState().gameState,
