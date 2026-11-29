@@ -1379,8 +1379,9 @@ fn decline_abundance(runner: &mut GameRunner, abundance: ObjectId, expected_draw
     assert!(runner.state().pending_replacement.is_none());
 }
 
-/// CR 701.20e, CR 608.2c, and CR 614.6: the accepted private selection
-/// completes one discard, then Abundance pauses a later draw twice.
+/// CR 701.20e, CR 608.2c, and CR 614.1a: the accepted private selection
+/// completes one discard. Abundance offers to replace the Gearhulk draw
+/// and later offers to replace Rielle's separate draw.
 #[test]
 fn oildeep_accepted_private_selection_retains_observers_before_abundance() {
     let mut board = enter_with_private_hand_choice("Oildeep Gearhulk", true);
