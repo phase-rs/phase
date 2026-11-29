@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameFormat } from "../../../adapter/types";
+import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
 import { DeckList } from "../DeckList";
 
 const mocks = vi.hoisted(() => ({
@@ -246,5 +247,283 @@ describe("DeckList export", () => {
 
     expect(screen.getByRole("button", { name: "Import" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("DeckList unsupported card reasons", () => {
+  const annexGap = {
+    handler: "Misparse:wrong_player",
+    source_text:
+      "If you control a Demon, each opponent loses 2 life and you gain 2 life. / Otherwise, you lose 2 life.",
+  };
+  // Verbatim census clause for Lim-Dûl's Paladin (confirmed-misparses.toml;
+  // also pinned by deck_compatibility_census_clauses_survive_alias_and_composite_spellings).
+  const paladinGap = {
+    handler: "Misparse:missing_effect",
+    source_text:
+      "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.",
+  };
+  // Zur the Enchanter can legally be a commander, so it can pin a commander row;
+  // the gap is only the engine's coverage for its printed attack trigger.
+  const zurGap = {
+    handler: "Misparse:wrong_object",
+    source_text:
+      "Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.",
+  };
+
+  function compatibilityResult(
+    coverage: DeckCompatibilityResult["coverage"],
+  ): DeckCompatibilityResult {
+    return {
+      standard: { compatible: true, reasons: [] },
+      commander: { compatible: true, reasons: [] },
+      bo3_ready: true,
+      unknown_cards: [],
+      selected_format_reasons: [],
+      color_identity: [],
+      color_distribution: [],
+      coverage,
+    };
+  }
+
+  // These are spellings a user may type into a deck request, resolved by the
+  // engine to the printed card; they are inputs to name resolution, not printed names.
+  const withEntryNames = compatibilityResult({
+    total_unique: 6,
+    supported_unique: 4,
+    unsupported_cards: [
+      {
+        name: "Unholy Annex",
+        gaps: [annexGap.handler],
+        gap_details: [annexGap],
+        entry_names: [
+          "Unholy Annex",
+          "Unholy Annex // Ritual Chamber",
+          "Unholy Annex//Ritual Chamber",
+          "Unholy Annex/Ritual Chamber",
+        ],
+      },
+      {
+        name: "Lim-Dûl's Paladin",
+        gaps: [paladinGap.handler],
+        gap_details: [paladinGap],
+        entry_names: ["Lim-Dul's Paladin", "Lim-Dûl's Paladin"],
+      },
+    ],
+  });
+
+  const withZurCommander = compatibilityResult({
+    total_unique: 1,
+    supported_unique: 0,
+    unsupported_cards: [
+      {
+        name: "Zur the Enchanter",
+        gaps: [zurGap.handler],
+        gap_details: [zurGap],
+        entry_names: ["Zur the Enchanter"],
+      },
+    ],
+  });
+
+  function renderWithCompatibility(
+    compatibility: DeckCompatibilityResult,
+    names: string[],
+  ): HTMLElement {
+    const { container } = render(
+      <DeckList
+        deck={{ main: names.map((name) => ({ name, count: 1 })), sideboard: [] }}
+        onRemoveCard={vi.fn()}
+        onIncrementCard={vi.fn()}
+        canIncrementCard={() => true}
+        onMoveCard={vi.fn()}
+        onImport={vi.fn()}
+        compatibility={compatibility}
+        cardDataCache={new Map()}
+        groupMode="type"
+      />,
+    );
+    return container;
+  }
+
+  function renderWithCommanders(
+    compatibility: DeckCompatibilityResult,
+    commanders: string[],
+  ): HTMLElement {
+    const { container } = render(
+      <DeckList
+        deck={emptyDeck}
+        onRemoveCard={vi.fn()}
+        onIncrementCard={vi.fn()}
+        canIncrementCard={() => true}
+        onMoveCard={vi.fn()}
+        onImport={vi.fn()}
+        commanders={commanders}
+        compatibility={compatibility}
+        cardDataCache={new Map()}
+        groupMode="type"
+      />,
+    );
+    return container;
+  }
+
+  function row(container: HTMLElement, name: string): HTMLElement {
+    const element = container.querySelector(`[data-card-name="${name.toLowerCase()}"]`);
+    if (!element) throw new Error(`the row for ${name} is rendered`);
+    return element as HTMLElement;
+  }
+
+  function expectReasons(container: HTMLElement, name: string, reason: RegExp): void {
+    const element = row(container, name);
+    const expand = within(element).getByRole("button", { name: /expand details/i });
+    fireEvent.click(expand);
+    expect(within(element).getByText(reason)).toBeInTheDocument();
+  }
+
+  it("keys reasons by every entry spelling the engine reports", () => {
+    // These are spellings a user may type into a deck request, resolved by the
+    // engine to the printed card; they are inputs to name resolution, not printed names.
+    // Glued "A//B", slash "A/B" and the accent-less alias resolve only because
+    // the engine's entry_names keys them; the client does not derive names. The
+    // plain and spaced rows are the positive controls, and the Lightning Bolt
+    // row is the reach guard that the others are not rendering a reason by
+    // accident.
+    const container = renderWithCompatibility(withEntryNames, [
+      "Unholy Annex",
+      "Unholy Annex // Ritual Chamber",
+      "Unholy Annex//Ritual Chamber",
+      "Unholy Annex/Ritual Chamber",
+      "Lim-Dul's Paladin",
+      "Lightning Bolt",
+    ]);
+
+    for (const spelling of [
+      "Unholy Annex",
+      "Unholy Annex // Ritual Chamber",
+      "Unholy Annex//Ritual Chamber",
+      "Unholy Annex/Ritual Chamber",
+    ]) {
+      expectReasons(container, spelling, /each opponent loses 2 life/i);
+    }
+    expectReasons(container, "Lim-Dul's Paladin", /assigns no combat damage/i);
+
+    expect(
+      within(row(container, "Lightning Bolt")).queryByRole("button", {
+        name: /expand details/i,
+      }),
+    ).toBeNull();
+  });
+
+  it("does not guess a composite entry's coverage on an engine without entry_names", () => {
+    // Older engines omit entry_names; the client does not derive names, so the
+    // engine's entry_names is the only association and only the exact resolved
+    // name ("Unholy Annex") carries the reason. Both composite spellings must
+    // stay uncovered.
+    const olderEngine = compatibilityResult({
+      total_unique: 2,
+      supported_unique: 1,
+      unsupported_cards: [
+        {
+          name: "Unholy Annex",
+          gaps: [annexGap.handler],
+          gap_details: [annexGap],
+        },
+      ],
+    });
+    const container = renderWithCompatibility(olderEngine, [
+      "Unholy Annex",
+      "Unholy Annex // Ritual Chamber",
+      "Unholy Annex//Ritual Chamber",
+    ]);
+
+    expectReasons(container, "Unholy Annex", /each opponent loses 2 life/i);
+    for (const spelling of [
+      "Unholy Annex // Ritual Chamber",
+      "Unholy Annex//Ritual Chamber",
+    ]) {
+      expect(
+        within(row(container, spelling)).queryByRole("button", {
+          name: /expand details/i,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("shows the reason panel on an unsupported commander row", () => {
+    // The pinned commander section renders outside the main list, but commander
+    // rows get the reason through the same unsupported map: without that lookup
+    // an unsupported commander shows no reason.
+    const container = renderWithCommanders(withZurCommander, ["Zur the Enchanter"]);
+
+    expectReasons(container, "Zur the Enchanter", /search your library for an enchantment card/i);
+  });
+
+  it("leaves a supported commander row without an expand button", () => {
+    // Reach guard: the unsupported commander in the same render must still
+    // expand, so the absent button below is the supported card's own state.
+    const container = renderWithCommanders(withZurCommander, [
+      "Zur the Enchanter",
+      "Krenko, Mob Boss",
+    ]);
+
+    expectReasons(container, "Zur the Enchanter", /search your library for an enchantment card/i);
+    expect(
+      within(row(container, "Krenko, Mob Boss")).queryByRole("button", {
+        name: /expand details/i,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps a card's own reason when another card aliases its exact name", () => {
+    // Synthetic cards: these names and clauses are invented, not real Magic
+    // cards. Two-pass unsupportedMap: every exact name is keyed before any
+    // entry_names spelling, so a card's own name is never handed another
+    // card's gap. Synthetic Card Beta (B) lists Synthetic Card Alpha's exact
+    // name as an alias; with B listed first, a first-write single pass over
+    // the cards would key "Synthetic Card Alpha" to Beta. The mirrored order
+    // below pins the other naive shape, last-write, which would let B's alias
+    // overwrite Alpha when B is listed second.
+    const alphaGap = {
+      handler: "Misparse:wrong_player",
+      source_text: "Synthetic clause alpha.",
+    };
+    const betaGap = {
+      handler: "Misparse:missing_effect",
+      source_text: "Synthetic clause beta.",
+    };
+    const alphaCard = {
+      name: "Synthetic Card Alpha",
+      gaps: [alphaGap.handler],
+      gap_details: [alphaGap],
+      entry_names: ["Synthetic Card Alpha"],
+    };
+    const betaCard = {
+      name: "Synthetic Card Beta",
+      gaps: [betaGap.handler],
+      gap_details: [betaGap],
+      entry_names: ["Synthetic Card Alpha", "Synthetic Card Beta"],
+    };
+    const names = ["Synthetic Card Alpha", "Synthetic Card Beta"];
+
+    const betaFirst = renderWithCompatibility(
+      compatibilityResult({
+        total_unique: 2,
+        supported_unique: 0,
+        unsupported_cards: [betaCard, alphaCard],
+      }),
+      names,
+    );
+    expectReasons(betaFirst, "Synthetic Card Alpha", /synthetic clause alpha/i);
+    expectReasons(betaFirst, "Synthetic Card Beta", /synthetic clause beta/i);
+
+    const alphaFirst = renderWithCompatibility(
+      compatibilityResult({
+        total_unique: 2,
+        supported_unique: 0,
+        unsupported_cards: [alphaCard, betaCard],
+      }),
+      names,
+    );
+    expectReasons(alphaFirst, "Synthetic Card Alpha", /synthetic clause alpha/i);
+    expectReasons(alphaFirst, "Synthetic Card Beta", /synthetic clause beta/i);
   });
 });

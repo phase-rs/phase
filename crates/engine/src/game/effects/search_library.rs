@@ -2589,15 +2589,15 @@ mod tests {
         )));
     }
 
+    /// CR 608.2g: accepting casts the exiled card while Beseech resolves, so the
+    /// "if it wasn't cast this way" hand fallback does not run.
     #[test]
-    fn beseech_bargained_accept_grants_cast_without_hand_fallback() {
+    fn beseech_bargained_accept_casts_during_resolution_without_hand_fallback() {
         use crate::game::ability_utils::build_resolved_from_def;
         use crate::game::effects::resolve_ability_chain;
         use crate::game::engine::apply;
         use crate::parser::oracle_effect::parse_effect_chain;
-        use crate::types::ability::{
-            AbilityKind, CastPermissionConstraint, CastingPermission, Comparator, QuantityExpr,
-        };
+        use crate::types::ability::AbilityKind;
         use crate::types::actions::GameAction;
 
         let mut state = GameState::new_two_player(42);
@@ -2643,20 +2643,16 @@ mod tests {
         .unwrap();
 
         let obj = state.objects.get(&found).unwrap();
-        assert_eq!(obj.zone, Zone::Exile);
+        assert_eq!(
+            obj.zone,
+            Zone::Stack,
+            "the found spell is cast during resolution"
+        );
         assert!(!state.players[0].hand.contains(&found));
-        assert!(obj.casting_permissions.iter().any(|permission| matches!(
-            permission,
-            CastingPermission::ExileWithAltCost {
-                cost,
-                constraint:
-                    Some(CastPermissionConstraint::ManaValue {
-                        comparator: Comparator::LE,
-                        value: QuantityExpr::Fixed { value: 4 },
-                    }),
-                ..
-            } if *cost == ManaCost::zero()
-        )));
+        assert!(
+            obj.casting_permissions.is_empty(),
+            "no standing permission is left behind"
+        );
     }
 
     #[test]

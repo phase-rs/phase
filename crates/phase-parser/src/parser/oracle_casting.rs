@@ -16,6 +16,7 @@ use super::oracle_modal::{
 };
 use super::oracle_nom::condition::parse_you_cast_another_spell_filter_this_turn;
 use super::oracle_nom::primitives as nom_primitives;
+use super::oracle_nom::target::CostChannel;
 use super::oracle_quantity::parse_toughness_cap;
 use super::oracle_saga::is_saga_chapter;
 use super::oracle_util::{parse_mana_symbols, parse_ordinal, TextPair};
@@ -76,7 +77,7 @@ pub(crate) fn split_additional_cost_trailing_spell_reduction<'a>(
 /// Recognized patterns:
 /// - "you may blight N" → `Optional(Blight { count: N })`
 /// - "blight N or pay {M}" → `Choice([Blight { count: N }, Mana { cost: M }])`
-/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost`
+/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost_in`
 ///   for each leg
 /// - "X and Y" → `Required(Composite[X, Y])`
 /// - Anything no arm can read → an honest `Unimplemented` cost (`Optional` for a
@@ -128,7 +129,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // " or " separates the two legs of ONE behold action — not two independent
     // alternative costs. It must be recognized as a whole BEFORE the general
     // "X or Y" split below would fragment it into a spurious `Choice`.
-    let behold = super::oracle_cost::parse_single_cost(body_raw);
+    let behold =
+        super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if matches!(behold, AbilityCost::Behold { .. }) {
         return Some(AdditionalCost::Required(behold));
     }
@@ -155,7 +157,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // "you may [cost]" → Optional wrapping
     if let Ok((opt_lower, _)) = tag::<_, _, OracleError<'_>>("you may ").parse(body_lower) {
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
-        let cost = super::oracle_cost::parse_single_cost(opt_raw);
+        let cost =
+            super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
         if !matches!(cost, AbilityCost::Unimplemented { .. }) {
             return Some(AdditionalCost::Optional {
                 cost,
@@ -168,7 +171,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // is read from the case-preserving body so mana symbols keep their case, and
     // a trailing reminder sentence is tolerated exactly as before: the mana-leg
     // authority (`parse_mana_symbols`) reads the symbols it is given. Nom owns
-    // the split; `parse_single_cost` stays the authority for the other leg.
+    // the split; `parse_single_cost_in` on `SpellAdditionalCost` stays the
+    // authority for the other leg.
     if let Ok((_, (left_lower, right_lower))) = all_consuming(separated_pair(
         take_until::<_, _, OracleError<'_>>(" or pay "),
         tag(" or pay "),
@@ -178,7 +182,10 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     {
         let right_raw = &body_raw[body_raw.len() - right_lower.len()..];
         if let Some((mana_cost, _)) = parse_mana_symbols(right_raw.trim()) {
-            let cost_a = super::oracle_cost::parse_single_cost(left_lower.trim());
+            let cost_a = super::oracle_cost::parse_single_cost_in(
+                left_lower.trim(),
+                CostChannel::SpellAdditionalCost,
+            );
             if !matches!(cost_a, AbilityCost::Unimplemented { .. }) {
                 return Some(AdditionalCost::Choice(vec![
                     cost_a,
@@ -189,19 +196,22 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     }
 
     // General alternative-cost choice: an Oxford-comma list ("A, B, or C") or a
-    // two-way "A or B". Nom owns the list grammar; `parse_single_cost` stays the
-    // authority for each leg's cost.
+    // two-way "A or B". Nom owns the list grammar; `parse_single_cost_in` on
+    // `SpellAdditionalCost` stays the authority for each leg's cost.
     if let Some(costs) = parse_additional_cost_alternatives(body_raw) {
         return Some(AdditionalCost::Choice(costs));
     }
 
-    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom(body_lower) {
+    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom_in(
+        body_lower,
+        CostChannel::SpellAdditionalCost,
+    ) {
         return Some(AdditionalCost::Required(cost));
     }
 
     // Mandatory single cost: "sacrifice a creature", "discard a card", "pay 3 life", etc.
-    // Delegates to parse_single_cost which handles all standard cost patterns.
-    let cost = super::oracle_cost::parse_single_cost(body_raw);
+    // Delegates to parse_single_cost_in which handles all standard cost patterns.
+    let cost = super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if !matches!(cost, AbilityCost::Unimplemented { .. }) {
         return Some(AdditionalCost::Required(cost));
     }
@@ -265,13 +275,17 @@ fn parse_blight_x(input: &str) -> OracleResult<'_, BlightOperand> {
 ///   the alternative boundary, leftmost first, and the first split whose two
 ///   sides are both readable costs wins.
 ///
-/// Each leg is read by `parse_single_cost`, the cost authority; a list with any
-/// unreadable leg declines rather than emitting a partial choice.
+/// Each leg is read by `parse_single_cost_in` on `SpellAdditionalCost`, the cost
+/// authority; a list with any unreadable leg declines rather than emitting a
+/// partial choice.
 fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     fn read_all(legs: &[&str]) -> Option<Vec<AbilityCost>> {
         legs.iter()
             .map(|leg| {
-                let cost = super::oracle_cost::parse_single_cost(leg.trim());
+                let cost = super::oracle_cost::parse_single_cost_in(
+                    leg.trim(),
+                    CostChannel::SpellAdditionalCost,
+                );
                 (!matches!(cost, AbilityCost::Unimplemented { .. })).then_some(cost)
             })
             .collect()
@@ -2111,6 +2125,32 @@ Trample";
                 filter: None,
             }))
         );
+    }
+
+    #[test]
+    fn parse_additional_cost_exile_x_typed_creature_cards_from_graveyard() {
+        let lower =
+            "as an additional cost to cast this spell, exile x creature cards from your graveyard.";
+        let raw =
+            "As an additional cost to cast this spell, exile X creature cards from your graveyard.";
+        match parse_additional_cost_line(lower, raw) {
+            Some(AdditionalCost::Required(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            })) => {
+                assert_eq!(count, crate::types::ability::EXILE_COST_X);
+                assert_eq!(zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the creature restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected Required(Exile X creature cards), got {other:?}"),
+        }
     }
 
     #[test]

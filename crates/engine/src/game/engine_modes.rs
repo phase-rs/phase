@@ -10,7 +10,7 @@ use super::ability_utils::{
     record_modal_mode_choices, selected_mode_labels, target_constraints_from_modal,
     validate_modal_indices,
 };
-use super::engine::EngineError;
+use super::engine::{finish_trigger_construction_at_priority_boundary, EngineError};
 use super::engine_stack;
 use super::triggers;
 use super::{casting, casting_costs, priority};
@@ -57,9 +57,7 @@ pub(super) fn handle_ability_mode_choice(
     // is never finalized as a no-op entry, and no mode usage is recorded.
     if activated_ability_index.is_none() && indices.is_empty() {
         let produced = remove_modal_trigger_with_no_mode(state, player, events);
-        return Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ));
+        return finish_trigger_construction_at_priority_boundary(state, events, produced);
     }
 
     // CR 400.7 + CR 700.2: record against the same incarnation the prompt's
@@ -115,9 +113,7 @@ pub(super) fn handle_ability_mode_choice(
             },
             events,
         )?;
-        Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ))
+        finish_trigger_construction_at_priority_boundary(state, events, produced)
     }?;
 
     Ok(waiting_for)
@@ -431,6 +427,9 @@ fn route_activated_modes(
             pending_x.target_constraints = target_constraints;
             pending_x.distribute = mode_distribute.clone();
             pending_x.deferred_target_selection = true;
+            if casting_costs::activation_has_announced_tap_count(cost) {
+                pending_x.activation_residual = ActivationResidual::XMana;
+            }
             let mut chosen_modes = indices.clone();
             chosen_modes.sort_unstable();
             pending_x.chosen_modes = chosen_modes;

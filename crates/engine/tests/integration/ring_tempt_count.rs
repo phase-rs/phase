@@ -403,3 +403,102 @@ fn saga_mill_reads_the_bearer_after_it_becomes_legendary() {
         }
     }
 }
+
+const SAURONS_BANE_NAME: &str = "Frodo, Sauron's Bane";
+const SAURONS_BANE_ORACLE: &str = "{W/B}{W/B}: If Frodo is a Citizen, it becomes a Halfling Scout with base power and toughness 2/3 and lifelink.\n{B}{B}{B}: If Frodo is a Scout, it becomes a Halfling Rogue with \"Whenever this creature deals combat damage to a player, that player loses the game if the Ring has tempted you four or more times this game. Otherwise, the Ring tempts you.\"";
+
+fn add_saurons_bane(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, SAURONS_BANE_NAME, 1, 2)
+        .as_legendary()
+        .with_subtypes(vec!["Halfling", "Citizen"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
+        .from_oracle_text(SAURONS_BANE_ORACLE)
+        .id()
+}
+
+fn creature_subtypes(runner: &GameRunner, id: ObjectId) -> Vec<String> {
+    runner.state().objects[&id].card_types.subtypes.clone()
+}
+
+/// CR 113.10 + CR 205.1a + CR 613.1d: the {B}{B}{B} ability does nothing
+/// while Frodo is a Citizen; once he is a Scout it makes him a Halfling Rogue
+/// that keeps the 2/3 base and lifelink, and the Ring does not tempt anyone on
+/// activation (the temptation belongs to the granted trigger).
+#[test]
+fn saurons_bane_becomes_a_rogue_only_from_scout() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Black; 8]));
+    let frodo = add_saurons_bane(&mut scenario);
+    let mut runner = scenario.build();
+    // CR 205.3m: the creature types the type-changing effects replace. A
+    // scenario has no card database to populate them from.
+    runner.state_mut().all_creature_types = ["Halfling", "Citizen", "Scout", "Rogue"]
+        .map(String::from)
+        .to_vec();
+
+    runner.activate(frodo, 1).resolve();
+    let subtypes = creature_subtypes(&runner, frodo);
+    assert!(subtypes.iter().any(|s| s == "Citizen"), "{subtypes:?}");
+    assert!(!subtypes.iter().any(|s| s == "Rogue"), "{subtypes:?}");
+    assert!(runner.state().ring_tempt_count.is_empty());
+
+    runner.activate(frodo, 0).resolve();
+    let subtypes = creature_subtypes(&runner, frodo);
+    assert!(subtypes.iter().any(|s| s == "Scout"), "{subtypes:?}");
+    runner.activate(frodo, 1).resolve();
+
+    let subtypes = creature_subtypes(&runner, frodo);
+    assert!(subtypes.iter().any(|s| s == "Halfling"), "{subtypes:?}");
+    assert!(subtypes.iter().any(|s| s == "Rogue"), "{subtypes:?}");
+    assert!(
+        !subtypes.iter().any(|s| s == "Scout" || s == "Citizen"),
+        "{subtypes:?}"
+    );
+    let object = &runner.state().objects[&frodo];
+    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    assert!(object.has_keyword(&engine::types::keywords::Keyword::Lifelink));
+    assert!(runner.state().ring_tempt_count.is_empty());
+    assert!(!runner.state().players[1].is_eliminated);
+}
+
+/// CR 109.5 + CR 603.2 + CR 701.54d: the granted trigger's "you" is Frodo's
+/// controller. Below four completed temptations the damaged player stays in
+/// and the Ring tempts the controller; at four, that player loses.
+#[test]
+fn saurons_bane_rogue_trigger_tempts_then_wins_at_four() {
+    for prior in [3_u32, 4] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(P0, mana(&[ManaType::Black; 5]));
+        let frodo = add_saurons_bane(&mut scenario);
+        let mut runner = scenario.build();
+        runner.activate(frodo, 0).resolve();
+        runner.activate(frodo, 1).resolve();
+        // Reaching four real temptations would take four more Ring cards; the
+        // count is the only state the trigger reads.
+        runner.state_mut().ring_level.insert(P0, prior.min(4) as u8);
+        runner.state_mut().ring_tempt_count.insert(P0, prior);
+
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(frodo, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.combat_damage();
+        runner.advance_until_stack_empty();
+
+        if prior >= 4 {
+            assert!(runner.state().players[1].is_eliminated, "prior {prior}");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::GameOver { winner: Some(P0) }
+            ));
+            assert_eq!(runner.state().ring_tempt_count.get(&P0), Some(&prior));
+        } else {
+            assert!(!runner.state().players[1].is_eliminated, "prior {prior}");
+            assert_eq!(runner.state().ring_tempt_count.get(&P0), Some(&(prior + 1)));
+            assert_eq!(runner.state().ring_bearer.get(&P0), Some(&Some(frodo)));
+        }
+    }
+}

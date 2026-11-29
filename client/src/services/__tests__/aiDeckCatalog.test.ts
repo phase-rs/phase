@@ -575,6 +575,47 @@ describe("useAiDeckCatalog", () => {
       unmount();
     }
   });
+
+  it("ignores the keyless same-tab storage notification but still rescans on clear()", async () => {
+    saveDeck("First", deck("First Card"));
+    const addEventListener = vi.spyOn(window, "addEventListener");
+    const { result, unmount } = renderHook(() =>
+      useAiDeckCatalog({ selectedFormat: "Standard", selectedMatchType: "Bo1" }),
+    );
+    try {
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.candidates.map((candidate) => candidate.id)).toEqual(["saved:First"]);
+      const onStorage = addEventListener.mock.calls.find(([type]) => type === "storage")?.[1] as EventListener;
+      expect(onStorage).toBeTypeOf("function");
+
+      // Starting a match calls notifyActiveGameChange, which broadcasts a plain
+      // Event("storage") with no `key` at all. It must neither throw (the
+      // listener used to call `.startsWith` on undefined) nor queue a rescan:
+      // arming the debounce timer is the listener's only synchronous effect.
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      try {
+        expect(() => onStorage(new Event("storage"))).not.toThrow();
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+
+      // A real localStorage.clear() reports key === null and must still rescan.
+      saveDeck("Second", deck("Second Card"));
+      window.dispatchEvent(new StorageEvent("storage", { key: null }));
+      await waitFor(
+        () =>
+          expect(result.current.candidates.map((candidate) => candidate.id)).toEqual([
+            "saved:First",
+            "saved:Second",
+          ]),
+        { timeout: 5000 },
+      );
+    } finally {
+      unmount();
+      addEventListener.mockRestore();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

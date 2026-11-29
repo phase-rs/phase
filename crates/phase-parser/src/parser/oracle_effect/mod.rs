@@ -2435,6 +2435,43 @@ fn settle_trailing_guard(
     }
 }
 
+/// CR 614.1a + CR 608.2c: the `Instead` meaning of an override clause, with the
+/// antecedent its body names declared now, while the chain's clauses are known.
+fn instead_meaning(clauses: &[ClauseIr], def: AbilityDefinition) -> ReplaceMeaningKind {
+    ReplaceMeaningKind::Instead {
+        antecedent: declared_those_tokens_antecedent(clauses, &def),
+        def: Box::new(def),
+    }
+}
+
+/// CR 111.1 + CR 608.2c: the clause a "create N of those tokens instead"
+/// override restates. Its "those tokens" anaphor names the chain's
+/// token-creating instruction (the nearest earlier one), which the chain declares
+/// by `ClauseId` here, at parse time (Conquest Mission: the counter clause comes
+/// first, then the Borg creation).
+fn declared_those_tokens_antecedent(
+    clauses: &[ClauseIr],
+    instead: &AbilityDefinition,
+) -> Option<ClauseId> {
+    let body = if matches!(*instead.effect, Effect::NoOp) {
+        instead.sub_ability.as_deref()?
+    } else {
+        instead
+    };
+    lower::match_create_of_those_tokens(&body.effect)?;
+    clauses
+        .iter()
+        .rev()
+        .find(|clause| {
+            matches!(clause.disposition, ClauseDisposition::Emit { .. })
+                && matches!(
+                    clause.parsed.effect,
+                    Effect::Token { .. } | Effect::CopyTokenOf { .. }
+                )
+        })
+        .map(|clause| clause.id)
+}
+
 /// The replacement body of an [`instead_override_definition`] result: the
 /// carrier's sub when one was built, else the override itself.
 pub(crate) fn instead_override_body_mut(instead: &mut AbilityDefinition) -> &mut AbilityDefinition {
@@ -4170,6 +4207,49 @@ fn try_parse_enters_this_way_additional_counter(lower: &str) -> Option<Effect> {
         },
         target: TargetFilter::ParentTarget,
     })
+}
+
+/// CR 614.1c + CR 614.12: build the compound distributive entry-counter rider
+/// after its outer type gate has been extracted. The outer rider is the root
+/// `PutCounter`; the first rider remains its explicitly gated sub-ability so
+/// lowering can consume the chain in written order without an `And` condition.
+fn try_parse_enters_this_way_counter_rider_clause(
+    lower: &str,
+    condition: Option<&AbilityCondition>,
+) -> Option<ParsedEffectClause> {
+    if let Some(condition) = condition {
+        if let Some((
+            first_filter,
+            first_counter_type,
+            first_count,
+            _second_filter,
+            second_counter_type,
+            second_count,
+        )) = conditions::parse_compound_anaphoric_entry_counter_body(condition, lower)
+        {
+            let first_condition = AbilityCondition::ZoneChangedThisWay {
+                filter: first_filter,
+                destination: Some(Zone::Battlefield),
+            };
+            let first = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::PutCounter {
+                    counter_type: first_counter_type,
+                    count: first_count,
+                    target: TargetFilter::ParentTarget,
+                },
+            )
+            .condition(first_condition);
+            let mut clause = parsed_clause(Effect::PutCounter {
+                counter_type: second_counter_type,
+                count: second_count,
+                target: TargetFilter::ParentTarget,
+            });
+            clause.sub_ability = Some(Box::new(first));
+            return Some(clause);
+        }
+    }
+    try_parse_enters_this_way_additional_counter(lower).map(parsed_clause)
 }
 
 /// CR 603.7: Parse "when you next cast a [type] spell [post-spell modifier] this turn, [effect]"
@@ -6159,7 +6239,7 @@ fn entry_counter_rider_clause(
     }
     match condition.zip(prior) {
         Some((condition, prior)) if lower::entry_rider_folds_into(prior, condition) => {
-            try_parse_enters_this_way_additional_counter(&rider_lower()).map(parsed_clause)
+            try_parse_enters_this_way_counter_rider_clause(&rider_lower(), Some(condition))
         }
         _ => None,
     }
@@ -8732,6 +8812,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -10091,7 +10172,7 @@ fn try_parse_put_counter_choice(
                 "counter-choice branch already carries a chained sub-ability"
             );
             // Same recipient as the chosen half — see `names_optional_slot`.
-            let fixed = AbilityDefinition::new(
+            let mut fixed = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::PutCounter {
                     counter_type,
@@ -10099,6 +10180,10 @@ fn try_parse_put_counter_choice(
                     target: TargetFilter::ParentTargetSlot { index: 0 },
                 },
             );
+            // CR 608.2c: the fixed counter is a further kind of the one
+            // placement instruction the chosen kind began ("placed on the
+            // target creature at the same time"), not an instruction of its own.
+            fixed.instruction_join = InstructionJoin::ListSlot;
             def.sub_ability = Some(Box::new(fixed));
         }
         branches.push(def);
@@ -14106,8 +14191,13 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
-    // CR 701.54: "the ring tempts you" — Ring Tempts You effect.
-    if scan_contains_phrase(tp.lower, "the ring tempts you") {
+    // CR 701.54: "the ring tempts you" — Ring Tempts You effect. A quoted
+    // ability the clause grants (CR 113.10) is not this clause's instruction:
+    // Frodo, Sauron's Bane becomes a Rogue with a trigger that tempts.
+    if scan_contains_phrase(
+        &nom_primitives::mask_double_quoted_spans_preserving_len(tp.lower),
+        "the ring tempts you",
+    ) {
         return parsed_clause(Effect::RingTemptsYou);
     }
 
@@ -24111,6 +24201,7 @@ fn refine_put_at_library_position(
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: Some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
@@ -34315,13 +34406,23 @@ fn refuse_target_pt_threshold_rider_with_own_target(clause: &mut ClauseIr) {
 /// following "enters with … counters" rider as the move's entry gate.
 fn previous_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
     clauses.last().is_some_and(|clause| {
-        matches!(
+        (matches!(
             clause.parsed.effect,
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
                 ..
             }
-        ) && clause.parsed.sub_ability.is_none()
+        ) || matches!(
+            clause.parsed.effect,
+            Effect::CreateDelayedTrigger { ref effect, .. }
+                if matches!(
+                    effect.effect.as_ref(),
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+        )) && clause.parsed.sub_ability.is_none()
     })
 }
 
@@ -37945,6 +38046,7 @@ fn lower_subject_exile_objects(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -41052,14 +41154,15 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // spell face or play the land face, CR 712.11b + CR 712.12), so this
         // classification is unchanged for it. An `alt_ability_cost` or an explicit
         // `duration` likewise keeps the lingering grant (Cruelclaw's discard
-        // alt cost; Rebound-style durational recasts). A `constraint` (a
-        // conditional free-cast such as Beseech the Mirror's "you may cast the
-        // exiled card without paying its mana cost if that spell's mana value
-        // is 4 or less", with a "put into your hand if it wasn't cast this way"
-        // fallback) also keeps the lingering grant: the constraint is evaluated
-        // when the permission is exercised, and the not-cast fallback relies on
-        // the standing permission, neither of which the one-shot
-        // during-resolution path models.
+        // alt cost; Rebound-style durational recasts). A `constraint` on a FREE
+        // cast (Beseech the Mirror's "you may cast the exiled card without
+        // paying its mana cost if that spell's mana value is 4 or less", Ryan
+        // Sinclair's "if it's a spell with mana value less than or equal to
+        // Ryan's power") does not: the cast still happens as the ability
+        // resolves (CR 608.2g), and the during-resolution path carries the
+        // constraint into the cast-legality check (CR 601.3), so a declined or
+        // ineligible card falls to the "if it wasn't cast this way" instruction
+        // that follows. A paid cast with a constraint keeps the lingering grant.
         // CR 608.2g: a paid, single-target, no-duration "cast that card" bound
         // to a CHOSEN target is also a during-resolution cast (Conduit of Worlds:
         // "Choose target nonland permanent card in your graveyard. … you may cast
@@ -41096,7 +41199,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         let resolves_now = mode_resolves_now
             && alt_ability_cost.is_none()
             && duration.is_none()
-            && constraint.is_none()
+            && (constraint.is_none() || without_paying)
             && (without_paying || ctx.parent_target_is_chosen);
         let one_cast_window = resolves_now && without_paying;
         // CR 608.2g: only the one-cast window carries "one of those N cards"'s
@@ -45783,6 +45886,7 @@ fn rewrite_plural_library_recall_to_tracked_set(effect: &mut Effect) {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50873,6 +50977,7 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
                 enter_tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -51341,6 +51446,7 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: Vec::new(),
+            conditional_enter_with_counters: Vec::new(),
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -53666,7 +53772,13 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(instead_def),
+                            kind: ReplaceMeaningKind::Instead {
+                                antecedent: declared_those_tokens_antecedent(
+                                    builder.clauses(),
+                                    &instead_def,
+                                ),
+                                def: instead_def,
+                            },
                         },
                     )
                     .push();
@@ -53749,9 +53861,10 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(Box::new(
+                            kind: instead_meaning(
+                                builder.clauses(),
                                 instead_override_definition(body, selector.clone()),
-                            )),
+                            ),
                         },
                     )
                     .push();
@@ -54418,7 +54531,7 @@ fn parse_effect_chain_ir_body(
                             placeholder_parsed_clause("instead_clause_placeholder"),
                             chunk.boundary_after,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(Box::new(def)),
+                                kind: instead_meaning(builder.clauses(), def),
                             },
                         )
                         .push();
@@ -57594,6 +57707,107 @@ fn parse_effect_chain_ir_body(
             });
         let effective_prev_effect =
             absorbed_choice_prev.or_else(|| non_absorbed.first().map(|c| effective_effect_of(c)));
+        // CR 608.2c + CR 608.2d: After placing part of a looked-at pile,
+        // select the next cards from the remaining pile before moving them.
+        // The pile is the nearest earlier published batch, and it must be a
+        // look that names no remainder destination, so its unchosen cards stay
+        // in the library. `DigRestRemainder` is only lowered at assembly, so
+        // here the declared fact is the absent `rest_destination`.
+        let looked_at_pile_stays_in_library = || {
+            non_absorbed
+                .iter()
+                .skip(1)
+                .find(|clause| {
+                    matches!(effective_effect_of(clause), Effect::Dig { .. })
+                        || classify_latest_bare_card_publisher_in_clause(&clause.parsed).is_some()
+                        || clause_ir_is_exile_producer(clause)
+                })
+                .is_some_and(|look| {
+                    matches!(
+                        effective_effect_of(look),
+                        Effect::Dig {
+                            rest_destination: None,
+                            ..
+                        }
+                    )
+                })
+        };
+        if matches!(
+            effective_prev_effect,
+            Some(Effect::PutAtLibraryPosition {
+                target: TargetFilter::TrackedSet { .. },
+                position: crate::types::ability::LibraryPosition::Bottom,
+                ..
+            })
+        ) && looked_at_pile_stays_in_library()
+        {
+            if let Some((count, _)) =
+                nom_on_lower(normalized_text, &normalized_text.to_lowercase(), |input| {
+                    all_consuming(preceded(
+                        tag("exile "),
+                        terminated(imperative::parse_counted_group_anaphor, opt(tag(" cards"))),
+                    ))
+                    .parse(input)
+                })
+            {
+                if let Effect::ChangeZone {
+                    origin,
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                } = &mut clause.effect
+                {
+                    *origin = Some(Zone::Library);
+                    let move_effect = std::mem::replace(
+                        &mut clause.effect,
+                        Effect::ChooseFromZone {
+                            count,
+                            zone: Zone::Library,
+                            additional_zones: Vec::new(),
+                            zone_owner: Default::default(),
+                            filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                                vec![FilterProp::InZone {
+                                    zone: Zone::Library,
+                                }],
+                            ))),
+                            chooser: Default::default(),
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            reciprocal_role: None,
+                            gather_role: None,
+                            up_to: false,
+                            selection: Default::default(),
+                            constraint: None,
+                        },
+                    );
+                    clause.sub_ability = Some(Box::new(AbilityDefinition::new(kind, move_effect)));
+                }
+            }
+        }
+        if let Effect::GrantCastingPermission { target, .. } = &mut clause.effect {
+            if matches!(target, TargetFilter::TrackedSet { .. })
+                && matches!(
+                    effective_prev_effect,
+                    Some(Effect::ChangeZone {
+                        origin: Some(Zone::Library),
+                        destination: Zone::Exile,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    })
+                )
+                && non_absorbed.first().is_some_and(|previous| {
+                    matches!(
+                        previous.parsed.effect,
+                        Effect::ChooseFromZone {
+                            zone: Zone::Library,
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            ..
+                        }
+                    )
+                })
+            {
+                *target = exiled_caused_tracked_set();
+            }
+        }
         // CR 701.24c + CR 608.2c: "then shuffle(s) the rest into their library"
         // directly after a `RevealUntil` whose rest pile went into the library
         // shuffles that library — the revealing player's (Transmogrify, Blessed
@@ -57757,7 +57971,7 @@ fn parse_effect_chain_ir_body(
                         !matches!(
                             c.disposition,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(_)
+                                kind: ReplaceMeaningKind::Instead { .. }
                             }
                         )
                     }) {
@@ -59428,6 +59642,7 @@ fn try_parse_put_zone_change_parts(
                         ),
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position,
                         library_shuffle: Default::default(),

@@ -11302,6 +11302,29 @@ enum InterveningExtraction {
     RefusedLeadingGuard,
 }
 
+/// CR 301.5a + CR 303.4 + CR 603.4: true when `sc` is an `Or`/`And` whose
+/// members are all bare attachment states of the source ("if it's enchanted or
+/// equipped", Warchanter Skald). Such a compound gate is not hoisted to the
+/// trigger condition: the trigger collector reads attachment state at the end
+/// of the resolution (an effect such as Croaking Curse taps the creature and
+/// then attaches a Role), not at the event CR 603.4 requires, so hoisting would
+/// fire on state the triggering event never had. The trigger stays unparsed
+/// (fail closed). Single-state forms (Krond the Dawn-Clad) and statics
+/// (Novice Knight's "as long as this creature is enchanted or equipped") are
+/// unaffected — statics evaluate continuously, never at a trigger event.
+fn is_compound_attachment_state_gate(sc: &StaticCondition) -> bool {
+    let (StaticCondition::Or { conditions } | StaticCondition::And { conditions }) = sc else {
+        return false;
+    };
+    !conditions.is_empty()
+        && conditions.iter().all(|condition| {
+            matches!(
+                condition,
+                StaticCondition::SourceIsEquipped | StaticCondition::SourceIsEnchanted
+            )
+        })
+}
+
 fn try_extract_intervening(
     tp: &TextPair<'_>,
     lower: &str,
@@ -11345,7 +11368,7 @@ fn try_extract_intervening(
     // self-token parser that bare `it` is a source reference.
     let normalized_fragment;
     let condition_input =
-        if let Some(tail) = source_zone_contraction_tail(cond_fragment, source_is_self) {
+        if let Some(tail) = source_state_contraction_tail(cond_fragment, source_is_self) {
             normalized_fragment = format!("this creature is{tail}");
             normalized_fragment.as_str()
         } else {
@@ -11354,6 +11377,11 @@ fn try_extract_intervening(
     let Ok((rest, sc)) = parse_inner_condition(condition_input) else {
         return InterveningExtraction::Absent;
     };
+    // CR 301.5a + CR 303.4 + CR 603.4: a compound attachment-state gate is not
+    // hoisted; the trigger stays unparsed rather than checked at the wrong time.
+    if is_compound_attachment_state_gate(&sc) {
+        return InterveningExtraction::Absent;
+    }
     // CR 201.5 + CR 603.4: the shared possessive composer binds "its"/"her"/
     // "his"/"it" to the ability source. On a non-self trigger that reading is
     // wrong for a STRICT P/T gate — the pronoun names the event object, whose
@@ -11384,7 +11412,7 @@ fn try_extract_intervening(
     let Some(inner) = static_condition_to_trigger_condition(&sc).map(wrap) else {
         return InterveningExtraction::Absent;
     };
-    // `source_zone_contraction_tail` changes only the consumed subject/copula;
+    // `source_state_contraction_tail` changes only the consumed subject/copula;
     // the unconsumed suffix is byte-for-byte the original suffix, so its length
     // gives the correct span in `cond_fragment` for `strip_condition_clause`.
     let consumed = cond_fragment.len() - rest.len();
@@ -11395,11 +11423,12 @@ fn try_extract_intervening(
 }
 
 /// Returns the unmodified suffix after a source-bound `it's` / `it’s` only
-/// when it immediately opens a zone predicate. This is deliberately narrower
+/// when it immediately opens a zone predicate or an attachment-state predicate
+/// (CR 301.5a "equipped", CR 303.4 "enchanted"). This is deliberately narrower
 /// than a global pronoun rule: an event-object condition such as `if it's a
 /// Goblin` must retain its existing event-subject meaning, and bare `it on ...`
 /// must decline rather than being guessed as the trigger source.
-fn source_zone_contraction_tail(input: &str, source_is_self: bool) -> Option<&str> {
+fn source_state_contraction_tail(input: &str, source_is_self: bool) -> Option<&str> {
     if !source_is_self {
         return None;
     }
@@ -11415,6 +11444,7 @@ fn source_zone_contraction_tail(input: &str, source_is_self: bool) -> Option<&st
         tag(" in the command zone"),
         tag(" in exile"),
         tag(" exiled"),
+        tag(" enchanted"),
     ))
     .parse(tail)
     .ok()?;
@@ -12971,9 +13001,11 @@ fn split_serial_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<
 /// Returns `Some(vec![first_trigger, second_trigger])` with reconstructed trigger lines,
 /// or `None` if no compound event "or" is found.
 ///
-/// Detects "or" followed by a known event verb (dies, deals, enters, attacks, blocks,
-/// is sacrificed, is exiled, leaves). Does NOT match "or" between subjects (e.g.,
-/// "a creature or artifact enters").
+/// Detects "or" followed by an event head. The verb lexicon is NOT restated here:
+/// every " or " candidate is tested by `is_event_head_start` below, which is
+/// `parse_event_head_start` — the single authority for "does an event head start
+/// here?" (its doc carries the included voices and the consultation-site census).
+/// Does NOT match "or" between subjects (e.g., "a creature or artifact enters").
 ///
 /// CR 603.1 + CR 603.2: each half becomes an independent trigger condition, matched
 /// independently against game events. (One event firing at most one arm is a property
@@ -13227,6 +13259,14 @@ fn parse_event_verb_start(input: &str) -> OracleResult<'_, ()> {
         parse_event_word("exploits"),
         parse_event_word("mutates"),
         parse_event_word("transforms"),
+        // Digital-only Specialize — not in the Comprehensive Rules (absent from
+        // both the pinned 2026-09-25 edition and the 2026-11-06 latest edition).
+        // Admitted so `split_or_event_compound` sees the second event in
+        // "When this creature enters or specializes, …" (Lae'zel, Blessed /
+        // Callous / Wrathful Warrior, Illithid Thrall, Primal Warrior). The
+        // single-verb arm already exists downstream (`SimpleEvent::Specializes`,
+        // `try_parse_event`), which maps to `TriggerMode::Specializes`.
+        parse_event_word("specializes"),
         parse_event_phrase("becomes the target of a spell or ability"),
         parse_event_phrase("become the target of a spell or ability"),
         parse_event_phrase("becomes the target of an aura spell"),
@@ -13244,6 +13284,14 @@ fn parse_event_verb_start(input: &str) -> OracleResult<'_, ()> {
         passive_player_actions,
         sacrifice_discard_actions,
         play_cast_create_actions,
+        // CR 701.17a: active-voice mill as a player-subject event head ("an
+        // opponent discards a card or mills one or more cards" — Lo and Li,
+        // Royal Advisors). Word form only: `parse_event_word` accepts any
+        // word boundary, so "mills one or more cards" splits; the bare `mill`
+        // imperative has no disjunctive corpus demand and would only widen the
+        // narrow consumers (see `is_new_sentence_not_type_continuation`'s
+        // overlap accounting).
+        parse_event_word("mills"),
     ));
     alt((combat_or_zone, player_actions, simple_event_verbs)).parse(input)
 }
@@ -14186,13 +14234,17 @@ fn clause_has_effect_predicate(clause: &str) -> bool {
 /// that ordering and validated by the #7451 fixture set (April O'Neil,
 /// Questcaller, Sram, Farseeing Flockmate, the two condition-side rows), not
 /// asserted as CR text. `PREDICATE_VERBS` and the
-/// trigger-event lexicon overlap on TWELVE roots that are the SAME WORD in both:
-/// attack(s), block(s), become(s), deal(s), sacrifice(s), discard(s), cast(s),
-/// create(s), draw(s), transform(s), explore(s), phase(s in/out). (Enumerated by
+/// trigger-event lexicon overlap on THIRTEEN roots that are the SAME WORD in both
+/// (`PREDICATE_VERBS` stores the bare stem; `normalize_verb_token` deconjugates
+/// the inflected form before the lookup): attack(s), block(s), become(s),
+/// deal(s), sacrifice(s), discard(s), cast(s), create(s), draw(s),
+/// transform(s), explore(s), phase(s in/out), mill(s). (Enumerated by
 /// intersecting the 47-entry `PREDICATE_VERBS` with `parse_event_verb_start` +
-/// `parse_state_change_event_start`. "mill" is in `PREDICATE_VERBS`
-/// only; "play", "enters", "dies", "leaves" and "cycle" are in the event lexicon
-/// only.) Pass 2 therefore scans left to right and asks `parse_event_head_start`
+/// `parse_state_change_event_start`. The mill overlap arrived with the
+/// `parse_event_word("mills")` event entry demanded by Lo and Li, Royal
+/// Advisors: `PREDICATE_VERBS` stores `mill`, so a `mills` token now classifies
+/// as an event head here. "play", "enters", "dies", "leaves" and "cycle" are in
+/// the event lexicon only.) Pass 2 therefore scans left to right and asks `parse_event_head_start`
 /// BEFORE the predicate test at each word: because the template puts the event
 /// before the effect, the first classifying token after a condition-side type
 /// list is far more often the event's verb than the effect's, so where both
@@ -26558,6 +26610,10 @@ fn try_parse_sacrifice_trigger(
     }
     let (after_verb, actor) = parse_sacrifice_actor.parse(event).ok()?;
 
+    // CR 603.2c: "one or more" describes a single sacrifice event.
+    let (after_verb, one_or_more) = opt(tag::<_, _, OracleError<'_>>("one or more "))
+        .parse(after_verb)
+        .ok()?;
     let (filter, remainder) = parse_trigger_subject(after_verb, &mut ParseContext::default());
 
     // CR 603.2 + CR 603.7: Optional trailing turn constraint — "during your
@@ -26577,6 +26633,7 @@ fn try_parse_sacrifice_trigger(
 
     let mut def = make_base();
     def.mode = TriggerMode::Sacrificed;
+    def.batched = one_or_more.is_some();
     def.valid_card = Some(match actor {
         Some(cr) => add_controller(filter, cr),
         None => filter,

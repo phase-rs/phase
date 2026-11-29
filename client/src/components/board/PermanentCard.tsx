@@ -24,7 +24,7 @@ import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { attackLungeBand } from "../../animation/attackLunge.ts";
+import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -600,24 +600,25 @@ export const PermanentCard = memo(function PermanentCard({
       const rest = direction * magnitude;
       const hanging = band.hang > 0;
       const next: CardLunge = {
-        // A hanging band repeats the wind-up frame with explicit times, then
-        // snaps to the thrust over a short, accelerating segment.
-        yKeyframes: hanging
-          ? [from, windUp, windUp, thrust, rest]
-          : [from, windUp, thrust, rest],
-        scaleKeyframes: hanging
-          ? [1, 1, 1, band.peakScale, 1]
-          : [1, 1, band.peakScale, 1],
-        times: hanging
-          ? [
-              0,
-              LUNGE_ARRIVAL,
-              LUNGE_ARRIVAL + band.hang,
-              LUNGE_ARRIVAL + band.hang + LUNGE_SNAP,
-              1,
-            ]
-          : [0, 0.35, 0.7, 1],
-        ease: hanging ? LUNGE_HANG_EASE : "easeInOut",
+        ...(hanging
+          ? {
+              // A hanging band repeats the wind-up frame with explicit times,
+              // then snaps to the thrust over a short, accelerating segment.
+              yKeyframes: [from, windUp, windUp, thrust, rest],
+              scaleKeyframes: [1, band.windUpScale, band.windUpScale, band.peakScale, 1],
+              times: [
+                0,
+                LUNGE_ARRIVAL,
+                LUNGE_ARRIVAL + band.hang,
+                LUNGE_ARRIVAL + band.hang + LUNGE_SNAP,
+                1,
+              ],
+              ease: LUNGE_HANG_EASE,
+            }
+          : {
+              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, band.peakScale, 1]),
+              ease: "linear" as const,
+            }),
         durationMs: band.durationMs * Math.min(multiplier, 1),
         elapsedMs: 0,
       };

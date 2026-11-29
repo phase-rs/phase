@@ -106,13 +106,22 @@ function measure(id: ObjectId, left = 400, top = 100) {
   element.getBoundingClientRect = () => rect(left, top);
 }
 
+/** Long enough for a card that is already still to count as landed. */
+const LANDING_MS = 200;
+
 function commit(state: GameState, events: GameEvent[]) {
   act(() => {
     useGameStore.setState({ gameState: state, events });
   });
+  act(() => {
+    vi.advanceTimersByTime(LANDING_MS);
+  });
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+  });
   useGameStore.getState().reset();
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
 });
@@ -121,6 +130,7 @@ afterEach(() => {
   cleanup();
   useGameStore.getState().reset();
   Reflect.deleteProperty(document, "visibilityState");
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -254,6 +264,160 @@ describe("TriggerTagLayer", () => {
     expect(document.querySelector("[data-trigger-tag]")).toBeNull();
   });
 
+  it("waits for the card to be shown before tagging it", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    const card = document.querySelector<HTMLElement>('[data-object-id="7"]')!;
+    card.style.visibility = "hidden";
+
+    commit(stateWith(entry), [push(entry.id)]);
+    expect(document.querySelector("[data-trigger-tag]")).toBeNull();
+
+    card.style.visibility = "visible";
+    act(() => {
+      vi.advanceTimersByTime(LANDING_MS);
+    });
+    expect(document.querySelector('[data-trigger-tag="80"]')?.textContent).toBe(TEXT);
+  });
+
+  describe("while the card is still landing", () => {
+    function pendingTag() {
+      const entry = triggerEntry();
+      renderLayer();
+      measure(7);
+      const card = document.querySelector<HTMLElement>('[data-object-id="7"]')!;
+      card.style.visibility = "hidden";
+      commit(stateWith(entry), [push(entry.id)]);
+      const land = () => {
+        card.style.visibility = "visible";
+        act(() => {
+          vi.advanceTimersByTime(LANDING_MS);
+        });
+      };
+      return { entry, card, land };
+    }
+    const tags = () => document.querySelectorAll("[data-trigger-tag]");
+    const restore = (state: GameState) =>
+      act(() => {
+        useGameStore.setState({ gameState: state });
+      });
+
+    it("drops a push that was rewound", () => {
+      const { land } = pendingTag();
+      restore(buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] }));
+      land();
+      expect(tags()).toHaveLength(0);
+    });
+
+    it("drops a push whose card has left the battlefield", () => {
+      const { entry, land } = pendingTag();
+      const inHand = gameObjectFactory.creature(1, 1).inHand().withId(7).named(NAME).build();
+      restore(stateWith(entry, inHand));
+      land();
+      expect(tags()).toHaveLength(0);
+    });
+
+    it("still tags an ability that resolved before its card landed", () => {
+      const { entry, land } = pendingTag();
+      commit(buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] }), [
+        { type: "StackResolved", data: { object_id: entry.id } },
+      ]);
+      land();
+      expect(tags()).toHaveLength(1);
+    });
+
+    it("drops a resolved ability if the state is then restored", () => {
+      const { entry, land } = pendingTag();
+      const emptyStack = () =>
+        buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] });
+      commit(emptyStack(), [{ type: "StackResolved", data: { object_id: entry.id } }]);
+      act(() => {
+        useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+      });
+      commit(emptyStack(), []);
+      land();
+      expect(tags()).toHaveLength(0);
+    });
+
+    it("keeps waiting through a commit that reports nothing, such as a hand reorder", () => {
+      const { entry, land } = pendingTag();
+      commit(stateWith(entry), []);
+      land();
+      expect(tags()).toHaveLength(1);
+    });
+
+    it("tags a re-pushed entry once", () => {
+      const { entry, land } = pendingTag();
+      restore(buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] }));
+      commit(stateWith(entry), [push(entry.id)]);
+      land();
+      expect(tags()).toHaveLength(1);
+      expect(document.querySelector("[data-trigger-tag-more]")).toBeNull();
+    });
+
+    it("drops the tag if animations are turned off meanwhile", () => {
+      const { land } = pendingTag();
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      land();
+      expect(tags()).toHaveLength(0);
+    });
+  });
+
+  it("tags a card that rests translucent without waiting out the limit", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    document.querySelector<HTMLElement>('[data-object-id="7"]')!.style.opacity = "0.85";
+
+    commit(stateWith(entry), [push(entry.id)]);
+
+    expect(document.querySelectorAll("[data-trigger-tag]")).toHaveLength(1);
+  });
+
+  it("cancels the card outline with its session", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    const cancel = vi.fn();
+    document.querySelector<HTMLElement>('[data-object-id="7"]')!.animate = vi.fn(
+      () => ({ cancel }) as unknown as Animation,
+    );
+    commit(stateWith(entry), [push(entry.id)]);
+    expect(cancel).not.toHaveBeenCalled();
+
+    act(() => {
+      useGameStore.setState({
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+        events: [],
+      });
+    });
+
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("releases an outline once it has finished", () => {
+    const entry = triggerEntry();
+    renderLayer();
+    measure(7);
+    const outline = { cancel: vi.fn(), onfinish: null as null | (() => void) };
+    document.querySelector<HTMLElement>('[data-object-id="7"]')!.animate = vi.fn(
+      () => outline as unknown as Animation,
+    );
+    commit(stateWith(entry), [push(entry.id)]);
+
+    act(() => outline.onfinish?.());
+    act(() => {
+      useGameStore.setState({
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+        events: [],
+      });
+    });
+
+    expect(outline.onfinish).not.toBeNull();
+    expect(outline.cancel).not.toHaveBeenCalled();
+  });
+
   it("tags an entry once across re-commits", () => {
     const entry = triggerEntry();
     const state = stateWith(entry);
@@ -309,7 +473,7 @@ describe("TriggerTagLayer", () => {
 
     // Past the first tag's lifetime, short of the second's.
     act(() => {
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(1500);
     });
     expect(document.querySelectorAll('[data-trigger-tag="80"]')).toHaveLength(1);
     vi.useRealTimers();

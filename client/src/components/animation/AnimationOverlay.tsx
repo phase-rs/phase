@@ -377,7 +377,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         <MillRevealAnimation
           key={`mill-${mill.id}`}
           cards={mill.cards}
-          startIndex={mill.startIndex}
+          timing={mill.timing}
           timeScale={mill.timeScale}
           from={mill.from}
           to={mill.to}
