@@ -1846,7 +1846,7 @@ fn subject_anchored_optional_actor(
             // survive the delay — they would resolve against the delayed
             // ability's own firing event.
             TargetFilter::TriggeringPlayer
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::AttackedPlayerOrPlaneswalker
             | TargetFilter::TriggeringSourceController
             | TargetFilter::EventTargetController
@@ -1920,7 +1920,7 @@ fn subject_anchored_optional_actor(
             TargetFilter::ParentTargetController
             | TargetFilter::ParentTargetOwner
             | TargetFilter::TriggeringPlayer
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::TriggeringSourceController
             | TargetFilter::EventTargetController
             | TargetFilter::ScopedPlayer
@@ -2696,6 +2696,7 @@ fn optional_decline_exile_origin(
         | Effect::DraftFromSpellbook { .. }
         | Effect::ChooseOneOf { .. }
         | Effect::SetSchemeInMotion { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Unimplemented { .. } => None,
     }
 }

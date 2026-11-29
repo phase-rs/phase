@@ -165,7 +165,7 @@ fn tracked_set_cast_candidates(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
@@ -702,6 +702,21 @@ fn resolution_cast_is_possible(
                 .count()
                 != 0
         })
+}
+
+/// CR 608.2d: whether the immediate free cast `ability` describes could cast
+/// `card` right now, with the instruction's cap frozen as the cast will read
+/// it. The optional-effect offer uses this so an impossible cast is never
+/// offered and declining routes the card to its not-cast instruction.
+pub(crate) fn immediate_resolution_cast_is_possible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+) -> bool {
+    let mut stash = ability.clone();
+    snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
+    let projection = crate::game::casting::ResolutionCastProjection::new(state);
+    resolution_cast_is_possible(&projection, &stash, card)
 }
 
 /// CR 607.2a + CR 608.2g: Offer one card of the source's linked exile for a
@@ -2381,7 +2396,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -2490,12 +2505,12 @@ fn freeze_cast_permission_constraint(
     if matches!(value, QuantityExpr::Fixed { .. }) {
         return Some(CastPermissionConstraint::ManaValue { comparator, value });
     }
+    // CR 107.1b: a negative cap stays negative (Ryan Sinclair reduced to -2
+    // power allows no spell, not mana value 0), so the signed value is frozen.
     let resolved = crate::game::quantity::resolve_quantity_with_targets(state, &value, ability);
     Some(CastPermissionConstraint::ManaValue {
         comparator,
-        value: QuantityExpr::Fixed {
-            value: resolved.max(0),
-        },
+        value: QuantityExpr::Fixed { value: resolved },
     })
 }
 
