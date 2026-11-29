@@ -188,6 +188,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         particleRef,
         pace: speedMultiplier,
         vfxQuality,
+        reduceMotion,
         getPosition,
         setFloats: setActiveFloats,
         setDeathClones: setActiveDeathClones,
@@ -204,6 +205,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       containerRef,
       speedMultiplier,
       vfxQuality,
+      reduceMotion,
       getPosition,
       addPendingDeath,
       scheduleStepTimeout,
@@ -391,6 +393,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           key={`ripple-${ripple.id}`}
           cards={ripple.cards}
           from={ripple.from}
+          frame={ripple.frame}
           timeScale={ripple.timeScale}
           onComplete={() => handleRippleRevealComplete(ripple.id)}
         />

@@ -311,9 +311,12 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}
         />
+        {/* Marked as a card-swing clip: a swinging card is lifted out of this
+            scroll box so the swing is not cut off at its edge. */}
         <div
           ref={scrollRef}
           onScroll={updateEdges}
+          data-card-swing-clip=""
           className="thin-scrollbar h-full overflow-y-auto overscroll-contain px-1 pb-1"
         >
           <BattlefieldRow groups={sortedGroups} rowType="creatures" fixedSize />
@@ -882,6 +885,7 @@ function BattlefieldZoneDrawer({
           </button>
         </div>
         <div
+          data-card-swing-clip=""
           className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-3"
           style={{
             "--art-crop-w": "7rem",

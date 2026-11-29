@@ -7,6 +7,7 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
+import { zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
 import { currentSnapshot } from "../../hooks/useGameDispatch.ts";
 import type { VfxQuality } from "../types.ts";
@@ -65,6 +66,8 @@ export interface ClassicPresenterDeps {
   particleRef: ElementRef<ParticleCanvasHandle>;
   pace: number;
   vfxQuality: VfxQuality;
+  /** `null` while the reduced-motion query has no answer yet. */
+  reduceMotion: boolean | null;
   getPosition: (objectId: number) => DOMRect | undefined;
   setFloats: (update: (previous: ActiveFloat[]) => ActiveFloat[]) => void;
   setDeathClones: (update: (previous: DeathClone[]) => DeathClone[]) => void;
@@ -84,7 +87,6 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     deps.getPosition(objectId) ??
     findCardElement(objectId)?.getBoundingClientRect() ??
     null;
-
   const objectPosition = (objectId: number): Point | null => {
     const rect = objectRect(objectId);
     return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
@@ -102,8 +104,28 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
   };
 
   const screenShake = (intensity: ScreenShakeIntensity): void => {
+    // Reduced motion leaves the board still; the hit's number, sound and
+    // vignette carry the impact instead.
+    if (deps.reduceMotion === true) return;
     const element = deps.containerRef.current;
     if (element) applyScreenShake(element, intensity, deps.pace);
+  };
+
+  /** The rendered stack, measured where it is: the object's own entry when it
+   *  has one, so a cast lands on its slot instead of an assumed point. Flex
+   *  Layout and a docked log move the panel, so the old `innerWidth * 0.75`
+   *  guess misses it. Entry lookup is `cardAnchors`' stack surface contract. */
+  const stackPosition = (objectId?: number): Point => {
+    const entry = objectId == null ? null : zoneSurface("Stack", objectId, 0);
+    const stack =
+      entry ??
+      document.querySelector<HTMLElement>("[data-stack-pile-scroller]") ??
+      document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+    if (stack) {
+      const rect = stack.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }
+    return { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
   };
 
   const particles: ClassicPresenter["particles"] = {
@@ -159,7 +181,15 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
     spawnRippleReveal: (cards, from, timeScale) => {
       const id = ++rippleRevealIdCounter;
-      deps.setRippleReveals((prev) => [...prev, { id, cards, from, timeScale }]);
+      // The fan lays itself out inside the presenting layer's own box: the
+      // board column, which a docked log narrows and a short screen shortens.
+      // A box with no area yet is no frame; the fan then reads the window.
+      const box = deps.containerRef.current?.getBoundingClientRect();
+      const frame =
+        box && box.width > 0 && box.height > 0
+          ? { left: box.left, top: box.top, width: box.width, height: box.height }
+          : null;
+      deps.setRippleReveals((prev) => [...prev, { id, cards, from, frame, timeScale }]);
     },
 
     spawnMeldForge: (forge: MeldForgeRequest) => {
@@ -193,7 +223,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
       if (deps.vfxQuality === "full" && deps.containerRef.current) {
         const intensity = amount >= 7 ? "heavy" : amount >= 4 ? "medium" : "light";
-        applyScreenShake(deps.containerRef.current, intensity, deps.pace);
+        screenShake(intensity);
       }
 
       if (isPlayerTarget) {
@@ -210,6 +240,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     registryRect: (objectId) => deps.getPosition(objectId),
     objectPosition,
     playerHudPosition,
+    stackPosition,
     damageTargetPosition: (target) =>
       "Player" in target
         ? playerHudPosition(target.Player)

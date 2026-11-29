@@ -13,13 +13,21 @@ const slammedHits = new WeakSet<StepEffect>();
 export const presentDamageDealt: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "DamageDealt") return;
-  const { classic, cardVfx, owningStepMs, pace, stepEffects, vfxQuality } = context;
+  const { classic, cardVfx, owningStepMs, pace, reduceMotion, stepEffects, vfxQuality } = context;
 
   const { source_id, target, amount } = event.data;
   const pos = classic.damageTargetPosition(target);
+  // Reduced motion keeps the hit's non-motion feedback — its sound, number and
+  // (for a player) vignette — and drops the swing, knockback, impact particles
+  // and screen shake, as the forge does.
+  const still = reduceMotion === true;
 
   // Creature-on-creature: slam the actual card element (Arena-style)
   if ("Object" in target && vfxQuality !== "minimal") {
+    if (still) {
+      classic.landDamageHit(pos, amount, false);
+      return;
+    }
     // For bidirectional pairs (combat or fight), only slam the first direction.
     // The second direction still gets its floating damage number below.
     const effectIndex = stepEffects.indexOf(effect);
@@ -111,6 +119,10 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
   // Creature-to-player: card slam at the player HUD
   {
+    if (still) {
+      classic.landDamageHit(pos, amount, "Player" in target);
+      return;
+    }
     // Resolve via the group representative for a collapsed swarm member.
     const sourceEl = vfxQuality !== "minimal" ? classic.cardElement(source_id) : null;
     let landBlow = () => classic.particles.playerDamage(pos.x, pos.y, amount);

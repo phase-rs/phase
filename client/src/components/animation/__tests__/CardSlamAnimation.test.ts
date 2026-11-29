@@ -140,6 +140,38 @@ describe("applyCardSlam", () => {
     expect(el.style.translate).toBe("");
     raf.mockRestore();
   });
+
+  it("lifts the card out of a clipping scroll box so the swing is not clipped", () => {
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-card-swing-clip", "");
+    const el = card();
+    el.setAttribute("data-object-id", "1");
+    el.setAttribute("data-grouped-ids", "1 2");
+    el.style.transform = "rotate(17deg)";
+    const nested = document.createElement("div");
+    nested.setAttribute("data-object-id", "2");
+    el.appendChild(nested);
+    scroller.appendChild(el);
+    document.body.appendChild(scroller);
+
+    const band = COMBAT_STRIKE_BANDS.light;
+    expect(applyCardSlam(el, 400, 0, 1, vi.fn(), performance.now(), band)).toBe(true);
+
+    const surface = document.querySelector<HTMLElement>("[data-card-swing-surface]");
+    expect(surface).not.toBeNull();
+    expect(surface!.style.position).toBe("fixed");
+    // The copy must not answer for the card it copies.
+    expect(surface!.hasAttribute("data-object-id")).toBe(false);
+    expect(surface!.hasAttribute("data-grouped-ids")).toBe(false);
+    expect(surface!.querySelector("[data-object-id]")).toBeNull();
+    // The card stays laid out, just hidden behind its lifted copy.
+    expect(el.style.visibility).toBe("hidden");
+    expect(el.getAttribute("data-object-id")).toBe("1");
+
+    vi.advanceTimersByTime(band.flightMs + band.returnMs + FRAME_MS);
+    expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(el.style.visibility).toBe("");
+  });
 });
 
 describe("applyCardKnockback", () => {

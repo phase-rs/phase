@@ -43,10 +43,99 @@ function pitchAnimation(
  */
 const activeSlams = new WeakSet<HTMLElement>();
 
+/** Attributes other surfaces resolve a battlefield card by. A lifted copy must
+ *  not answer for the card it copies — a tag, flight or damage lookup would
+ *  otherwise land on the copy. */
+const SURFACE_IDENTITY_ATTRIBUTES = [
+  "data-object-id",
+  "data-permanent-card",
+  "data-grouped-ids",
+  "data-card-hover",
+  "data-card-preview",
+  "data-stack-entry",
+  "data-player-hud",
+  "id",
+] as const;
+const SURFACE_IDENTITY_SELECTOR = SURFACE_IDENTITY_ATTRIBUTES.map(
+  (attribute) => `[${attribute}]`,
+).join(",");
+
+/** A card's swing surface: the card itself, or a fixed copy lifted out of a
+ *  scroll box that clips it. The crowded-creature grid scrolls its cards, so
+ *  the swing has to leave that box to reach its target; a fixed copy escapes
+ *  the scroll clip while the card stays in place (hidden) and keeps the grid's
+ *  layout intact. The copy is inserted beside the card, so it inherits the same
+ *  CSS tokens the card renders with. */
+interface SwingSurface {
+  element: HTMLElement;
+  /** Drops the copy and shows the card again; a no-op on the card itself. */
+  release: () => void;
+}
+
+/** A scroll box that clips the cards it scrolls. Marked by the layout (the
+ *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
+ *  out of it instead of being cut off at its edge. */
+const SWING_CLIP_SELECTOR = "[data-card-swing-clip]";
+
+/** The card's laid-out box, without its own transform (a tapped card is
+ *  rotated, which would inflate the bounding box). */
+function layoutRect(element: HTMLElement): DOMRect {
+  const transform = element.style.transform;
+  element.style.transform = "none";
+  const rect = element.getBoundingClientRect();
+  element.style.transform = transform;
+  return rect;
+}
+
+function swingSurface(card: HTMLElement): SwingSurface {
+  if (card.parentElement?.closest(SWING_CLIP_SELECTOR) == null) {
+    return { element: card, release: () => {} };
+  }
+  const rect = layoutRect(card);
+  if (!(rect.width > 0 && rect.height > 0)) return { element: card, release: () => {} };
+
+  const copy = card.cloneNode(true) as HTMLElement;
+  for (const node of [copy, ...copy.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
+    for (const attribute of SURFACE_IDENTITY_ATTRIBUTES) node.removeAttribute(attribute);
+  }
+  copy.setAttribute("data-card-swing-surface", "");
+  copy.setAttribute("aria-hidden", "true");
+  copy.setAttribute("inert", "");
+  copy.style.position = "fixed";
+  copy.style.margin = "0";
+  copy.style.width = `${rect.width}px`;
+  copy.style.height = `${rect.height}px`;
+  copy.style.pointerEvents = "none";
+
+  // Place it exactly over the card. A fixed element at (0,0) with no transform
+  // of its own reports its fixed containing block's origin, so the card's
+  // viewport box maps into that block's coordinates by subtraction. The copy's
+  // own transform is restored afterwards, so it leans and slides like the card.
+  const transform = copy.style.transform;
+  copy.style.transform = "none";
+  copy.style.left = "0px";
+  copy.style.top = "0px";
+  card.parentElement?.insertBefore(copy, card);
+  const origin = copy.getBoundingClientRect();
+  copy.style.left = `${rect.left - origin.left}px`;
+  copy.style.top = `${rect.top - origin.top}px`;
+  copy.style.transform = transform;
+
+  const visibility = card.style.visibility;
+  card.style.visibility = "hidden";
+  return {
+    element: copy,
+    release: () => {
+      copy.remove();
+      card.style.visibility = visibility;
+    },
+  };
+}
+
 /**
- * Arena-style card swing: animates the ACTUAL card DOM element from its
- * battlefield position along one continuous path to the target and back,
- * raising it as it goes.
+ * Arena-style card swing: animates the card's DOM element (or a fixed copy of
+ * it when a scroll box would clip the swing) from its battlefield position
+ * along one continuous path to the target and back, raising it as it goes.
  *
  * Uses the independent CSS `translate`/`scale`/`rotate`/`filter` properties so
  * the animation composes on top of Framer Motion's `transform` (rotate,
@@ -78,8 +167,10 @@ export function applyCardSlam(
   if (activeSlams.has(element)) return false;
   activeSlams.add(element);
 
+  const surface = swingSurface(element);
+  const sprite = surface.element;
   const band = strike ?? FIXED_SLAM;
-  const rect = element.getBoundingClientRect();
+  const rect = sprite.getBoundingClientRect();
   const dx = targetX - (rect.x + rect.width / 2);
   const dy = targetY - (rect.y + rect.height / 2);
   const distance = Math.hypot(dx, dy);
@@ -95,32 +186,33 @@ export function applyCardSlam(
 
   // Restore every property this animation writes, exactly as it found it.
   const original = {
-    translate: element.style.translate,
-    scale: element.style.scale,
-    rotate: element.style.rotate,
-    filter: element.style.filter,
-    zIndex: element.style.zIndex,
+    translate: sprite.style.translate,
+    scale: sprite.style.scale,
+    rotate: sprite.style.rotate,
+    filter: sprite.style.filter,
+    zIndex: sprite.style.zIndex,
   };
   // `none` cannot be composed with a drop shadow; treat it as no filter.
   const ownFilter = original.filter === "none" ? "" : original.filter;
   let impactFired = false;
 
   // Elevate above other cards during animation
-  element.style.zIndex = "100";
+  sprite.style.zIndex = "100";
 
   // The card pitches about the axis across its direction of travel, so the
   // leading edge dips.
   const pitching =
-    distance > 0 ? pitchAnimation(element, band, speedMultiplier, -uy, ux, unit) : null;
+    distance > 0 ? pitchAnimation(sprite, band, speedMultiplier, -uy, ux, unit) : null;
   if (pitching) pitching.startTime = start;
 
   const restore = () => {
     pitching?.cancel();
-    element.style.translate = original.translate;
-    element.style.scale = original.scale;
-    element.style.rotate = original.rotate;
-    element.style.filter = original.filter;
-    element.style.zIndex = original.zIndex;
+    sprite.style.translate = original.translate;
+    sprite.style.scale = original.scale;
+    sprite.style.rotate = original.rotate;
+    sprite.style.filter = original.filter;
+    sprite.style.zIndex = original.zIndex;
+    surface.release();
     activeSlams.delete(element);
   };
 
@@ -141,18 +233,18 @@ export function applyCardSlam(
     // The path is authored in base milliseconds; pace stretches all of it.
     const pose = swingPoseAt(elapsed / speedMultiplier, band);
     const bow = SWING_BOW_PX * unit * pose.lift;
-    element.style.translate = `${dx * pose.s + uy * bow}px ${dy * pose.s - ux * bow}px`;
+    sprite.style.translate = `${dx * pose.s + uy * bow}px ${dy * pose.s - ux * bow}px`;
 
     const scale = 1 + 0.24 * pose.lift;
-    element.style.scale = `${scale * (1 + pose.squash * 0.6)} ${scale * (1 - pose.squash)}`;
+    sprite.style.scale = `${scale * (1 + pose.squash * 0.6)} ${scale * (1 - pose.squash)}`;
 
-    element.style.rotate = pose.roll !== 0 ? `${pose.roll.toFixed(2)}deg` : original.rotate;
+    sprite.style.rotate = pose.roll !== 0 ? `${pose.roll.toFixed(2)}deg` : original.rotate;
 
     const shadow =
       pose.lift > 0.02
         ? `drop-shadow(${22 * unit * pose.lift}px ${34 * unit * pose.lift}px ${7 * unit}px rgba(0, 0, 0, ${(0.68 - 0.14 * pose.lift).toFixed(2)}))`
         : "";
-    element.style.filter = shadow ? (ownFilter ? `${ownFilter} ${shadow}` : shadow) : ownFilter;
+    sprite.style.filter = shadow ? (ownFilter ? `${ownFilter} ${shadow}` : shadow) : ownFilter;
 
     requestAnimationFrame(frame);
   };
