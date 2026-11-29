@@ -1,42 +1,29 @@
-//! Runtime witnesses for the four `wrong_object` rows released in batch 11:
-//! Dryad Militant, Nine-Ringed Bo, Bramblewood Paragon, and Oona's Blackguard.
+//! Runtime witnesses for the counted private-hand exile class released from
+//! `confirmed-misparses.toml` in batch 11: Aim for the Head, Vessel of
+//! Malignity, and Witness the End. Perfect Intimidation and Mind Swords are NOT
+//! released and keep their `confirmed-misparses.toml` rows. Perfect
+//! Intimidation's "choose one or both" with a deferred-target hand mode trips
+//! the ability_utils.rs:1059 modal slot-map invariant (a pre-existing engine
+//! gap), so only a non-claiming single-mode parse+resolve witness is kept here.
+//! Mind Swords is fenced because its per-seat fan-out delivers the first seat's
+//! exile before the second seat chooses, which the review read against CR
+//! 101.4's simultaneous-choice requirement; only its counted hand pick is
+//! guarded by the non-claiming parse test in `imperative.rs`. The released
+//! class is "exile a fixed N cards from their/your hand": the hand's owner
+//! chooses, so the caster never picks from another player's hand (CR 402.3),
+//! and a hand holding fewer than N cards still exiles what exists (CR 609.3;
+//! Aim for the Head, Vessel of Malignity, and Witness the End rulings).
 //!
-//! Examined-but-fenced cards keep their rows: Ravenous Slime's +1/+1 counter
-//! rider after "instead exile it" puts 0 counters on it on main; Void Maw's
-//! third clause ("Put a card exiled with this creature into its owner's
-//! graveyard") is an exile-as-cost payment the engine cannot make
-//! ("Effect-as-cost not yet resolvable" in `costs.rs`); Arwen, Weaver of Hope
-//! enchanted by One with the Stars loses the creature type but still grants
-//! one counter because her toughness read is stale; Frostwielder, Kumano's
-//! Pupils, and Kumano, Master Yamabushi share the self-damage-watch
-//! replacement whose earlier rider a blinked source's new incarnation inherits;
-//! and Kumano's Blessing's host trading with its blocker leaves the blocker to
-//! die instead of being exiled.
-//!
-//! Every card, filler included, is the printed card loaded through
-//! `add_real_card`; the scenarios supply only the starting board and a mana
-//! pool, and gameplay uses public `GameRunner` actions. The one exception is
-//! the cleanup witness: mana pools empty at the end of every step, so after the
-//! turn rollover it injects one red mana through `state_mut().add_mana_to_pool`
-//! before the second Shock. That mutation only pays for a public cast; it is
-//! not a gameplay action of its own.
-//!
-//! Each card gets a positive witness on its printed clause, plus the control
-//! its clause can distinguish. The Nine-Ringed Bo cleanup-lapse test pairs its
-//! negative control with a positive replacement outcome in the same test: the
-//! rider exiles the Spirit pinged before the rollover and lapses for the one
-//! pinged after it. The other controls are standalone controls set alongside
-//! positive witnesses: the unactivated Bo exiles nothing, and every
-//! enters-with-counter test rejects an opponent's creature while its
-//! controller's own creature is countered.
+//! Every card is the printed card loaded through `add_real_card` and driven
+//! through public `GameRunner` actions in a three-player game where a card's
+//! chooser matters. Each claimed card's negative controls are the other seats'
+//! untouched hands and lives.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -44,8 +31,10 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
-fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
-    s.add_real_card(
+const P2: PlayerId = PlayerId(2);
+
+fn card(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    scenario.add_real_card(
         player,
         name,
         zone,
@@ -53,392 +42,304 @@ fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> Objec
     )
 }
 
-fn fund(s: &mut GameScenario, player: PlayerId) {
-    let mana = [
+/// CR 106.4: Seed ample mana so a printed cost is never the reason a cast or
+/// activation fails.
+fn fund(scenario: &mut GameScenario, player: PlayerId) {
+    let mut mana = Vec::new();
+    for kind in [
         ManaType::White,
         ManaType::Blue,
         ManaType::Black,
         ManaType::Red,
         ManaType::Green,
         ManaType::Colorless,
-    ]
-    .into_iter()
-    .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
-    .collect();
-    s.with_mana_pool(player, mana);
-}
-
-fn table() -> GameScenario {
-    let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
-    fund(&mut s, P0);
-    fund(&mut s, P1);
-    s
-}
-
-fn settled(r: &GameRunner) {
-    assert!(r.state().stack.is_empty(), "{:?}", r.state().stack);
-    assert!(
-        matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
-        "{:?}",
-        r.state().waiting_for
-    );
-}
-
-fn zone(r: &GameRunner, id: ObjectId) -> Zone {
-    r.state().objects[&id].zone
-}
-
-fn plus_counters(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id]
-        .counters
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0)
-}
-
-fn damage_marked(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id].damage_marked
-}
-
-// Pass priority until the requested player can act.
-fn priority(r: &mut GameRunner, player: PlayerId) {
-    settled(r);
-    for _ in 0..r.state().players.len() {
-        if matches!(r.state().waiting_for, WaitingFor::Priority { player: p } if p == player) {
-            return;
+    ] {
+        for _ in 0..4 {
+            mana.push(ManaUnit::new(kind, ObjectId(0), false, vec![]));
         }
-        // F8-class driver: pass the whole holding team — passing only the
-        // parked holder stalls a shared-team window.
-        r.pass_holding_team().expect("team pass rotates priority");
     }
-    panic!(
-        "expected priority for {player:?}, got {:?}",
-        r.state().waiting_for
-    );
+    scenario.with_mana_pool(player, mana);
 }
 
-// Choose the spell's target and resolve it.
-fn cast_at(r: &mut GameRunner, spell: ObjectId, target: ObjectId) {
-    r.cast(spell).target_object(target).resolve();
-    settled(r);
+fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
 }
 
-// Choose the spell's player target and resolve it.
-fn cast_at_player(r: &mut GameRunner, spell: ObjectId, player: PlayerId) {
-    r.cast(spell).target_player(player).resolve();
-    settled(r);
+fn hand(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
+    runner.state().players[player.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .collect()
 }
 
-// Cast a spell with no required target and resolve it.
-fn cast_plain(r: &mut GameRunner, spell: ObjectId) {
-    r.cast(spell).resolve();
-    settled(r);
+fn exiled_by(runner: &GameRunner, id: ObjectId) -> Option<PlayerId> {
+    runner.state().objects[&id].exiled_by
 }
 
-// ---- Dryad Militant: an instant or sorcery card put into a graveyard from
-// anywhere is exiled instead. CR 614.1a: an effect that uses "instead" is a
-// replacement effect. ----
+fn exile_count(runner: &GameRunner) -> usize {
+    runner
+        .state()
+        .objects
+        .values()
+        .filter(|object| object.zone == Zone::Exile)
+        .count()
+}
 
+fn life(runner: &GameRunner, player: PlayerId) -> i32 {
+    runner.state().players[player.0 as usize].life
+}
+
+/// The hand pick currently offered: its chooser, the whole offer, and the
+/// printed cardinality.
+struct HandPick {
+    player: PlayerId,
+    cards: Vec<ObjectId>,
+    count: usize,
+    min_count: usize,
+    performed_by: Option<PlayerId>,
+}
+
+fn hand_pick(runner: &GameRunner) -> HandPick {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        min_count,
+        zone,
+        performed_by,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the counted hand pick, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*zone, Zone::Hand, "the pick reads a private hand");
+    HandPick {
+        player: *player,
+        cards: cards.to_vec(),
+        count: *count,
+        min_count: *min_count,
+        performed_by: *performed_by,
+    }
+}
+
+fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
+    ids.sort();
+    ids
+}
+
+fn select(runner: &mut GameRunner, cards: Vec<ObjectId>) {
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("the offered hand cards are a legal selection");
+}
+
+// CR 402.3 + CR 609.3: Vessel of Malignity's activated ability makes the
+// TARGETED opponent exile two cards from their own hand, chosen by that
+// opponent. P0 and P1 hold cards too, so a caster-scoped offer or a
+// caster-chosen card fails here.
 #[test]
-fn dryad_militant_exiles_milled_instants_and_its_own_sorcery_but_keeps_creature_cards() {
-    let mut s = table();
-    let dryad = card(&mut s, P0, "Dryad Militant", Zone::Battlefield);
-    let shock = card(&mut s, P0, "Shock", Zone::Library);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    card(&mut s, P0, "Forest", Zone::Library);
-    let tome = card(&mut s, P0, "Tome Scour", Zone::Hand);
-    let mut r = s.build();
+fn vessel_of_malignity_lets_the_targeted_opponent_choose_from_their_hand() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let vessel = card(&mut scenario, P0, "Vessel of Malignity", Zone::Battlefield);
+    let first = card(&mut scenario, P2, "Grizzly Bears", Zone::Hand);
+    let second = card(&mut scenario, P2, "Savannah Lions", Zone::Hand);
+    let third = card(&mut scenario, P2, "Walking Corpse", Zone::Hand);
+    scenario.with_cards_in_hand(P0, &["Held A", "Held B", "Held C"]);
+    scenario.with_cards_in_hand(P1, &["Other A", "Other B", "Other C"]);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let p0_hand = hand(&runner, P0);
+    let p1_hand = hand(&runner, P1);
 
-    cast_at_player(&mut r, tome, P0);
-
-    assert!(r.state().players[P0.0 as usize].library.is_empty());
-    // CR 701.17a: milling puts that many cards from the top of the library
-    // into the graveyard; the replacement redirects the instant card.
-    assert_eq!(zone(&r, shock), Zone::Exile);
-    // Creature-card control in the same scenario: only instants and sorceries
-    // are redirected.
-    assert_eq!(zone(&r, bears), Zone::Graveyard);
-    // CR 608.2n: the sorcery is put into its owner's graveyard as the final
-    // part of its own resolution; Dryad Militant replaces that move too.
-    assert_eq!(zone(&r, tome), Zone::Exile);
-    assert_eq!(zone(&r, dryad), Zone::Battlefield);
-}
-
-// ---- Nine-Ringed Bo: "{T}: This artifact deals 1 damage to target Spirit
-// creature. If that creature would die this turn, exile it instead."
-// CR 700.4: "dies" means put into a graveyard from the battlefield; CR 614.1a:
-// an effect that uses "instead" is a replacement effect. ----
-
-#[test]
-fn nine_ringed_bo_exiles_the_targeted_spirit_and_burn_kills() {
-    let mut s = table();
-    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let shock = card(&mut s, P0, "Shock", Zone::Hand);
-    let mut r = s.build();
-
-    r.activate(bo, 0).target_object(kami).resolve();
-    settled(&r);
-    // Reach guard: the Bo's damage alone does not kill the Spirit (it has
-    // toughness 2), so the later death is one the rider has to cover.
-    assert_eq!(damage_marked(&r, kami), 1);
-    assert_eq!(zone(&r, kami), Zone::Battlefield);
-
-    // CR 120.3e: Shock's damage is marked on the Spirit; CR 704.5g: marked
-    // damage at or above its toughness means it has lethal damage and is
-    // destroyed.
-    cast_at(&mut r, shock, kami);
-
-    assert_eq!(zone(&r, kami), Zone::Exile);
-    assert_eq!(zone(&r, bo), Zone::Battlefield);
-}
-
-#[test]
-fn nine_ringed_bo_exiles_the_targeted_spirit_and_not_another_creature() {
-    // The rider is bound to the creature the Bo targeted and damaged, not to
-    // every creature that dies this turn: a different non-Spirit creature
-    // killed here still reaches the graveyard, while the pinged Spirit's later
-    // death is exiled.
-    let mut s = table();
-    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-    let first = card(&mut s, P0, "Shock", Zone::Hand);
-    let second = card(&mut s, P0, "Shock", Zone::Hand);
-    let mut r = s.build();
-
-    r.activate(bo, 0).target_object(kami).resolve();
-    settled(&r);
-    assert_eq!(damage_marked(&r, kami), 1);
-    assert_eq!(zone(&r, kami), Zone::Battlefield);
-
-    cast_at(&mut r, first, bears);
-
-    assert_eq!(
-        zone(&r, bears),
-        Zone::Graveyard,
-        "the rider must not exile every creature that dies this turn"
-    );
-    assert_eq!(zone(&r, bo), Zone::Battlefield);
-
-    // CR 120.3e: Shock's damage is marked on the already-damaged Spirit;
-    // CR 704.5g: that lethal damage destroys it.
-    cast_at(&mut r, second, kami);
-
-    assert_eq!(zone(&r, kami), Zone::Exile);
-    assert_eq!(zone(&r, bo), Zone::Battlefield);
-}
-
-#[test]
-fn nine_ringed_bo_exile_rider_lapses_at_cleanup() {
-    // "This turn" is literal: the rider a ping installs is gone after cleanup.
-    // Both Spirits are pinged before cleanup, so the second one proves the
-    // lapse rather than the absence of an activation, and the first one proves
-    // the rider was really installed before the rollover.
-    let mut s = table();
-    let first_bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let second_bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let first_kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let second_kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let first_shock = card(&mut s, P0, "Shock", Zone::Hand);
-    let second_shock = card(&mut s, P0, "Shock", Zone::Hand);
-    // P1's draw step needs a card, or the turn roll-over decks them.
-    card(&mut s, P1, "Forest", Zone::Library);
-    let mut r = s.build();
-
-    r.activate(first_bo, 0).target_object(first_kami).resolve();
-    settled(&r);
-    assert_eq!(damage_marked(&r, first_kami), 1);
-    r.activate(second_bo, 0)
-        .target_object(second_kami)
-        .resolve();
-    settled(&r);
-    assert_eq!(damage_marked(&r, second_kami), 1);
-
-    // Positive pre-cleanup control: the rider is installed, so the first
-    // pinged Spirit is exiled when it dies. CR 120.3e: Shock's damage is
-    // marked on the Spirit; CR 704.5g: lethal marked damage destroys it.
-    cast_at(&mut r, first_shock, first_kami);
-    assert_eq!(zone(&r, first_kami), Zone::Exile);
-    assert_eq!(zone(&r, first_bo), Zone::Battlefield);
-
-    let turn = r.state().turn_number;
-    r.advance_to_combat();
-    r.declare_attackers(&[])
-        .expect("P0 declares no attackers before cleanup");
-    r.advance_to_end_step();
-    r.act(GameAction::PassPriority)
-        .expect("the active player passes the End step priority window");
-    r.act(GameAction::PassPriority)
-        .expect("both players pass and the real cleanup step executes");
+    let outcome = runner.activate(vessel, 0).target_player(P2).resolve();
     assert!(
-        r.state().turn_number > turn,
-        "the End-step passes must cross the real cleanup boundary"
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::EffectZoneChoice { .. }
+        ),
+        "three cards must open a pick, got {:?}",
+        outcome.final_waiting_for()
     );
-
-    // CR 514.2: cleanup removes all damage marked on permanents and ends all
-    // "this turn" effects, so the second pinged Spirit's rider is gone.
-    r.advance_to_phase(Phase::PreCombatMain);
-    priority(&mut r, P0);
-    // Mana pools empty at the end of every step, so refill after the roll-over.
-    let _ = r
-        .state_mut()
-        .add_mana_to_pool(P0, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
-
-    cast_at(&mut r, second_shock, second_kami);
-
+    let pick = hand_pick(&runner);
     assert_eq!(
-        zone(&r, second_kami),
-        Zone::Graveyard,
-        "the Bo's exile rider lapsed when the turn ended"
+        (pick.player, pick.count, pick.min_count, pick.performed_by),
+        (P2, 2, 2, Some(P2)),
+        "the targeted opponent is the chooser and the performer"
     );
-    assert_eq!(zone(&r, second_bo), Zone::Battlefield);
+    assert_eq!(
+        sorted(pick.cards.clone()),
+        sorted(vec![first, second, third]),
+        "the offer is exactly the target's hand"
+    );
+
+    select(&mut runner, vec![first, second]);
+    for id in [first, second] {
+        assert_eq!(zone(&runner, id), Zone::Exile);
+        assert_eq!(exiled_by(&runner, id), Some(P2));
+    }
+    assert_eq!(zone(&runner, third), Zone::Hand, "the unchosen card stays");
+    assert_eq!(hand(&runner, P0), p0_hand, "the caster's hand is untouched");
+    assert_eq!(
+        hand(&runner, P1),
+        p1_hand,
+        "the other opponent is untouched"
+    );
 }
 
+// CR 609.3: Aim for the Head's second mode takes the one card the opponent has
+// rather than exiling nothing. Reverted, the exact-two count fails on the short
+// hand.
 #[test]
-fn nine_ringed_bo_targets_only_spirits_and_an_unactivated_bo_exiles_nothing() {
-    // CR 601.2c + CR 602.2b: an activated ability announces its targets as a spell does, so a
-    // creature that is not a Spirit is never a legal target for the Bo.
-    // The Bo's only target class is Spirit creatures. With a non-Spirit as the
-    // only creature, the activation has no legal target and the engine refuses
-    // it before cost payment, leaving the source untapped (the same contract
-    // exercised by casting_tests' "activation with no legal target must fail
-    // before cost payment").
-    let mut s = table();
-    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-    let mut r = s.build();
+fn aim_for_the_head_takes_the_one_card_left_in_hand() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let aim = card(&mut scenario, P0, "Aim for the Head", Zone::Hand);
+    let only = card(&mut scenario, P2, "Grizzly Bears", Zone::Hand);
+    scenario.with_cards_in_hand(P1, &["Held A", "Held B"]);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let p1_hand = hand(&runner, P1);
 
-    let refused = r
-        .act(GameAction::ActivateAbility {
-            source_id: bo,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect_err("a non-Spirit is not a legal target for the Bo");
+    let outcome = runner.cast(aim).modes(&[1]).target_player(P2).resolve();
     assert!(
-        format!("{refused:?}").contains("No legal targets"),
-        "expected the target-legality refusal, got {refused:?}"
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "one eligible card takes the prompt-free shortcut, got {:?}",
+        outcome.final_waiting_for()
     );
-    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
-    assert!(!r.state().objects[&bo].tapped);
-    assert_eq!(zone(&r, bears), Zone::Battlefield);
-
-    // Without any Bo activation this turn, the Spirit's death is ordinary.
-    // This control proves that no rider exists without a resolved activation;
-    // it does not isolate the Bo's own damage as a prerequisite.
-    let mut s = table();
-    let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let shock = card(&mut s, P0, "Shock", Zone::Hand);
-    let mut r = s.build();
-
-    cast_at(&mut r, shock, kami);
-
-    assert_eq!(zone(&r, kami), Zone::Graveyard);
-    assert_eq!(zone(&r, bo), Zone::Battlefield);
+    assert_eq!(zone(&runner, only), Zone::Exile);
+    assert_eq!(exiled_by(&runner, only), Some(P2));
+    assert_eq!(hand(&runner, P1), p1_hand, "the other seat is untouched");
 }
 
-// ---- Bramblewood Paragon: each other Warrior creature you control enters
-// with an additional +1/+1 counter, and each creature you control with a
-// +1/+1 counter on it has trample. ----
-
+// CR 402.3: with two cards in the hand, the same mode asks that opponent for
+// both of them.
 #[test]
-fn bramblewood_paragon_counters_warriors_and_grants_trample_to_the_countered_creature() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
-    let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
-    let mut r = s.build();
+fn aim_for_the_head_asks_the_opponent_for_two() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let aim = card(&mut scenario, P0, "Aim for the Head", Zone::Hand);
+    let first = card(&mut scenario, P2, "Grizzly Bears", Zone::Hand);
+    let second = card(&mut scenario, P2, "Savannah Lions", Zone::Hand);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
 
-    // CR 702.19a: trample is a static ability that modifies combat damage
-    // assignment. Here it is granted by the +1/+1 counter, not by the Warrior
-    // subtype, so the counterless non-Warrior is the control.
-    cast_plain(&mut r, woe);
-    assert_eq!(plus_counters(&r, woe), 1);
-    assert!(r.state().objects[&woe].has_keyword(&Keyword::Trample));
-
-    cast_plain(&mut r, bears);
-    assert_eq!(plus_counters(&r, bears), 0);
-    assert!(!r.state().objects[&bears].has_keyword(&Keyword::Trample));
-    assert_eq!(zone(&r, paragon), Zone::Battlefield);
+    runner.cast(aim).modes(&[1]).target_player(P2).resolve();
+    let pick = hand_pick(&runner);
+    assert_eq!(
+        (pick.player, pick.count, pick.min_count, pick.performed_by),
+        (P2, 2, 2, Some(P2))
+    );
+    assert_eq!(sorted(pick.cards.clone()), sorted(vec![first, second]));
+    select(&mut runner, vec![first, second]);
+    for id in [first, second] {
+        assert_eq!(zone(&runner, id), Zone::Exile);
+        assert_eq!(exiled_by(&runner, id), Some(P2));
+    }
 }
 
+// CR 115.1a + CR 701.13a: mode one exiles the announced Zombie and nothing
+// else; the targeted opponent's hand is irrelevant.
 #[test]
-fn bramblewood_paragon_does_not_counter_an_opponents_warrior() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
-    let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
-    let avenger = card(&mut s, P1, "Wolfir Avenger", Zone::Hand);
-    let mut r = s.build();
+fn aim_for_the_head_zombie_mode_exiles_only_the_zombie() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let aim = card(&mut scenario, P0, "Aim for the Head", Zone::Hand);
+    let zombie = card(&mut scenario, P2, "Walking Corpse", Zone::Battlefield);
+    let held = card(&mut scenario, P2, "Grizzly Bears", Zone::Hand);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
 
-    // The control Warrior of the Paragon's controller gets the printed count
-    // and trample in this same scenario ...
-    cast_plain(&mut r, woe);
-    assert_eq!(plus_counters(&r, woe), 1);
-    assert!(r.state().objects[&woe].has_keyword(&Keyword::Trample));
-
-    // ... while the opponent's flash Warrior, cast on this same turn, does not.
-    priority(&mut r, P1);
-    cast_plain(&mut r, avenger);
-
-    assert_eq!(zone(&r, avenger), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, avenger), 0);
-    assert!(!r.state().objects[&avenger].has_keyword(&Keyword::Trample));
-    assert_eq!(zone(&r, paragon), Zone::Battlefield);
+    runner.cast(aim).modes(&[0]).target_object(zombie).resolve();
+    assert_eq!(zone(&runner, zombie), Zone::Exile);
+    assert_eq!(zone(&runner, held), Zone::Hand, "no hand card is exiled");
 }
 
-// ---- Oona's Blackguard: each other Rogue creature you control enters with
-// an additional +1/+1 counter. ----
-
+// CR 402.3: NON-CLAIMING count witness only; Perfect Intimidation stays fenced
+// and keeps its confirmed-misparses row. "Choose one or both" with a
+// deferred-target hand mode trips the ability_utils.rs:1059 modal slot-map
+// invariant (a pre-existing gap), so only the single hand mode is driven here.
 #[test]
-fn oonas_blackguard_counters_only_your_rogues() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
-    let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
-    let mut r = s.build();
+fn perfect_intimidation_hand_mode_witnesses_the_count_without_claiming() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let perfect = card(&mut scenario, P0, "Perfect Intimidation", Zone::Hand);
+    let cards = vec![
+        card(&mut scenario, P2, "Grizzly Bears", Zone::Hand),
+        card(&mut scenario, P2, "Savannah Lions", Zone::Hand),
+        card(&mut scenario, P2, "Walking Corpse", Zone::Hand),
+    ];
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
 
-    cast_plain(&mut r, stinger);
-    assert_eq!(plus_counters(&r, stinger), 1);
-
-    cast_plain(&mut r, bears);
-    assert_eq!(plus_counters(&r, bears), 0);
-    assert_eq!(zone(&r, blackguard), Zone::Battlefield);
+    runner.cast(perfect).modes(&[0]).target_player(P2).resolve();
+    let pick = hand_pick(&runner);
+    assert_eq!(
+        (pick.player, pick.count, pick.min_count, pick.performed_by),
+        (P2, 2, 2, Some(P2))
+    );
+    assert_eq!(sorted(pick.cards.clone()), sorted(cards.clone()));
+    select(&mut runner, cards[..2].to_vec());
+    assert_eq!(zone(&runner, cards[2]), Zone::Hand);
 }
 
+// CR 115.1 + CR 119.3: Witness the End makes the announced opponent exile two
+// and lose 2 life; no other seat loses life.
 #[test]
-fn oonas_blackguard_does_not_counter_an_opponents_rogue() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
-    let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
-    let pester = card(&mut s, P1, "Pestermite", Zone::Hand);
-    let forest = card(&mut s, P1, "Forest", Zone::Battlefield);
-    let mut r = s.build();
+fn witness_the_end_exiles_two_and_loses_two() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let witness = card(&mut scenario, P0, "Witness the End", Zone::Hand);
+    let first = card(&mut scenario, P2, "Grizzly Bears", Zone::Hand);
+    let second = card(&mut scenario, P2, "Savannah Lions", Zone::Hand);
+    scenario.with_cards_in_hand(P1, &["Held A", "Held B"]);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let p1_hand = hand(&runner, P1);
 
-    // The control Rogue of the Blackguard's controller gets the printed count
-    // in this same scenario ...
-    cast_plain(&mut r, stinger);
-    assert_eq!(plus_counters(&r, stinger), 1);
+    let outcome = runner.cast(witness).target_player(P2).resolve();
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::EffectZoneChoice { .. }
+        ),
+        "two cards must open the pick, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let pick = hand_pick(&runner);
+    assert_eq!((pick.player, pick.count, pick.min_count), (P2, 2, 2));
+    select(&mut runner, vec![first, second]);
 
-    // ... while the opponent's flash Rogue, cast on this same turn, does not.
-    // Pestermite's optional enters trigger needs a declared permanent target.
-    priority(&mut r, P1);
-    r.cast(pester).target_object(forest).resolve();
-    settled(&r);
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    assert_eq!(zone(&runner, second), Zone::Exile);
+    assert_eq!(life(&runner, P2), 18, "the announced opponent loses 2 life");
+    assert_eq!(life(&runner, P0), 20, "the caster loses no life");
+    assert_eq!(life(&runner, P1), 20, "the other opponent loses no life");
+    assert_eq!(hand(&runner, P1), p1_hand);
+}
 
-    assert_eq!(zone(&r, pester), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, pester), 0);
-    assert_eq!(zone(&r, blackguard), Zone::Battlefield);
+// CR 609.3 + CR 119.3: an empty hand exiles nothing and the life loss still
+// happens (Witness the End's ruling).
+#[test]
+fn witness_the_end_with_an_empty_hand_still_loses_two() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let witness = card(&mut scenario, P0, "Witness the End", Zone::Hand);
+    fund(&mut scenario, P0);
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(witness).target_player(P2).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "an empty hand opens no pick, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_eq!(exile_count(&runner), 0);
+    assert_eq!(life(&runner, P2), 18);
+    assert_eq!(life(&runner, P0), 20);
+    assert_eq!(life(&runner, P1), 20);
 }

@@ -3585,6 +3585,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -9978,11 +9979,8 @@ fn spell_object_matches_property(
         // zone, so no zone constraint holds — and its negation does.
         FilterProp::InZone { zone: required } => !record.from_outside_game && zone == *required,
         FilterProp::InAnyZone { zones } => !record.from_outside_game && zones.contains(&zone),
-        // CR 608.2c + CR 601.2a + CR 400.11: logical negation must recurse through THIS
-        // zone-aware evaluator, not the history arm below, which reads the record's
-        // `from_zone` (the spell's current zone, the stack) instead of the cast origin
-        // `zone`. "Cast from anywhere other than your hand" lowers to
-        // `Not(InZone(Hand))`, so a cast from outside the game (no zone) satisfies it.
+        // CR 601.2a + CR 400.11: Recurse through this cast-origin evaluator so
+        // `Not(InZone(Hand))` also admits casts from outside the game.
         FilterProp::Not { prop: inner } => {
             !spell_object_matches_property(record, zone, inner, all_creature_types, context)
         }
@@ -10113,6 +10111,39 @@ fn spell_object_matches_property(
                 .objects
                 .get(&spell_id)
                 .is_some_and(|obj| !obj.kickers_paid.is_empty())
+        }),
+        // CR 109.5 + CR 400.3: The spell's owner identifies whose hand it
+        // came from, relative to the controller of the static ability's source.
+        FilterProp::Owned { controller } => context.is_some_and(|ctx| {
+            ctx.spell_object_id
+                .and_then(|id| ctx.state.objects.get(&id))
+                .is_some_and(|spell| {
+                    let source = match controller {
+                        ControllerRef::You | ControllerRef::Opponent => {
+                            SourceContext::for_controller(
+                                ctx.source_id,
+                                Some(ctx.source_controller),
+                            )
+                        }
+                        ControllerRef::ScopedPlayer
+                        | ControllerRef::TargetPlayer
+                        | ControllerRef::TargetOpponent
+                        | ControllerRef::ParentTargetController
+                        | ControllerRef::EventTargetController
+                        | ControllerRef::ParentTargetOwner
+                        | ControllerRef::DefendingPlayer
+                        | ControllerRef::ChosenPlayer { index: _ }
+                        | ControllerRef::DeclaredPlayer { group: _ }
+                        | ControllerRef::SourceChosenPlayer
+                        | ControllerRef::TriggeringPlayer
+                        | ControllerRef::EnchantedPlayer
+                        | ControllerRef::ActivePlayer
+                        | ControllerRef::SpecificPlayer { id: _ } => {
+                            source_context_from_spell_filter(ctx)
+                        }
+                    };
+                    owned_axis_admits(ctx.state, &source, controller, spell.owner)
+                })
         }),
         _ => spell_record_matches_property(record, prop),
     }
@@ -10666,8 +10697,9 @@ fn source_context_from_filter<'a>(
         // would still see the pre-resolution choice). While the source is
         // still the exact observed incarnation in its expected zone, the
         // live object is authoritative for that one attribute: drop any
-        // `Card` copied from the context and layer the live entry over the
-        // snapshot. The overlay keys on `source_read`'s exact
+        // `Card` copied from the context and layer the live entries over the
+        // snapshot (every entry: an accumulated linked record holds one per
+        // affected object). The overlay keys on `source_read`'s exact
         // incarnation/zone gate, so a departed source keeps the latched
         // snapshot on the CR 603.10a look-back path; the layered `Card`
         // value itself is an incarnation pin (CR 400.7), so a returned
@@ -10675,13 +10707,13 @@ fn source_context_from_filter<'a>(
         if let crate::types::game_state::TriggerSourceRead::ExactLive(object) = read {
             lki.chosen_attributes
                 .retain(|attribute| !matches!(attribute, ChosenAttribute::Card(_)));
-            if let Some(card) = object
-                .chosen_attributes
-                .iter()
-                .find(|attribute| matches!(attribute, ChosenAttribute::Card(_)))
-            {
-                lki.chosen_attributes.push(card.clone());
-            }
+            lki.chosen_attributes.extend(
+                object
+                    .chosen_attributes
+                    .iter()
+                    .filter(|attribute| matches!(attribute, ChosenAttribute::Card(_)))
+                    .cloned(),
+            );
         }
         (
             lki,
@@ -12692,7 +12724,11 @@ pub(crate) fn object_has_no_abilities(obj: &GameObject) -> bool {
     obj.keywords.is_empty()
         && obj.abilities.is_empty()
         && obj.trigger_definitions.is_empty()
-        && obj.replacement_definitions.is_empty()
+        // CR 701.19a + CR 611.2c: a resolving Regenerate's shield is a rule
+        // effect on the permanent, not an ability it has.
+        && obj.replacement_definitions.iter_all().all(
+            crate::types::ability::ReplacementDefinition::is_resolution_installed,
+        )
         // CR 109.3 + CR 611.2c: Installed rule effects do not count as abilities.
         && obj.static_definitions.iter_all().all(
             crate::types::ability::StaticDefinition::is_resolution_installed,
@@ -19181,6 +19217,7 @@ mod tests {
         let triggered = add_creature(&mut state, PlayerId(0), "Triggered");
         let replacement = add_creature(&mut state, PlayerId(0), "Replacement");
         let static_ability = add_creature(&mut state, PlayerId(0), "Static");
+        let resolution_replacement = add_creature(&mut state, PlayerId(0), "Resolution Shield");
 
         state
             .objects
@@ -19215,12 +19252,45 @@ mod tests {
             .unwrap()
             .static_definitions
             .push(StaticDefinition::new(StaticMode::Continuous));
+        // CR 701.19a + CR 611.2c: a Regenerate shield created by a resolving
+        // spell is a rule effect on the permanent, not an ability it has, so it
+        // stays in the no-abilities population. Install through the production
+        // authority the Regenerate effect uses (origin `Resolution`, EndOfTurn
+        // expiry).
+        state
+            .objects
+            .get_mut(&resolution_replacement)
+            .unwrap()
+            .install_resolution_replacement(
+                ReplacementDefinition::new(ReplacementEvent::Destroy)
+                    .valid_card(TargetFilter::SelfRef)
+                    .description("Regenerate".to_string())
+                    .regeneration_shield(),
+            );
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::HasNoAbilities]),
         );
 
+        let shield_defs = &state.objects[&resolution_replacement].replacement_definitions;
+        assert_eq!(
+            shield_defs.len(),
+            1,
+            "reach guard: exactly the one installed Regenerate shield"
+        );
+        assert!(
+            shield_defs
+                .iter_all()
+                .all(ReplacementDefinition::is_resolution_installed),
+            "reach guard: the Regenerate shield is installed as a resolution-origin replacement"
+        );
         assert!(matches_target_filter(&state, vanilla, &filter, source));
+        assert!(matches_target_filter(
+            &state,
+            resolution_replacement,
+            &filter,
+            source
+        ));
         assert!(!matches_target_filter(&state, keyworded, &filter, source));
         assert!(!matches_target_filter(&state, activated, &filter, source));
         assert!(!matches_target_filter(&state, triggered, &filter, source));
@@ -25163,6 +25233,115 @@ mod tests {
             source_id,
             &[],
         ));
+    }
+
+    // Shape-only: nearest printed card is Savvy Trader. "Anywhere other than
+    // your hand" is the negation of "in hand AND owned by the controller" (De Morgan:
+    // AnyOf[Not(InZone(Hand)), Not(Owned(You))]). Keep the same caster for
+    // both hands so using the caster instead of the owner fails the test.
+    #[test]
+    fn spell_object_filter_excludes_only_the_source_controllers_hand() {
+        let mut state = setup();
+        let you = PlayerId(0);
+        let opponent = PlayerId(1);
+        let source = add_creature(&mut state, you, "Savvy Trader");
+        let not_you_owned = FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
+        };
+        let origin_filter =
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::Not {
+                        prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
+                    },
+                    not_you_owned,
+                ],
+            }]));
+
+        for (origin, owner, expected) in [
+            (Zone::Hand, you, false),
+            (Zone::Hand, opponent, true),
+            (Zone::Exile, you, true),
+            (Zone::Graveyard, opponent, true),
+        ] {
+            let id = create_object(
+                &mut state,
+                CardId(304),
+                owner,
+                "Divination".to_owned(),
+                origin,
+            );
+            let spell = state.objects.get_mut(&id).unwrap();
+            spell.card_types.core_types.push(CoreType::Sorcery);
+            let spell = &state.objects[&id];
+            assert_eq!(
+                spell_object_matches_filter_from_state(
+                    &state,
+                    spell,
+                    origin,
+                    you,
+                    &origin_filter,
+                    source,
+                    &[],
+                ),
+                expected,
+                "{origin:?}, owner {owner:?}"
+            );
+        }
+    }
+
+    // Shape-only, nearest printed card: Savvy Trader. Exercise the ownership
+    // leg of "your commander"; the separate IsCommander leg is unchanged.
+    #[test]
+    fn spell_object_filter_reads_the_commander_ownership_leg_only_with_context() {
+        let mut state = setup();
+        let you = PlayerId(0);
+        let opponent = PlayerId(1);
+        let source = add_creature(&mut state, you, "Savvy Trader");
+        for owner in [you, opponent] {
+            let id = create_object(
+                &mut state,
+                CardId(305),
+                owner,
+                "Isamaru, Hound of Konda".to_owned(),
+                Zone::Command,
+            );
+            let spell = state.objects.get_mut(&id).unwrap();
+            spell.card_types.core_types.push(CoreType::Creature);
+            spell.is_commander = true;
+            let spell = &state.objects[&id];
+            for (controller, expected) in [
+                (ControllerRef::You, owner == you),
+                (ControllerRef::Opponent, owner == opponent),
+            ] {
+                let filter = TargetFilter::Typed(
+                    TypedFilter::creature().properties(vec![FilterProp::Owned { controller }]),
+                );
+                assert_eq!(
+                    spell_object_matches_filter_from_state(
+                        &state,
+                        spell,
+                        Zone::Command,
+                        you,
+                        &filter,
+                        source,
+                        &[],
+                    ),
+                    expected,
+                    "commander owned by {owner:?}: {filter:?}"
+                );
+                assert!(!spell_object_matches_filter_from(
+                    spell,
+                    Zone::Command,
+                    you,
+                    &filter,
+                    you,
+                    &[],
+                ));
+            }
+        }
     }
 
     fn add_battlefield_creature_with_cmc(

@@ -3828,6 +3828,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::ModifyActivationLimit { .. }
         | StaticMode::ActivateAsInstant { .. }
         | StaticMode::CantPayCost { .. }
+        | StaticMode::CantSacrifice { .. }
         | StaticMode::CantGainLife
         | StaticMode::CantLoseLife
         | StaticMode::PlayerProtection(..)
@@ -7936,6 +7937,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::ModifyActivationLimit { .. }
         | StaticMode::ActivateAsInstant { .. }
         | StaticMode::CantPayCost { .. }
+        | StaticMode::CantSacrifice { .. }
         | StaticMode::CantGainLife
         | StaticMode::CantLoseLife
         | StaticMode::PlayerProtection(..)
@@ -18927,6 +18929,7 @@ mod tests {
             AbilityKind::Activated,
             Effect::RememberCard {
                 target: TargetFilter::SelfRef,
+                retention: crate::types::ability::RememberRetention::Replace,
             },
         );
         {
