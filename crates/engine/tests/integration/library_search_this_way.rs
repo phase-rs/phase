@@ -1,6 +1,6 @@
 //! CR 701.23a + CR 701.24a + CR 608.2c: "If you search your library this way, shuffle."
 //!
-//! The 39 cards of the class search a zone set that includes the library ("your library and/or
+//! The 37 cards of the class search a zone set that includes the library ("your library and/or
 //! graveyard", "your graveyard, hand, and/or library", ...) and then shuffle only if the library
 //! was searched. Two cards outside that class (Chandra's Firemaw and Elspeth's Devotee) share the
 //! identical chain and keep their shuffle when the library is searched. A `CantSearchLibrary`
@@ -11,9 +11,9 @@
 //! own text matters, or the synthetic `FICTIONAL_CHOICE_AURA` where no printed card's text parses.
 //! Not asserted: a shuffle after a graveyard or hand find with the library searchable. The engine
 //! pools the zones into one search and has no action for the printed zone election (CR 608.2d: the
-//! player announces the choice while applying the effect), so the 39 cards keep their
+//! player announces the choice while applying the effect), so the 37 cards keep their
 //! `confirmed-misparses.toml` rows and stay unsupported; this file proves the guard, not the
-//! election. For the two peers, as for the 39 cards, a graveyard-only election is not proven here;
+//! election. For the two peers, as for the 37 cards, a graveyard-only election is not proven here;
 //! they are not claimed beyond their existing coverage status.
 //!
 //! Dark Supplicant and Arachnus Spinner are not claimed: their printed found cards are Scion of
