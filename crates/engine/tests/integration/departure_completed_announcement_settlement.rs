@@ -155,6 +155,19 @@ fn triggered_count(runner: &GameRunner, source: ObjectId) -> usize {
         .count()
 }
 
+/// A Land with no Basic supertype, controlled by `player`: a legal target of
+/// "target nonbasic land you don't control".
+fn nonbasic_land(scenario: &mut GameScenario, player: PlayerId, name: &str) -> ObjectId {
+    scenario.add_creature(player, name, 0, 0).as_land().id()
+}
+
+fn current_announcer(waiting_for: &WaitingFor) -> PlayerId {
+    match waiting_for {
+        WaitingFor::TargetSelection { player, .. } => *player,
+        other => panic!("expected TargetSelection, got {other:?}"),
+    }
+}
+
 /// T1 (discriminator): the sole target's owner concedes while Mu Yanling's −3
 /// is announcing. The completion must settle the priority boundary: Mu Yanling
 /// dies to CR 704.5i with its ability on the stack and zero targets, and P0
@@ -523,6 +536,121 @@ fn t4_a_required_targets_departure_cancels_the_announcement() {
         triggered_count(&runner, pillar),
         0,
         "CR 733.1: an undone announcement triggers nothing"
+    );
+}
+
+/// T5 (U2 discriminator, CR 800.4g): P0 elects P1 as the announcing opponent of
+/// Volcanic Offering's "of an opponent's choice" land group, and P1 concedes
+/// while announcing that slot. The cast must survive with the only remaining
+/// opponent (P2) re-elected as its announcer; the generic dead-actor repoint
+/// would otherwise replace the prompt with unrelated priority and drop the cast.
+#[test]
+fn t5_a_departed_announcer_is_re_elected_to_the_surviving_opponent() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_game();
+    // Volcanic Offering is {4}{R}.
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    // Slot 0 must name a target that survives P1's departure, so P2 owns it.
+    // The second land is the live legal target of the opponent-chosen slot
+    // after P1's objects leave the game.
+    let p2_land_a = nonbasic_land(&mut scenario, P2, "P2 Land A");
+    let p2_land_b = nonbasic_land(&mut scenario, P2, "P2 Land B");
+    // Legal targets for the two "target creature you don't control" slots, so
+    // the spell is offerable and the walk stays coherent after P1 leaves.
+    for name in ["P2 Creature A", "P2 Creature B"] {
+        let _ = scenario.add_creature(P2, name, 2, 2).id();
+    }
+    let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+
+    // CR 601.2c + CR 115.1 (and the card's rulings): the controller chooses
+    // each opponent-choice group's announcer as the spell is cast.
+    for group in ["land", "creature"] {
+        let WaitingFor::ChooseAnnouncingOpponent {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "REACH: expected the {group} announcing-opponent election, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0, "the controller elects ({group})");
+        assert!(
+            candidates.contains(&P1) && candidates.contains(&P2),
+            "REACH: both opponents are choosable ({group}): {candidates:?}"
+        );
+        runner
+            .act(GameAction::ChooseAnnouncingOpponent { opponent: P1 })
+            .expect("P0 elects P1 as the announcing opponent");
+    }
+
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P0,
+        "REACH: slot 0 is the controller's to announce"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(p2_land_a)),
+        })
+        .expect("P0 announces P2's first land");
+
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P1,
+        "REACH: slot 1 is the elected opponent's to announce"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while announcing slot 1");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "CR 800.4g: the cast must survive with a re-elected announcer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        *player, P2,
+        "CR 800.4g: the only remaining opponent announces the departed opponent's slot"
+    );
+    assert_eq!(
+        target_slots[selection.current_slot].chooser,
+        Some(P2),
+        "the re-election is recorded on the rebuilt slot"
+    );
+    assert_eq!(
+        pending_cast.ability.controller, P0,
+        "the pending cast is intact and still P0's"
+    );
+    assert_eq!(
+        selection.current_slot, 1,
+        "the decided slot 0 survives P1's departure"
+    );
+    let legal = &target_slots[selection.current_slot].legal_targets;
+    assert!(
+        legal.contains(&TargetRef::Object(p2_land_b)),
+        "P2's second land is the live legal target: {legal:?}"
     );
 }
 

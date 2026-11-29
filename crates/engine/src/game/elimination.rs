@@ -1867,7 +1867,10 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 /// control) or lose one. The prompt's slot set and its already-decided prefix
 /// are recomputed from the surviving board; the next announcement is routed to
 /// the rebuilt cursor's chooser (CR 601.2c + CR 115.1), and the per-slot mode
-/// labels stay put when the slot shape is unchanged.
+/// labels stay put when the slot shape is unchanged. A departed announcing
+/// opponent is re-elected before the rebuild (CR 800.4g), so a surviving
+/// opponent announces the slot the leaver owed rather than the prompt naming a
+/// player who has left the game.
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
@@ -1881,23 +1884,48 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> DepartureResume {
-    let WaitingFor::TargetSelection {
-        pending_cast,
-        mode_labels,
-        selection,
-        ..
-    } = &state.waiting_for
-    else {
-        return DepartureResume::Settled;
+    // CR 800.4g: the departing player may be an elected announcing opponent of
+    // an "of an opponent's choice" slot rather than the caster, so the prompt's
+    // cast is cloned to re-elect that announcer before the slots are rebuilt.
+    let (mut pending_cast, prompt_mode_labels, selected_prefix) = {
+        let WaitingFor::TargetSelection {
+            pending_cast,
+            mode_labels,
+            selection,
+            ..
+        } = &state.waiting_for
+        else {
+            return DepartureResume::Settled;
+        };
+        if !players::is_alive(state, pending_cast.ability.controller) {
+            return DepartureResume::Settled;
+        }
+        (
+            pending_cast.clone(),
+            mode_labels.clone(),
+            selection.selected_slots.clone(),
+        )
     };
-    if !players::is_alive(state, pending_cast.ability.controller) {
-        return DepartureResume::Settled;
+    // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes to
+    // the controller's replacement opponent. `0` decided slots: the accepted
+    // prefix is not known before the rebuild (a stale prefix restarts the walk
+    // and re-asks its slots), so every departed announcer group is treated as
+    // possibly undecided. With one choosable opponent left there is no election
+    // to make (with two or more the rebuilt slot falls back to the first living
+    // opponent: this reconciler only rebuilds a `TargetSelection`); a group the
+    // rebuilt walk keeps decided is never re-asked.
+    if let Err(error) = super::effects::copy_choice::reelect_departed_announcers(
+        state,
+        &mut pending_cast.ability,
+        0,
+    ) {
+        tracing::debug!(
+            %error,
+            "a departed announcing opponent could not be re-elected for the rebuilt cast prompt"
+        );
     }
     let ability = pending_cast.ability.clone();
     let constraints = pending_cast.target_constraints.clone();
-    let selected_prefix = selection.selected_slots.clone();
-    let prompt_mode_labels = mode_labels.clone();
-    let pending_cast = pending_cast.clone();
 
     // CR 107.1b: an unresolved X cannot rebuild its slots (the builder reports
     // it), so the existing prompt is kept rather than replaced with an empty

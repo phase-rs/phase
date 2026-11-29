@@ -354,33 +354,25 @@ fn replay_decided_picks(
     accepted
 }
 
-/// CR 800.4a + CR 800.4g + CR 601.2c + CR 115.1: reconcile a copy
-/// announcement with the players still in the game. `None` when the prompt
-/// is not a copy announcement or the copy's controller has left; otherwise
-/// the walk and the decided prefix to re-derive the prompt from:
-/// - CR 800.4a: the departed player's objects left the game, so the decided
-///   prefix is replayed on the current board (`replay_decided_picks`) and is
-///   re-asked from the first pick it refuses.
-/// - CR 800.4g: each "of an opponent's choice" group that still owns an
-///   undecided slot and has no announcer in the game (its announcer left, or a
-///   replacement election is still open) goes to the only choosable opponent
-///   when one remains; with two or more its announcer is cleared, and the
-///   re-derived walk asks the copy's controller through the
-///   announcing-opponent election, rebuilt against the remaining opponents.
-///   A group whose slots are all decided is not re-asked.
-pub(crate) fn reconcile_copy_announcement_after_departure(
-    state: &mut GameState,
-) -> Result<Option<(CopyWalk, Vec<RetargetPick>)>, EngineError> {
-    let Some((walk, picks)) = walk_of(&state.waiting_for) else {
-        return Ok(None);
-    };
-    if walk.mode != CopyChoiceMode::Announce || !is_alive(state, walk.player) {
-        return Ok(None);
-    }
-    let Some(ability) = copy_ability(state, walk.copy_id)? else {
-        return Ok(None);
-    };
-    let picks = replay_decided_picks(state, &walk, &picks);
+/// CR 800.4g + CR 601.2c + CR 115.1: re-elect the announcer of every
+/// "of an opponent's choice" target group that still owns an undecided slot and
+/// whose recorded announcer has left the game (or was never recorded). The
+/// controller of the object chooses another opponent; when exactly one
+/// choosable opponent remains there is no decision, so that opponent is
+/// recorded directly. With two or more the announcer is cleared: the copy walk
+/// re-raises the announcing-opponent election, while a cast prompt has no
+/// election step here and its rebuilt slot falls back to the first living
+/// opponent.
+///
+/// `decided_slots` is the number of leading slots already answered: a group
+/// whose slots are all decided is not re-asked. The copy walk passes its
+/// replayed prefix; a cast prompt passes `0` when the accepted prefix is not
+/// known before the rebuild (a stale prefix restarts the walk).
+pub(crate) fn reelect_departed_announcers(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    decided_slots: usize,
+) -> Result<(), EngineError> {
     let baseline = build_target_slots(state, ability)?;
     // A group's slots are the ones whose announcer changes when only that
     // group's announcer is set to the controller (the CR 601.2c default).
@@ -404,27 +396,65 @@ pub(crate) fn reconcile_copy_announcement_after_departure(
         }
         let probed = build_target_slots(state, &probe)?;
         let owns_undecided = probed.len() != baseline.len()
-            || (picks.len()..baseline.len())
+            || (decided_slots..baseline.len())
                 .any(|slot| probed[slot].chooser != baseline[slot].chooser);
         if owns_undecided {
             unanswered.push(path);
         }
     }
-    let replacement = match choosable_opponents(state, walk.player).as_slice() {
+    if unanswered.is_empty() {
+        return Ok(());
+    }
+    let replacement = match choosable_opponents(state, ability.controller).as_slice() {
         [only] => Some(*only),
         _ => None,
     };
-    let ability = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == walk.copy_id)
-        .and_then(|entry| entry.ability_mut())
-        .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
     for path in unanswered {
         if let Some(link) = super::super::ability_utils::node_at_mut(ability, &path) {
             link.context.announcing_opponent = replacement;
         }
     }
+    Ok(())
+}
+
+/// CR 800.4a + CR 800.4g + CR 601.2c + CR 115.1: reconcile a copy
+/// announcement with the players still in the game. `None` when the prompt
+/// is not a copy announcement or the copy's controller has left; otherwise
+/// the walk and the decided prefix to re-derive the prompt from:
+/// - CR 800.4a: the departed player's objects left the game, so the decided
+///   prefix is replayed on the current board (`replay_decided_picks`) and is
+///   re-asked from the first pick it refuses.
+/// - CR 800.4g: each "of an opponent's choice" group that still owns an
+///   undecided slot and has no announcer in the game (its announcer left, or a
+///   replacement election is still open) goes to the only choosable opponent
+///   when one remains; with two or more its announcer is cleared, and the
+///   re-derived walk asks the copy's controller through the
+///   announcing-opponent election, rebuilt against the remaining opponents.
+///   A group whose slots are all decided is not re-asked.
+pub(crate) fn reconcile_copy_announcement_after_departure(
+    state: &mut GameState,
+) -> Result<Option<(CopyWalk, Vec<RetargetPick>)>, EngineError> {
+    let Some((walk, picks)) = walk_of(&state.waiting_for) else {
+        return Ok(None);
+    };
+    if walk.mode != CopyChoiceMode::Announce || !is_alive(state, walk.player) {
+        return Ok(None);
+    }
+    let Some(mut ability) = copy_ability(state, walk.copy_id)?.cloned() else {
+        return Ok(None);
+    };
+    let picks = replay_decided_picks(state, &walk, &picks);
+    // The copy lives inside `state.stack`; the rewrite needs the ability and
+    // the rest of the state at once, so it runs on a clone that is written back
+    // before the caller re-derives the walk.
+    reelect_departed_announcers(state, &mut ability, picks.len())?;
+    let slot = state
+        .stack
+        .iter_mut()
+        .find(|entry| entry.id == walk.copy_id)
+        .and_then(|entry| entry.ability_mut())
+        .ok_or_else(|| EngineError::InvalidAction("Copy is no longer on the stack".to_string()))?;
+    *slot = ability;
     Ok(Some((walk, picks)))
 }
 
