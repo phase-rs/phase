@@ -1,7 +1,12 @@
-//! Runtime witnesses for the four `wrong_object` rows released in batch 12:
-//! Dryad Militant, Nine-Ringed Bo, Bramblewood Paragon, and Oona's Blackguard.
+//! Runtime witnesses for the two `wrong_object` rows released in batch 12:
+//! Dryad Militant and Nine-Ringed Bo.
 //!
-//! Examined-but-fenced cards keep their rows: Ravenous Slime's +1/+1 counter
+//! Examined-but-fenced cards keep their rows: Bramblewood Paragon's and Oona's
+//! Blackguard's "each other ... creature you control enters with an additional
+//! +1/+1 counter" rider misses a creature reanimated from an opponent's
+//! graveyard under your control (Reanimate): it enters without the counter
+//! because the ordinary-entry filter reads the graveyard object's controller
+//! (`zone_pipeline.rs`, `filter.rs`); Ravenous Slime's +1/+1 counter
 //! rider after "instead exile it" puts 0 counters on it on main; Void Maw's
 //! third clause ("Put a card exiled with this creature into its owner's
 //! graveyard") is an exile-as-cost payment the engine cannot make
@@ -27,16 +32,13 @@
 //! Spirits are pinged before the rollover, the one killed before cleanup is
 //! exiled, and the one killed after cleanup reaches the graveyard. The other
 //! controls are standalone controls set alongside positive witnesses: the
-//! unactivated Bo exiles nothing, and every enters-with-counter test rejects
-//! an opponent's creature while its controller's own creature is countered.
+//! unactivated Bo exiles nothing.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -89,14 +91,6 @@ fn zone(r: &GameRunner, id: ObjectId) -> Zone {
     r.state().objects[&id].zone
 }
 
-fn plus_counters(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id]
-        .counters
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0)
-}
-
 fn damage_marked(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id].damage_marked
 }
@@ -127,12 +121,6 @@ fn cast_at(r: &mut GameRunner, spell: ObjectId, target: ObjectId) {
 // Choose the spell's player target and resolve it.
 fn cast_at_player(r: &mut GameRunner, spell: ObjectId, player: PlayerId) {
     r.cast(spell).target_player(player).resolve();
-    settled(r);
-}
-
-// Cast a spell with no required target and resolve it.
-fn cast_plain(r: &mut GameRunner, spell: ObjectId) {
-    r.cast(spell).resolve();
     settled(r);
 }
 
@@ -352,107 +340,4 @@ fn nine_ringed_bo_targets_only_spirits_and_an_unactivated_bo_exiles_nothing() {
 
     assert_eq!(zone(&r, kami), Zone::Graveyard);
     assert_eq!(zone(&r, bo), Zone::Battlefield);
-}
-
-// ---- Bramblewood Paragon: each other Warrior creature you control enters
-// with an additional +1/+1 counter, and each creature you control with a
-// +1/+1 counter on it has trample. ----
-
-#[test]
-fn bramblewood_paragon_counters_warriors_and_grants_trample_to_the_countered_creature() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
-    let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
-    let mut r = s.build();
-
-    // CR 702.19a: trample is a static ability that modifies combat damage
-    // assignment. Here it is granted by the +1/+1 counter, not by the Warrior
-    // subtype, so the counterless non-Warrior is the control.
-    cast_plain(&mut r, woe);
-    assert_eq!(plus_counters(&r, woe), 1);
-    assert!(r.state().objects[&woe].has_keyword(&Keyword::Trample));
-
-    cast_plain(&mut r, bears);
-    assert_eq!(plus_counters(&r, bears), 0);
-    assert!(!r.state().objects[&bears].has_keyword(&Keyword::Trample));
-    assert_eq!(zone(&r, paragon), Zone::Battlefield);
-}
-
-#[test]
-fn bramblewood_paragon_does_not_counter_an_opponents_warrior() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let paragon = card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
-    let woe = card(&mut s, P0, "Mardu Woe-Reaper", Zone::Hand);
-    let avenger = card(&mut s, P1, "Wolfir Avenger", Zone::Hand);
-    let mut r = s.build();
-
-    // The control Warrior of the Paragon's controller gets the printed count
-    // and trample in this same scenario ... CR 702.19a: trample is a static
-    // ability that modifies combat damage assignment; here the Paragon grants
-    // it only to its controller's creatures with a +1/+1 counter.
-    cast_plain(&mut r, woe);
-    assert_eq!(plus_counters(&r, woe), 1);
-    assert!(r.state().objects[&woe].has_keyword(&Keyword::Trample));
-
-    // ... while the opponent's flash Warrior, cast on this same turn, does not.
-    priority(&mut r, P1);
-    cast_plain(&mut r, avenger);
-
-    assert_eq!(zone(&r, avenger), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, avenger), 0);
-    assert!(!r.state().objects[&avenger].has_keyword(&Keyword::Trample));
-    assert_eq!(zone(&r, paragon), Zone::Battlefield);
-}
-
-// ---- Oona's Blackguard: each other Rogue creature you control enters with
-// an additional +1/+1 counter. ----
-
-#[test]
-fn oonas_blackguard_counters_only_your_rogues() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
-    let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
-    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
-    let mut r = s.build();
-
-    cast_plain(&mut r, stinger);
-    assert_eq!(plus_counters(&r, stinger), 1);
-
-    cast_plain(&mut r, bears);
-    assert_eq!(plus_counters(&r, bears), 0);
-    assert_eq!(zone(&r, blackguard), Zone::Battlefield);
-}
-
-#[test]
-fn oonas_blackguard_does_not_counter_an_opponents_rogue() {
-    // CR 614.1d + CR 614.12: "enters with" counters is a replacement effect that applies as the
-    // creature enters.
-    let mut s = table();
-    let blackguard = card(&mut s, P0, "Oona's Blackguard", Zone::Battlefield);
-    let stinger = card(&mut s, P0, "Nightshade Stinger", Zone::Hand);
-    let pester = card(&mut s, P1, "Pestermite", Zone::Hand);
-    let forest = card(&mut s, P1, "Forest", Zone::Battlefield);
-    let mut r = s.build();
-
-    // The control Rogue of the Blackguard's controller gets the printed count
-    // in this same scenario ...
-    cast_plain(&mut r, stinger);
-    assert_eq!(plus_counters(&r, stinger), 1);
-
-    // ... while the opponent's flash Rogue, cast on this same turn, does not.
-    // Pestermite's optional enters trigger needs a declared permanent target.
-    priority(&mut r, P1);
-    r.cast(pester).target_object(forest).resolve();
-    settled(&r);
-
-    assert_eq!(zone(&r, pester), Zone::Battlefield);
-    assert_eq!(plus_counters(&r, pester), 0);
-    assert_eq!(zone(&r, blackguard), Zone::Battlefield);
 }
