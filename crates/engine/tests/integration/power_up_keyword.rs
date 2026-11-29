@@ -1075,8 +1075,9 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     for _ in 0..10 {
-        scenario.add_card_to_library_top(P0, "Forest");
-        scenario.add_card_to_library_top(P1, "Forest");
+        // Synthetic library filler (not a printed card); only here so draws do not empty the library.
+        scenario.add_card_to_library_top(P0, "Library Filler");
+        scenario.add_card_to_library_top(P1, "Library Filler");
     }
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
@@ -1227,8 +1228,9 @@ fn kang_skipped_granted_turn_retires_the_ban() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     for _ in 0..10 {
-        scenario.add_card_to_library_top(P0, "Forest");
-        scenario.add_card_to_library_top(P1, "Forest");
+        // Synthetic library filler (not a printed card); only here so draws do not empty the library.
+        scenario.add_card_to_library_top(P0, "Library Filler");
+        scenario.add_card_to_library_top(P1, "Library Filler");
     }
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
