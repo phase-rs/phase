@@ -12,6 +12,7 @@
 pub mod support;
 
 mod issue_10442_dusk_mangler_additional_cost;
+mod issue_11393_occurrence_boundaries;
 mod issue_5274_call_the_spirit_dragons;
 mod issue_5279_grave_sifter;
 mod issue_5282_nissa_ultimate_emblem_search;
@@ -391,6 +392,7 @@ mod mimeoplasm_interactive_exile;
 mod minimus_containment_treasure_grant;
 mod mirror_march_copy_token_exile;
 mod mirror_strike_redirect;
+mod misleading_signpost_reselect_attack_target;
 mod mistcaller_enter_wasnt_cast_exile;
 mod mizzixs_mastery;
 mod modal_enters_becomes_choice;
