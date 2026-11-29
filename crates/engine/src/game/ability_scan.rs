@@ -1233,6 +1233,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             target,
             enters_under,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile,
             origin: _,
             destination: _,
@@ -1251,6 +1252,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                     acc = acc.or(scan_controller_ref(controller));
                 }
                 for (_counter_type, qty) in enter_with_counters {
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+                for (_filter, _counter_type, qty) in conditional_enter_with_counters {
+                    acc = acc.or(scan_target_filter(_filter, target_ctx, mode));
                     acc = acc.or(scan_quantity_expr(qty, mode));
                 }
                 if face_down_profile.is_some() {
@@ -8882,6 +8887,12 @@ fn scan_resolved_continuous_static(
             history: attack_defended_history(attack_defended.as_ref()),
             ..Axes::CONSERVATIVE
         },
+        // CR 701.21a: a sacrifice prohibition reads history only through the
+        // permanent filter it names; every other axis stays fail-closed.
+        crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ } => Axes {
+            history: static_mode_axes(static_mode, mode).history,
+            ..Axes::CONSERVATIVE
+        },
         // CR 601.2f: a cost modification reads the spells it applies to and its count; a
         // fixed amount reads nothing.
         crate::types::statics::StaticMode::ModifyCost {
@@ -9135,6 +9146,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             BlockExceptionKind::MinBlockers { .. } => Axes::NONE,
         },
         StaticMode::CantBeBlockedBy { filter }
+        | StaticMode::CantSacrifice { filter, who: _ }
         | StaticMode::AttachmentRestriction { filter }
         | StaticMode::BlockRestriction { filter }
         | StaticMode::MaxUntapPerType { filter, .. } => census(filter, mode),
@@ -10418,6 +10430,49 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 701.21a: a sacrifice prohibition reads history only through its
+    /// permanent filter, judged through the production reader the draw-loop
+    /// certificate consults.
+    #[test]
+    fn sacrifice_prohibition_reads_the_history_in_its_permanent_filter() {
+        // Quark, Humble Proprietor — printed {2}{R}, Legendary Creature —
+        // Ferengi Rogue, 1/2 (integration fixture `q.jsonl`). Full printed
+        // Oracle text; the upkeep trigger parses alongside the static.
+        let mut quark = printed_creature(
+            "Quark, Humble Proprietor",
+            "You can't sacrifice Treasure tokens.\nAt the beginning of each upkeep, create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")",
+        )
+        .statics;
+        assert_eq!(quark.len(), 1, "{quark:?}");
+        let quark = quark.remove(0);
+        assert!(
+            matches!(quark.mode, StaticMode::CantSacrifice { .. }),
+            "{quark:?}"
+        );
+        assert_eq!(
+            static_definition_history(&quark),
+            HistoryReads::NONE,
+            "{quark:?}"
+        );
+
+        // A prohibition whose filter reads the history still reports it.
+        let history = |filter| {
+            let def = StaticDefinition::new(StaticMode::CantSacrifice {
+                who: crate::types::statics::ProhibitionScope::Controller,
+                filter: TargetFilter::Typed(filter),
+            });
+            static_definition_history(&def)
+        };
+        assert_eq!(history(TypedFilter::creature()), HistoryReads::NONE);
+        assert_eq!(
+            history(TypedFilter::creature().properties(vec![FilterProp::EnteredThisTurn])),
+            HistoryReads::of(HistoryMember::TurnNumber)
+        );
+
+        // The arm keeps every non-history axis fail-closed.
+        assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
+    }
 
     #[test]
     fn loyalty_event_count_is_event_read_not_projected_live_resource() {
@@ -11759,6 +11814,7 @@ mod tests {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),

@@ -2435,6 +2435,43 @@ fn settle_trailing_guard(
     }
 }
 
+/// CR 614.1a + CR 608.2c: the `Instead` meaning of an override clause, with the
+/// antecedent its body names declared now, while the chain's clauses are known.
+fn instead_meaning(clauses: &[ClauseIr], def: AbilityDefinition) -> ReplaceMeaningKind {
+    ReplaceMeaningKind::Instead {
+        antecedent: declared_those_tokens_antecedent(clauses, &def),
+        def: Box::new(def),
+    }
+}
+
+/// CR 111.1 + CR 608.2c: the clause a "create N of those tokens instead"
+/// override restates. Its "those tokens" anaphor names the chain's
+/// token-creating instruction (the nearest earlier one), which the chain declares
+/// by `ClauseId` here, at parse time (Conquest Mission: the counter clause comes
+/// first, then the Borg creation).
+fn declared_those_tokens_antecedent(
+    clauses: &[ClauseIr],
+    instead: &AbilityDefinition,
+) -> Option<ClauseId> {
+    let body = if matches!(*instead.effect, Effect::NoOp) {
+        instead.sub_ability.as_deref()?
+    } else {
+        instead
+    };
+    lower::match_create_of_those_tokens(&body.effect)?;
+    clauses
+        .iter()
+        .rev()
+        .find(|clause| {
+            matches!(clause.disposition, ClauseDisposition::Emit { .. })
+                && matches!(
+                    clause.parsed.effect,
+                    Effect::Token { .. } | Effect::CopyTokenOf { .. }
+                )
+        })
+        .map(|clause| clause.id)
+}
+
 /// The replacement body of an [`instead_override_definition`] result: the
 /// carrier's sub when one was built, else the override itself.
 pub(crate) fn instead_override_body_mut(instead: &mut AbilityDefinition) -> &mut AbilityDefinition {
@@ -4170,6 +4207,49 @@ fn try_parse_enters_this_way_additional_counter(lower: &str) -> Option<Effect> {
         },
         target: TargetFilter::ParentTarget,
     })
+}
+
+/// CR 614.1c + CR 614.12: build the compound distributive entry-counter rider
+/// after its outer type gate has been extracted. The outer rider is the root
+/// `PutCounter`; the first rider remains its explicitly gated sub-ability so
+/// lowering can consume the chain in written order without an `And` condition.
+fn try_parse_enters_this_way_counter_rider_clause(
+    lower: &str,
+    condition: Option<&AbilityCondition>,
+) -> Option<ParsedEffectClause> {
+    if let Some(condition) = condition {
+        if let Some((
+            first_filter,
+            first_counter_type,
+            first_count,
+            _second_filter,
+            second_counter_type,
+            second_count,
+        )) = conditions::parse_compound_anaphoric_entry_counter_body(condition, lower)
+        {
+            let first_condition = AbilityCondition::ZoneChangedThisWay {
+                filter: first_filter,
+                destination: Some(Zone::Battlefield),
+            };
+            let first = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::PutCounter {
+                    counter_type: first_counter_type,
+                    count: first_count,
+                    target: TargetFilter::ParentTarget,
+                },
+            )
+            .condition(first_condition);
+            let mut clause = parsed_clause(Effect::PutCounter {
+                counter_type: second_counter_type,
+                count: second_count,
+                target: TargetFilter::ParentTarget,
+            });
+            clause.sub_ability = Some(Box::new(first));
+            return Some(clause);
+        }
+    }
+    try_parse_enters_this_way_additional_counter(lower).map(parsed_clause)
 }
 
 /// CR 603.7: Parse "when you next cast a [type] spell [post-spell modifier] this turn, [effect]"
@@ -6159,7 +6239,7 @@ fn entry_counter_rider_clause(
     }
     match condition.zip(prior) {
         Some((condition, prior)) if lower::entry_rider_folds_into(prior, condition) => {
-            try_parse_enters_this_way_additional_counter(&rider_lower()).map(parsed_clause)
+            try_parse_enters_this_way_counter_rider_clause(&rider_lower(), Some(condition))
         }
         _ => None,
     }
@@ -8732,6 +8812,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -14108,8 +14189,13 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
-    // CR 701.54: "the ring tempts you" — Ring Tempts You effect.
-    if scan_contains_phrase(tp.lower, "the ring tempts you") {
+    // CR 701.54: "the ring tempts you" — Ring Tempts You effect. A quoted
+    // ability the clause grants (CR 113.10) is not this clause's instruction:
+    // Frodo, Sauron's Bane becomes a Rogue with a trigger that tempts.
+    if scan_contains_phrase(
+        &nom_primitives::mask_double_quoted_spans_preserving_len(tp.lower),
+        "the ring tempts you",
+    ) {
         return parsed_clause(Effect::RingTemptsYou);
     }
 
@@ -24113,6 +24199,7 @@ fn refine_put_at_library_position(
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: Some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
@@ -34317,13 +34404,23 @@ fn refuse_target_pt_threshold_rider_with_own_target(clause: &mut ClauseIr) {
 /// following "enters with … counters" rider as the move's entry gate.
 fn previous_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
     clauses.last().is_some_and(|clause| {
-        matches!(
+        (matches!(
             clause.parsed.effect,
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
                 ..
             }
-        ) && clause.parsed.sub_ability.is_none()
+        ) || matches!(
+            clause.parsed.effect,
+            Effect::CreateDelayedTrigger { ref effect, .. }
+                if matches!(
+                    effect.effect.as_ref(),
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+        )) && clause.parsed.sub_ability.is_none()
     })
 }
 
@@ -37947,6 +38044,7 @@ fn lower_subject_exile_objects(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -45785,6 +45883,7 @@ fn rewrite_plural_library_recall_to_tracked_set(effect: &mut Effect) {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50875,6 +50974,7 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
                 enter_tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -51343,6 +51443,7 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: Vec::new(),
+            conditional_enter_with_counters: Vec::new(),
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -53668,7 +53769,13 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(instead_def),
+                            kind: ReplaceMeaningKind::Instead {
+                                antecedent: declared_those_tokens_antecedent(
+                                    builder.clauses(),
+                                    &instead_def,
+                                ),
+                                def: instead_def,
+                            },
                         },
                     )
                     .push();
@@ -53751,9 +53858,10 @@ fn parse_effect_chain_ir_body(
                         placeholder_parsed_clause("instead_clause_placeholder"),
                         chunk.boundary_after,
                         ClauseDisposition::ReplaceMeaning {
-                            kind: ReplaceMeaningKind::Instead(Box::new(
+                            kind: instead_meaning(
+                                builder.clauses(),
                                 instead_override_definition(body, selector.clone()),
-                            )),
+                            ),
                         },
                     )
                     .push();
@@ -54420,7 +54528,7 @@ fn parse_effect_chain_ir_body(
                             placeholder_parsed_clause("instead_clause_placeholder"),
                             chunk.boundary_after,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(Box::new(def)),
+                                kind: instead_meaning(builder.clauses(), def),
                             },
                         )
                         .push();
@@ -57860,7 +57968,7 @@ fn parse_effect_chain_ir_body(
                         !matches!(
                             c.disposition,
                             ClauseDisposition::ReplaceMeaning {
-                                kind: ReplaceMeaningKind::Instead(_)
+                                kind: ReplaceMeaningKind::Instead { .. }
                             }
                         )
                     }) {
@@ -59531,6 +59639,7 @@ fn try_parse_put_zone_change_parts(
                         ),
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position,
                         library_shuffle: Default::default(),
