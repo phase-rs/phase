@@ -1964,6 +1964,10 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     reelect_unambiguous_announcer(state, &mut pending_cast);
     let ability = pending_cast.ability.clone();
     let constraints = pending_cast.target_constraints.clone();
+    // CR 601.2d: the prompt's announced division is bound to its cast, so the
+    // rebuilt slot list must apply the same divisible-pool cap the announcement
+    // applied (e.g. Shatterskull Smashing at X=1 offers one slot, not two).
+    let distribute = pending_cast.distribute.clone();
 
     // CR 107.3a + CR 601.2b: an unresolved X cannot rebuild its slots (the
     // builder reports it), so the existing prompt is kept rather than replaced
@@ -1971,6 +1975,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     let rebuilt = super::ability_utils::rebuild_target_selection_progress(
         state,
         &ability,
+        distribute.as_ref(),
         &constraints,
         &selected_prefix,
     );

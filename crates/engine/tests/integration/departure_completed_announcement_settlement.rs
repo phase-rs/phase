@@ -19,6 +19,7 @@
 //!
 //! Oracle text below is verbatim from `data/card-data.json`.
 
+use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect, TargetRef};
@@ -1026,5 +1027,189 @@ fn a_non_announcing_concession_leaves_priority_untouched() {
             .iter()
             .any(|entry| entry.source_id == spell),
         "the live spell remains on the stack"
+    );
+}
+
+/// F4 board: P0 holds Shatterskull Smashing and three red lands to pay
+/// {X}{R}{R} at X = 1; P1 and P2 each control one creature, so the printed "up
+/// to two target creatures and/or planeswalkers" has two legal targets after
+/// P3 leaves. P3 owns nothing relevant to the announcement.
+fn shatterskull_board(db: &'static CardDatabase) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = four_player_game();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let spell = scenario.add_real_card(P0, "Shatterskull Smashing", Zone::Hand, db);
+    let p1_creature = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let p2_creature = scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db);
+    (scenario, spell, p1_creature, p2_creature)
+}
+
+/// Announce the cast and X = 1 through the real cast pipeline. CR 107.3a: X is
+/// announced as part of casting, before the pool-bounded target count resolves.
+fn cast_shatterskull_for_one(runner: &mut GameRunner, spell: ObjectId) {
+    cast_spell(runner, spell, CastPaymentMode::Auto);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
+        "REACH: X is announced as part of casting, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announce X = 1");
+}
+
+/// The live prompt's slot count and the legal targets for its current slot.
+fn live_target_slots(runner: &GameRunner) -> (usize, Vec<TargetRef>) {
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a live target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    (
+        target_slots.len(),
+        target_slots[selection.current_slot].legal_targets.clone(),
+    )
+}
+
+/// R1 (F4 discriminator, CR 601.2d): Shatterskull Smashing at X = 1 divides a
+/// single damage, so the announcement offers one target slot and the departure
+/// rebuild must keep it at one. With the rebuild uncapped the printed "up to
+/// two" shape returns and the prompt offers one slot more than the pool can
+/// feed.
+#[test]
+fn f4_a_concession_keeps_the_x1_divided_cast_to_one_target_slot() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (scenario, spell, p1_creature, p2_creature) = shatterskull_board(db);
+    let mut runner = scenario.build();
+
+    cast_shatterskull_for_one(&mut runner, spell);
+
+    // REACH: the announcement itself offers exactly one slot, and both survivor
+    // creatures are legal in it, so a one-slot rebuild is the cap and not a
+    // shortage of targets.
+    let (slot_count, legal) = live_target_slots(&runner);
+    assert_eq!(slot_count, 1, "REACH: X=1 offers one slot at announcement");
+    assert!(
+        legal.contains(&TargetRef::Object(p1_creature))
+            && legal.contains(&TargetRef::Object(p2_creature)),
+        "REACH: both survivor creatures are legal: {legal:?}"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P3 })
+        .expect("P3 concedes while the divided cast announces");
+
+    assert!(runner.state().players[P3.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P1.0 as usize].is_eliminated);
+    assert!(!runner.state().players[P2.0 as usize].is_eliminated);
+    assert!(runner.state().game_end.is_none());
+
+    // CR 601.2d + CR 800.4a: the rebuild re-resolves the same pool over the
+    // surviving board, so the slot count stays at one.
+    let (slot_count, legal) = live_target_slots(&runner);
+    assert_eq!(
+        slot_count, 1,
+        "CR 601.2d: one damage can be divided among at most one target"
+    );
+    assert!(
+        legal.contains(&TargetRef::Object(p1_creature))
+            && legal.contains(&TargetRef::Object(p2_creature)),
+        "the surviving board keeps both creatures legal: {legal:?}"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(p1_creature)),
+        })
+        .expect("announce the single target");
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "no second target slot is offered: {:?}",
+        runner.state().waiting_for
+    );
+    if let WaitingFor::DistributeAmong { .. } = &runner.state().waiting_for {
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(p1_creature), 1)],
+            })
+            .expect("the single target receives the whole pool");
+    }
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == spell)
+        .expect("the completed cast is on the stack");
+    assert_eq!(
+        entry
+            .ability()
+            .expect("the stack entry carries its resolved ability")
+            .targets,
+        vec![TargetRef::Object(p1_creature)],
+        "the cast announced exactly one target"
+    );
+}
+
+/// R2 (F4 discriminator, CR 601.2d): after P3's concession the capped rebuild
+/// publishes one slot, so the first target answer completes the walk and the
+/// engine never asks for a second target. With the rebuild uncapped the walk
+/// keeps a second slot and this completion assertion fails.
+#[test]
+fn f4_the_capped_rebuild_rejects_a_second_target() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let (scenario, spell, p1_creature, _p2_creature) = shatterskull_board(db);
+    let mut runner = scenario.build();
+
+    cast_shatterskull_for_one(&mut runner, spell);
+    runner
+        .act(GameAction::Concede { player_id: P3 })
+        .expect("P3 concedes while the divided cast announces");
+
+    let (slot_count, _) = live_target_slots(&runner);
+    assert_eq!(slot_count, 1, "CR 601.2d: one slot after the concession");
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(p1_creature)),
+        })
+        .expect("answer the one offered slot");
+    assert!(
+        !matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "the walk completed instead of offering a second target: {:?}",
+        runner.state().waiting_for
+    );
+    if let WaitingFor::DistributeAmong { .. } = &runner.state().waiting_for {
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(p1_creature), 1)],
+            })
+            .expect("the single target receives the whole pool");
+    }
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "reach: the completed cast is on the stack: {:?}",
+        runner.state().stack
     );
 }

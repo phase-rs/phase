@@ -2180,13 +2180,18 @@ pub(crate) fn prompt_actor_for_selection(
 /// target left the game) or that already covers every slot is stale prompt
 /// data, not a selection made on the current board: the walk restarts at the
 /// first slot rather than carrying an impossible assignment forward.
+///
+/// The rebuilt slot set is bounded by the same distribution cap the
+/// announcement applied (CR 601.2d), so a departure cannot widen a divided
+/// target walk beyond its divisible pool.
 pub(crate) fn rebuild_target_selection_progress(
     state: &GameState,
     ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
     constraints: &[TargetSelectionConstraint],
     selected_prefix: &[Option<TargetRef>],
 ) -> Result<(Vec<TargetSelectionSlot>, TargetSelectionProgress), EngineError> {
-    let target_slots = build_target_slots(state, ability)?;
+    let target_slots = build_target_slots_with_distribution_cap(state, ability, distribute)?;
     let selection = rebuild_target_selection_progress_for_slots(
         state,
         ability,
@@ -2198,6 +2203,9 @@ pub(crate) fn rebuild_target_selection_progress(
 }
 
 /// `rebuild_target_selection_progress` with the slot set already in hand.
+///
+/// Callers pass slots already bounded by [`cap_distribution_target_slots`]; this
+/// helper neither rebuilds nor re-caps them.
 ///
 /// The empty-slot rejection is this helper's contract for a *live* prompt (see
 /// `rebuild_target_selection_rejects_an_empty_slot_set`). A departure caller
@@ -6224,6 +6232,22 @@ pub(crate) fn cap_distribution_target_slots(
     if target_slots.len() > keep {
         target_slots.truncate(keep);
     }
+}
+
+/// CR 601.2c + CR 601.2d + CR 603.3d: Build an announcement-time target-slot
+/// list and bound it by the divisible pool through
+/// [`cap_distribution_target_slots`]. A prompt rebuilt after a departure must
+/// offer exactly the slot set the original announcement offered, so a rebuild
+/// builds and caps in one step instead of re-deriving the uncapped printed
+/// "up to N" shape.
+pub(crate) fn build_target_slots_with_distribution_cap(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> Result<Vec<TargetSelectionSlot>, EngineError> {
+    let mut target_slots = build_target_slots(state, ability)?;
+    cap_distribution_target_slots(state, ability, distribute, &mut target_slots);
+    Ok(target_slots)
 }
 
 /// CR 115.1d: A triggered ability's targets are chosen as it is put on the stack.
@@ -32306,7 +32330,7 @@ mod tests {
         let ability = two_self_creature_target_slots(source, PlayerId(0));
 
         let (target_slots, selection) =
-            rebuild_target_selection_progress(&state, &ability, &[], &[])
+            rebuild_target_selection_progress(&state, &ability, None, &[], &[])
                 .expect("a two-slot ability rebuilds");
         assert_eq!(target_slots.len(), 2);
         assert_eq!(selection.current_slot, 0);
@@ -32337,7 +32361,7 @@ mod tests {
         let prefix = vec![Some(TargetRef::Object(first))];
 
         let (target_slots, selection) =
-            rebuild_target_selection_progress(&state, &ability, &[], &prefix)
+            rebuild_target_selection_progress(&state, &ability, None, &[], &prefix)
                 .expect("a still-legal prefix rebuilds");
         assert_eq!(target_slots.len(), 2);
         assert_eq!(selection.current_slot, 1);
@@ -32364,7 +32388,7 @@ mod tests {
         let ability = two_self_creature_target_slots(source, PlayerId(0));
         let stale = vec![Some(TargetRef::Object(ObjectId(999_999)))];
 
-        let (_, selection) = rebuild_target_selection_progress(&state, &ability, &[], &stale)
+        let (_, selection) = rebuild_target_selection_progress(&state, &ability, None, &[], &stale)
             .expect("a stale prefix restarts instead of failing");
         assert_eq!(selection.current_slot, 0);
         assert!(selection.selected_slots.is_empty());
@@ -32389,7 +32413,7 @@ mod tests {
         let ability = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, PlayerId(0));
 
         assert!(
-            rebuild_target_selection_progress(&state, &ability, &[], &[]).is_err(),
+            rebuild_target_selection_progress(&state, &ability, None, &[], &[]).is_err(),
             "an empty rebuilt slot set is not a live prompt"
         );
     }
