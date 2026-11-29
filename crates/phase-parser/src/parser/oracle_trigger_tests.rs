@@ -48187,12 +48187,27 @@ fn or_split_carries_shared_adjunct_to_bare_leg() {
 /// hoisted: the trigger collector reads attachment state after the resolution
 /// rather than at the event, so the trigger stays unparsed and its body is an
 /// honest `Effect::Unimplemented`.
+///
+/// The Krond half parses the card's FULL printed Oracle text (the
+/// "Flying, vigilance" keyword line plus the trigger), so the hoist is proven
+/// on a real card rather than on a hand-trimmed trigger line; the Skald half
+/// stays on that card's single printed line.
 #[test]
 fn self_trigger_bare_its_attachment_state_hoists_the_intervening_if() {
-    let krond = parse_trigger_line(
-        "Whenever Krond attacks, if it's enchanted, exile target permanent.",
+    let parsed = parse_oracle_text(
+        "Flying, vigilance\nWhenever Krond attacks, if it's enchanted, exile target permanent.",
         "Krond the Dawn-Clad",
+        &[],
+        &["Creature".to_string()],
+        &["Archon".to_string()],
     );
+    assert_eq!(
+        parsed.triggers.len(),
+        1,
+        "the full printed text must produce exactly one trigger: {:?}",
+        parsed.triggers
+    );
+    let krond = &parsed.triggers[0];
     assert_eq!(krond.mode, TriggerMode::Attacks);
     assert!(
         matches!(

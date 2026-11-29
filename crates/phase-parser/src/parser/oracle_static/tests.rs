@@ -43180,6 +43180,35 @@ fn novice_knight_leading_condition_form_parses_the_attachment_gate() {
          marker (which kept the permission off) is no longer needed once it parses"
     );
 
+    // FULL PRINTED TEXT: Novice Knight prints the "Defender" keyword line with its
+    // reminder text ahead of the gated permission (see the `novice knight`
+    // fixture, whose `oracle_text` matches this string). Parsing the whole card
+    // proves the keyword line does not mask the static and that the gate is the
+    // same typed disjunction as the bare line above.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Defender (This creature can't attack.)\nAs long as this creature is enchanted or equipped, it can attack as though it didn't have defender.",
+        "Novice Knight",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Knight".to_string()],
+    );
+    let full = parsed
+        .statics
+        .iter()
+        .filter(|d| d.mode == StaticMode::CanAttackWithDefender)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        full.len(),
+        1,
+        "the full printed text must produce exactly one defender-exception static: {:?}",
+        parsed.statics
+    );
+    assert_eq!(full[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        full[0].condition, def.condition,
+        "full-card dispatch must carry the same typed attachment disjunction as the bare line"
+    );
+
     // PAIRED POSITIVE CONTROL, SAME PRODUCTION, SAME FIXTURE: arm 1's plain form.
     assert_eq!(
         parse_static_line("This creature can attack as though it didn't have defender.")
@@ -43221,6 +43250,43 @@ fn karsus_depthguard_unsupported_power_gate_stays_inert() {
             }),
         }),
         "an untypeable power gate must take the INERT `Not(Unrecognized)` marker"
+    );
+
+    // FULL PRINTED TEXT: Karsus Depthguard prints the "Defender" keyword line ahead of
+    // the gated permission (no reminder text). The full
+    // pipeline normalizes the self-reference to `~` before static parsing (the
+    // same normalization visible in the `k` fixture's `"~'s power is even"`
+    // condition), so the inert marker names the normalized clause. The shape —
+    // and therefore the fail-closed behaviour — is unchanged.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Defender\nAs long as this creature's power is 5 or greater, it can attack as though it didn't have defender.",
+        "Karsus Depthguard",
+        &[],
+        &["Creature".to_string()],
+        &["Lizard".to_string(), "Warrior".to_string()],
+    );
+    let full = parsed
+        .statics
+        .iter()
+        .filter(|d| d.mode == StaticMode::CanAttackWithDefender)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        full.len(),
+        1,
+        "the full printed text must produce exactly one defender-exception static: {:?}",
+        parsed.statics
+    );
+    assert_eq!(full[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        full[0].condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::Unrecognized {
+                text: "~'s power is 5 or greater".to_string(),
+            }),
+        }),
+        "full-card dispatch must land the same inert `Not(Unrecognized)` marker \
+         on the normalized self-reference: {:?}",
+        full[0].condition
     );
 }
 
