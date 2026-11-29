@@ -10,7 +10,7 @@ import { visiblePostEventSnapshot, visiblePreEventSnapshot } from "./snapshots.t
 export const presentZoneChanged: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "ZoneChanged") return;
-  const { classic, pace, stepEffects, vfxQuality } = context;
+  const { classic, elapsedMs, owningStepMs, pace, stepEffects, vfxQuality } = context;
 
   const { object_id, from: fromZone, to: toZone } = event.data;
   if (toZone === "Battlefield") {
@@ -39,9 +39,11 @@ export const presentZoneChanged: Choreography = (effect, context) => {
     }
   } else if (fromZone === "Library" && toZone === "Graveyard") {
     // CR 701.17a: each milled card goes from its owner's library to
-    // their graveyard. Every event presents its own card, leaving in
-    // its place in the step's order, so a card whose flight presents
-    // it is never shown twice and one that falls back is never dropped.
+    // their graveyard. Every event presents its own card, in its place in
+    // the step's batch, so a card whose flight presents it is never shown
+    // twice and one that falls back is never dropped. The batch's gap
+    // compresses so even a table-wide mill's last card leaves inside the
+    // step's first half.
     if (vfxQuality !== "minimal") {
       const object = useAnimationStore.getState().animationNewState?.objects[object_id];
       const snapshot = visiblePostEventSnapshot(object_id);
@@ -50,14 +52,12 @@ export const presentZoneChanged: Choreography = (effect, context) => {
         snapshot,
         colors: snapshot ? getCardColors(object?.color ?? []) : [],
       };
-      const startIndex = stepEffects
-        .filter(
-          ({ event: other }) =>
-            other.type === "ZoneChanged" &&
-            other.data.from === "Library" &&
-            other.data.to === "Graveyard",
-        )
-        .indexOf(effect);
+      const millBatch = stepEffects.filter(
+        ({ event: other }) =>
+          other.type === "ZoneChanged" &&
+          other.data.from === "Library" &&
+          other.data.to === "Graveyard",
+      );
       const ownerId = object?.owner ?? 0;
       const pileState = useGameStore.getState().gameState;
       const libSeat = resolvePileSeat(pileState, "library", ownerId);
@@ -67,7 +67,12 @@ export const presentZoneChanged: Choreography = (effect, context) => {
       const hudFallback = classic.playerHudPosition(ownerId);
       classic.spawnMillReveal(
         [card],
-        Math.max(startIndex, 0),
+        {
+          index: Math.max(millBatch.indexOf(effect), 0),
+          size: millBatch.length,
+          stepMs: owningStepMs,
+          elapsedMs,
+        },
         libRect ? classic.center(libRect) : hudFallback,
         gyRect ? classic.center(gyRect) : hudFallback,
         Math.min(1, pace),
