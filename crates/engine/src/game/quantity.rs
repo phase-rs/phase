@@ -8942,7 +8942,9 @@ fn read_counters_on_scope<T>(
         ObjectScope::BatchSource => {
             read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
         }
-        ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters)),
+        ObjectScope::RingBearer => {
+            object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters))
+        }
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| read(&snapshot.lki.counters)),
@@ -9004,9 +9006,7 @@ fn read_counters_on_scope<T>(
                 let departed = (!on_battlefield)
                     .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
                     .flatten();
-                departed
-                    .or_else(|| live.map(|obj| &obj.counters))
-                    .map(read)
+                departed.or_else(|| live.map(|obj| &obj.counters)).map(read)
             }),
         // CR 201.5a: the stamped granter; unbound, the symbol reads the ability's source (CR 113.7).
         ObjectScope::GrantingObject => read_counters_on_scope(
@@ -9019,13 +9019,11 @@ fn read_counters_on_scope<T>(
         ),
         // CR 400.7 + CR 608.2h + CR 122.2: the bound incarnation's counters; once it has
         // changed zones its counters ceased to exist, so only a resolution reads its LKI.
-        ObjectScope::SpecificObject { object } => read_specific_object(
-            state,
-            object,
-            ability,
-            &|o| Some(read(&o.counters)),
-            &|l| Some(read(&l.counters)),
-        ),
+        ObjectScope::SpecificObject { object } => {
+            read_specific_object(state, object, ability, &|o| Some(read(&o.counters)), &|l| {
+                Some(read(&l.counters))
+            })
+        }
         _ => object_for_scope(state, scope, ctx, targets).map(|obj| read(&obj.counters)),
     }
 }
