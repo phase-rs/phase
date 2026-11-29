@@ -41154,14 +41154,15 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // spell face or play the land face, CR 712.11b + CR 712.12), so this
         // classification is unchanged for it. An `alt_ability_cost` or an explicit
         // `duration` likewise keeps the lingering grant (Cruelclaw's discard
-        // alt cost; Rebound-style durational recasts). A `constraint` (a
-        // conditional free-cast such as Beseech the Mirror's "you may cast the
-        // exiled card without paying its mana cost if that spell's mana value
-        // is 4 or less", with a "put into your hand if it wasn't cast this way"
-        // fallback) also keeps the lingering grant: the constraint is evaluated
-        // when the permission is exercised, and the not-cast fallback relies on
-        // the standing permission, neither of which the one-shot
-        // during-resolution path models.
+        // alt cost; Rebound-style durational recasts). A `constraint` on a FREE
+        // cast (Beseech the Mirror's "you may cast the exiled card without
+        // paying its mana cost if that spell's mana value is 4 or less", Ryan
+        // Sinclair's "if it's a spell with mana value less than or equal to
+        // Ryan's power") does not: the cast still happens as the ability
+        // resolves (CR 608.2g), and the during-resolution path carries the
+        // constraint into the cast-legality check (CR 601.3), so a declined or
+        // ineligible card falls to the "if it wasn't cast this way" instruction
+        // that follows. A paid cast with a constraint keeps the lingering grant.
         // CR 608.2g: a paid, single-target, no-duration "cast that card" bound
         // to a CHOSEN target is also a during-resolution cast (Conduit of Worlds:
         // "Choose target nonland permanent card in your graveyard. … you may cast
@@ -41198,7 +41199,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         let resolves_now = mode_resolves_now
             && alt_ability_cost.is_none()
             && duration.is_none()
-            && constraint.is_none()
+            && (constraint.is_none() || without_paying)
             && (without_paying || ctx.parent_target_is_chosen);
         let one_cast_window = resolves_now && without_paying;
         // CR 608.2g: only the one-cast window carries "one of those N cards"'s
