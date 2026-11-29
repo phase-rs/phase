@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
@@ -214,6 +214,7 @@ export function StackDisplay({
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
 }) {
   const { t } = useTranslation("game");
+  const shouldReduceMotion = useReducedMotion() === true;
   const gameState = useGameStore((s) => s.gameState);
   const stack = gameState?.stack ?? EMPTY_STACK;
   // Engine-authored stack grouping rides on the same state snapshot that
@@ -229,6 +230,15 @@ export function StackDisplay({
     (s) => s.gameState?.derived?.stack_entry_details ?? EMPTY_DETAILS,
   );
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const hasStack = stack.length > 0;
+  // The panel's own exit animation needs this component's tree — and with it
+  // `AnimatePresence` — mounted for the render that removes the last entry.
+  // `panelExited` re-arms the empty-stack return below once that exit reports
+  // completion, so an empty stack still leaves no listeners, arcs, hit areas or
+  // controls behind; it starts set when the stack was already empty on mount.
+  // With reduced motion the exit is a zero-duration variant, so the panel is
+  // gone immediately instead of springing out; the entrance is unchanged.
+  const [panelExited, setPanelExited] = useState(!hasStack);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [viewport, setViewport] = useState(getViewportSize);
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
@@ -264,13 +274,13 @@ export function StackDisplay({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  const activeStackEntryId = hoveredStackEntryId ?? stack[stack.length - 1]?.id ?? null;
+  useEffect(() => {
+    if (hasStack) setPanelExited(false);
+  }, [hasStack]);
 
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
     setHoveredStackEntryId(hovered ? entryId : null);
   }, []);
-
-  if (stack.length === 0) return null;
 
   // Engine groups remain authoritative. One display-only split decision governs
   // both the drawn entries and the DOM representatives used by target arcs.
@@ -310,6 +320,15 @@ export function StackDisplay({
     }
   }
   const displayStack = groupedStack.map((g) => g.entry);
+  // Target arcs key on the drawn (representative) entry id, so the active id is
+  // resolved through the same map: the raw stack's last entry belongs to the
+  // top display group, whose representative is what is drawn there. Comparing
+  // the raw id against representative-keyed arcs leaves every arc inactive
+  // whenever the group that resolves next is coalesced.
+  const activeEntry = hoveredStackEntryId ?? stack[stack.length - 1]?.id;
+  const activeStackEntryId = activeEntry === undefined
+    ? null
+    : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
   const rawCardSize = getStackCardSize(displayStack.length);
   const widthScale =
     viewport.width < 640 ? 0.58 :
@@ -418,6 +437,20 @@ export function StackDisplay({
         top: panelTopPx,
         right: `calc(env(safe-area-inset-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
       };
+  // While the last entry's exit plays, the stack is already empty but the panel
+  // that is leaving keeps the geometry it had: this wrapper is re-rendered every
+  // frame, so an empty-stack recomputation would move the exiting panel.
+  const lastPanelAnchorStyle = useRef<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    if (hasStack) lastPanelAnchorStyle.current = panelAnchorStyle;
+  });
+  const panelPositionStyle = hasStack
+    ? panelAnchorStyle
+    : lastPanelAnchorStyle.current ?? panelAnchorStyle;
+
+  // Empty once the panel has finished leaving (see `panelExited` above): the
+  // page then holds no wrapper, pile, arcs, hit areas or controls.
+  if (!hasStack && panelExited) return null;
 
   const entryStyles = displayStack.map((entry, index) => ({
     position: "absolute" as const,
@@ -443,17 +476,20 @@ export function StackDisplay({
       target={{ kind: "widget", key: "stackPanel" }}
       flexZone={STACK_PANEL_ZONE}
       className="pointer-events-none fixed z-[35]"
-      style={panelAnchorStyle}
+      style={panelPositionStyle}
       scaleKey="stack"
       resizeCorner={dockedLeft ? "br" : "bl"}
     >
-      <AnimatePresence>
+      <AnimatePresence onExitComplete={() => setPanelExited(stack.length === 0)}>
+        {hasStack && (
         <motion.div
           key="stack-container"
           ref={attachPanel}
           initial={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
           animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
+          exit={shouldReduceMotion
+            ? { opacity: 0, transition: { duration: 0 } }
+            : { opacity: 0, x: dockedLeft ? -60 : 60 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
           className="pointer-events-none"
         >
@@ -587,6 +623,7 @@ export function StackDisplay({
           stackEntryRepresentatives={stackEntryRepresentatives}
         />
       </motion.div>
+        )}
     </AnimatePresence>
     </DraggableWidget>
   );
