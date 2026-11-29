@@ -5893,6 +5893,47 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 602.2a + CR 113.7a + CR 113.10: bind every "loses this ability"
+    /// removal in this chain to `announced`, the activated ability this chain
+    /// was announced from.
+    ///
+    /// CR 602.2a creates the ability on the stack at announcement with "the
+    /// text of the ability that created it", and CR 113.7a makes it independent
+    /// of its source from then on. So "this ability" is fixed here, while the
+    /// announced slot and the source's live `abilities` still agree. A response
+    /// that changes the source's ability list before resolution — Turn to Frog
+    /// removing every ability, Mirrorweave replacing them with a copied
+    /// creature's — cannot change which ability the removal names. The
+    /// binding rides the stack object itself, so a copy of the ability (CR
+    /// 707.10) and every continuation of the chain carry it unchanged.
+    ///
+    /// Only a removal the parser bound to the printed activated-ability track
+    /// (`ability_index: Some(_)`) is bound; `None` is the parser's "names no
+    /// activated ability" verdict and stays inert (CR 609.3). An existing
+    /// binding is never overwritten: the earliest announcement wins.
+    pub fn bind_source_ability_removal_recursive(&mut self, announced: &AbilityDefinition) {
+        if let Effect::GenericEffect {
+            static_abilities, ..
+        } = &mut self.effect
+        {
+            for modification in static_abilities
+                .iter_mut()
+                .flat_map(|static_def| static_def.modifications.iter_mut())
+            {
+                if let ContinuousModification::RemoveSourceAbility {
+                    ability_index: Some(_),
+                    ability: binding @ None,
+                } = modification
+                {
+                    *binding = Some(Box::new(announced.clone()));
+                }
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.bind_source_ability_removal_recursive(announced);
+        }
+    }
+
     /// CR 602.2a + CR 607.1: Propagate the announced activated ability's
     /// provenance through every branch of the ability.
     pub fn set_source_ability_provenance_recursive(

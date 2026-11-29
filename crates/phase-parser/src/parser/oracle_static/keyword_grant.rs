@@ -1480,10 +1480,9 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
             LossMember::ThisAbility => {
                 modifications.push(ContinuousModification::RemoveSourceAbility {
                     ability_index: None,
-                    // CR 608.2c: the resolution-time identity of "this ability"
-                    // is not knowable here; `effects/effect.rs::
-                    // snapshot_transient_modifications` stamps it when the
-                    // ability resolves.
+                    // CR 602.2a: the identity of "this ability" is not
+                    // knowable here; `casting::record_activation_announcement`
+                    // binds it when the ability is announced.
                     ability: None,
                 });
             }

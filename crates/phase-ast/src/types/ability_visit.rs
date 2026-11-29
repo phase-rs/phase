@@ -539,15 +539,15 @@ where
         ContinuousModification::GrantAbility { definition } => {
             walk_ability_def(definition, scope, visit)?
         }
-        // CR 113.10 + CR 608.2c: the resolution-time snapshot of the ability
-        // being removed is a nested `AbilityDefinition` carrier like the grants
-        // above, so it is walked rather than treated as a leaf. It is a
+        // CR 113.10 + CR 602.2a: the announcement-bound definition of the
+        // ability being removed is a nested `AbilityDefinition` carrier like the
+        // grants above, so it is walked rather than treated as a leaf. It is a
         // COMPARISON key, never resolved or installed, and `None` before
-        // `effects/effect.rs::snapshot_transient_modifications` stamps it.
+        // `casting::record_activation_announcement` binds it.
         ContinuousModification::RemoveSourceAbility {
             ability: Some(snapshot),
             ..
-        } => visit_ability_def_scoped(snapshot, scope, visit)?,
+        } => walk_ability_def(snapshot, scope, visit)?,
         ContinuousModification::RemoveSourceAbility { ability: None, .. } => {}
         ContinuousModification::GrantTrigger { trigger } => {
             visit_trigger_scoped(trigger, scope, visit)?

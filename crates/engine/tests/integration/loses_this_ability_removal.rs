@@ -46,13 +46,16 @@
 
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions_for_viewer;
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Duration, Effect,
-    GrantedAbilityScope, TargetFilter,
+    GrantedAbilityScope, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -515,13 +518,12 @@ fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() 
 }
 
 /// CR 602.5b: Nurturing Licid is the one corpus card whose removal RENUMBERS a
-/// surviving sibling — it prints two activated abilities, and losing slot 0
-/// moves "{G}: Regenerate enchanted creature" from live index 1 to 0, where it
-/// inherits the removed slot's `(ObjectId, ability_index)` tally keys.
+/// surviving PRINTED sibling — it prints two activated abilities, and losing
+/// slot 0 moves "{G}: Regenerate enchanted creature" from live index 1 to 0.
 ///
-/// The surviving ability must still be activatable at its new index. Regenerate
-/// carries no `ActivationRestriction`, so no CR 602.5b gate reads the inherited
-/// tally; this is the row that would catch it if one ever did.
+/// The surviving ability must still be activatable at its new index. The
+/// restricted-survivor case is
+/// `quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget`.
 #[test]
 fn nurturing_licid_second_ability_survives_the_renumber() {
     let mut scenario = GameScenario::new();
@@ -580,5 +582,306 @@ fn nurturing_licid_second_ability_survives_the_renumber() {
         activation_is_legal(&runner, licid, regenerate_after),
         "CR 602.5b: the renumbered sibling must still be activatable at its new \
          live index"
+    );
+}
+
+/// Verbatim Oracle text (Prodigal Sorcerer): the creature a Mirrorweave response
+/// copies, so the copied slot 0 holds an UNRELATED activated ability.
+const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target.";
+
+/// Verbatim Oracle text (Quicksilver Elemental): a resolution-created grant, so
+/// the acquired abilities keep the grant's own, earlier, timestamp.
+const QUICKSILVER_ELEMENTAL: &str = "{U}: This creature gains all activated abilities of target \
+creature until end of turn. (If any of the abilities use that creature's name, use this \
+creature's name instead.)\nYou may spend blue mana as though it were mana of any color to pay \
+the activation costs of this creature's abilities.";
+
+/// Verbatim Oracle text (Wall of Roots): an acquired ability whose CR 602.5c
+/// restriction belongs to that ability alone.
+const WALL_OF_ROOTS: &str = "Defender\nPut a -0/-1 counter on this creature: Add {G}. \
+Activate only once each turn.";
+
+/// Announce `source`'s ability `index` aimed at `target` and stop with it on
+/// the stack, at its controller's priority, so an opponent can respond.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, index: usize, target: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the activation must be accepted");
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("the attach target must be legal");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("the pool covers the activation cost");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected activation prompt {other:?}"),
+        }
+    }
+    panic!("the activation never reached the stack");
+}
+
+/// Walk past this turn's cleanup step (CR 514.2) into the next turn.
+fn cross_cleanup(runner: &mut GameRunner) {
+    let turn_before = runner.state().turn_number;
+    runner.advance_to_phase(Phase::DeclareAttackers);
+    runner
+        .declare_attackers(&[])
+        .expect("declaring no attackers is legal");
+    runner.advance_to_phase(Phase::Upkeep);
+    assert!(
+        runner.state().turn_number > turn_before,
+        "reach: the fixture crossed the turn boundary (turn {} -> {})",
+        turn_before,
+        runner.state().turn_number
+    );
+}
+
+/// Calming Licid with its ability on the stack, an opponent holding `response`,
+/// and a host for the attach. Returns `None` when the card fixture is absent.
+fn licid_facing_a_response(
+    response: &str,
+) -> Option<(GameRunner, ObjectId, ObjectId, ObjectId, ObjectId)> {
+    let db = shared_card_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 4));
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 6));
+    let licid = scenario
+        .add_creature_from_oracle(P0, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let sorcerer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let spell = scenario.add_real_card(P1, response, Zone::Hand, db);
+    let mut runner = scenario.build();
+    let index = costed_ability(&runner, licid).expect("the printed {W}, {T} ability");
+    activate_onto_stack(&mut runner, licid, index, host);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the Licid's controller passes so the opponent can respond");
+    Some((runner, licid, host, sorcerer, spell))
+}
+
+/// CR 602.2a + CR 113.7a + CR 611.2a: "this ability" is the ability as it was
+/// announced. A Turn to Frog response ("Until end of turn, target creature loses
+/// all abilities and becomes a blue Frog with base power and toughness 1/1.")
+/// empties the Licid's ability list before its ability resolves; the Licid's
+/// removal is still bound to its printed ability, so when Frog's effect ends at
+/// cleanup (CR 514.2) that ability stays gone while the Licid is still an Aura.
+///
+/// Revert probe: bind the removal by re-reading `source.abilities` at
+/// resolution and the removal binds nothing — the ability returns after
+/// cleanup and the final assertion fails.
+#[test]
+fn calming_licid_stays_without_its_ability_after_a_turn_to_frog_response_ends() {
+    let Some((mut runner, licid, host, _sorcerer, frog)) = licid_facing_a_response("Turn to Frog")
+    else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    runner.cast(frog).target_object(licid).resolve();
+    assert!(
+        runner.state().objects[&licid].abilities.is_empty(),
+        "reach: Turn to Frog resolved first and emptied the Licid's abilities"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&licid].attached_to,
+        Some(AttachTarget::Object(host)),
+        "reach: the Licid ability resolved and attached the Licid"
+    );
+
+    cross_cleanup(&mut runner);
+    let after = &runner.state().objects[&licid];
+    assert!(
+        !after.card_types.subtypes.iter().any(|s| s == "Frog"),
+        "reach: Turn to Frog's effect ended at cleanup, got {:?}",
+        after.card_types
+    );
+    assert!(
+        after.card_types.subtypes.iter().any(|s| s == "Aura"),
+        "reach: the Licid's own permanent effect still applies, got {:?}",
+        after.card_types
+    );
+    assert!(
+        costed_ability(&runner, licid).is_none(),
+        "CR 113.7a + CR 611.2a: the Licid's printed ability stays lost after Frog ends, got {:?}",
+        runner.state().objects[&licid].abilities
+    );
+}
+
+/// CR 602.2a + CR 609.3: a Mirrorweave response ("Each other creature becomes a
+/// copy of target nonlegendary creature until end of turn.") makes the Licid a
+/// Prodigal Sorcerer, so the Licid's live slot 0 holds the Sorcerer's unrelated
+/// "{T}: deals 1 damage" ability when the Licid ability resolves. The removal
+/// names the Licid's announced ability, so the copied ability survives while
+/// Mirrorweave lasts, and the Licid's own ability is gone once it ends.
+///
+/// Revert probe: bind the removal by re-reading `source.abilities` at
+/// resolution and the copied ping is removed instead — both assertions fail.
+#[test]
+fn calming_licid_under_mirrorweave_removes_its_own_ability_not_the_copied_one() {
+    let Some((mut runner, licid, host, sorcerer, weave)) = licid_facing_a_response("Mirrorweave")
+    else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    runner.cast(weave).target_object(sorcerer).resolve();
+    let is_ping = |a: &AbilityDefinition| matches!(a.effect.as_ref(), Effect::DealDamage { .. });
+    assert!(
+        runner.state().objects[&licid].abilities.iter().any(is_ping),
+        "reach: the Licid became a Prodigal Sorcerer copy, got {:?}",
+        runner.state().objects[&licid].abilities
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&licid].attached_to,
+        Some(AttachTarget::Object(host)),
+        "reach: the Licid ability resolved and attached the Licid"
+    );
+    assert!(
+        runner.state().objects[&licid].abilities.iter().any(is_ping),
+        "CR 609.3: the copied creature's ability is not the ability that said \
+         \"this ability\", got {:?}",
+        runner.state().objects[&licid].abilities
+    );
+
+    cross_cleanup(&mut runner);
+    assert!(
+        !runner.state().objects[&licid].abilities.iter().any(is_ping),
+        "reach: Mirrorweave's copy effect ended at cleanup"
+    );
+    assert!(
+        costed_ability(&runner, licid).is_none(),
+        "CR 113.10: the Licid's own printed ability is gone once the copy ends, got {:?}",
+        runner.state().objects[&licid].abilities
+    );
+}
+
+/// CR 602.5b + CR 602.5c: Quicksilver Elemental gains Calming Licid's activated
+/// ability and then Wall of Roots', so the Licid's sits ahead of Wall's.
+/// Activating the Licid ability and letting it resolve removes that slot, and
+/// Wall's ability moves down into the slot the activation used. Wall's "Activate
+/// only once each turn" belongs to Wall's ability as acquired from Wall
+/// (CR 602.5c), so the Licid activation must not count against it: Wall's
+/// ability is still activatable once that turn, and only once.
+///
+/// The grant is resolution-created on purpose. A static grant hosted on the
+/// recipient (Necrotic Ooze, Experiment Kraj) re-adds the Licid ability: the
+/// recipient becomes an Aura and is attached, so it receives a new timestamp
+/// (CR 613.7e). Its static grant follows it (CR 613.7a) and applies after the
+/// removal in layer 6 (CR 613.7), so nothing is renumbered.
+///
+/// Revert probe: key the activation tally by `(ObjectId, live ability_index)`
+/// (the pre-`AbilityUsageKey` ledger) and the Licid activation's tally lands on
+/// Wall's new slot, so Wall's first activation is refused.
+#[test]
+fn quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 2));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    let elemental = scenario
+        .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+        .id();
+    let licid = scenario
+        .add_creature_from_oracle(P1, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let wall = scenario
+        .add_creature(P1, "Wall of Roots", 0, 5)
+        .from_oracle_text_with_keywords(&["Defender"], WALL_OF_ROOTS)
+        .id();
+    let host = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    let position = |runner: &GameRunner, pred: fn(&Effect) -> bool| {
+        runner.state().objects[&elemental]
+            .abilities
+            .iter()
+            .position(|a| pred(a.effect.as_ref()))
+    };
+    let is_gain: fn(&Effect) -> bool =
+        |e| matches!(e, Effect::GainActivatedAbilitiesOfTarget { .. });
+    let is_licid: fn(&Effect) -> bool = |e| matches!(e, Effect::GenericEffect { .. });
+    let is_wall: fn(&Effect) -> bool = |e| matches!(e, Effect::Mana { .. });
+
+    let gain = position(&runner, is_gain).expect("reach: Quicksilver Elemental's own ability");
+    for donor in [licid, wall] {
+        runner
+            .activate(elemental, gain)
+            .target_objects(&[donor])
+            .resolve();
+        runner.advance_until_stack_empty();
+    }
+    let licid_index = position(&runner, is_licid).unwrap_or_else(|| {
+        panic!(
+            "reach: the Elemental gained the Licid ability, got {:?}",
+            runner.state().objects[&elemental].abilities
+        )
+    });
+    let wall_before = position(&runner, is_wall).expect("reach: the Elemental gained Wall's");
+    assert!(
+        licid_index < wall_before,
+        "reach: the Licid ability sits ahead of Wall's ({licid_index} vs {wall_before}), so \
+         its removal renumbers Wall's"
+    );
+
+    runner
+        .activate(elemental, licid_index)
+        .target_objects(&[host])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        position(&runner, is_licid),
+        None,
+        "CR 113.10: the Elemental lost the gained Licid ability"
+    );
+    let wall_after = position(&runner, is_wall).expect("Wall's ability survives the removal");
+    assert_eq!(
+        wall_after, licid_index,
+        "reach: Wall's ability moved down into the removed slot"
+    );
+
+    let green = |runner: &GameRunner| {
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Green)
+    };
+    let green_before = green(&runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: elemental,
+            ability_index: wall_after,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("CR 602.5c: Wall's once-each-turn ability has not been activated this turn");
+    assert_eq!(
+        green(&runner),
+        green_before + 1,
+        "Wall's mana ability resolved and added {{G}}"
+    );
+    // Reach: the restriction is live, so the success above was its own budget.
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: elemental,
+                ability_index: wall_after,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "CR 602.5b: Wall's ability is spent for the turn once activated"
     );
 }

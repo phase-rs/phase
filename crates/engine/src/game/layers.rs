@@ -13625,18 +13625,19 @@ fn apply_continuous_effect_filtered(
             // "<object> loses this ability" (the thirteen Licids; Great Fang
             // Chroniclers once its ", then" tail is chunked).
             //
-            // CR 608.2c: the identity is the ability that actually RESOLVED,
-            // snapshotted into the modification at install time by
-            // `effects/effect.rs::snapshot_transient_modifications`. This arm
-            // therefore compares STRUCTURALLY and reads no index: a printed slot
-            // number cannot name a GAINED ability (Agatha's Soul Cauldron
-            // donating a Licid's ability to another creature, Necrotic Ooze,
-            // Experiment Kraj, Myr Welder …), where the live slot it occupies
-            // belongs to the recipient's own printed list. See the variant doc.
+            // CR 602.2a + CR 113.7a: the identity is the activated ability as it
+            // was ANNOUNCED, bound into the modification on the stack object by
+            // `casting::record_activation_announcement`. This arm therefore
+            // compares STRUCTURALLY and reads no index: a printed slot number
+            // cannot name a GAINED ability (Agatha's Soul Cauldron donating a
+            // Licid's ability to another creature, Necrotic Ooze, Experiment
+            // Kraj, Myr Welder …), and the source's live list may have changed
+            // while the ability waited on the stack (Turn to Frog, Mirrorweave).
+            // See the variant doc.
             //
             // CR 609.3 — "if an effect attempts to do something impossible, it
             // does only as much as possible" — is the fail-closed state for a
-            // modification that never reached that snapshot: a printed
+            // modification that never reached that binding: a printed
             // `StaticDefinition` carrying it (gathered by `def_index`), a
             // card-data value, or an unstamped clause. All resolve to nothing.
             //
@@ -13657,49 +13658,29 @@ fn apply_continuous_effect_filtered(
             // it (CR 613.7 timestamp order) — the same ordering
             // `RemoveAllAbilities` gets. The removal is idempotent across layer
             // passes: the pass reseeds `abilities` from the printed/copied set
-            // and reapplies this effect against the same snapshot.
+            // and reapplies this effect against the same bound definition.
             //
-            // KNOWN BOUND, and it IS reachable. Removing a slot shifts every
-            // later live slot down one, and FOUR maps are keyed
-            // `(ObjectId, live ability_index)`:
-            // `activated_abilities_this_turn` and
-            // `activated_abilities_this_game` (CR 602.5b activation limits),
-            // `ability_resolutions_this_turn` (`AbilityCondition::
-            // AbilityUseCountThisTurn`), and `pending_activations` (an AI
-            // re-choice guard). Nurturing Licid prints TWO activated abilities
-            // — "{G}, {T}: This creature loses this ability and becomes an Aura
-            // …" and "{G}: Regenerate enchanted creature" — so its Regenerate
-            // shifts from live index 1 to 0 and inherits the removed slot's
-            // keys. No read can answer wrongly for it today, each for its own
-            // reason, and `nurturing_licid_second_ability_survives_the_renumber`
-            // in `tests/integration/loses_this_ability_removal.rs` drives it:
-            //
-            // * The two activation tallies are consulted for a LEGALITY verdict
-            //   only inside `restrictions.rs`'s `OnlyOnceEachTurn` / `OnlyOnce` /
-            //   `MaxTimesEachTurn` arms, and Regenerate carries no
-            //   `ActivationRestriction`. The other three readers do not gate
-            //   legality: `ai_support/filter.rs` folds the counts into a memo
-            //   CACHE KEY (key material cannot change a verdict that never reads
-            //   the tally), and `phase-ai/src/search.rs` plus
-            //   `phase-ai/src/reach/sources.rs` apply the AI's own
-            //   `MAX_ACTIVATIONS_PER_SOURCE_PER_TURN` pathology cap, documented
-            //   on `pending_activations` as "not a rules concern".
-            // * `ability_resolutions_this_turn` is read only when the resolving
-            //   ability's own `AbilityCondition` is `AbilityUseCountThisTurn`,
-            //   and Regenerate carries no condition.
-            // * `pending_activations` is cleared on `PassPriority`, which
-            //   necessarily precedes the resolution that installs this removal,
-            //   so it cannot hold the removed slot's key when the shift happens.
-            // * `analysis/resource.rs`'s loop projection RETAINS only keys whose
-            //   LIVE ability carries a gate, so it drops the stale entry instead
-            //   of misreading it.
-            //
-            // An ability that DID carry a per-turn restriction after the removed
-            // slot would alias — the same exposure `RemoveAllAbilities` and a
-            // layer-1 wholesale ability replacement already carry, since all
-            // three renumber live slots.
+            // Removing a slot shifts every later live slot down one. That is
+            // harmless for the CR 602.5b activation limits: the turn and game
+            // tallies are keyed by `AbilityUsageKey` (the acquisition and the
+            // definition's fingerprint, never the index), so a surviving
+            // restricted ability keeps its own budget. Quicksilver Elemental
+            // holding Calming Licid's and Wall of Roots' abilities ("Activate
+            // only once each turn") is the printed witness, driven by
+            // `quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget`
+            // in `tests/integration/loses_this_ability_removal.rs`. (A static
+            // grant hosted on the recipient, such as Necrotic Ooze, re-adds the
+            // removed ability: the attached Aura's new timestamp (CR 613.7e)
+            // carries its static grant past the removal (CR 613.7a).) The one map
+            // still keyed `(ObjectId, live ability_index)` is
+            // `ability_resolutions_this_turn` (Ashling the Pilgrim's "third time
+            // this ability has resolved this turn"). Any live renumbering moves
+            // its keys — a graveyard change under Necrotic Ooze,
+            // `RemoveAllAbilities`, a layer-1 wholesale replacement — so this
+            // arm adds no exposure that map does not already have; re-keying it
+            // by `AbilityUsageKey` is that map's own fix.
             ContinuousModification::RemoveSourceAbility { ability, .. } => {
-                // CR 608.2c + CR 113.10: the snapshot is the ability of THIS
+                // CR 608.2c + CR 113.10: the bound ability is the ability of THIS
                 // effect's own source, so only that object can lose it. An
                 // effect whose affected set reaches any other object
                 // ("enchanted creature loses this ability") would otherwise
@@ -17380,10 +17361,9 @@ mod tests {
         assert_eq!(obj.activated_ability_provenance(0), own);
     }
 
-    /// CR 608.2c: the removal as `effects/effect.rs::
-    /// snapshot_transient_modifications` builds it — the resolution-time
-    /// snapshot of the ability that resolved, which is the only identity the
-    /// layer arm reads. `ability_index` rides along as the parse-time/card-data
+    /// CR 602.2a: the removal as `casting::record_activation_announcement`
+    /// binds it — the announced ability's definition, which is the only
+    /// identity the layer arm reads. `ability_index` rides along as the parse-time/card-data
     /// representation and is deliberately NOT what the arm consults.
     fn removal_of(resolved: AbilityDefinition) -> ContinuousModification {
         ContinuousModification::RemoveSourceAbility {
@@ -17403,8 +17383,6 @@ mod tests {
     /// the arm entirely and the removal rows fail.
     #[test]
     fn remove_source_ability_strips_one_printed_slot_only() {
-        use crate::types::keywords::Keyword;
-
         let mut state = setup();
         let host =
             creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
@@ -36167,6 +36145,10 @@ mod tests {
                 replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::DamageDone)),
             },
             ContinuousModification::RemoveAllAbilities,
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: None,
+                ability: None,
+            },
             ContinuousModification::AddStaticMode {
                 mode: StaticMode::Continuous,
             },

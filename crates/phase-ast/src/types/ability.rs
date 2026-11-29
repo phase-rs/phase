@@ -46276,31 +46276,34 @@ pub enum ContinuousModification {
     /// ability" lives in `base_trigger_definitions` (CR 603.1 vs CR 602.1). No
     /// printed card produces the `None` form today.
     ///
-    /// `ability` is the RESOLUTION-TIME identity and the only thing the layer
-    /// arm reads. CR 608.2c's "this ability" is the ability that actually
-    /// resolved, which a printed slot cannot name: the same `AbilityDefinition`
-    /// can be GAINED by another object (Agatha's Soul Cauldron exiling a Licid
-    /// and donating its ability; Necrotic Ooze, Experiment Kraj, Myr Welder and
-    /// the rest of that family), and a gained ability occupies a live slot whose
-    /// number says nothing about the recipient's printed list — index 0 on the
-    /// recipient is the RECIPIENT's own first printed ability. Reading the index
-    /// there would permanently delete an unrelated ability and leave the gained
-    /// one activatable; on Necrotic Ooze, whose printed list is empty, it would
-    /// silently do nothing at all. So `effects/effect.rs::
-    /// snapshot_transient_modifications` concretizes the live resolving ability
-    /// into this field at install time — the same seam that concretizes dynamic
-    /// P/T and the reanimator Enchant filter (CR 608.2h + CR 611.2d: information
-    /// an effect needs is determined once, when it is applied) — reading
-    /// `ResolvedAbility::ability_index` against the source's LIVE `abilities`,
-    /// the authority `AbilityCondition::AbilityUseCountThisTurn` already uses
-    /// for "this ability".
+    /// `ability` is the ANNOUNCEMENT-BOUND identity and the only thing the
+    /// layer arm reads. CR 602.2a creates an activated ability on the stack at
+    /// announcement with "the text of the ability that created it", and
+    /// CR 113.7a makes it independent of its source from then on — so "this
+    /// ability" is the activated ability as it was announced, and nothing the
+    /// source's ability list does afterwards changes it.
+    /// `casting::record_activation_announcement` binds it
+    /// (`ResolvedAbility::bind_source_ability_removal_recursive`) from the
+    /// announced live slot, so it rides the stack object, its copies
+    /// (CR 707.10) and every continuation of the chain.
+    ///
+    /// A printed slot cannot be that identity. The same `AbilityDefinition` can
+    /// be GAINED by another object (Agatha's Soul Cauldron exiling a Licid and
+    /// donating its ability; Necrotic Ooze, Experiment Kraj, Myr Welder and the
+    /// rest of that family), where it occupies a live slot whose number says
+    /// nothing about the recipient's printed list. And the source's live list
+    /// can change while the ability waits on the stack: a Turn to Frog response
+    /// empties it, a Mirrorweave response replaces it with a copied creature's.
+    /// Re-reading the source at resolution would then bind nothing (and the
+    /// ability returns when Frog ends) or bind an unrelated ability.
     ///
     /// `None` resolves to nothing (CR 609.3: an effect does only as much as it
     /// can). That is the fail-closed state for every path that never reaches the
-    /// resolution snapshot: a printed `StaticDefinition` carrying this
-    /// modification (gathered by `def_index`, never snapshotted), a parse-time
-    /// value decoded from card data, and an unstamped clause. The snapshot is
-    /// taken from a live ability whose own nested modifications are parser
+    /// announcement binding: a printed `StaticDefinition` carrying this
+    /// modification (gathered by `def_index`, never bound), a parse-time
+    /// value decoded from card data, an unstamped clause (`ability_index:
+    /// None`), and a triggered ability's body (never announced). The binding is
+    /// read from a live ability whose own nested modifications are parser
     /// values, so the embedded definition always carries `ability: None` — the
     /// nesting is one level deep by construction and cannot recurse.
     RemoveSourceAbility {

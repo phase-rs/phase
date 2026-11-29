@@ -57268,16 +57268,17 @@ fn parse_effect_chain_ir_body(
             || clause_is_additional_land_permission(&clause)
             || clause_is_flash_timing_permission_grant(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
-        // CR 116.2c is deliberately ABSENT from this force-mandatory list.
+        // CR 116.2c is deliberately ABSENT from this force-mandatory list:
         // "You may pay {X} to end this effect" grants a standing permission
-        // ("any time they have priority"), and a permission is never
-        // mandatory. The mana shape is absorbed into
+        // ("any time they have priority"). The mana shape — every printed
+        // card (the thirteen Licids) — is absorbed into
         // `Effect::GenericEffect.end_cost` by the `EndEffectCost`
-        // continuation and never reaches here; the non-mana shape (a
-        // hypothetical "pay 2 life to end this effect") the narrow extractor
-        // rejects falls through to an OPTIONAL `PayCost` — still not the
-        // CR 116.2c special action, but no longer a cost the engine forces
-        // its controller to pay on resolution.
+        // continuation and never reaches here. The single authority for the
+        // non-mana shape the narrow extractor rejects (a hypothetical "pay 2
+        // life to end this effect", printed by no card) is
+        // `oracle_effect/assembly.rs`, whose `is_pay_to_end_effect_termination`
+        // guards keep it a non-optional `PayCost`; that shape is not the
+        // CR 116.2c special action either way.
         {
             false
         } else {
