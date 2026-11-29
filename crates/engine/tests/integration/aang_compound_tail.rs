@@ -424,7 +424,7 @@ fn aang_accepts_full_upkeep_and_counters_source_before_damaging_both_opponents()
         assert!(state.objects[&id].counters.is_empty());
     }
     let counter_index = events.iter().position(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 4, actor } if *object_id == f.source && *actor == P0
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 4, actor, instruction_lead: _ } if *object_id == f.source && *actor == P0
     )).expect("source counters were added");
     let damages: Vec<_> = events
         .iter()
@@ -670,7 +670,7 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
         Some(&1)
     );
     assert!(outcome.events().iter().any(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 1, actor }
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 1, actor, instruction_lead: _ }
             if *object_id == source && *actor == P0
     )));
     assert_terminal_resolution(outcome.state());
@@ -783,7 +783,7 @@ fn source_counter_lists_keep_all_entries_on_source_without_damage() {
         for kind in kinds {
             assert_eq!(counters.get(&CounterType::Keyword(kind)), Some(&1), "{oracle}: {kind:?}, {counters:?}, {:?}", outcome.events());
             assert!(outcome.events().iter().any(|event| matches!(event,
-                GameEvent::CounterAdded { object_id, counter_type, count: 1, actor }
+                GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _ }
                     if *object_id == source && *counter_type == CounterType::Keyword(kind) && *actor == P0
             )), "{oracle}: {kind:?}, {:?}", outcome.events());
         }
@@ -1012,7 +1012,7 @@ fn source_pronoun_damage_executes_after_list_counters_for_each_grammar_axis() {
                         obj.counters
                     );
                     let counter_index = events.iter().position(|event| matches!(event,
-                        GameEvent::CounterAdded { object_id, counter_type, count: 1, actor }
+                        GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _ }
                             if *object_id == source && *counter_type == CounterType::Keyword(kind) && *actor == P0
                     )).unwrap_or_else(|| panic!("{oracle}: missing {kind:?} placement, counters: {:?}, events: {events:?}", obj.counters));
                     // CR 608.2c: both actual counter placements precede the damage instruction.

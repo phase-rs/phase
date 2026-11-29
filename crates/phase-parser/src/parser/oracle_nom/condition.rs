@@ -2685,6 +2685,34 @@ fn parse_combat_state_predicate(input: &str) -> OracleResult<'_, StaticCondition
     Ok((rest, result))
 }
 
+/// CR 301.5a / CR 303.4: one attachment-state predicate of the source, with the
+/// copula already consumed ("equipped" / "enchanted").
+fn parse_source_attachment_state(input: &str) -> OracleResult<'_, StaticCondition> {
+    alt((
+        value(StaticCondition::SourceIsEquipped, tag("equipped")),
+        value(StaticCondition::SourceIsEnchanted, tag("enchanted")),
+    ))
+    .parse(input)
+}
+
+/// CR 301.5a + CR 303.4: "<subject> is enchanted or equipped" / "<subject> is
+/// equipped and enchanted" — two attachment states sharing one subject and one
+/// copula. Statics use it (Novice Knight's "as long as this creature is
+/// enchanted or equipped"); trigger gates deliberately do not hoist it
+/// (`oracle_trigger::try_extract_intervening` fails the trigger closed, since
+/// the trigger collector would check attachment state after the resolution
+/// instead of at the event — CR 603.4). The bare right-hand predicate has no
+/// subject of its own, so `parse_condition_connective` cannot recurse into it;
+/// the connector axis is the shared `parse_condition_connector`.
+fn parse_source_attachment_state_list(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = parse_source_subject(input)?;
+    let (rest, _) = tag("is ").parse(rest)?;
+    let (rest, first) = parse_source_attachment_state(rest)?;
+    let (rest, connective) = parse_condition_connector(rest)?;
+    let (rest, second) = parse_source_attachment_state(rest)?;
+    Ok((rest, connective.build(vec![first, second])))
+}
+
 /// CR 301.5a: Parse "<subject> is equipped" → SourceIsEquipped.
 fn parse_source_is_equipped(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_source_subject(input)?;
@@ -2877,8 +2905,7 @@ fn parse_source_hasnt_dealt_damage(input: &str) -> OracleResult<'_, StaticCondit
 fn parse_contraction_source_state_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_pronoun_copula_contraction_prefix(input)?;
     alt((
-        value(StaticCondition::SourceIsEquipped, tag("equipped")),
-        value(StaticCondition::SourceIsEnchanted, tag("enchanted")),
+        parse_source_attachment_state,
         value(StaticCondition::SourceIsTapped, tag("tapped")),
         value(StaticCondition::SourceIsMonstrous, tag("monstrous")),
         value(StaticCondition::SourceIsAttacking, tag("attacking")),
@@ -2926,6 +2953,9 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // "is attacking" / "is blocking" / "is blocked" / "is attacking or blocking"
         // and their negations ("isn't attacking", etc.).
         parse_combat_state_predicate,
+        // CR 301.5a + CR 303.4: "~ is enchanted or equipped" — must precede the
+        // single-state arms, which would stop after the first predicate.
+        parse_source_attachment_state_list,
         // CR 301.5a: "~ is equipped" / "this creature is equipped" / etc.
         parse_source_is_equipped,
         // CR 701.37: "~ is monstrous" / "this creature is monstrous" / etc.
@@ -29578,6 +29608,61 @@ mod intervening_if_state_condition_tests {
             ObjectReferentNoun::Creature,
             &TargetFilter::Typed(TypedFilter::creature())
         ));
+    }
+
+    /// CR 301.5a + CR 303.4: two attachment states sharing one subject and
+    /// copula fold to one connective over the typed source predicates
+    /// ("it's enchanted or equipped", used by statics such as Novice Knight;
+    /// trigger gates deliberately do not hoist this shape, CR 603.4); the
+    /// single-state and the "enchanted by N Auras" forms keep their own arms.
+    #[test]
+    fn source_attachment_state_list_composes_one_connective() {
+        let (rest, c) = parse_inner_condition("this creature is enchanted or equipped").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            c,
+            StaticCondition::Or {
+                conditions: vec![
+                    StaticCondition::SourceIsEnchanted,
+                    StaticCondition::SourceIsEquipped,
+                ],
+            }
+        );
+        let (rest, c) = parse_inner_condition("~ is equipped and enchanted").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            c,
+            StaticCondition::And {
+                conditions: vec![
+                    StaticCondition::SourceIsEquipped,
+                    StaticCondition::SourceIsEnchanted,
+                ],
+            }
+        );
+        // No-regression: the single-state arm and the Aura-count arm still win.
+        let (rest, c) = parse_inner_condition("~ is equipped").unwrap();
+        assert_eq!((rest, c), ("", StaticCondition::SourceIsEquipped));
+        assert!(matches!(
+            parse_inner_condition("this creature is enchanted by exactly two auras"),
+            Ok(("", StaticCondition::QuantityComparison { .. }))
+        ));
+    }
+
+    /// Sandstalker Moloch ("a blue and/or black spell") and Sarevok, Deathbringer
+    /// ("no permanents left the battlefield this turn") are deliberately not parsed
+    /// here: their resolution is not yet correct (the shared dig path, ticket 359;
+    /// a typeless permanent leaving), so both gates stay unparsed and the trigger
+    /// fails closed rather than resolving wrongly.
+    #[test]
+    fn unclaimed_history_gates_stay_unparsed() {
+        assert!(
+            parse_inner_condition("an opponent cast a blue and/or black spell this turn")
+                .map_or(true, |(rest, _)| !rest.is_empty())
+        );
+        assert!(
+            parse_inner_condition("no permanents left the battlefield this turn")
+                .map_or(true, |(rest, _)| !rest.is_empty())
+        );
     }
 }
 
