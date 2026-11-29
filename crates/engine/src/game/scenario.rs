@@ -4274,7 +4274,7 @@ fn drive_resolution(
                 // stack, so the spell under test would never resolve.
                 match runner.pass_holding_team() {
                     Ok(passed) => events.extend(passed),
-                    // An unrepresentable life change is an engine limit, not an
+                    // An unrepresentable player-counter or energy change is an engine limit, not an
                     // unhandled prompt: the driver must report it rather than
                     // silently stop with a partially resolved effect.
                     Err(error @ EngineError::LifeChangeUnrepresentable { .. }) => {
