@@ -41,11 +41,14 @@ struct Table {
     raptor: ObjectId,
     land: ObjectId,
     hit: ObjectId,
+    /// A second nonland under `hit`, which only a wrong second exile would take.
+    reserve: ObjectId,
     ephemerate: ObjectId,
 }
 
 /// Amped Raptor ({1}{R}) and Ephemerate in P0's hand with exactly {1}{R}
-/// floating, and P0's library holding a land on top of `hit_name`.
+/// floating, and P0's library holding a land on top of `hit_name`, on top of
+/// Savannah Lions.
 fn table(hit_name: &str) -> Table {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -62,11 +65,13 @@ fn table(hit_name: &str) -> Table {
     };
     let land = scenario.add_real_card(P0, "Island", Zone::Library, db());
     let hit = scenario.add_real_card(P0, hit_name, Zone::Library, db());
+    let reserve = scenario.add_real_card(P0, "Savannah Lions", Zone::Library, db());
     let ephemerate = scenario.add_real_card(P0, "Ephemerate", Zone::Hand, db());
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
     let library = &mut runner.state_mut().players[0].library;
-    library.retain(|id| *id != land && *id != hit);
+    library.retain(|id| *id != land && *id != hit && *id != reserve);
+    library.insert(0, reserve);
     library.insert(0, hit);
     library.insert(0, land);
     let pool = &mut runner.state_mut().players[0].mana_pool;
@@ -78,6 +83,7 @@ fn table(hit_name: &str) -> Table {
         raptor,
         land,
         hit,
+        reserve,
         ephemerate,
     }
 }
@@ -306,6 +312,11 @@ fn raptor_not_cast_from_hand_exiles_nothing() {
     assert_eq!(energy(&table.runner), 2);
 
     let library_before = table.runner.state().players[0].library.clone();
+    assert_eq!(
+        library_before.front(),
+        Some(&table.reserve),
+        "reach: a nonland the flickered Raptor could wrongly exile is on top"
+    );
     table.runner.state_mut().players[0]
         .mana_pool
         .add(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
@@ -510,5 +521,41 @@ fn raptor_energy_cast_of_a_split_card_pays_the_back_half() {
             .iter()
             .any(|entry| table.runner.state().objects[&entry.source_id].name == "Burn"),
         "Burn, the back half, is the spell cast"
+    );
+}
+
+/// CR 702.62a: only suspend's own last-counter cast gives a creature haste. A
+/// suspended card that Amped Raptor exiles and casts for energy (Veiling
+/// Oddity, mana value 4) enters without haste.
+#[test]
+fn raptor_energy_cast_of_a_suspend_creature_does_not_grant_haste() {
+    let mut table = table("Veiling Oddity");
+    table.runner.state_mut().players[0].energy = 2;
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert_eq!(
+        open_offer(&table.runner).map(|(card, _)| card),
+        Some(table.hit),
+        "reach: the offer opens with {{E}}{{E}}{{E}}{{E}}, found {:?}",
+        table.runner.state().waiting_for
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    table.runner.advance_until_stack_empty();
+
+    let oddity = &table.runner.state().objects[&table.hit];
+    assert_eq!(oddity.zone, Zone::Battlefield);
+    assert_eq!(energy(&table.runner), 0);
+    assert!(
+        !oddity
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, engine::types::keywords::Keyword::Haste)),
+        "a cast that isn't suspend's last-counter cast gives no haste, found {:?}",
+        oddity.keywords
     );
 }

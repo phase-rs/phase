@@ -10879,14 +10879,10 @@ pub(crate) fn concretize_spell_mana_value_cost(
     cost: &AbilityCost,
     spell_mana_value: u32,
 ) -> AbilityCost {
-    let bind = |amount: &QuantityExpr| match amount {
-        QuantityExpr::Ref {
-            qty: QuantityRef::SelfManaValue,
-        } => QuantityExpr::Fixed {
-            value: i32::try_from(spell_mana_value).unwrap_or(i32::MAX),
-        },
-        other => other.clone(),
-    };
+    let bind = |amount: &QuantityExpr| bind_spell_mana_value(amount, spell_mana_value);
+    // Only the life and energy amounts a printed "equal to its mana value"
+    // alternative cost uses are bound; every other cost keeps its shape, listed
+    // so a new cost variant has to decide.
     match cost {
         AbilityCost::PayLife { amount } => AbilityCost::PayLife {
             amount: bind(amount),
@@ -10900,7 +10896,93 @@ pub(crate) fn concretize_spell_mana_value_cost(
                 .map(|cost| concretize_spell_mana_value_cost(cost, spell_mana_value))
                 .collect(),
         },
-        _ => cost.clone(),
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => cost.clone(),
+    }
+}
+
+/// `SelfManaValue` anywhere in `amount` becomes `spell_mana_value`
+/// ([`concretize_spell_mana_value_cost`]).
+fn bind_spell_mana_value(amount: &QuantityExpr, spell_mana_value: u32) -> QuantityExpr {
+    let bind = |inner: &QuantityExpr| Box::new(bind_spell_mana_value(inner, spell_mana_value));
+    let bind_all = |exprs: &[QuantityExpr]| {
+        exprs
+            .iter()
+            .map(|expr| bind_spell_mana_value(expr, spell_mana_value))
+            .collect()
+    };
+    match amount {
+        QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        } => QuantityExpr::Fixed {
+            value: i32::try_from(spell_mana_value).unwrap_or(i32::MAX),
+        },
+        QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => amount.clone(),
+        QuantityExpr::DivideRounded {
+            inner,
+            divisor,
+            rounding,
+        } => QuantityExpr::DivideRounded {
+            inner: bind(inner),
+            divisor: *divisor,
+            rounding: *rounding,
+        },
+        QuantityExpr::Offset { inner, offset } => QuantityExpr::Offset {
+            inner: bind(inner),
+            offset: *offset,
+        },
+        QuantityExpr::ClampMin { inner, minimum } => QuantityExpr::ClampMin {
+            inner: bind(inner),
+            minimum: *minimum,
+        },
+        QuantityExpr::Multiply { factor, inner } => QuantityExpr::Multiply {
+            factor: *factor,
+            inner: bind(inner),
+        },
+        QuantityExpr::Sum { exprs } => QuantityExpr::Sum {
+            exprs: bind_all(exprs),
+        },
+        QuantityExpr::UpTo { max } => QuantityExpr::UpTo { max: bind(max) },
+        QuantityExpr::Power { base, exponent } => QuantityExpr::Power {
+            base: *base,
+            exponent: bind(exponent),
+        },
+        QuantityExpr::Difference { left, right } => QuantityExpr::Difference {
+            left: bind(left),
+            right: bind(right),
+        },
+        QuantityExpr::Max { exprs } => QuantityExpr::Max {
+            exprs: bind_all(exprs),
+        },
     }
 }
 
