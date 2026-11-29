@@ -374,6 +374,40 @@ pub fn player_is_legal_target(
     player_is_legal_target_with_source_name(state, player, source_id, source_controller, None)
 }
 
+/// CR 113.7a + CR 608.2h: the characteristics a targeting source contributes
+/// to protection (CR 702.16b). A trigger reads the exact source that put it on
+/// the stack: live while it is still that object, otherwise its last known
+/// information as it left (a dies trigger's source, which may have been a
+/// Ring-bearer). Every other source is read live.
+fn source_projection_characteristics<'a>(
+    state: &'a GameState,
+    target_ctx: &'a super::filter::FilterContext,
+    source_id: ObjectId,
+) -> ProtectionSourceRef<'a> {
+    match target_ctx
+        .trigger_source
+        .map(|source| source.source_read(state))
+    {
+        Some(crate::types::game_state::TriggerSourceRead::ExactLive(obj)) => {
+            ProtectionSourceRef::Live(obj)
+        }
+        Some(crate::types::game_state::TriggerSourceRead::Latched(latched)) => {
+            ProtectionSourceRef::Lki(
+                crate::game::filter::exit_lki_for_incarnation(
+                    state,
+                    latched.identity.reference.object_id,
+                    latched.identity.reference.incarnation,
+                )
+                .unwrap_or(&latched.lki),
+            )
+        }
+        None => state
+            .objects
+            .get(&source_id)
+            .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+    }
+}
+
 /// CR 608.2h + CR 702.16: The name protection checks compare a target source against.
 /// A captured trigger source contributes its live name only while `ExactLive`;
 /// otherwise its last-known name. Without one, the live source object's name.
@@ -686,12 +720,15 @@ fn find_legal_targets_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b, Detection Tower):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
-    let source = BattlefieldTargetingSource::live(
-        state,
-        source_controller,
-        source_id,
-        source_projection_name,
-    );
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
 
@@ -834,12 +871,15 @@ fn has_legal_target_with_context(
     // enumeration and threaded into every `can_target` below (mirrors
     // `find_legal_targets_with_context`).
     let source_projection_name = source_projection_name(state, target_ctx, source_id);
-    let source = BattlefieldTargetingSource::live(
-        state,
-        source_controller,
-        source_id,
-        source_projection_name,
-    );
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
     if !explicit_zones.is_empty() {

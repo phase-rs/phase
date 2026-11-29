@@ -22,13 +22,16 @@ const LORD_ORACLE: &str = "Flying\nWraiths you control have protection from Ring
 const EOWYN_NAME: &str = "Éowyn, Fearless Knight";
 const EOWYN_ORACLE: &str = "Haste\nWhen Éowyn enters, exile target creature an opponent controls with greater power. Legendary creatures you control gain protection from each of that creature's colors until end of turn.";
 const SAMITE_ELDER_ORACLE: &str = "{T}: Choose target permanent you control. Creatures you control gain protection from each of that permanent's colors until end of turn.";
-const WUMPUS_ORACLE: &str =
-    "{B}: Thrashing Wumpus deals 1 damage to each creature and each player.";
-const PYROMANCER_ORACLE: &str = "{T}: Prodigal Pyromancer deals 1 damage to any target.";
+const WUMPUS_ORACLE: &str = "{B}: This creature deals 1 damage to each creature and each player.";
+const PYROMANCER_ORACLE: &str = "{T}: This creature deals 1 damage to any target.";
 const BIRTHDAY_ESCAPE_ORACLE: &str = "Draw a card. The Ring tempts you.";
 const ACT_OF_TREASON_ORACLE: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
 const DARKEST_HOUR_ORACLE: &str = "All creatures are black.";
-const SYNCHRONIZED_CHARGE_ORACLE: &str = "Distribute two +1/+1 counters among one or two target creatures you control. Creatures you control with counters on them gain vigilance and trample until end of turn.";
+const SYNCHRONIZED_CHARGE_ORACLE: &str = "Distribute two +1/+1 counters among one or two target creatures you control. Creatures you control with counters on them gain vigilance and trample until end of turn.\nHarmonize {4}{G} (You may cast this card from your graveyard for its harmonize cost. You may tap a creature you control to reduce that cost by {X}, where X is its power. Then exile this spell.)";
+const GOBLIN_ARSONIST_ORACLE: &str =
+    "When this creature dies, you may have it deal 1 damage to any target.";
+const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
+const ONE_WITH_THE_STARS_ORACLE: &str = "Enchant creature or enchantment\nEnchanted permanent is an enchantment and loses all other card types. (It still has its abilities, but it's no longer a creature.)";
 
 fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
     types
@@ -543,8 +546,9 @@ fn synchronized_charge_grants_every_creature_you_control_with_counters_not_only_
         .add_creature(P0, "Creature without counters", 2, 2)
         .id();
     let charge = scenario
-        .add_spell_to_hand_from_oracle(P0, "Synchronized Charge", false, SYNCHRONIZED_CHARGE_ORACLE)
+        .add_spell_to_hand(P0, "Synchronized Charge", false)
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .from_oracle_text_with_keywords(&["Harmonize"], SYNCHRONIZED_CHARGE_ORACLE)
         .id();
     let mut runner = scenario.build();
 
@@ -564,4 +568,122 @@ fn synchronized_charge_grants_every_creature_you_control_with_counters_not_only_
         assert!(kws.contains(&Keyword::Trample), "{id:?}: {kws:?}");
     }
     assert!(!keywords(&runner, plain).contains(&Keyword::Trample));
+}
+
+#[test]
+fn a_dead_ring_bearers_trigger_cannot_target_a_wraith() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    let lord = add_lord(&mut scenario, P0);
+    let arsonist = scenario
+        .add_creature_from_oracle(P1, "Goblin Arsonist", 1, 1, GOBLIN_ARSONIST_ORACLE)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let bystander = scenario.add_creature(P0, "Bystander", 2, 2).id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .id();
+    let mut runner = scenario.build();
+    // Fixture: P1's Ring-bearer designation (CR 701.54a), as a temptation sets it.
+    runner.state_mut().ring_bearer.insert(P1, Some(arsonist));
+
+    runner.cast(shock).target_objects(&[arsonist]).commit();
+    let mut offered = None;
+    for _ in 0..24 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection {
+                player,
+                target_slots,
+                ..
+            } => {
+                assert_eq!(player, P1, "the Arsonist's controller chooses");
+                offered = Some(target_slots[0].legal_targets.clone());
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(bystander)],
+                    })
+                    .expect("the Arsonist's trigger may target another creature");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the Arsonist's damage");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .pass_holding_team()
+                    .expect("pass priority to resolve the stack");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+    let offered = offered.expect("reach guard: the Arsonist's dies trigger asked for a target");
+    assert_eq!(
+        runner.state().objects[&arsonist].zone,
+        engine::types::Zone::Graveyard,
+        "reach guard: Shock killed the Ring-bearer"
+    );
+    // CR 702.16b + CR 113.7a: the departed source is read as it last existed,
+    // when it was a Ring-bearer.
+    assert!(
+        !offered.contains(&TargetRef::Object(lord)),
+        "the dead Ring-bearer's trigger must not target Lord of the Nazgûl: {offered:?}"
+    );
+    assert!(offered.contains(&TargetRef::Object(bystander)));
+    assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
+}
+
+#[test]
+fn a_ring_bearer_that_stops_being_a_creature_is_still_a_ring_bearer() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+        ]),
+    );
+    add_lord(&mut scenario, P0);
+    let wraith = add_wraith(&mut scenario, P0);
+    let pyromancer = scenario
+        .add_creature_from_oracle(P0, "Prodigal Pyromancer", 1, 1, PYROMANCER_ORACLE)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    scenario.add_card_to_library_top(P0, "Island");
+    let escape = add_birthday_escape(&mut scenario, P0);
+    let stars = scenario
+        .add_spell_to_hand_from_oracle(P0, "One with the Stars", false, ONE_WITH_THE_STARS_ORACLE)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}"))
+        .from_oracle_text_with_keywords(&["enchant"], ONE_WITH_THE_STARS_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    tempt_onto(&mut runner, escape, pyromancer);
+    runner.cast(stars).target_objects(&[pyromancer]).resolve();
+
+    assert!(
+        !runner.state().objects[&pyromancer]
+            .card_types
+            .core_types
+            .contains(&engine::types::card_type::CoreType::Creature),
+        "reach guard: One with the Stars made the Pyromancer a noncreature"
+    );
+    // CR 701.54a: only a new Ring-bearer or a control change ends the designation.
+    assert_eq!(
+        runner.state().ring_bearer.get(&P0).copied().flatten(),
+        Some(pyromancer)
+    );
+    assert!(
+        !may_target(&mut runner, pyromancer, wraith),
+        "a Ring-bearer that is no longer a creature still has the quality"
+    );
 }

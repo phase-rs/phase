@@ -103,7 +103,10 @@ pub(crate) fn complete_temptation(
 }
 
 /// CR 701.54e: A player's Ring-bearer designation is valid only while that
-/// creature remains on the battlefield under that player's control.
+/// permanent remains on the battlefield under that player's control.
+/// CR 701.54a + CR 701.54b: it ends only when another creature becomes that
+/// player's Ring-bearer or another player gains control of it, so a Ring-bearer
+/// that stops being a creature (One with the Stars) keeps the designation.
 pub(crate) fn is_current_ring_bearer(
     state: &GameState,
     player: PlayerId,
@@ -112,11 +115,10 @@ pub(crate) fn is_current_ring_bearer(
     if state.ring_bearer.get(&player).copied().flatten() != Some(object_id) {
         return false;
     }
-    state.objects.get(&object_id).is_some_and(|obj| {
-        obj.zone == Zone::Battlefield
-            && obj.controller == player
-            && obj.card_types.core_types.contains(&CoreType::Creature)
-    })
+    state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Battlefield && obj.controller == player)
 }
 
 pub(crate) fn ring_bearer_for(
