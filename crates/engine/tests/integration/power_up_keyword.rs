@@ -1073,6 +1073,7 @@ fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
     let warp = scenario.add_real_card(P0, "Time Warp", Zone::Hand, db());
+    // Probe A and Probe B are synthetic creatures, not printed cards; the nearest printed Power-up card is Human Torch, Johnny Storm (Power-up — {6}{R}).
     let probe_a = scenario
         .add_creature_from_oracle(
             P0,
@@ -1225,6 +1226,7 @@ fn kang_skipped_granted_turn_retires_the_ban() {
 
     let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
     scenario.add_real_card(P0, "Ugin's Nexus", Zone::Battlefield, db());
+    // Probe C is a synthetic creature, not a printed card; the nearest printed Power-up card is Human Torch, Johnny Storm (Power-up — {6}{R}).
     let probe = scenario
         .add_creature_from_oracle(
             P0,
