@@ -6,9 +6,10 @@ use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
-    ControllerRef, Duration, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
-    LibraryPosition, LibraryShuffleMode, OpponentMayScope, QuantityExpr, ResolvedAbility,
-    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
+    EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
+    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -444,6 +445,52 @@ pub(crate) fn resolve_enters_under_player(
     }
 }
 
+/// CR 609.3 + CR 402.3: a mandatory, rider-free hand pick takes what exists.
+///
+/// The printed hand class ("target opponent exiles two cards from their hand")
+/// lets its owner choose from however many cards the hand holds; a one-card
+/// hand still exiles that card (Aim for the Head, Vessel of Malignity, Witness
+/// the End rulings). This predicate is scoped to that mandatory, rider-free
+/// hand-origin exile only. A graveyard origin, an optional pick, an
+/// `optional_for` fan-out, and a rider that reads the pick's own outcome are
+/// outside this change's scope and keep their prior behavior unchanged; saying
+/// nothing about whether that behavior is right. (Egon, God of Death's counted
+/// graveyard exile is a resolution cost, CR 118.12 + CR 118.3, not evidence
+/// about ordinary graveyard-zone moves.)
+fn hand_pick_takes_what_exists(ability: &ResolvedAbility) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            ..
+        }
+    ) || ability.optional
+        || ability.optional_for.is_some()
+    {
+        return false;
+    }
+    let mut rider = ability.sub_ability.as_deref();
+    while let Some(node) = rider {
+        if node.condition.as_ref().is_some_and(reads_preceding_outcome) {
+            return false;
+        }
+        rider = node.sub_ability.as_deref();
+    }
+    true
+}
+
+/// CR 608.2c: "if you do" / "if you can't" riders gate on what the pick
+/// actually performed, so the pick's count cannot be clamped beneath them.
+fn reads_preceding_outcome(condition: &AbilityCondition) -> bool {
+    crate::types::ability::condition_depends_on_effect_performed(condition)
+        || matches!(
+            condition,
+            AbilityCondition::Not { condition }
+                if matches!(condition.as_ref(), AbilityCondition::ZoneChangedThisWay { .. })
+        )
+}
+
 /// CR 608.2c: Resolution-time choices use the resolved legal-cardinality bounds
 /// of the instruction, including a successful zero-card choice.
 fn resolution_choice_cardinality(
@@ -452,6 +499,27 @@ fn resolution_choice_cardinality(
     eligible_count: usize,
     up_to: bool,
 ) -> (usize, usize, bool) {
+    // CR 609.3: a mandatory, rider-free hand pick resolves its count against
+    // the hand's own population, so a short hand takes what exists instead of
+    // erroring out of `resolve_multi_target_bounds`. An unbound quantity (X, a
+    // named choice) keeps the ladder below.
+    if hand_pick_takes_what_exists(ability) {
+        if let Some(spec) = ability.multi_target.as_ref() {
+            if let Ok(bounds) = crate::game::ability_utils::resolve_multi_target_bounds(
+                state,
+                ability,
+                spec,
+                usize::MAX,
+            ) {
+                return (
+                    bounds.max.min(eligible_count),
+                    bounds.min.min(eligible_count),
+                    bounds.min != bounds.max,
+                );
+            }
+        }
+    }
+
     let Some(spec) = ability.multi_target.as_ref() else {
         // CR 608.2d: the singular return from a settled instruction result
         // requires choosing one card when a legal card is available.
@@ -5076,6 +5144,145 @@ mod tests {
         assert_eq!(
             exact_scoped_graveyard_exile_is_infeasible(&state, &ability),
             Some(false)
+        );
+    }
+
+    /// A mandatory resolution-time counted exile from `origin`, shaped like the
+    /// printed class ("exile two cards from their hand/graveyard"): the owner
+    /// chooses from the named zone, `ScopedPlayer` bound to its controller.
+    fn counted_zone_exile_ability(origin: Zone, optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(origin),
+                destination: Zone::Exile,
+                target: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer,
+                    },
+                    FilterProp::InZone { zone: origin },
+                ])),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 3 }));
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        ability.set_scoped_player_recursive(PlayerId(0));
+        ability
+    }
+
+    fn hand_cards(state: &mut GameState, count: usize) -> Vec<ObjectId> {
+        (0..count)
+            .map(|index| {
+                create_object(
+                    state,
+                    CardId(index as u64 + 1),
+                    PlayerId(0),
+                    format!("Hand Card {index}"),
+                    Zone::Hand,
+                )
+            })
+            .collect()
+    }
+
+    /// CR 609.3 + CR 402.3: a mandatory hand pick takes what exists. Three or
+    /// two eligible cards ask for exactly that many; one eligible card takes
+    /// the prompt-free single-eligible shortcut. Reverted, the exact-3 spec
+    /// errors at every population below three and nothing is exiled.
+    #[test]
+    fn counted_mandatory_hand_exile_takes_what_exists() {
+        for (eligible, expected) in [(3, 3), (2, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let cards = hand_cards(&mut state, eligible);
+            let ability = counted_zone_exile_ability(Zone::Hand, false);
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+            let WaitingFor::EffectZoneChoice {
+                player,
+                cards: offered,
+                count,
+                min_count,
+                up_to,
+                zone,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!(
+                    "{eligible} eligible cards must open a hand pick, got {:?}",
+                    state.waiting_for
+                );
+            };
+            assert_eq!(
+                (*player, *count, *min_count, *up_to, *zone),
+                (PlayerId(0), expected, expected, false, Zone::Hand),
+                "{eligible} eligible cards"
+            );
+            let mut offered_now = offered.to_vec();
+            let mut expected_cards = cards.clone();
+            offered_now.sort();
+            expected_cards.sort();
+            assert_eq!(offered_now, expected_cards, "the hand is the whole offer");
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let only = hand_cards(&mut state, 1)[0];
+        let ability = counted_zone_exile_ability(Zone::Hand, false);
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
+            "one eligible card takes the single-eligible shortcut, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(state.objects[&only].zone, Zone::Exile);
+        assert!(!state.cost_payment_failed_flag);
+    }
+
+    /// CR 609.3 + CR 402.3: the clamp predicate is scoped to the mandatory,
+    /// rider-free hand-origin exile. A graveyard origin and the optional and
+    /// outcome-reading rider shapes are outside this change's scope, so each
+    /// row asserts only that [`hand_pick_takes_what_exists`] is false for it,
+    /// not what those shapes should do.
+    #[test]
+    fn hand_pick_clamp_predicate_declines_graveyard_optional_and_rider_shapes() {
+        assert!(
+            hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, false)),
+            "the mandatory hand pick is the clamp's subject"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Graveyard, false)),
+            "a graveyard origin is outside the hand class"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, true)),
+            "an optional hand pick keeps its own offer gate"
+        );
+
+        // Hand with an "if you can't" rider: the rider reads the outcome.
+        let mut ridered = counted_zone_exile_ability(Zone::Hand, false);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+        rider.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Exile),
+            }),
+        });
+        ridered.sub_ability = Some(Box::new(rider));
+        assert!(
+            !hand_pick_takes_what_exists(&ridered),
+            "a rider that reads the pick's outcome keeps its own gate"
         );
     }
 
