@@ -455,3 +455,60 @@ fn raptor_energy_cast_of_a_split_card_pays_the_chosen_half() {
         table.runner.state().waiting_for
     );
 }
+
+/// CR 709.3a + CR 601.2f: the back half of a split card is judged and charged at
+/// its own mana value too. Turn // Burn: Turn ({2}{U}, mana value 3) can't be
+/// paid with {E}{E}, so Burn ({1}{R}, mana value 2) is the only half that can be
+/// elected, and casting it spends both energy.
+#[test]
+fn raptor_energy_cast_of_a_split_card_pays_the_back_half() {
+    let mut table = table("Turn");
+    cast_raptor_and_resolve_trigger(&mut table);
+    assert_eq!(
+        open_offer(&table.runner).map(|(card, _)| card),
+        Some(table.hit),
+        "the payable back half opens the offer, found {:?}",
+        table.runner.state().waiting_for
+    );
+
+    table
+        .runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the energy cast");
+    assert!(
+        !matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "Turn can't be paid, so no face choice is asked"
+    );
+    for _ in 0..10 {
+        if !matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            break;
+        }
+        table
+            .runner
+            .choose_first_legal_target()
+            .expect("Burn targets any target");
+    }
+    assert_eq!(
+        energy(&table.runner),
+        0,
+        "Burn costs {{E}}{{E}} for its own mana value 2, found {:?}",
+        table.runner.state().waiting_for
+    );
+    assert!(
+        table
+            .runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| table.runner.state().objects[&entry.source_id].name == "Burn"),
+        "Burn, the back half, is the spell cast"
+    );
+}
