@@ -45,6 +45,12 @@ vi.mock("framer-motion", async (importOriginal) => ({
   useReducedMotion: () => false,
 }));
 
+const slammed = vi.hoisted(() => ({ cancel: vi.fn() }));
+vi.mock("../CardSlamAnimation.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../CardSlamAnimation.tsx")>()),
+  cancelCardSlams: slammed.cancel,
+}));
+
 const X = 7;
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
@@ -98,5 +104,26 @@ describe("AnimationOverlay re-render", () => {
     rerender(<AnimationOverlay containerRef={containerRef} />);
 
     expect(particles.spellImpact).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends every lifted swing with its run, its session and its unmount", () => {
+    seedCast();
+    const view = render(<AnimationOverlay containerRef={containerRef} />);
+    slammed.cancel.mockClear();
+
+    act(() => useAnimationStore.getState().clearQueue());
+    expect(slammed.cancel).toHaveBeenCalled();
+
+    slammed.cancel.mockClear();
+    act(() =>
+      useGameStore.setState((state) => ({
+        gameSessionGeneration: state.gameSessionGeneration + 1,
+      })),
+    );
+    expect(slammed.cancel).toHaveBeenCalled();
+
+    slammed.cancel.mockClear();
+    view.unmount();
+    expect(slammed.cancel).toHaveBeenCalled();
   });
 });
