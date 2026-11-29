@@ -372,7 +372,9 @@ pub enum ParseCategory {
 pub struct GapDetail {
     /// Handler key in "Category:label" format (e.g., "Effect:unknown", "Trigger:ChangesZone").
     pub handler: String,
-    /// The Oracle text fragment that produced this gap.
+    /// The Oracle text fragment that produced this gap; for the deck-only
+    /// entry-projection labels, which no printed clause produces, the engine's
+    /// plain-English explanation instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_text: Option<String>,
     /// Typed reasons for this gap, one per contributing verdict. Omitted from the JSON
@@ -1705,6 +1707,7 @@ fn fmt_name_sticker_letter_count(stickers: &NameStickerSet, letters: &LetterQuer
             ObjectScope::OwnedLinkedExileCard => "in name stickers on owned linked-exiled card",
             ObjectScope::AmassedArmy => "in name stickers on amassed Army",
             ObjectScope::BatchSource => "in name stickers on batch source",
+            ObjectScope::RingBearer => "in name stickers on Ring-bearer",
             ObjectScope::ChainRootTarget => "in name stickers on chain-root target",
             ObjectScope::GrantingObject => "in name stickers on granting object",
             ObjectScope::SpecificObject { .. } => "in name stickers on bound object",
@@ -1791,6 +1794,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card",
                 ObjectScope::AmassedArmy => "amassed Army",
                 ObjectScope::BatchSource => "batch source",
+                ObjectScope::RingBearer => "Ring-bearer",
                 ObjectScope::ChainRootTarget => "chain-root target",
                 ObjectScope::GrantingObject => "granting object",
                 ObjectScope::SpecificObject { .. } => "bound object",
@@ -1822,6 +1826,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card's power".into(),
             ObjectScope::AmassedArmy => "amassed Army's power".into(),
             ObjectScope::BatchSource => "batch source's power".into(),
+            ObjectScope::RingBearer => "Ring-bearer's power".into(),
             ObjectScope::ChainRootTarget => "chain-root target's power".into(),
             ObjectScope::GrantingObject => "granting object's power".into(),
             ObjectScope::SpecificObject { .. } => "bound object's power".into(),
@@ -1839,6 +1844,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card's base power".into(),
             ObjectScope::AmassedArmy => "amassed Army's base power".into(),
             ObjectScope::BatchSource => "batch source's base power".into(),
+            ObjectScope::RingBearer => "Ring-bearer's base power".into(),
             ObjectScope::ChainRootTarget => "chain-root target's base power".into(),
             ObjectScope::GrantingObject => "granting object's base power".into(),
             ObjectScope::SpecificObject { .. } => "bound object's base power".into(),
@@ -1856,6 +1862,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card's toughness".into(),
             ObjectScope::AmassedArmy => "amassed Army's toughness".into(),
             ObjectScope::BatchSource => "batch source's toughness".into(),
+            ObjectScope::RingBearer => "Ring-bearer's toughness".into(),
             ObjectScope::ChainRootTarget => "chain-root target's toughness".into(),
             ObjectScope::GrantingObject => "granting object's toughness".into(),
             ObjectScope::SpecificObject { .. } => "bound object's toughness".into(),
@@ -1873,6 +1880,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card's mana value".into(),
             ObjectScope::AmassedArmy => "amassed Army's mana value".into(),
             ObjectScope::BatchSource => "batch source's mana value".into(),
+            ObjectScope::RingBearer => "Ring-bearer's mana value".into(),
             ObjectScope::ChainRootTarget => "chain-root target's mana value".into(),
             ObjectScope::GrantingObject => "granting object's mana value".into(),
             ObjectScope::SpecificObject { .. } => "bound object's mana value".into(),
@@ -1891,6 +1899,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card's colors".into(),
             ObjectScope::AmassedArmy => "amassed Army's colors".into(),
             ObjectScope::BatchSource => "batch source's colors".into(),
+            ObjectScope::RingBearer => "Ring-bearer's colors".into(),
             ObjectScope::ChainRootTarget => "chain-root target's colors".into(),
             ObjectScope::GrantingObject => "granting object's colors".into(),
             ObjectScope::SpecificObject { .. } => "bound object's colors".into(),
@@ -1910,6 +1919,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             }
             ObjectScope::AmassedArmy => "typeline components on amassed Army".into(),
             ObjectScope::BatchSource => "typeline components on batch source".into(),
+            ObjectScope::RingBearer => "typeline components on Ring-bearer".into(),
             ObjectScope::ChainRootTarget => "typeline components on chain-root target".into(),
             ObjectScope::GrantingObject => "typeline components on granting object".into(),
             ObjectScope::SpecificObject { .. } => "typeline components on bound object".into(),
@@ -1927,6 +1937,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             ObjectScope::OwnedLinkedExileCard => "words in owned linked-exiled card's name".into(),
             ObjectScope::AmassedArmy => "words in amassed Army's name".into(),
             ObjectScope::BatchSource => "words in batch source's name".into(),
+            ObjectScope::RingBearer => "words in Ring-bearer's name".into(),
             ObjectScope::ChainRootTarget => "words in chain-root target's name".into(),
             ObjectScope::GrantingObject => "words in granting object's name".into(),
             ObjectScope::SpecificObject { .. } => "words in bound object's name".into(),
@@ -1946,6 +1957,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 ObjectScope::OwnedLinkedExileCard => "owned linked-exiled card",
                 ObjectScope::AmassedArmy => "amassed Army",
                 ObjectScope::BatchSource => "batch source",
+                ObjectScope::RingBearer => "Ring-bearer",
                 ObjectScope::ChainRootTarget => "chain-root target",
                 ObjectScope::GrantingObject => "granting object",
                 ObjectScope::SpecificObject { .. } => "bound object",
@@ -2176,6 +2188,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             )
         }
         QuantityRef::CrimesCommittedThisTurn => "crimes committed this turn".into(),
+        QuantityRef::RingTemptCount => "completed Ring temptations".into(),
         QuantityRef::EnergyPaidOrLostThisTurn => "energy paid or lost this turn".into(),
         QuantityRef::BendTypesThisTurn => "distinct bend types this turn".into(),
         QuantityRef::LifeGainedThisTurn { player } => {
@@ -4242,7 +4255,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("count".into(), count.to_string()));
             d.push(("zone".into(), fmt_zone(zone)));
         }
-        Effect::RememberCard { target } => {
+        Effect::RememberCard { target, .. } => {
             d.push(("target".into(), fmt_target(target)));
         }
         Effect::ForEachCategory { category, action, .. } => {
@@ -5199,6 +5212,7 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
+            | ObjectScope::RingBearer
             | ObjectScope::ChainRootTarget
             | ObjectScope::GrantingObject
             | ObjectScope::SpecificObject { .. } => format!("target is {}", fmt_target(filter)),
@@ -7855,8 +7869,7 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
             &valid_subtypes,
         );
         let supported = coverage.is_supported();
-        let mut gap_details = public_gap_details(&coverage.gaps);
-        explain_blank_gaps(key, face, &coverage.parse_details, &mut gap_details);
+        let gap_details = coverage.explained_gap_details(key, face);
         let gap_count = gap_details.len();
 
         for gap in &coverage.gaps {
@@ -8327,6 +8340,17 @@ impl CardFaceCoverage {
     pub fn gap_handlers(&self) -> Vec<String> {
         self.gaps.iter().map(|gap| gap.handler.clone()).collect()
     }
+
+    /// The gaps in the published-report shape, each naming WHAT is unsupported:
+    /// the printed clause, the census-cited misparse clauses, or the unhandled
+    /// feature ([`explain_blank_gaps`]). `key` is the face's export key, the one
+    /// the confirmed-misparse list is looked up by. Shared by the coverage report
+    /// and the deck-compatibility verdict, so both say the same thing.
+    pub fn explained_gap_details(&self, key: &str, face: &CardFace) -> Vec<GapDetail> {
+        let mut details = public_gap_details(&self.gaps);
+        explain_blank_gaps(key, face, &self.parse_details, &mut details);
+        details
+    }
 }
 
 /// Whether the CR 614.12 entry-projection check participates in a coverage verdict.
@@ -8610,13 +8634,45 @@ fn clause_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String>
 }
 
 /// The text that says what a gap with no recorded source fragment concerns, most
-/// specific first: the printed lines a silent drop left uncovered; the phrase or
-/// feature its own diagnosis names; the printed line holding the text in its
-/// handler's argument (`Static:Unrecognized(...)`) or its label (`Keyword:X`);
-/// and last the handler itself, so the text is never empty.
+/// specific first: the engine's plain-English explanation for the deck-only
+/// entry-projection labels (they name no printed clause); the printed lines a
+/// silent drop left uncovered, with die-result table rows left out (the parse
+/// may handle them, but in an order or form the engine does not run faithfully,
+/// so naming one, or calling it unhandled, would show a false reason) — when
+/// nothing but table rows was dropped, a note says they are not applied as
+/// written; the phrase or feature its own diagnosis names;
+/// the printed line holding the text in its handler's argument
+/// (`Static:Unrecognized(...)`) or its label (`Keyword:X`); and last the
+/// handler itself, so the text is never empty.
 fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String {
+    // The report never emits these two deck-only labels, so nothing else here
+    // has ever described them; say what the projection limit means.
+    if gap.handler == ENTRY_PROJECTION_GAP {
+        return "This permanent makes a choice as it enters (such as a creature type) and has \
+                static abilities that may write the chosen value into a characteristic (such \
+                as adding the chosen creature type to creatures you control, or a chosen \
+                colour's protection), a change the engine's entry projection cannot yet \
+                prove, so an entry consumer may see unprojected values (CR 614.12)"
+            .to_string();
+    }
+    if gap.handler == ENTRY_CONSUMER_GAP {
+        return "This permanent's entry replacement or enters-with-counters static reads a characteristic of an entering permanent (such as power or toughness) that the engine's entry projection does not yet apply, so an entrant's own static abilities may change it unseen (CR 614.12)".to_string();
+    }
+    // A die-result table row is reported uncovered even when the parser
+    // attributed it in the wrong order, so naming one would show a false
+    // reason, and calling it unhandled would be equally false. Show the real
+    // dropped clauses when there are any; only when the drop is nothing but
+    // table rows does the note stand in for them.
     if gap.handler.starts_with("SilentDrop:") && !dropped.is_empty() {
-        return dropped.join(" / ");
+        let (table_rows, others): (Vec<&str>, Vec<&str>) = dropped
+            .iter()
+            .copied()
+            .partition(|&line| is_die_result_row(line));
+        if !others.is_empty() {
+            return others.join(" / ");
+        }
+        debug_assert!(!table_rows.is_empty(), "non-empty drop has no lines");
+        return "A printed result-table row is not applied as written: the parse may handle it, but in an order or form the engine does not run faithfully".to_string();
     }
     if let Some(phrase) = gap.diagnoses.iter().find_map(GapDiagnosis::phrase) {
         return phrase.to_string();
@@ -8652,11 +8708,23 @@ fn blank_gap_text(gap: &GapDetail, lines: &[String], dropped: &[&str]) -> String
     }
 }
 
+/// Whether `line` is a die-result result-table row written in pipe form: a line
+/// with a " | " separator whose left side is neither an attraction "N—M" row
+/// nor a level-up "N+" / "N-M" row, so the pipe separates a printed die result
+/// from its instruction (Druid of the Emerald Grove's "9 or less | …").
+fn is_die_result_row(line: &str) -> bool {
+    if !line.contains(" | ") {
+        return false;
+    }
+    let lower = line.to_lowercase();
+    !is_attraction_line(&lower) && !is_level_effect_line(&lower)
+}
+
 /// Show WHAT a confirmed misparse got wrong, in the standard gap shape: the
 /// census-cited clauses become the gap's `source_text` and one typed
 /// `GapDiagnosis::Misparse` each. The runtime gap label stays prose-free
-/// (`MisparseClass::handler`); only the published report carries the clauses,
-/// looked up by the exact export key.
+/// (`MisparseClass::handler`). The coverage report and the deck compatibility
+/// verdict both carry the clauses, looked up by the exact export key.
 fn attach_misparse_clauses(key: &str, face: &CardFace, gap_details: &mut [GapDetail]) {
     let Some(class) = face.metadata.confirmed_misparse else {
         return;
@@ -9255,7 +9323,11 @@ fn check_replacements(
             );
         });
 
-        if let Some(ReplacementCondition::Unrecognized { ref text }) = def.condition {
+        if let Some(text) = def
+            .condition
+            .as_ref()
+            .and_then(ReplacementCondition::first_unrecognized)
+        {
             let label = format!("Replacement:Unrecognized({})", truncate_label(text, 60));
             if !missing.contains(&label) {
                 missing.push(label);
@@ -11990,6 +12062,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::EnteredThisTurn { .. }
         | QuantityRef::SacrificedThisTurn { .. }
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -12278,6 +12351,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardPower", Unhandled),
             ObjectScope::AmassedArmy => ("AmassedArmyPower", Handled),
             ObjectScope::BatchSource => ("BatchSourcePower", Handled),
+            ObjectScope::RingBearer => ("RingBearerPower", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12298,6 +12372,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardBasePower", Unhandled),
             ObjectScope::AmassedArmy => ("AmassedArmyBasePower", Handled),
             ObjectScope::BatchSource => ("BatchSourceBasePower", Handled),
+            ObjectScope::RingBearer => ("RingBearerBasePower", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12318,6 +12393,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardToughness", Unhandled),
             ObjectScope::AmassedArmy => ("AmassedArmyToughness", Handled),
             ObjectScope::BatchSource => ("BatchSourceToughness", Handled),
+            ObjectScope::RingBearer => ("RingBearerToughness", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12338,6 +12414,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardManaValue", Handled),
             ObjectScope::AmassedArmy => ("AmassedArmyManaValue", Handled),
             ObjectScope::BatchSource => ("BatchSourceManaValue", Handled),
+            ObjectScope::RingBearer => ("RingBearerManaValue", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12362,6 +12439,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardColorCount", Handled),
             ObjectScope::AmassedArmy => ("AmassedArmyObjectColorCount", Handled),
             ObjectScope::BatchSource => ("BatchSourceObjectColorCount", Handled),
+            ObjectScope::RingBearer => ("RingBearerObjectColorCount", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12382,6 +12460,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::OwnedLinkedExileCard => ("OwnedLinkedExileCardNameWordCount", Handled),
             ObjectScope::AmassedArmy => ("AmassedArmyObjectNameWordCount", Handled),
             ObjectScope::BatchSource => ("BatchSourceObjectNameWordCount", Handled),
+            ObjectScope::RingBearer => ("RingBearerObjectNameWordCount", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12406,6 +12485,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ObjectScope::EventSource => ("EventSourceNameStickerLetterCount", Handled),
             ObjectScope::EventTarget => ("EventTargetNameStickerLetterCount", Handled),
             ObjectScope::BatchSource => ("BatchSourceNameStickerLetterCount", Handled),
+            ObjectScope::RingBearer => ("RingBearerNameStickerLetterCount", Handled),
             // `object_for_scope` has no referent for this scope → fail-closed 0.
             ObjectScope::CostPaidObject => ("CostPaidObjectNameStickerLetterCount", Unhandled),
             // `object_for_scope` has no referent for this scope → fail-closed 0.
@@ -12443,6 +12523,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             }
             ObjectScope::AmassedArmy => ("AmassedArmyObjectTypelineComponentCount", Handled),
             ObjectScope::BatchSource => ("BatchSourceObjectTypelineComponentCount", Handled),
+            ObjectScope::RingBearer => ("RingBearerObjectTypelineComponentCount", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12471,6 +12552,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             }
             ObjectScope::AmassedArmy => ("AmassedArmyManaSymbolsInManaCost", Handled),
             ObjectScope::BatchSource => ("BatchSourceManaSymbolsInManaCost", Handled),
+            ObjectScope::RingBearer => ("RingBearerManaSymbolsInManaCost", Handled),
             // Fail-closed `=> 0` in `game/quantity.rs`: no card reads a
             // chain-root target's characteristics yet (CR 601.2c referent is
             // wired for `CountersOn` only).
@@ -12543,6 +12625,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::EnteredThisTurn { .. } => ("EnteredThisTurn", Handled),
         QuantityRef::SacrificedThisTurn { .. } => ("SacrificedThisTurn", Handled),
         QuantityRef::CrimesCommittedThisTurn => ("CrimesCommittedThisTurn", Handled),
+        QuantityRef::RingTemptCount => ("RingTemptCount", Handled),
         QuantityRef::EnergyPaidOrLostThisTurn => ("EnergyPaidOrLostThisTurn", Handled),
         QuantityRef::BendTypesThisTurn => ("BendTypesThisTurn", Handled),
         QuantityRef::LifeGainedThisTurn { .. } => ("LifeGainedThisTurn", Handled),
@@ -29905,6 +29988,47 @@ mod blank_gap_text_tests {
     }
 
     #[test]
+    fn silent_drop_does_not_name_a_die_result_table_row() {
+        // A table row the parser did handle in the wrong order reads uncovered,
+        // but naming it would claim a clause is unhandled when it is not.
+        let text = blank_gap_text(
+            &gap("SilentDrop:1_of_2", vec![]),
+            &lines(),
+            &["9 or less | Put those cards into your hand, then shuffle."],
+        );
+        assert_eq!(
+            text,
+            "A printed result-table row is not applied as written: the parse may handle it, but in an order or form the engine does not run faithfully"
+        );
+    }
+
+    #[test]
+    fn silent_drop_shows_real_clauses_beside_a_table_row() {
+        // The table row is omitted, but the other dropped clause is still the
+        // reason the gap exists and must be named.
+        let text = blank_gap_text(
+            &gap("SilentDrop:1_of_2", vec![]),
+            &lines(),
+            &[
+                "9 or less | Put those cards into your hand, then shuffle.",
+                "Flying",
+            ],
+        );
+        assert_eq!(text, "Flying");
+    }
+
+    #[test]
+    fn silent_drop_names_an_attraction_row() {
+        // An attraction row is not a die-result row, so it keeps its line.
+        let text = blank_gap_text(
+            &gap("SilentDrop:1_of_2", vec![]),
+            &lines(),
+            &["2\u{2014}9 | Gain 2 life."],
+        );
+        assert_eq!(text, "2\u{2014}9 | Gain 2 life.");
+    }
+
+    #[test]
     fn resolver_gap_names_its_family_and_feature() {
         let diagnosis = GapDiagnosis::Resolver {
             family: ResolverFeatureFamily::StaticCondition,
@@ -29931,6 +30055,18 @@ mod blank_gap_text_tests {
     fn handler_label_is_matched_case_insensitively_against_lines() {
         let text = blank_gap_text(&gap("Keyword:flying", vec![]), &lines(), &[]);
         assert_eq!(text, "Flying");
+    }
+
+    #[test]
+    fn deck_only_entry_gaps_carry_a_specific_explanation() {
+        for handler in [ENTRY_PROJECTION_GAP, ENTRY_CONSUMER_GAP] {
+            let text = blank_gap_text(&gap(handler, vec![]), &lines(), &[]);
+            assert!(text.contains("CR 614.12"), "{handler}: {text}");
+            assert!(
+                !text.contains(handler),
+                "{handler} must not fall back to its handler label: {text}"
+            );
+        }
     }
 
     #[test]

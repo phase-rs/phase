@@ -1255,6 +1255,10 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        /// CR 119.3: the life gained (positive) or lost (negative). The rules
+        /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
+        /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
+        /// counters carry the whole amount.
         amount: i32,
         /// CR 119.1 + CR 119.3: the player's own life total once this change has
         /// been applied. Emitted so a presentation layer animating a run of life

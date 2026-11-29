@@ -18159,6 +18159,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::EnteredThisTurn { .. }
         | QuantityRef::SacrificedThisTurn { .. }
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -24176,11 +24177,14 @@ fn refine_put_at_library_position(
                 .parse(lower.as_str())
                 .ok()?;
             // Isolate the noun phrase before the first positional terminator;
-            // the remainder is the placement tail.
+            // the remainder is the placement tail. The bare " on the bottom"
+            // (no "of <library>") is the abbreviated placement, tried last so
+            // the full " on the bottom of" form keeps its own tail.
             let (placement_tail, before) = alt((
                 take_until::<_, _, OracleError<'_>>(" on top of"),
                 take_until(" on the bottom of"),
                 take_until(" into "),
+                take_until(" on the bottom"),
             ))
             .parse(after_put)
             .ok()?;
@@ -27468,6 +27472,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::EnteredThisTurn { .. }
             | QuantityRef::SacrificedThisTurn { .. }
             | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::LifeGainedThisTurn { .. }
@@ -57688,6 +57693,107 @@ fn parse_effect_chain_ir_body(
             });
         let effective_prev_effect =
             absorbed_choice_prev.or_else(|| non_absorbed.first().map(|c| effective_effect_of(c)));
+        // CR 608.2c + CR 608.2d: After placing part of a looked-at pile,
+        // select the next cards from the remaining pile before moving them.
+        // The pile is the nearest earlier published batch, and it must be a
+        // look that names no remainder destination, so its unchosen cards stay
+        // in the library. `DigRestRemainder` is only lowered at assembly, so
+        // here the declared fact is the absent `rest_destination`.
+        let looked_at_pile_stays_in_library = || {
+            non_absorbed
+                .iter()
+                .skip(1)
+                .find(|clause| {
+                    matches!(effective_effect_of(clause), Effect::Dig { .. })
+                        || classify_latest_bare_card_publisher_in_clause(&clause.parsed).is_some()
+                        || clause_ir_is_exile_producer(clause)
+                })
+                .is_some_and(|look| {
+                    matches!(
+                        effective_effect_of(look),
+                        Effect::Dig {
+                            rest_destination: None,
+                            ..
+                        }
+                    )
+                })
+        };
+        if matches!(
+            effective_prev_effect,
+            Some(Effect::PutAtLibraryPosition {
+                target: TargetFilter::TrackedSet { .. },
+                position: crate::types::ability::LibraryPosition::Bottom,
+                ..
+            })
+        ) && looked_at_pile_stays_in_library()
+        {
+            if let Some((count, _)) =
+                nom_on_lower(normalized_text, &normalized_text.to_lowercase(), |input| {
+                    all_consuming(preceded(
+                        tag("exile "),
+                        terminated(imperative::parse_counted_group_anaphor, opt(tag(" cards"))),
+                    ))
+                    .parse(input)
+                })
+            {
+                if let Effect::ChangeZone {
+                    origin,
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                } = &mut clause.effect
+                {
+                    *origin = Some(Zone::Library);
+                    let move_effect = std::mem::replace(
+                        &mut clause.effect,
+                        Effect::ChooseFromZone {
+                            count,
+                            zone: Zone::Library,
+                            additional_zones: Vec::new(),
+                            zone_owner: Default::default(),
+                            filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                                vec![FilterProp::InZone {
+                                    zone: Zone::Library,
+                                }],
+                            ))),
+                            chooser: Default::default(),
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            reciprocal_role: None,
+                            gather_role: None,
+                            up_to: false,
+                            selection: Default::default(),
+                            constraint: None,
+                        },
+                    );
+                    clause.sub_ability = Some(Box::new(AbilityDefinition::new(kind, move_effect)));
+                }
+            }
+        }
+        if let Effect::GrantCastingPermission { target, .. } = &mut clause.effect {
+            if matches!(target, TargetFilter::TrackedSet { .. })
+                && matches!(
+                    effective_prev_effect,
+                    Some(Effect::ChangeZone {
+                        origin: Some(Zone::Library),
+                        destination: Zone::Exile,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    })
+                )
+                && non_absorbed.first().is_some_and(|previous| {
+                    matches!(
+                        previous.parsed.effect,
+                        Effect::ChooseFromZone {
+                            zone: Zone::Library,
+                            candidate_source: ZoneChoiceCandidateSource::Tracked,
+                            ..
+                        }
+                    )
+                })
+            {
+                *target = exiled_caused_tracked_set();
+            }
+        }
         // CR 701.24c + CR 608.2c: "then shuffle(s) the rest into their library"
         // directly after a `RevealUntil` whose rest pile went into the library
         // shuffles that library — the revealing player's (Transmogrify, Blessed
@@ -59447,6 +59553,13 @@ fn try_parse_put_zone_change_parts(
                 },
                 None => target,
             };
+            // CR 401.4 + CR 608.2c: a "this way" set placed on top of or on the
+            // bottom of a library ("the other cards they revealed this way" —
+            // Gift of Perfection) moves as one batch, exactly like the "all"
+            // form, so it takes the mass branch, which keeps the library
+            // position and the ordering instruction.
+            let is_mass = is_mass
+                || (is_tracked_anaphor && matches!(needle, " on the bottom of" | " on top of"));
             // CR 406.6 + CR 607.1/607.2a (#5577): a singular "the exiled card"
             // anaphor in a `ChangeZoneAll` "put" clause whose exile was made in a
             // SEPARATE, earlier resolution must bind durably to `ExiledBySource`,
