@@ -1424,14 +1424,17 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
 /// `resolve`.
 pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
     for owner in state.live_pending_cast_owners() {
-        if let Some(pending) = state.pending_cast_at_mut(owner) {
+        state.edit_pending_cast_at(owner, |pending| {
             migrate_look_and_split_exile_chain(&mut pending.ability);
-        }
+        });
     }
-    for entry in state.stack.iter_mut() {
-        if let Some(ability) = entry.ability_mut() {
-            migrate_look_and_split_exile_chain(ability);
-        }
+    let entries: Vec<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
+    for id in entries {
+        crate::game::stack::edit_stack_entry(state, id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                migrate_look_and_split_exile_chain(ability);
+            }
+        });
     }
     for frame in state.resolution_stack.ability_continuations_mut() {
         migrate_look_and_split_exile_chain(&mut frame.pending.chain);

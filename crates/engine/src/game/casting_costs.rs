@@ -14815,6 +14815,7 @@ pub(super) fn activation_tap_x_max(
                 requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
                 filter,
             } => Some(count(filter)),
+            #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
             AbilityCost::Composite { costs } => {
                 costs.iter().filter_map(|leg| bound(leg, count)).min()
             }

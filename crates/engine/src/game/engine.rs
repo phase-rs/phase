@@ -9495,7 +9495,8 @@ pub(super) fn finish_trigger_construction_at_priority_boundary(
     let construction_held_completed_payment_frame = state
         .active_repeated_optional_payment_frame()
         .is_some_and(|frame| frame.pending.is_none());
-    state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
+    let next = triggers::finish_trigger_construction_action(state, events, produced);
+    state.set_waiting_for(next);
     if construction_held_completed_payment_frame {
         resume_pending_continuation_if_priority(state, events)?;
     }

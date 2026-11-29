@@ -11050,6 +11050,9 @@ fn replacement_condition_comparators(
                 replacement_condition_comparators(condition, out);
             }
         }
+        ReplacementCondition::Not { condition } => {
+            replacement_condition_comparators(condition, out)
+        }
         // A player count changes only when a player leaves, which already ends a segment.
         ReplacementCondition::UnlessMultipleOpponents
         | ReplacementCondition::UnlessYourTurn
