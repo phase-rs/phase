@@ -11464,6 +11464,7 @@ mod counter_event_amount_tests {
             counter_type: CounterType::Plus1Plus1,
             count,
             actor: PlayerId(0),
+            instruction_lead: None,
         }
     }
 
