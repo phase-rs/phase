@@ -29934,10 +29934,10 @@ mod typed_protection_fence_tests {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
     }
 
-    /// The printed card whose quality is a typed object description the matcher
-    /// reads from the source is no longer flagged. A granted quality and the
-    /// hidden-zone-fragile printed qualities are FENCED (asserted below); the
-    /// granted case carries a neutral label because the name is only a label.
+    /// A face whose quality is a typed object description the matcher reads
+    /// from the source is no longer flagged. A granted quality and the
+    /// hidden-zone-fragile printed qualities are FENCED (asserted below); every
+    /// inline face carries a neutral label because the name is only a label.
     #[test]
     fn lowered_typed_qualities_are_not_flagged_inert() {
         use crate::types::card_type::Supertype;
@@ -29953,7 +29953,7 @@ mod typed_protection_fence_tests {
         );
         let cases: [PrintedCard<'_>; 1] = [
             (
-                "Ronom Hulk",
+                "Synthetic Snow Protection Face",
                 "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
                 &["Cumulative upkeep", "Protection"],
                 &["Creature"],
@@ -30022,10 +30022,11 @@ mod typed_protection_fence_tests {
             "the fenced grant must stay flagged {TAG}"
         );
         // CR 810: "creatures your opponents control" needs the team topology the
-        // protection check lacks, so Crypsis stays raw text and flagged.
+        // protection check lacks, so the opponent-controller quality stays raw
+        // text and flagged.
         assert!(
             features_of(&parsed_face(
-                "Crypsis",
+                "Synthetic Opponent-Controller Quality Face",
                 "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
                 &[],
                 &["Instant"],

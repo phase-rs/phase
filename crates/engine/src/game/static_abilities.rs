@@ -2483,10 +2483,11 @@ pub fn all_preventing_player_protection_qualities(
 /// CR 400.7 + CR 608.2h: applies only to the fail-closed name-only read — a
 /// pinned incarnation with no live match and no exit last-known information,
 /// and no latched name. `zones::apply_zone_exit_cleanup`'s `capture_exit_lki`
-/// records an exit snapshot for every departure from Battlefield, Exile,
-/// Stack, and Graveyard, so `NameOnly` with a live storage object of a
-/// different incarnation means the pinned incarnation left a hidden zone (hand
-/// or library) and never had a controller. The storage object under the same
+/// records an exit snapshot for every departure from Battlefield, Exile, and
+/// Graveyard, and for a Stack departure unless the incarnation already has
+/// one, so `NameOnly` with a live storage object of a different incarnation
+/// means the pinned incarnation left a hidden zone (hand or library) and never
+/// had a controller. The storage object under the same
 /// `ObjectId` is the same card, whose owner never changes, so a pinned hand
 /// incarnation reanimated by Shallow Grave in response to its Channel ability
 /// still answers with its owner.
@@ -4706,7 +4707,7 @@ mod tests {
             "CR 108.4a + CR 702.16k: the discarded card's owner is its source player"
         );
         assert!(
-            qualities(&state, Some("Ghost-Lit Raider")).is_empty(),
+            qualities(&state, Some("Synthetic Discarded Channel Card")).is_empty(),
             "a latched source name is not the fail-closed shape; no owner fallback"
         );
 
