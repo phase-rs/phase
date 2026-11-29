@@ -31328,12 +31328,14 @@ mod tests {
 
     /// CR 706.1: "roll a <die> plus an additional <die> for each <quantity>"
     /// rolls one die plus one per counted unit, only when both phrases name the
-    /// same die.
+    /// same die. Mr. House, President and CEO prints the shape.
     #[test]
     fn roll_a_die_plus_an_additional_die_for_each() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric, QuantityRef};
         let def = super::super::parse_effect_chain(
-            "Roll a d6 plus an additional d6 for each card in your hand.",
-            AbilityKind::Spell,
+            "Roll a six-sided die plus an additional six-sided die for each mana from \
+             Treasures spent to activate this ability.",
+            AbilityKind::Activated,
         );
         match &*def.effect {
             Effect::RollDie { count, sides, .. } => {
@@ -31343,13 +31345,24 @@ mod tests {
                     QuantityExpr::Sum { exprs }
                         if exprs.len() == 2
                             && exprs[0] == QuantityExpr::Fixed { value: 1 }
-                            && matches!(exprs[1], QuantityExpr::Ref { .. })
+                            && matches!(
+                                exprs[1],
+                                QuantityExpr::Ref {
+                                    qty: QuantityRef::ManaSpentToCast {
+                                        scope: CastManaObjectScope::ResolvingActivation,
+                                        metric: CastManaSpentMetric::FromSource { .. },
+                                    },
+                                }
+                            )
                 ));
             }
             other => panic!("expected RollDie, got {other:?}"),
         }
+        // Synthetic control: no printed card mixes two kinds of dice in this
+        // shape (the nearest is Mr. House above, with two six-sided dice).
         assert!(super::try_parse_roll_die_plus_additional(
-            "roll a d6 plus an additional d20 for each card in your hand"
+            "roll a six-sided die plus an additional twenty-sided die for each mana from \
+             treasures spent to activate this ability"
         )
         .is_none());
     }
