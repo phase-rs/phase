@@ -1140,7 +1140,7 @@ pub(crate) fn concrete_library_owner(
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::SourceChosenPlayer
@@ -2954,7 +2954,7 @@ pub(crate) fn static_filter_matches(
                         // unresolvable here. Fail closed, as above.
                         crate::types::ability::ControllerRef::EventTargetController => false,
                         crate::types::ability::ControllerRef::ParentTargetOwner => false,
-                        crate::types::ability::ControllerRef::DefendingPlayer => false,
+                        crate::types::ability::ControllerRef::DefendingPlayer { .. } => false,
                         // CR 613.1: chosen-player scope has no static context here.
                         crate::types::ability::ControllerRef::SourceChosenPlayer => false,
                         // CR 109.4: Chosen-player scope has no static context.
