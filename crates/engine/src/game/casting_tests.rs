@@ -55897,12 +55897,17 @@ fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(1), None));
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(0), None));
 
-    // Advance to the opponent's next turn: the turn start arms the marker
-    // (UntilEndOfNextTurnOf{P1} -> EndOfTurn) in `begin_next_turn`.
-    state.active_player = PlayerId(1);
-    state.turn_number += 1;
+    // Advance to the opponent's next turn through the real turn boundary: the
+    // turn start arms the marker (UntilEndOfNextTurnOf{P1} -> EndOfTurn) in
+    // `begin_next_turn`. Driving `start_next_turn` (not the helper directly) keeps
+    // the test discriminating: dropping the call site there fails this assertion.
+    crate::game::turns::start_next_turn(&mut state, &mut events);
     let active = state.active_player;
-    crate::game::turns::arm_next_turn_restrictions(&mut state, active);
+    assert_eq!(
+        active,
+        PlayerId(1),
+        "reach guard: the opponent's next turn began"
+    );
 
     // Now the prohibited spell is rejected for the opponent during their own turn.
     assert!(

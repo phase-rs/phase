@@ -744,7 +744,7 @@ fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
 /// CR 500.7 + CR 514.2 + CR 602.5: Kang's "during that turn, power-up abilities
 /// can't be activated" scopes the prohibition to the GRANTED EXTRA TURN ONLY. The
 /// restriction is created pre-armed (`UntilEndOfNextTurnOf`) when Kang resolves on
-/// must stay DORMANT for the rest of turn N, arms (converts to
+/// turn N, it must stay DORMANT for the rest of turn N, arms (converts to
 /// `EndOfTurn`) at the extra turn's start, blocks power-up throughout that
 /// turn, then is pruned at the extra turn's cleanup.
 ///
