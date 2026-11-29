@@ -16951,8 +16951,10 @@ pub(super) fn is_trigger_construction_prompt(
 /// Each is a priority window for the player it names, so the construction
 /// recipient must not outlive the action. Named narrowing (CR 117.3c): the
 /// owed seat is dropped at these prompts; the answer resumes the prompt's own
-/// player, which need not be the announcer (same result as head cf09ef8cda). `RespondToPrecastCopyShortcut` is deliberately absent:
-/// it is produced only by the offer's own answer, never by the pass's terminal
+/// player, which need not be the announcer (the same result as before the
+/// settlement wrapper existed).
+///
+/// `RespondToPrecastCopyShortcut` is deliberately absent: it is produced only by the offer's own answer, never by the pass's terminal
 /// flush, so it cannot reach a finisher seam.
 fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
     matches!(
@@ -16976,7 +16978,8 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 /// action, so it is consumed here. Named narrowing (CR 117.3c): the owed seat
 /// is dropped at these prompts, because the answering action has no announcer
 /// to re-derive it from, so a non-active announcer's priority falls to the
-/// active seat after the answer. This is the same result as head cf09ef8cda.
+/// active seat after the answer. This is the same result as before the
+/// settlement wrapper existed.
 fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
     matches!(
         waiting_for,
@@ -17021,8 +17024,8 @@ fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor)
 ///    actions run first; it is parked as `StateBasedActionChoice` and placed by
 ///    the answering action's pass). A durable recipient left installed across
 ///    the answer would leak into an unrelated action, so it is consumed; the
-///    owed seat is dropped (a named narrowing, CR 117.3c, same result as head
-///    cf09ef8cda).
+///    owed seat is dropped (a named narrowing, CR 117.3c, same result as before
+///    the settlement wrapper existed).
 /// 5. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///

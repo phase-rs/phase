@@ -179,3 +179,113 @@ fn e1_evoke_variant_completion_owes_the_non_active_caster_priority() {
         "the construction finisher consumes the recipient"
     );
 }
+
+/// Synthetic untargeted cast observers with different effects: two of them,
+/// controlled by the same player, raise the CR 603.3b ordering prompt when one
+/// cast triggers both (identical triggers are not worth ordering).
+const GAIN_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, you gain 1 life.";
+const DRAIN_OBSERVER_ORACLE: &str =
+    "Whenever an opponent casts a spell, each opponent loses 1 life.";
+
+/// E2 (non-active announcer, pre-announcement prompt answer opens the ordering
+/// prompt): P1 casts Mulldrifter through the evoke `AlternativeCastChoice`
+/// while P0 controls two synthetic untargeted cast observers.
+///
+/// CR 603.3b: the one cast triggers both, so P0 orders them. CR 117.3c: P1 had
+/// priority when casting, so P1 is the announcer and is owed priority once the
+/// order is answered, not the active seat. The announcer here is known only from
+/// the stack entry the answer appended (`announcement_started_now_controller`),
+/// because a pre-announcement prompt has no carrier.
+#[test]
+fn e2_pre_announcement_answer_that_opens_an_order_prompt_keeps_the_announcer() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = scenario
+        .add_enchantment_from_oracle(P0, "Synthetic Cast Observer A", GAIN_OBSERVER_ORACLE)
+        .id();
+    let second = scenario
+        .add_enchantment_from_oracle(P0, "Synthetic Cast Observer B", DRAIN_OBSERVER_ORACLE)
+        .id();
+    scenario.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
+    let mulldrifter = scenario.add_real_card(P1, "Mulldrifter", Zone::Hand, db);
+    for _ in 0..5 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for (label, id) in [("A", first), ("B", second)] {
+        assert!(
+            !runner.state().objects[&id].trigger_definitions.is_empty(),
+            "REACH: observer {label}'s cast trigger parsed from its Oracle text"
+        );
+    }
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority in their own precombat main");
+    assert_priority(&runner, P1);
+    let card_id = runner.state().objects[&mulldrifter].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mulldrifter,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 announces Mulldrifter through the flash permission");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::AlternativeCastChoice { player, .. } if *player == P1
+        ),
+        "REACH: the pre-announcement prompt is the live wait, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("P1 announces the evoke alternative cost");
+
+    let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
+        panic!(
+            "REACH: the answer opens the observers' ordering prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the observers belong to the active player");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == mulldrifter),
+        "REACH: the evoke cast is on the stack: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        Some(P1),
+        "CR 117.3c: the announcer's seat is carried across the ordering prompt"
+    );
+
+    let order: Vec<usize> = (0..triggers.len()).collect();
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("P0 orders the observers");
+    assert_priority(&runner, P1);
+    assert_eq!(
+        triggered_count(&runner, first) + triggered_count(&runner, second),
+        2,
+        "CR 603.3b: both ordered observers are on the stack: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        construction_recipient(&runner),
+        None,
+        "the construction finisher consumes the recipient"
+    );
+}
