@@ -30,8 +30,6 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
-const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
-
 /// CR 117.3c + CR 603.3b: the durable construction recipient the engine
 /// persists across a trigger-construction prompt. The field is crate-private,
 /// so it is read through the authoritative state's serialized form.
