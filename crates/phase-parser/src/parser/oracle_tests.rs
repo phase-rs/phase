@@ -37488,6 +37488,11 @@ fn for_each_token_creation_with_an_unrelated_sibling_keeps_its_loop() {
 }
 
 /// CR 608.2h + CR 111.2: the engine freezes the counted population before creation, so a population the tokens join binds.
+/// No printed card has this text: the pairing sentence's only printed card is Ezuri's Predation ("For each creature your
+/// opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of
+/// those creatures."). It is also the nearest printed card: under Crafty Cutpurse ("each token that would be created under
+/// an opponent's control this turn is created under your control instead"), its Beasts join the population it counts
+/// (`ezuri_predation_pairing.rs`, V-F1).
 #[test]
 fn created_token_pairing_over_a_population_the_tokens_join_binds() {
     let oracle = "For each creature you control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
@@ -37543,7 +37548,9 @@ fn created_token_pairing_over_a_population_the_tokens_join_binds() {
 
 /// CR 701.7a fail-closed: a head that creates more than one token
 /// specification per member has no single created set "those tokens" names, so
-/// the pairing sentence stays unsupported.
+/// the pairing sentence stays unsupported. No printed card has this text; the
+/// nearest printed card is Ezuri's Predation, whose head creates one token
+/// specification ("create a 4/4 green Phyrexian Beast creature token").
 #[test]
 fn created_token_pairing_with_a_multi_member_head_fails_closed() {
     let oracle = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token and a Food token. Each of those tokens fights a different one of those creatures.";

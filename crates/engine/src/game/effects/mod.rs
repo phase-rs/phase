@@ -30244,7 +30244,7 @@ fn resolve_chain_body(
     // CR 608.2d + CR 701.14a: a paired Fight node's controller chooses which created
     // token fights which counted creature ("You choose which Beast is fighting which
     // creature an opponent controls."), one anchor at a time, while the instruction is
-    // applied, with no priority in between (CR 608.2c). The anchors are the side with
+    // applied, with no priority in between (CR 117.2e). The anchors are the side with
     // fewer open (current, unmatched) pins, recomputed at each step; the last pair is
     // bound without a prompt when exactly one open pin is left on each side; otherwise
     // the node parks with the prompt naming the anchor. Fight eligibility does not
