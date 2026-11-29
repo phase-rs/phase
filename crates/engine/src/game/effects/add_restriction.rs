@@ -151,18 +151,21 @@ fn fill_runtime_fields(
                 // CR 508.5 / CR 508.5a: capture the defending player as the
                 // restriction is created — they are fixed once attackers are
                 // declared (Xantid Swarm's "defending player can't cast spells").
-                // If the source has left combat before the trigger resolves,
-                // read the trigger event per CR 508.5.
+                // The attacker's current relation answers first (a reselected
+                // attack's new player, or the one recorded when it was removed
+                // from combat; CR 508.5), then the trigger event.
                 RestrictionPlayerScope::DefendingPlayer => {
-                    if let Some(defender) =
-                        crate::game::combat::resolve_defending_player(state, ability.source_id)
-                            .or_else(|| {
-                                super::myriad::defending_player_from_attack_event(
-                                    state.current_trigger_event.as_ref(),
-                                    ability.source_id,
-                                )
-                            })
-                    {
+                    if let Some(defender) = crate::game::combat::ability_defending_player(
+                        state,
+                        ability,
+                        crate::types::ability::AttackRelationReading::Current,
+                    )
+                    .or_else(|| {
+                        super::myriad::defending_player_from_attack_event(
+                            state.current_trigger_event.as_ref(),
+                            ability.source_id,
+                        )
+                    }) {
                         *affected_players = RestrictionPlayerScope::SpecificPlayer(defender);
                     }
                 }
@@ -245,14 +248,18 @@ fn fill_runtime_fields(
             // installer (fail-closed toward "you").
             Some(RestrictionPlayerScope::DefendingPlayer) => {
                 *protected_player = Some(
-                    crate::game::combat::resolve_defending_player(state, ability.source_id)
-                        .or_else(|| {
-                            super::myriad::defending_player_from_attack_event(
-                                state.current_trigger_event.as_ref(),
-                                ability.source_id,
-                            )
-                        })
-                        .unwrap_or(original_controller),
+                    crate::game::combat::ability_defending_player(
+                        state,
+                        ability,
+                        crate::types::ability::AttackRelationReading::Current,
+                    )
+                    .or_else(|| {
+                        super::myriad::defending_player_from_attack_event(
+                            state.current_trigger_event.as_ref(),
+                            ability.source_id,
+                        )
+                    })
+                    .unwrap_or(original_controller),
                 );
             }
             // CR 109.5 + CR 118.12: the per-iteration scoped player, as
