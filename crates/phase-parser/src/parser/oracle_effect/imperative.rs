@@ -12360,6 +12360,9 @@ pub(super) fn lower_put_counter_list(
                 target: later_target.clone(),
             },
         );
+        // CR 608.2c: each later kind is part of the one instruction the list's
+        // verb names, not an instruction of its own.
+        def.instruction_join = crate::types::ability::InstructionJoin::ListSlot;
         def.sub_ability = sub_ability;
         sub_ability = Some(Box::new(def));
     }

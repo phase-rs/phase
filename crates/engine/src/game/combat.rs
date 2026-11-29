@@ -12100,15 +12100,16 @@ mod tests {
     /// cannot type must WITHHOLD the defender exception, never grant it.
     ///
     /// Production (b)'s fallback was a BARE `StaticCondition::Unrecognized`, which
-    /// `evaluate_condition` reads as TRUE — so four corpus cards (Novice Knight,
-    /// Karsus Depthguard, Ichor Aberration, Surveillance Phantasm) attacked with no
-    /// regard for their printed gate. The fallback now routes through
-    /// `unenforceable_gate_marker`, whose `Not(Unrecognized)` reads FALSE while
-    /// coverage still reports the clause as an unimplemented gap.
+    /// `evaluate_condition` reads as TRUE, so a defender creature whose printed gate
+    /// the parser could not type attacked with no regard for that gate. The fallback
+    /// now routes through `unenforceable_gate_marker`, whose `Not(Unrecognized)`
+    /// reads FALSE while coverage still reports the clause as an unimplemented gap.
+    /// The fixture hand-builds the marker on a synthetic carrier rather than naming
+    /// a real card: a real card's name must never label a hand-built object, and no
+    /// printed card's unparseable gate is what this row checks.
     ///
-    /// This is the RUNTIME half of that fix: the parse-side shape is pinned by
-    /// `novice_knight_leading_condition_form_fails_closed`, but a condition shape
-    /// alone does not establish that the declaration is actually refused.
+    /// This is the RUNTIME half of that fix: a condition shape alone does not
+    /// establish that the declaration is actually refused.
     ///
     /// TWO-SIDED ON ONE CARRIER SHAPE: the inert marker withholds, and an anchored
     /// condition the engine CAN answer still offers on the same board. Without that
@@ -12117,7 +12118,7 @@ mod tests {
     fn unsupported_trailing_gate_on_the_defender_permission_fails_closed() {
         let mut state = setup_multiplayer_combat(3);
         dp_seed_attacked(&mut state, PlayerId(1), PlayerId(0));
-        let wall = dp_create_defender(&mut state, PlayerId(0), "Novice Knight");
+        let wall = dp_create_defender(&mut state, PlayerId(0), "Test Gated Defender");
         dp_push_static(
             &mut state,
             wall,
