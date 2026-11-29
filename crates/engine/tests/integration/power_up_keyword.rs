@@ -13,16 +13,20 @@
 //! power-up prohibition. CR 603.2c: Marvel Boy's dual-condition trigger
 //! fires once for each event.
 
-use engine::types::ability::AbilityTag;
+use engine::game::engine::EngineError;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityTag, GameRestriction, ProhibitedActivity, RestrictionExpiry};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 
+use crate::support::shared_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ExtraTurnId, ObjectId};
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 /// CR 602.5c: the activation counter is keyed by the resolved acquisition
 /// (provenance stamp + rules text + body fingerprint), not the index —
@@ -743,10 +747,10 @@ fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
 
 /// CR 500.7 + CR 514.2 + CR 602.5: Kang's "during that turn, power-up abilities
 /// can't be activated" scopes the prohibition to the GRANTED EXTRA TURN ONLY. The
-/// restriction is created pre-armed (`UntilEndOfNextTurnOf`) when Kang resolves on
-/// turn N, it must stay DORMANT for the rest of turn N, arms (converts to
-/// `EndOfTurn`) at the extra turn's start, blocks power-up throughout that
-/// turn, then is pruned at the extra turn's cleanup.
+/// restriction is bound (`UntilEndOfGrantedTurn`) to the extra turn the same
+/// resolution granted when Kang resolves on turn N; it stays DORMANT for the rest
+/// of turn N (the bound id is not the turn in progress), blocks power-up
+/// throughout that granted turn, then is pruned at its cleanup.
 ///
 /// This drives the full resolve→extra-turn→post-extra-turn pipeline. Discriminating
 /// (revert-failing) assertion: on the CREATION turn a controller-side power-up
@@ -756,8 +760,6 @@ fn advance_to_main_of_turn(runner: &mut GameRunner, target_turn: u32) {
 /// arming/pruning lifecycle.
 #[test]
 fn kang_prohibits_power_up_during_extra_turn_only() {
-    use engine::types::ability::{GameRestriction, ProhibitedActivity, RestrictionExpiry};
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -828,13 +830,14 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
 
     let creation_turn = runner.state().turn_number;
 
-    // Kang granted P0 an extra turn and added a power-up-scoped, pre-armed
-    // prohibition.
+    // Kang granted P0 an extra turn and added a power-up-scoped prohibition
+    // bound to that turn.
     assert!(
         runner.state().extra_turns.iter().any(|et| et.player == P0),
         "Kang must grant its controller an extra turn"
     );
-    let prohibition_is_prearmed = runner.state().restrictions.iter().any(|r| {
+    let granted_id = runner.state().extra_turns[0].id;
+    let prohibition_is_bound = runner.state().restrictions.iter().any(|r| {
         matches!(
             r,
             GameRestriction::ProhibitActivity {
@@ -842,15 +845,15 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
                     only_tag: Some(AbilityTag::PowerUp),
                     ..
                 },
-                expiry: RestrictionExpiry::UntilEndOfNextTurnOf { .. },
+                expiry: RestrictionExpiry::UntilEndOfGrantedTurn { turn },
                 ..
-            }
+            } if *turn == granted_id
         )
     });
     assert!(
-        prohibition_is_prearmed,
-        "Kang must add a power-up-scoped prohibition that is pre-armed \
-         (UntilEndOfNextTurnOf) on the creation turn"
+        prohibition_is_bound,
+        "Kang must bind its power-up prohibition to the extra turn this \
+         resolution granted (UntilEndOfGrantedTurn), not to a turn-start marker"
     );
 
     // === Step 1 (revert-failing): on the creation turn the prohibition is
@@ -866,12 +869,12 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
     assert!(
         creation_turn_attempt.is_ok(),
         "power-up must remain legal on the CREATION turn — Kang's prohibition is \
-         scoped to the extra turn only (pre-armed, not yet in force)"
+         scoped to the extra turn only (bound to that turn, not yet in force)"
     );
     runner.advance_until_stack_empty();
 
-    // === Step 2: enter the granted extra turn (N+1). Its turn start arms the
-    // prohibition (converts to EndOfTurn); power-up is now BLOCKED throughout.
+    // === Step 2: enter the granted extra turn (N+1). Its start makes the bound
+    // window hold; power-up is now BLOCKED throughout.
     advance_to_main_of_turn(&mut runner, creation_turn + 1);
     assert_eq!(
         runner.state().active_player,
@@ -946,113 +949,352 @@ fn kang_prohibits_power_up_during_extra_turn_only() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Kang skipped-extra-turn arming.
+// 8. Kang's "that turn" window — bound-turn and skipped-turn witnesses.
 // ---------------------------------------------------------------------------
 
-/// CR 500.7 + CR 500.11 + CR 614.10a + CR 514.2: the prohibition arms at the
-/// start of the restricted player's next turn (`turns::begin_next_turn`), not at
-/// the untap step. A granted extra turn that is SKIPPED before it begins does not
-/// arm it; the next real turn does, and that turn's cleanup prunes it. Driven
-/// through `start_next_turn` (past both turn-skip gates), never through
-/// `execute_untap`.
-#[test]
-fn kang_skipped_extra_turn_arms_only_on_the_next_real_turn() {
-    use engine::game::turns::{execute_cleanup, start_next_turn};
-    use engine::types::ability::{
-        GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
-    };
-    use engine::types::events::GameEvent;
-    use engine::types::game_state::ExtraTurn;
-    use engine::types::identifiers::ExtraTurnId;
-    use engine::types::statics::ActivationExemption;
+/// Printed Oracle text of the extra-turn skipper used by the skipped-turn
+/// witness (the same text the All in Good Time tests use).
+const UGINS_NEXUS: &str = "If a player would begin an extra turn, that player skips that turn instead.\nIf Ugin's Nexus would be put into a graveyard from the battlefield, instead exile it and take an extra turn after this one.";
 
+fn db() -> &'static engine::database::card_db::CardDatabase {
+    shared_card_db().expect("the committed integration card fixture is present")
+}
+
+/// Replace `player`'s mana pool with `blue` blue and `colorless` colorless units.
+fn refill_mana(runner: &mut GameRunner, player: PlayerId, blue: usize, colorless: usize) {
+    let pool = &mut runner.state_mut().players[player.0 as usize].mana_pool;
+    pool.clear();
+    for _ in 0..blue {
+        pool.add(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    }
+    for _ in 0..colorless {
+        pool.add(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+}
+
+/// Every installed `UntilEndOfGrantedTurn` restriction's bound turn identity.
+fn granted_turn_restriction_ids(runner: &GameRunner) -> Vec<ExtraTurnId> {
+    runner
+        .state()
+        .restrictions
+        .iter()
+        .filter_map(|r| match r {
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilEndOfGrantedTurn { turn },
+                ..
+            } => Some(*turn),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pass priority to `phase`, declaring no attackers/blockers and declining any
+/// Stasis upkeep `{U}` poll (its printed "sacrifice unless you pay"). Panics on
+/// any other prompt so an unhandled decision fails loudly.
+fn drive_to_priority(runner: &mut GameRunner, phase: Phase, what: &str) {
+    for _ in 0..400 {
+        if runner.state().phase == phase
+            && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .unwrap_or_else(|err| panic!("{what}: pass priority: {err:?}"));
+            continue;
+        }
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::OrderTriggers { ref triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::UnlessPayment { player, .. } => {
+                assert_eq!(player, P0, "{what}: the unless-payment poll belongs to P0");
+                GameAction::PayUnlessCost { pay: false }
+            }
+            ref other => panic!(
+                "{what}: unexpected prompt {other:?} in {:?} (turn {})",
+                runner.state().phase,
+                runner.state().turn_number,
+            ),
+        };
+        runner
+            .act(action)
+            .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+    }
+    panic!("{what}: never reached {phase:?}");
+}
+
+/// Advance to P0's next precombat main, declining Stasis's `{U}` poll.
+fn advance_to_p0_main_declining_stasis(runner: &mut GameRunner, what: &str) {
+    for _ in 0..8 {
+        drive_to_priority(runner, Phase::End, what);
+        drive_to_priority(runner, Phase::Upkeep, what);
+        drive_to_priority(runner, Phase::PreCombatMain, what);
+        if runner.state().active_player == P0 {
+            assert_eq!(
+                runner.state().phase,
+                Phase::PreCombatMain,
+                "{what}: reaches P0's precombat main"
+            );
+            return;
+        }
+    }
+    panic!("{what}: never reached P0's precombat main");
+}
+
+/// W1 — CR 608.2c + CR 611.2a + CR 500.7: Kang's "during that turn" ban binds
+/// the extra turn the SAME resolution granted (E1), not the next extra turn
+/// taken. With Time Warp granting E2 later in the same turn, E2 is taken first
+/// (LIFO): power-up is legal on E2, blocked on E1, and legal again after E1.
+///
+/// Printed cards: real Kang the Conqueror, Stasis and Time Warp
+/// (`add_real_card`). Revert-to-red: the old player-untap mapping arms the ban
+/// on E2 (the first extra turn), so probe A is rejected.
+#[test]
+fn kang_ban_binds_the_granted_turn_not_the_intervening_time_warp_turn() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let _filler = scenario.add_creature(P0, "Filler", 1, 1).id();
+    for _ in 0..10 {
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.add_card_to_library_top(P1, "Forest");
+    }
+
+    let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Stasis", Zone::Battlefield, db());
+    let warp = scenario.add_real_card(P0, "Time Warp", Zone::Hand, db());
+    let probe_a = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Probe A",
+            2,
+            2,
+            "Power-up — {1}: Put a +1/+1 counter on Probe A.",
+        )
+        .id();
+    let probe_b = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Probe B",
+            2,
+            2,
+            "Power-up — {1}: Put a +1/+1 counter on Probe B.",
+        )
+        .id();
+
     let mut runner = scenario.build();
+    let kang_idx = power_up_index(&runner, kang);
 
-    // Inject the pre-armed prohibition keyed to P0, as Kang's lowering would after
-    // granting P0 an extra turn, and grant the extra turn after this one.
-    runner
-        .state_mut()
-        .restrictions
-        .push(GameRestriction::ProhibitActivity {
-            source: ObjectId(0),
-            affected_players: RestrictionPlayerScope::AllPlayers,
-            expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player: P0 },
-            activity: ProhibitedActivity::ActivateAbilities {
-                exemption: ActivationExemption::None,
-                only_tag: Some(AbilityTag::PowerUp),
-            },
-        });
-    runner.state_mut().extra_turns.push(ExtraTurn {
-        player: P0,
-        anchor: P0,
-        id: ExtraTurnId::default(),
-    });
-    runner.state_mut().turns_to_skip[0] = 1;
-
+    // Kang's grant (E1) is minted first; Time Warp's (E2) second.
+    refill_mana(&mut runner, P0, 6, 8);
+    runner.activate(kang, kang_idx).resolve();
+    runner.advance_until_stack_empty();
+    refill_mana(&mut runner, P0, 6, 8);
+    runner.cast(warp).target_player(P0).resolve();
+    runner.advance_until_stack_empty();
     let creation_turn = runner.state().turn_number;
-    let mut events: Vec<GameEvent> = Vec::new();
-    start_next_turn(runner.state_mut(), &mut events);
 
-    // Reach guards: the granted P0 extra turn was skipped, then P1's natural turn
-    // began.
+    assert_eq!(
+        runner.state().extra_turns.len(),
+        2,
+        "Kang and Time Warp each grant P0 an extra turn"
+    );
+    let e1 = runner.state().extra_turns[0].id;
+    let e2 = runner.state().extra_turns[1].id;
+    assert_ne!(e1, e2, "each grant mints its own turn identity");
+    assert_eq!(
+        granted_turn_restriction_ids(&runner),
+        vec![e1],
+        "Kang's ban must bind the turn Kang granted (E1)"
+    );
+
+    // E2 (Time Warp's, taken first): the ban bound to E1 is dormant.
+    advance_to_p0_main_declining_stasis(&mut runner, "E2 main");
+    assert_eq!(
+        runner.state().turn_number,
+        creation_turn + 1,
+        "reach guard: the first extra turn is taken immediately after Kang's turn"
+    );
+    assert_eq!(
+        runner.state().extra_turns.len(),
+        1,
+        "reach guard: E1 is still queued while E2 runs"
+    );
+    assert_eq!(
+        runner.state().extra_turns[0].id,
+        e1,
+        "reach guard: the turn in progress is E2 (Time Warp's)"
+    );
+    let probe_a_idx = power_up_index(&runner, probe_a);
+    refill_mana(&mut runner, P0, 0, 1);
+    let on_e2 = runner.act(GameAction::ActivateAbility {
+        source_id: probe_a,
+        ability_index: probe_a_idx,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    });
+    assert!(
+        on_e2.is_ok(),
+        "power-up is legal on the intervening granted turn (E2): {on_e2:?}"
+    );
+    runner.advance_until_stack_empty();
+
+    // E1 (Kang's): the bound window is in force.
+    advance_to_p0_main_declining_stasis(&mut runner, "E1 main");
     assert_eq!(
         runner.state().turn_number,
         creation_turn + 2,
-        "the skipped extra turn still advanced the turn number"
+        "reach guard: the second extra turn is Kang's"
     );
-    assert_eq!(
-        runner.state().active_player,
-        P1,
-        "P1's natural turn begins after the skipped extra turn"
+    assert!(
+        runner.state().extra_turns.is_empty(),
+        "reach guard: both grants are consumed, so E1 is the turn in progress"
     );
-    let still_prearmed = runner.state().restrictions.iter().any(|r| {
-        matches!(
-            r,
-            GameRestriction::ProhibitActivity {
-                expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player },
-                ..
-            } if *player == P0
-        )
+    let probe_b_idx = power_up_index(&runner, probe_b);
+    refill_mana(&mut runner, P0, 0, 1);
+    let on_e1 = runner.act(GameAction::ActivateAbility {
+        source_id: probe_b,
+        ability_index: probe_b_idx,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
-        still_prearmed,
-        "a skipped turn must not arm the prohibition (CR 500.11 + CR 614.10a)"
+        matches!(
+            &on_e1,
+            Err(EngineError::ActionNotAllowed(message))
+                if message.contains("temporary effect")
+        ),
+        "power-up must be blocked on the bound turn by the prohibition, \
+         not by mana: {on_e1:?}"
     );
 
-    // P0's next real natural turn begins and arms the prohibition.
-    start_next_turn(runner.state_mut(), &mut events);
+    // After E1: P0's next natural main. The restriction has ended.
+    advance_to_p0_main_declining_stasis(&mut runner, "post-E1 natural main");
     assert_eq!(
         runner.state().active_player,
         P0,
-        "P0's next real turn began"
+        "back on a natural P0 turn"
     );
-    let armed = runner.state().restrictions.iter().any(|r| {
-        matches!(
-            r,
-            GameRestriction::ProhibitActivity {
-                expiry: RestrictionExpiry::EndOfTurn,
-                ..
-            }
-        )
-    });
-    assert!(armed, "the real turn start arms the prohibition");
-
-    // CR 514.2: that turn's cleanup prunes it.
-    execute_cleanup(runner.state_mut(), &mut events);
-    let remains = runner.state().restrictions.iter().any(|r| {
-        matches!(
-            r,
-            GameRestriction::ProhibitActivity {
-                expiry: RestrictionExpiry::EndOfTurn,
-                ..
-            }
-        )
+    assert_eq!(
+        runner.state().turn_number,
+        creation_turn + 4,
+        "reach guard: E2, E1 and the intervening P1 turn are behind us"
+    );
+    assert!(
+        granted_turn_restriction_ids(&runner).is_empty(),
+        "the bound prohibition ends with E1"
+    );
+    refill_mana(&mut runner, P0, 0, 1);
+    let after_e1 = runner.act(GameAction::ActivateAbility {
+        source_id: probe_b,
+        ability_index: probe_b_idx,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
     });
     assert!(
-        !remains,
-        "the armed prohibition ends at this turn's cleanup"
+        after_e1.is_ok(),
+        "power-up is legal again after E1 ends: {after_e1:?}"
+    );
+}
+
+/// W2 — CR 614.10a + CR 500.7 + CR 611.2a: a granted extra turn skipped before
+/// it begins retires its bound prohibition; it never arms on the next natural
+/// turn, so power-up is legal there.
+///
+/// Printed cards: real Kang the Conqueror (`add_real_card`) and Ugin's Nexus's
+/// printed Oracle on a battlefield artifact (its BeginTurn replacement takes the
+/// `Prevented` arm). Revert-to-red: keep the restriction across the skip — it
+/// stays installed (the "absent" assertion fails), and the old player-untap
+/// mapping would arm it on the next real turn and reject the probe.
+#[test]
+fn kang_skipped_granted_turn_retires_the_ban() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..10 {
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.add_card_to_library_top(P1, "Forest");
+    }
+
+    let kang = scenario.add_real_card(P0, "Kang the Conqueror", Zone::Battlefield, db());
+    scenario.add_artifact_from_oracle(P0, "Ugin's Nexus", UGINS_NEXUS);
+    let probe = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Probe",
+            2,
+            2,
+            "Power-up — {1}: Put a +1/+1 counter on Probe.",
+        )
+        .id();
+
+    let mut runner = scenario.build();
+    let kang_idx = power_up_index(&runner, kang);
+
+    refill_mana(&mut runner, P0, 6, 8);
+    runner.activate(kang, kang_idx).resolve();
+    runner.advance_until_stack_empty();
+    let creation_turn = runner.state().turn_number;
+    let creation_p0_turns = runner.state().players[P0.0 as usize].turns_taken;
+
+    // Reach guard: one grant queued and the ban installed, bound to it.
+    assert_eq!(
+        runner.state().extra_turns.len(),
+        1,
+        "Kang grants one extra turn"
+    );
+    let granted = runner.state().extra_turns[0].id;
+    assert_eq!(
+        granted_turn_restriction_ids(&runner),
+        vec![granted],
+        "the ban is installed and bound to the granted turn"
+    );
+
+    // The granted turn is skipped (Ugin's Nexus), then P1's natural turn, then
+    // P0's next natural main — the first P0 turn after the skip.
+    advance_to_main_of_turn(&mut runner, creation_turn + 3);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "reach guard: back on P0's natural turn"
+    );
+    assert!(
+        runner.state().extra_turns.is_empty(),
+        "the skipped granted turn is consumed"
+    );
+    assert_eq!(
+        runner.state().turn_number,
+        creation_turn + 3,
+        "reach guard: the skipped extra turn and P1's natural turn are behind us"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].turns_taken,
+        creation_p0_turns + 1,
+        "reach guard: the skipped granted turn never counted as a P0 turn"
+    );
+    assert!(
+        granted_turn_restriction_ids(&runner).is_empty(),
+        "the skipped turn retires its bound prohibition"
+    );
+
+    let probe_idx = power_up_index(&runner, probe);
+    refill_mana(&mut runner, P0, 0, 1);
+    let attempt = runner.act(GameAction::ActivateAbility {
+        source_id: probe,
+        ability_index: probe_idx,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    });
+    assert!(
+        attempt.is_ok(),
+        "power-up is legal on the natural turn after a skipped granted turn: {attempt:?}"
     );
 }

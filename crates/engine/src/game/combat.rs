@@ -5806,17 +5806,12 @@ fn attack_passes_temporary_prohibition(
         else {
             continue;
         };
-        // CR 514.2 + CR 500.7: a still-pre-armed `UntilEndOfNextTurnOf` attack ban
-        // ("that player can't attack you … during their next turn" — Willie
-        // Lumpkin) is not yet in force; it takes effect only once the start of the
-        // restricted player's next turn converts it to `EndOfTurn`
-        // (turns.rs::begin_next_turn). Mirror the cast/activate gates and skip the
-        // dormant marker so the ban does not leak onto the creating turn (e.g. an
-        // added combat phase).
-        if matches!(
-            expiry,
-            crate::types::ability::RestrictionExpiry::UntilEndOfNextTurnOf { .. }
-        ) {
+        // CR 514.2 + CR 500.7: the single in-force gate. A still-pre-armed
+        // `UntilEndOfNextTurnOf` attack ban ("that player can't attack you …
+        // during their next turn" — Willie Lumpkin) and a granted-turn window
+        // that names a different turn are dormant, so the ban does not leak onto
+        // the creating turn (e.g. an added combat phase).
+        if !super::turns::restriction_is_in_force(state, expiry) {
             continue;
         }
         // New restrictions snapshot the protected player on resolution. Legacy

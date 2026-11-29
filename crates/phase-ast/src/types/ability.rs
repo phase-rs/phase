@@ -5006,11 +5006,33 @@ pub enum RestrictionExpiry {
     /// in a shared-team-turn format) `turns::begin_next_turn` CONVERTS it to
     /// `RestrictionExpiry::EndOfTurn`, so the existing cleanup-step prune ends it
     /// at THAT turn's cleanup — it persists through `player`'s entire next turn
-    /// (Kang's extra turn) and arms even when that turn's untap step is skipped.
-    /// It survives the creating turn's own cleanup because creation follows that
-    /// turn's arming point.
+    /// and arms even when that turn's untap step is skipped (Sphinx's Decree /
+    /// Azor per-opponent bans, Willie Lumpkin). It survives the creating turn's
+    /// own cleanup because creation follows that turn's arming point.
     UntilEndOfNextTurnOf {
         player: PlayerId,
+    },
+    /// CR 611.2a + CR 500.7 + CR 614.10a: a prohibition whose stated window is
+    /// the extra turn named by the preceding instruction of the same resolution
+    /// ("During that turn, power-up abilities can't be activated" — Kang,
+    /// CR 608.2c). The window lasts exactly as stated — that granted turn — and
+    /// names it by turn identity, never by player.
+    ///
+    /// The stored expiry is always BOUND: the unbound anaphor lives on
+    /// `Duration::UntilEndOfGrantedTurn`, so an installed `RestrictionExpiry`
+    /// with no turn would be an illegal state. `#[serde(default)]` reads the
+    /// default id from an older save, and `ExtraTurnId(0)` names no minted turn
+    /// (`begin_next_turn` never binds it to `current_extra_turn`), so it is
+    /// fail-closed and never in force.
+    ///
+    /// Restriction-only: unlike `UntilEndOfNextTurnOf` it is never armed by
+    /// `turns::arm_next_turn_restrictions`, is never a replacement expiry
+    /// (`expiry_from_duration` keeps `Duration::UntilEndOfGrantedTurn`
+    /// `Unsupported`), and is pruned at the bound turn's cleanup (CR 514.2) or
+    /// when that turn is skipped (CR 614.10a).
+    UntilEndOfGrantedTurn {
+        #[serde(default)]
+        turn: ExtraTurnId,
     },
     /// CR 614.1a + CR 400.7: a runtime-installed replacement bound to the
     /// lifetime of the OBJECT hosting it (the "if it would leave the

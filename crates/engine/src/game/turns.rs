@@ -1719,6 +1719,27 @@ fn retire_granted_turn_transients(state: &mut GameState, turn: ExtraTurnId) {
     }
 }
 
+/// CR 614.10a + CR 500.7: drop every stored restriction bound to the granted
+/// extra turn `turn` (`RestrictionExpiry::UntilEndOfGrantedTurn`). Called at the
+/// same 3 sites as `retire_granted_turn_triggers`: when that turn ends or is
+/// skipped. A skipped granted turn is never begun and never sets
+/// `current_extra_turn`, so without this the dormant restriction would leak
+/// until game end. A default id names no minted turn and retires nothing.
+fn retire_granted_turn_restrictions(state: &mut GameState, turn: ExtraTurnId) {
+    if turn == ExtraTurnId::default() {
+        return;
+    }
+    state.restrictions.retain(|restriction| {
+        !matches!(
+            restriction,
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilEndOfGrantedTurn { turn: bound },
+                ..
+            } if *bound == turn
+        )
+    });
+}
+
 /// CR 500.7: Select the next active player after `completed_player`'s turn ends.
 ///
 /// Returns `(next_active, extra_turn)`, where `extra_turn` names the popped
@@ -1974,6 +1995,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     if let Some(ended) = state.current_extra_turn.take() {
         retire_granted_turn_triggers(state, ended);
         retire_granted_turn_transients(state, ended);
+        retire_granted_turn_restrictions(state, ended);
     }
 
     state.turn_number += 1;
@@ -2001,6 +2023,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         if let Some(skipped) = extra_turn {
             retire_granted_turn_triggers(state, skipped);
             retire_granted_turn_transients(state, skipped);
+            retire_granted_turn_restrictions(state, skipped);
         }
         // Recursively start the next turn (skipping this one entirely).
         return begin_next_turn(state, events);
@@ -2019,6 +2042,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
             if let Some(skipped) = extra_turn {
                 retire_granted_turn_triggers(state, skipped);
                 retire_granted_turn_transients(state, skipped);
+                retire_granted_turn_restrictions(state, skipped);
             }
             return begin_next_turn(state, events);
         }
@@ -2923,6 +2947,33 @@ pub(crate) fn arm_next_turn_restrictions(state: &mut GameState, active: PlayerId
     state.restrictions = restrictions;
 }
 
+/// CR 500.7 + CR 611.2a: whether a stored restriction currently has force.
+///
+/// Two expiries are window-gated; every other expiry is in force for its whole
+/// installed lifetime (the turn machinery prunes it at its own boundary):
+/// - `UntilEndOfNextTurnOf` is still PRE-ARMED and dormant until the start of
+///   the restricted player's next turn converts it to `EndOfTurn`
+///   (`arm_next_turn_restrictions`).
+/// - `UntilEndOfGrantedTurn` holds only while the granted turn it names is the
+///   turn in progress; the anaphor-binding failure case is never installed, and
+///   an id that names no minted turn is fail-closed.
+///
+/// This is the single enforcement/HUD gate; every consumer must call it instead
+/// of hand-rolling a `matches!` so a future expiry variant cannot be silently
+/// treated as in force.
+pub(crate) fn restriction_is_in_force(state: &GameState, expiry: &RestrictionExpiry) -> bool {
+    match expiry {
+        RestrictionExpiry::UntilEndOfNextTurnOf { .. } => false,
+        RestrictionExpiry::UntilEndOfGrantedTurn { turn } => {
+            super::layers::granted_turn_window_holds(state, Some(*turn))
+        }
+        RestrictionExpiry::EndOfTurn
+        | RestrictionExpiry::EndOfCombat
+        | RestrictionExpiry::UntilPlayerNextTurn { .. }
+        | RestrictionExpiry::UntilHostLeavesPlay => true,
+    }
+}
+
 /// CR 502.3: Collect the active `MaxUntapPerType` restrictions (Smoke /
 /// Damping Field / Winter Orb class). Each governs the untap turn-based action
 /// globally for the active player, so the source's controller is irrelevant —
@@ -3574,7 +3625,11 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
     // was `UntilEndOfTurn` (impulse-draw "you may play it this turn").
     super::layers::prune_end_of_turn_casting_permissions(state);
 
-    // CR 514.2: Remove end-of-turn game restrictions (e.g., "this turn" damage prevention disabled).
+    // CR 514.2: Remove end-of-turn game restrictions (e.g., "this turn" damage
+    // prevention disabled) and a granted-turn window at the cleanup of the turn
+    // it names. Read `current_extra_turn` before the retain closure: the closure
+    // borrows `state.restrictions` mutably.
+    let current_extra_turn = state.current_extra_turn;
     state.restrictions.retain(|r| {
         use crate::types::ability::{GameRestriction, RestrictionExpiry};
         match r {
@@ -3582,6 +3637,11 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
             | GameRestriction::ProhibitActivity { expiry, .. }
             | GameRestriction::CantEnterBattlefieldFrom { expiry, .. } => {
                 !matches!(expiry, RestrictionExpiry::EndOfTurn)
+                    && !matches!(
+                        expiry,
+                        RestrictionExpiry::UntilEndOfGrantedTurn { turn }
+                            if Some(*turn) == current_extra_turn
+                    )
             }
         }
     });
