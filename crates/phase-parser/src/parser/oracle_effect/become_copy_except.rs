@@ -949,12 +949,42 @@ fn parse_theyre_pt_and_types(input: &str) -> Option<(&str, Vec<ContinuousModific
 /// addition to his other types") is a CR 707.9b power/toughness override, not
 /// a type word — classified before the type/subtype arms below so it never
 /// reaches the subtype fallback.
+/// CR 707.9a: a trailing "with <keywords>" on a copy exception's
+/// characteristic list grants those keywords as part of the exception (Sauron,
+/// the Necromancer: "it's a 3/3 black Wraith with menace"; Dino DNA: "a 6/6
+/// green Dinosaur creature with trample"). Returns the type list before the
+/// rider and the keyword grants, or the text unchanged when no word-boundary
+/// "with " is followed by a list made only of keywords.
+fn split_keyword_rider(type_text: &str) -> (&str, Vec<ContinuousModification>) {
+    let rider = nom_primitives::scan_at_word_boundaries_with_offset(type_text, |input| {
+        tag::<_, _, OracleError<'_>>("with ").parse(input)
+    });
+    let Some((offset, _, keyword_text)) = rider else {
+        return (type_text, Vec::new());
+    };
+    let keywords: Option<Vec<_>> = split_keyword_list(keyword_text)
+        .into_iter()
+        .map(|part| parse_granted_keyword_fragment(part.trim()))
+        .collect();
+    match keywords {
+        Some(keywords) if !keywords.is_empty() => (
+            type_text[..offset].trim_end(),
+            keywords
+                .into_iter()
+                .map(|keyword| ContinuousModification::AddKeyword { keyword })
+                .collect(),
+        ),
+        _ => (type_text, Vec::new()),
+    }
+}
+
 fn append_color_and_type_modifications(
     type_text: &str,
     replace_color: bool,
     replace_types: bool,
     mods: &mut Vec<ContinuousModification>,
 ) {
+    let (type_text, keyword_grants) = split_keyword_rider(type_text);
     let mut colors = Vec::new();
     let mut type_mods = Vec::new();
     let mut has_exact_creature_subtype = false;
@@ -1034,6 +1064,7 @@ fn append_color_and_type_modifications(
         });
     }
     mods.extend(type_mods);
+    mods.extend(keyword_grants);
 }
 
 /// CR 707.9a: "<subject pronoun> has ~'s other abilities" — the source's
@@ -3184,6 +3215,61 @@ mod tests {
                 .any(|m| matches!(m, ContinuousModification::AddSubtype { .. })),
             "colors-only suffix must not fabricate an AddSubtype; got {mods:?}"
         );
+    }
+
+    /// CR 707.9a: a trailing "with <keywords>" on the characteristic list is a
+    /// keyword grant, not a run of subtypes. Covers the printed class: Sauron,
+    /// the Necromancer (replacing types), Dino DNA (core type plus keyword), and
+    /// Kaya, Intangible Slayer and Will of the Temur (keyword before the "in
+    /// addition" carve-out).
+    #[test]
+    fn copy_exception_with_keyword_rider_grants_the_keyword() {
+        use crate::types::keywords::Keyword;
+        for (text, keyword) in [
+            (", except it's a 3/3 black Wraith with menace.", Keyword::Menace),
+            (
+                ", except it's a 6/6 green Dinosaur creature with trample.",
+                Keyword::Trample,
+            ),
+            (
+                ", except it's a 1/1 white Spirit creature with flying in addition to its other types.",
+                Keyword::Flying,
+            ),
+            (
+                ", except it's a 4/4 Dragon creature with flying in addition to its other types.",
+                Keyword::Flying,
+            ),
+        ] {
+            let mods = mods_of(text, "Card");
+            assert!(
+                mods.contains(&ContinuousModification::AddKeyword {
+                    keyword: keyword.clone()
+                }),
+                "{text}: expected the keyword grant, got {mods:?}"
+            );
+            assert!(
+                !mods.iter().any(|m| matches!(
+                    m,
+                    ContinuousModification::AddSubtype { subtype }
+                        if subtype.eq_ignore_ascii_case("with")
+                            || subtype.eq_ignore_ascii_case(&format!("{keyword:?}"))
+                )),
+                "{text}: no keyword or 'with' may become a subtype, got {mods:?}"
+            );
+        }
+        let sauron = mods_of(", except it's a 3/3 black Wraith with menace.", "Card");
+        assert!(sauron.contains(&ContinuousModification::AddSubtype {
+            subtype: "Wraith".to_string()
+        }));
+    }
+
+    /// The rider split needs every word after "with" to be a keyword: a
+    /// non-keyword tail stays part of the type list untouched.
+    #[test]
+    fn copy_exception_with_non_keyword_tail_is_not_a_rider() {
+        let (types, grants) = split_keyword_rider("black Zombie with no mana cost");
+        assert_eq!(types, "black Zombie with no mana cost");
+        assert!(grants.is_empty());
     }
 
     /// Paired sibling of `colors_only_suffix_adds_color_with_no_fabricated_subtypes`:
