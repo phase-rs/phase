@@ -432,6 +432,94 @@ mod instruction_join_tests {
         }
     }
 
+    /// CR 608.2c: one verb over a list of counter kinds is one instruction, so
+    /// every later kind is a `ListSlot` (Unexpected Fangs, Gift of the Viper,
+    /// and the fixed conjunct inside each branch of Elspeth Resplendent's +1).
+    /// Pins beside them: two sentences (Common Bond) and a "then" chain
+    /// (Lifecrafter's Gift) stay separate instructions; Ich-Tekik's list over the
+    /// single and mass form of the verb is already one. Effect text verbatim
+    /// from the printed cards (self references as `~`).
+    #[test]
+    fn every_later_kind_of_a_counter_list_is_a_list_slot() {
+        let put = EffectKind::PutCounter;
+        let rows: &[(&str, &[(EffectKind, InstructionJoin)])] = &[
+            (
+                "Put a +1/+1 counter and a lifelink counter on target creature.",
+                &[(put, InstructionJoin::Own), (put, InstructionJoin::ListSlot)],
+            ),
+            (
+                "Put a +1/+1 counter, a reach counter, and a deathtouch counter on target creature. Untap it.",
+                &[
+                    (put, InstructionJoin::Own),
+                    (put, InstructionJoin::ListSlot),
+                    (put, InstructionJoin::ListSlot),
+                    (EffectKind::Untap, InstructionJoin::Own),
+                ],
+            ),
+            (
+                "Put a +1/+1 counter on target creature.\nPut a +1/+1 counter on target creature.",
+                &[(put, InstructionJoin::Own), (put, InstructionJoin::Own)],
+            ),
+            (
+                "Put a +1/+1 counter on ~ and a +1/+1 counter on each Golem you control.",
+                &[
+                    (put, InstructionJoin::Own),
+                    (EffectKind::PutCounterAll, InstructionJoin::ListSlot),
+                ],
+            ),
+            (
+                "Put a +1/+1 counter on target creature, then put a +1/+1 counter on each creature you control with a +1/+1 counter on it.",
+                &[
+                    (put, InstructionJoin::Own),
+                    (EffectKind::PutCounterAll, InstructionJoin::Own),
+                ],
+            ),
+        ];
+        for &(text, expected) in rows {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let mut node: Option<&AbilityDefinition> = Some(&def);
+            while let Some(current) = node {
+                assert!(
+                    !matches!(&*current.effect, Effect::Unimplemented { .. }),
+                    "reach: {text:?} parses without an unimplemented node: {:?}",
+                    current.effect
+                );
+                node = current.sub_ability.as_deref();
+            }
+            assert_eq!(chain_shape(text), expected, "{text:?}");
+        }
+
+        // Elspeth Resplendent +1: the choice sits above both placements; each
+        // branch is the chosen kind (`Own`) with the fixed +1/+1 counter as its
+        // `ListSlot` child.
+        let elspeth = parse_effect_chain(
+            "Put a +1/+1 counter and a counter from among flying, first strike, lifelink, or vigilance on it.",
+            AbilityKind::Spell,
+        );
+        let choice = elspeth
+            .sub_ability
+            .as_deref()
+            .expect("reach: the choice is chained under the shared target");
+        let Effect::ChooseOneOf { branches, .. } = &*choice.effect else {
+            panic!("reach: expected ChooseOneOf, got {:?}", choice.effect);
+        };
+        assert_eq!(branches.len(), 4, "reach: four printed kinds");
+        for branch in branches {
+            assert_eq!(
+                (EffectKind::from(&*branch.effect), branch.instruction_join),
+                (put, InstructionJoin::Own)
+            );
+            let fixed = branch
+                .sub_ability
+                .as_deref()
+                .expect("reach: the branch carries the fixed +1/+1 counter");
+            assert_eq!(
+                (EffectKind::from(&*fixed.effect), fixed.instruction_join),
+                (put, InstructionJoin::ListSlot)
+            );
+        }
+    }
+
     /// CR 115.1c + CR 115.6: Teferi's three independent "up to one target"
     /// occurrences must remain three announced slots, each independently
     /// declinable. This is the real parser path that previously retained only
