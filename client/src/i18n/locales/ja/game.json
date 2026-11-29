@@ -3125,5 +3125,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "他に{{n}}件"
   }
 }

@@ -926,12 +926,17 @@ pub(super) fn normalize_linked_exile_cast_bottom_cleanup(effect: &mut Effect) {
 }
 
 /// CR 608.2c + CR 701.13a: Head-aware companion to
-/// [`is_linked_exile_cast_bottom_cleanup`] for the Jodah, the Unifier class —
-/// `ExileFromTopUntil { NextMatches }` → optional `CastFromZone { ParentTarget }`
-/// → `PutAtLibraryPosition { Bottom, TrackedSet }`.
+/// [`is_linked_exile_cast_bottom_cleanup`] for the exile-until "the rest" class —
+/// `ExileFromTopUntil { NextMatches }` → a step acting on the hit through
+/// `ParentTarget` → `PutAtLibraryPosition { Bottom, TrackedSet }`. The hit step
+/// is any instruction about "that card": Jodah, the Unifier's optional
+/// `CastFromZone`, or The Borg Queen's assimilate move onto the battlefield.
+/// CR 608.2c: "the rest" is the exiled pile minus the hit whatever the earlier
+/// instruction did with the hit, so what that instruction is does not matter —
+/// only that it names the hit.
 ///
 /// The plain linked-exile gate cannot fire here: neither the `ParentTarget`
-/// cast nor the parser-default `TrackedSet` cleanup references
+/// step nor the parser-default `TrackedSet` cleanup references
 /// `ExiledBySource`, so `is_linked_exile_cast_bottom_cleanup` returns false and
 /// the "put the rest on the bottom" step is left addressing the wrong pool (a
 /// tracked set nothing publishes) — the whole exiled pile is then stranded.
@@ -942,9 +947,9 @@ pub(super) fn normalize_linked_exile_cast_bottom_cleanup(effect: &mut Effect) {
 /// class ("look at the top N, put the rest on the bottom") legitimately keeps
 /// the parser-default library-only `TrackedSet` — its rest-cards never left the
 /// library — and is excluded because its head is not `ExileFromTopUntil`.
-pub(super) fn is_exile_until_cast_bottom_cleanup(
+pub(super) fn is_exile_until_hit_bottom_cleanup(
     head_effect: &Effect,
-    cast_effect: &Effect,
+    hit_step_effect: &Effect,
     cleanup_effect: &Effect,
 ) -> bool {
     if !matches!(
@@ -956,12 +961,10 @@ pub(super) fn is_exile_until_cast_bottom_cleanup(
     ) {
         return false;
     }
-    let Effect::CastFromZone { target, .. } = cast_effect else {
-        return false;
-    };
-    // The cast anaphors the hit via `ParentTarget`; a cast that already reads
-    // `ExiledBySource` is the plain Chaos Wand / Etali shape handled elsewhere.
-    if !matches!(target, TargetFilter::ParentTarget) {
+    // The hit step anaphors the hit via `ParentTarget`; a cast that already
+    // reads `ExiledBySource` is the plain Chaos Wand / Etali shape handled
+    // elsewhere.
+    if hit_step_effect.target_filter() != Some(&TargetFilter::ParentTarget) {
         return false;
     }
     matches!(
@@ -982,7 +985,7 @@ pub(super) fn is_exile_until_cast_bottom_cleanup(
 /// swept to the bottom. `DistinctFrom { ParentTarget }` fails open when the
 /// cleanup carries no object targets (the no-hit / library-exhausted case),
 /// which is exactly right — with no hit, all exiled cards go to the bottom.
-pub(super) fn normalize_exile_until_cast_bottom_cleanup(effect: &mut Effect) {
+pub(super) fn normalize_exile_until_hit_bottom_cleanup(effect: &mut Effect) {
     if let Effect::PutAtLibraryPosition {
         ref mut target,
         ref mut count,
@@ -1007,6 +1010,45 @@ pub(super) fn normalize_exile_until_cast_bottom_cleanup(effect: &mut Effect) {
             *count = QuantityExpr::Fixed { value: 0 };
         }
     }
+}
+
+/// CR 608.2c: an anaphor in the instruction after a mass zone move
+/// ("Exile the Borg assimilated with this Saga, then return it to the
+/// battlefield" — The Best of Both Worlds, whose exile moves every recorded
+/// Borg) names every object that move affected, so a one-object move of the
+/// chain's tracked-set sentinel becomes the set-wide move of that set.
+pub(super) fn widen_sentinel_move_after_mass_move(prior: &Effect, next: &mut Effect) {
+    if !matches!(prior, Effect::ChangeZoneAll { .. }) {
+        return;
+    }
+    let Effect::ChangeZone {
+        origin,
+        destination,
+        target,
+        enters_under,
+        enter_tapped,
+        enter_with_counters,
+        ..
+    } = next
+    else {
+        return;
+    };
+    if !matches!(
+        target,
+        TargetFilter::TrackedSet {
+            id: crate::types::identifiers::TrackedSetId(0)
+        }
+    ) {
+        return;
+    }
+    *next = super::imperative::return_all_to_zone_effect(
+        *origin,
+        *destination,
+        target.clone(),
+        enters_under.take(),
+        *enter_tapped,
+        std::mem::take(enter_with_counters),
+    );
 }
 
 /// CR 614.1a + CR 608.2n: Fold a "if that spell would be put into a graveyard,
@@ -2236,6 +2278,7 @@ pub(super) fn append_remember_card_to_standalone_exiled_choice(def: &mut Ability
             target: TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             },
+            retention: crate::types::ability::RememberRetention::Replace,
         },
     )));
 }
@@ -2266,6 +2309,7 @@ pub(super) fn ensure_remember_card_after_object_choice(def: &mut AbilityDefiniti
             target: TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             },
+            retention: crate::types::ability::RememberRetention::Replace,
         },
     );
     remember.sub_ability = Some(old_sub);
@@ -2584,6 +2628,7 @@ fn object_scope_reads_chain_target(scope: ObjectScope) -> bool {
         | ObjectScope::OtherRevealedCard
         | ObjectScope::OwnedLinkedExileCard
         | ObjectScope::BatchSource
+        | ObjectScope::RingBearer
         | ObjectScope::GrantingObject
         | ObjectScope::SpecificObject { .. } => false,
     }
@@ -4186,7 +4231,7 @@ pub(super) fn rewrite_counter_instead_target_from_antecedent(
 /// Match an `Unimplemented` effect whose description is
 /// "create <N> of those tokens" (optionally with a trailing modifier like
 /// "that are tapped and attacking" or "instead"). Returns the parsed count.
-fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
+pub(super) fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
     // The discriminator is the `tag("create ")` + count/anaphor parse below, read off the
     // recorded description; the gap's name is the parser's verdict on which sub-grammar
     // refused the clause and is not a stable key for this rewrite.
@@ -12964,8 +13009,7 @@ pub(crate) fn parse_where_x_quantity_expression_with_antecedents(
 /// Every arm of [`parse_where_x_quantity_expression`] except the printed-name
 /// possessive arm. The count entry's equal-to chain
 /// (`oracle_util::parse_equal_to_count`) reads its quantity through this core so
-/// "mills cards equal to your Ring-bearer's power" stays a miss instead of
-/// becoming the source's power.
+/// a foreign possessive stays a miss instead of becoming the source's power.
 pub(crate) fn parse_where_x_quantity_core(where_x: &str) -> Option<QuantityExpr> {
     parse_where_x_quantity_with_owner(
         where_x,
@@ -13006,6 +13050,22 @@ fn parse_where_x_quantity_with_owner(
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
     let expression_lower = expression.to_ascii_lowercase();
+    // CR 701.54a + CR 208.1: the ability controller's current Ring-bearer.
+    if all_consuming((
+        tag::<_, _, OracleError<'_>>("your ring-bearer"),
+        crate::parser::oracle_nom::condition::parse_apostrophe_s,
+        tag(" power"),
+    ))
+    .parse(expression_lower.as_str())
+    .is_ok()
+    {
+        return Some(QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::RingBearer,
+            },
+        });
+    }
+
     // CR 702.51c + CR 603.3: Knight-Errant of Eos reads the number of
     // creatures that convoked the spell which became this permanent. The
     // casting pipeline preserves that count through the zone change, so the

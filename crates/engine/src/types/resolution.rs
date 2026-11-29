@@ -1725,6 +1725,17 @@ impl ResolutionStack {
         }
     }
 
+    /// Every parked ability continuation, for load migrations that rewrite a
+    /// legacy chain shape in place. It exposes only continuation payloads.
+    pub(crate) fn ability_continuations_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut AbilityContinuationFrame> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::AbilityContinuation(frame) => Some(frame),
+            _ => None,
+        })
+    }
+
     /// Mutable counterpart to [`Self::active_ability_continuation`].
     ///
     /// It exposes only the active typed payload, never an arbitrary frame.
