@@ -1,6 +1,7 @@
 import type { CombatStrikeBand } from "../../animation/combatStrike.ts";
 import { FIXED_SLAM } from "../../animation/combatStrike.ts";
 import { SWING_BOW_PX, swingPoseAt } from "../../animation/swingPath.ts";
+import { CARD_SURFACE_IDENTITY_ATTRIBUTES } from "./cardVfx/cardAnchors.ts";
 
 /** Height of the card the swing was drawn on; its pixel distances scale from it. */
 const DRAWN_CARD_HEIGHT_PX = 102;
@@ -34,29 +35,36 @@ function pitchAnimation(
 }
 
 /**
- * Elements with a slam currently in flight. A collapsed identical-permanent
- * group renders one representative card for the whole swarm, so several
- * DamageDealt events in the same combat step resolve to the *same* DOM node.
- * Without this guard each would start its own rAF loop fighting over the
+ * Elements with a slam or knockback currently in flight. A collapsed identical-
+ * permanent group renders one representative card for the whole swarm, so
+ * several DamageDealt events in the same combat step resolve to the *same* DOM
+ * node. Without this guard each would start its own rAF loop fighting over the
  * element's `translate`/`scale`. We animate it once; callers fall back to a
  * floating number for the rest (so every hit still shows a number).
  */
 const activeSlams = new WeakSet<HTMLElement>();
 
-/** Attributes other surfaces resolve a battlefield card by. A lifted copy must
- *  not answer for the card it copies — a tag, flight or damage lookup would
- *  otherwise land on the copy. */
-const SURFACE_IDENTITY_ATTRIBUTES = [
-  "data-object-id",
-  "data-permanent-card",
-  "data-grouped-ids",
-  "data-card-hover",
-  "data-card-preview",
-  "data-stack-entry",
-  "data-player-hud",
-  "id",
-] as const;
-const SURFACE_IDENTITY_SELECTOR = SURFACE_IDENTITY_ATTRIBUTES.map(
+/** Every lifted swing this module is running, so the presentation can end them
+ *  all when it abandons the run. Each entry removes itself on landing or cancel. */
+interface LiveSwing {
+  cancel: () => void;
+}
+const liveSwings = new Set<LiveSwing>();
+
+/**
+ * Ends every lifted swing now: the copy leaves, its card is shown again and a
+ * hit that has not landed is dropped. The animation host owns the run, so it
+ * calls this when a queue is cleared, a session is replaced or the overlay
+ * unmounts. A swing whose card leaves the document also ends itself, so a copy
+ * can never outlive the card it copies.
+ */
+export function cancelCardSlams(): void {
+  for (const swing of [...liveSwings]) swing.cancel();
+}
+
+/** Attributes other surfaces resolve a battlefield card by, from the anchor
+ *  module's single list. A lifted copy must not answer for the card it copies. */
+const SURFACE_IDENTITY_SELECTOR = CARD_SURFACE_IDENTITY_ATTRIBUTES.map(
   (attribute) => `[${attribute}]`,
 ).join(",");
 
@@ -95,8 +103,11 @@ function swingSurface(card: HTMLElement): SwingSurface {
   if (!(rect.width > 0 && rect.height > 0)) return { element: card, release: () => {} };
 
   const copy = card.cloneNode(true) as HTMLElement;
+  // Identity is stripped from the whole subtree, not just the root: a host
+  // card renders its attachments and the cards it holds in exile as nested
+  // surfaces, and every one of them is an anchor a lookup must not hit here.
   for (const node of [copy, ...copy.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
-    for (const attribute of SURFACE_IDENTITY_ATTRIBUTES) node.removeAttribute(attribute);
+    for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) node.removeAttribute(attribute);
   }
   copy.setAttribute("data-card-swing-surface", "");
   copy.setAttribute("aria-hidden", "true");
@@ -151,9 +162,10 @@ function swingSurface(card: HTMLElement): SwingSurface {
  * raises further and creeps through a heavy wind-up); omitted, the swing is
  * the fixed `CARD_SLAM_FLIGHT_MS` flight and `CARD_SLAM_TOTAL_MS` total.
  *
- * Returns `true` if the swing started (and will fire `onImpact`), or `false`
- * if the element is already mid-slam — letting the caller show a floating
- * number instead of dropping the hit entirely.
+ * Returns `true` if the swing started (and will fire `onImpact` unless its card
+ * leaves the document or the presentation cancels it with `cancelCardSlams`),
+ * or `false` if the element is already mid-slam — letting the caller show a
+ * floating number instead of dropping the hit entirely.
  */
 export function applyCardSlam(
   element: HTMLElement,
@@ -164,7 +176,7 @@ export function applyCardSlam(
   start: number,
   strike?: CombatStrikeBand,
 ): boolean {
-  if (activeSlams.has(element)) return false;
+  if (activeSlams.has(element) || !element.isConnected) return false;
   activeSlams.add(element);
 
   const surface = swingSurface(element);
@@ -201,11 +213,21 @@ export function applyCardSlam(
 
   // The card pitches about the axis across its direction of travel, so the
   // leading edge dips.
-  const pitching =
-    distance > 0 ? pitchAnimation(sprite, band, speedMultiplier, -uy, ux, unit) : null;
-  if (pitching) pitching.startTime = start;
+  let pitching: Animation | null = null;
+  if (distance > 0) {
+    pitching = pitchAnimation(sprite, band, speedMultiplier, -uy, ux, unit);
+    if (pitching) pitching.startTime = start;
+  }
 
-  const restore = () => {
+  // This call owns the lift and the hit from here on. `end` restores every
+  // property the swing wrote, drops the lifted copy and clears the busy guard,
+  // whether it lands, its card leaves the document, or the presentation
+  // abandons the run. A cancelled swing can never fire its impact afterwards.
+  let ended = false;
+  let swing: LiveSwing | null = null;
+  const end = () => {
+    if (ended) return;
+    ended = true;
     pitching?.cancel();
     sprite.style.translate = original.translate;
     sprite.style.scale = original.scale;
@@ -214,20 +236,35 @@ export function applyCardSlam(
     sprite.style.zIndex = original.zIndex;
     surface.release();
     activeSlams.delete(element);
+    if (swing) liveSwings.delete(swing);
   };
+  swing = { cancel: end };
+  liveSwings.add(swing);
 
   const frame = (now: number) => {
+    if (ended) return;
+
+    // The card, or the row holding its lifted copy, was removed. End the swing
+    // here: no late hit lands on a surface that is no longer there.
+    if (!element.isConnected || !sprite.isConnected) {
+      end();
+      return;
+    }
+
     const elapsed = now - start;
 
     // A swing already over (a hidden tab) rests without replaying its hit.
     if (elapsed >= totalMs) {
-      restore();
+      end();
       return;
     }
 
     if (!impactFired && elapsed >= impactMs) {
       impactFired = true;
       onImpact();
+      // The impact may have ended the run synchronously (a queue clear from a
+      // store subscriber); never write the swing back over the card then.
+      if (ended) return;
     }
 
     // The path is authored in base milliseconds; pace stretches all of it.

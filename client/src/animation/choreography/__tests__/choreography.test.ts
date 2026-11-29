@@ -526,6 +526,46 @@ describe("DamageDealt under reduced motion", () => {
     expect(still.calls).toEqual(["landDamageHit:3:true"]);
     expect(still.knockbacks).toBe(0);
   });
+
+  it("lands the hit and the life total on the same frame", () => {
+    const lifeEffect = effectFor({
+      type: "LifeChanged",
+      data: { player_id: 1, amount: -3, new_total: 17 },
+    });
+    const effects = [slamAtPlayer, lifeEffect];
+    seed(gameState(damageSource), gameState(damageSource));
+    const calls: string[] = [];
+    const delays: number[] = [];
+    const classic: ClassicPresenter = {
+      ...recordingClassic(calls),
+      scheduleStepTimeout: (callback, delay) => {
+        delays.push(delay);
+        setTimeout(callback, delay);
+      },
+    };
+    const context: ChoreographyContext = {
+      stepEffects: effects,
+      owningStepMs: 500,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: true,
+      classic,
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+
+    for (const effect of effects) presentEffect(effect, context);
+
+    // The number, sound and vignette keep the hit's landing clock; the life
+    // total and its flash resolve the same delay, so the two cannot drift.
+    expect(delays).toHaveLength(2);
+    expect(new Set(delays).size).toBe(1);
+    expect(delays[0]).toBeGreaterThan(0);
+
+    vi.runAllTimers();
+    expect(calls).toContain("landDamageHit:3:true");
+    expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBe(17);
+  });
 });
 
 describe("classic spell flights", () => {

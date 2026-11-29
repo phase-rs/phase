@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
-import { applyCardKnockback, applyCardSlam, CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
+import { CARD_SURFACE_IDENTITY_ATTRIBUTES } from "../cardVfx/cardAnchors.ts";
+import {
+  applyCardKnockback,
+  applyCardSlam,
+  cancelCardSlams,
+  CARD_KNOCKBACK_MS,
+} from "../CardSlamAnimation.tsx";
 
 const FRAME_MS = 16;
 
@@ -10,6 +16,16 @@ function card() {
   const el = document.createElement("div");
   el.getBoundingClientRect = () => new DOMRect(0, 0, 63, 88);
   document.body.appendChild(el);
+  return el;
+}
+
+/** A card inside a marked clipping scroll box. */
+function clippedCard() {
+  const scroller = document.createElement("div");
+  scroller.setAttribute("data-card-swing-clip", "");
+  const el = card();
+  scroller.appendChild(el);
+  document.body.appendChild(scroller);
   return el;
 }
 
@@ -24,6 +40,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cancelCardSlams();
   vi.useRealTimers();
   document.body.replaceChildren();
 });
@@ -142,17 +159,15 @@ describe("applyCardSlam", () => {
   });
 
   it("lifts the card out of a clipping scroll box so the swing is not clipped", () => {
-    const scroller = document.createElement("div");
-    scroller.setAttribute("data-card-swing-clip", "");
-    const el = card();
+    const el = clippedCard();
     el.setAttribute("data-object-id", "1");
     el.setAttribute("data-grouped-ids", "1 2");
     el.style.transform = "rotate(17deg)";
+    // A host card renders attachments and held-exile ghosts inside itself; the
+    // copy must carry none of their identity either.
     const nested = document.createElement("div");
-    nested.setAttribute("data-object-id", "2");
+    for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) nested.setAttribute(attribute, "2");
     el.appendChild(nested);
-    scroller.appendChild(el);
-    document.body.appendChild(scroller);
 
     const band = COMBAT_STRIKE_BANDS.light;
     expect(applyCardSlam(el, 400, 0, 1, vi.fn(), performance.now(), band)).toBe(true);
@@ -160,10 +175,11 @@ describe("applyCardSlam", () => {
     const surface = document.querySelector<HTMLElement>("[data-card-swing-surface]");
     expect(surface).not.toBeNull();
     expect(surface!.style.position).toBe("fixed");
-    // The copy must not answer for the card it copies.
-    expect(surface!.hasAttribute("data-object-id")).toBe(false);
-    expect(surface!.hasAttribute("data-grouped-ids")).toBe(false);
-    expect(surface!.querySelector("[data-object-id]")).toBeNull();
+    // The copy must not answer for any surface it copies, at any depth.
+    for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) {
+      expect(surface!.hasAttribute(attribute)).toBe(false);
+      expect(surface!.querySelector(`[${attribute}]`)).toBeNull();
+    }
     // The card stays laid out, just hidden behind its lifted copy.
     expect(el.style.visibility).toBe("hidden");
     expect(el.getAttribute("data-object-id")).toBe("1");
@@ -171,6 +187,63 @@ describe("applyCardSlam", () => {
     vi.advanceTimersByTime(band.flightMs + band.returnMs + FRAME_MS);
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
     expect(el.style.visibility).toBe("");
+  });
+
+  it("drops a lifted copy when its card leaves the document, with no late hit", () => {
+    const el = clippedCard();
+    const impact = vi.fn();
+    const band = COMBAT_STRIKE_BANDS.light;
+    applyCardSlam(el, 400, 0, 1, impact, performance.now(), band);
+    vi.advanceTimersByTime(FRAME_MS);
+
+    el.remove();
+    vi.advanceTimersByTime(band.flightMs + FRAME_MS);
+
+    expect(impact).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(el.style.visibility).toBe("");
+  });
+
+  it("cancelCardSlams removes the copy and drops the hit", () => {
+    const el = clippedCard();
+    const impact = vi.fn();
+    applyCardSlam(el, 400, 0, 1, impact, performance.now());
+    vi.advanceTimersByTime(FRAME_MS);
+
+    cancelCardSlams();
+
+    expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(el.style.visibility).toBe("");
+    vi.advanceTimersByTime(2000);
+    expect(impact).not.toHaveBeenCalled();
+    // The busy guard is cleared with the swing.
+    expect(applyCardSlam(el, 400, 0, 1, vi.fn(), performance.now())).toBe(true);
+  });
+
+  it("cancelCardSlams restores a card the swing moved itself and drops the hit", () => {
+    const el = card();
+    const impact = vi.fn();
+    applyCardSlam(el, 400, 0, 1, impact, performance.now());
+    vi.advanceTimersByTime(FRAME_MS);
+    expect(el.style.translate).not.toBe("");
+
+    cancelCardSlams();
+
+    expect(el.style.translate).toBe("");
+    vi.advanceTimersByTime(2000);
+    expect(impact).not.toHaveBeenCalled();
+    expect(applyCardSlam(el, 400, 0, 1, vi.fn(), performance.now())).toBe(true);
+  });
+
+  it("refuses a card that is not in the document, so the caller can still show the hit", () => {
+    const detached = document.createElement("div");
+    const impact = vi.fn();
+
+    expect(applyCardSlam(detached, 400, 0, 1, impact, performance.now())).toBe(false);
+    vi.advanceTimersByTime(2000);
+
+    expect(impact).not.toHaveBeenCalled();
+    expect(detached.style.translate).toBe("");
   });
 });
 

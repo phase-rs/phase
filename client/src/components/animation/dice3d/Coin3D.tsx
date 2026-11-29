@@ -6,7 +6,7 @@
 // angular velocity, then settles showing the requested `face`. Heads and tails
 // each get a labelled CanvasTexture. `onSettle` fires once at rest.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   AmbientLight,
   CanvasTexture,
@@ -82,6 +82,12 @@ export function Coin3D({
   const onSettleRef = useRef(onSettle);
   onSettleRef.current = onSettle;
   const failFrame = useFrameFailure();
+  const rendererRef = useRef<WebGLRenderer | null>(null);
+  // The size this render starts at. Reading it through a ref keeps `size` out
+  // of the mount effect's dependencies: a resize must not tear the flip down
+  // and replay an already landed coin.
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -98,9 +104,10 @@ export function Coin3D({
     camera.lookAt(0, 0, 0);
 
     const renderer = new WebGLRenderer({ alpha: true, antialias: true });
-    renderer.setSize(size, size);
+    renderer.setSize(sizeRef.current, sizeRef.current);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
     scene.add(new AmbientLight(0xffffff, 0.7));
     const dirLight = new DirectionalLight(0xffffff, 0.9);
@@ -190,6 +197,7 @@ export function Coin3D({
 
     return () => {
       disposed = true;
+      rendererRef.current = null;
       cancelAnimationFrame(rafId);
       geometry.dispose();
       sideMaterial.dispose();
@@ -202,7 +210,16 @@ export function Coin3D({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [face, speedMultiplier, size, labels.heads, labels.tails, failFrame]);
+  }, [face, speedMultiplier, labels.heads, labels.tails, failFrame]);
+
+  // A resize is not a new flip: the caller may shrink the face (the compact
+  // arrangement) while the coin is in the air or already at rest. Resize the
+  // live renderer in place — never remount it, which would replay the flip and
+  // report a second landing. Layout timing keeps the canvas from overflowing
+  // its newly smaller box for a frame.
+  useLayoutEffect(() => {
+    rendererRef.current?.setSize(size, size);
+  }, [size]);
 
   return (
     <div

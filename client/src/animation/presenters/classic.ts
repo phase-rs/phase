@@ -111,20 +111,73 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     if (element) applyScreenShake(element, intensity, deps.pace);
   };
 
-  /** The rendered stack, measured where it is: the object's own entry when it
-   *  has one, so a cast lands on its slot instead of an assumed point. Flex
-   *  Layout and a docked log move the panel, so the old `innerWidth * 0.75`
-   *  guess misses it. Entry lookup is `cardAnchors`' stack surface contract. */
+  /** The area a fixed surface may paint in: the board column, a paint
+   *  container, or the window when the column has no measured box yet. */
+  const presentingBounds = () => {
+    const board = deps.containerRef.current?.getBoundingClientRect();
+    return board && board.width > 0 && board.height > 0
+      ? { left: board.left, top: board.top, right: board.right, bottom: board.bottom }
+      : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  };
+
+  /** The centre of the part of `rect` that `clip` shows, or null where nothing
+   *  of it shows. */
+  const visibleCentre = (
+    rect: DOMRect,
+    clip: { left: number; top: number; right: number; bottom: number },
+  ): Point | null => {
+    const left = Math.max(rect.left, clip.left);
+    const top = Math.max(rect.top, clip.top);
+    const right = Math.min(rect.right, clip.right);
+    const bottom = Math.min(rect.bottom, clip.bottom);
+    return right > left && bottom > top
+      ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+      : null;
+  };
+
+  /** The rendered stack, aimed at the part of it that is actually on screen.
+   *  `objectId`'s own entry wins when the stack shows all of it, so a cast
+   *  lands on its slot; otherwise the panel's visible part is the anchor. A
+   *  collapsed stack translates its panel (and its cards) off its docked edge
+   *  while they stay laid out, and a tall pile scrolls entries out of its
+   *  scroller, so neither a laid-out rect nor its centre is a visible aim on
+   *  its own. Flex Layout and a docked log move the panel too. Today's point is
+   *  the last fallback. */
   const stackPosition = (objectId?: number): Point => {
+    const bounds = presentingBounds();
     const entry = objectId == null ? null : zoneSurface("Stack", objectId, 0);
-    const stack =
-      entry ??
-      document.querySelector<HTMLElement>("[data-stack-pile-scroller]") ??
-      document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
-    if (stack) {
-      const rect = stack.getBoundingClientRect();
-      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const scroller = document.querySelector<HTMLElement>("[data-stack-pile-scroller]");
+    const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+    const scrollerRect = scroller?.getBoundingClientRect();
+
+    if (entry) {
+      const clip = scrollerRect
+        ? {
+            left: Math.max(bounds.left, scrollerRect.left),
+            top: Math.max(bounds.top, scrollerRect.top),
+            right: Math.min(bounds.right, scrollerRect.right),
+            bottom: Math.min(bounds.bottom, scrollerRect.bottom),
+          }
+        : bounds;
+      const rect = entry.getBoundingClientRect();
+      // Only a wholly shown entry is a target; a collapsed or scrolled-away
+      // one would put the aim on a sliver or on nothing at all.
+      if (
+        rect.left >= clip.left &&
+        rect.right <= clip.right &&
+        rect.top >= clip.top &&
+        rect.bottom <= clip.bottom
+      ) {
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      }
     }
+
+    const anchor = panel ?? scroller;
+    if (anchor) {
+      const centre = visibleCentre(anchor.getBoundingClientRect(), bounds);
+      if (centre) return centre;
+    }
+
     return { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
   };
 

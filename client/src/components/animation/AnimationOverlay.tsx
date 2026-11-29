@@ -1,5 +1,13 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 // The Director owns the one step clock that advances animationStore's active
 // step; the overlay only reports when it has presented a step.
@@ -22,7 +30,9 @@ import type {
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { CastArcAnimation } from "./CastArcAnimation.tsx";
 import { DamageVignette } from "./DamageVignette.tsx";
@@ -86,6 +96,7 @@ function PendingDeathImage({
 export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const activeStep = useAnimationStore((s) => s.activeStep);
   const activeGeneration = useAnimationStore((s) => s.activeGeneration);
+  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const getPosition = useAnimationStore((s) => s.getPosition);
   const particleRef = useRef<ParticleCanvasHandle>(null);
   const cardVfxRef = useRef<CardVfxLayerHandle>(null);
@@ -239,6 +250,19 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   );
 
   useEffect(() => director.attachPresenter(), []);
+
+  // The overlay owns every lifted swing for the life of its run. A cleared
+  // queue (skip/abandon), a replaced game session, or this overlay going away
+  // ends them here, so no copy outlives the presentation that started it.
+  // Layout timing runs these before the next paint (and so before the next
+  // animation frame), not a passive effect later.
+  useLayoutEffect(() => {
+    if (!activeStep) cancelCardSlams();
+  }, [activeStep]);
+  useLayoutEffect(() => {
+    cancelCardSlams();
+  }, [gameSessionGeneration]);
+  useLayoutEffect(() => cancelCardSlams, []);
 
   // Present the active step's effects, then start the Director's clock for it.
   // The cleanup only drops this step's own sub-step timers (impacts, flashes)
