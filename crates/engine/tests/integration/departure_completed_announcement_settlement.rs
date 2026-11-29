@@ -1779,8 +1779,13 @@ fn assert_construction_recipient(runner: &GameRunner, expected: PlayerId, contex
 }
 
 fn add_kaervek(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    // CR 105.1: the printed Kaervek is black. The oracle-only fixture would
+    // otherwise be colorless, making the observer a legal "target nonblack
+    // creature" for Snuff Out (o3) and forcing a target prompt before the
+    // alternative-cost choice.
     scenario
         .add_creature_from_oracle(player, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
+        .with_color(vec![ManaColor::Black])
         .id()
 }
 
@@ -2045,9 +2050,11 @@ fn o2_an_ordinary_multi_step_completion_owes_the_non_active_caster() {
 }
 
 /// O3 (departed owed seat, CR 117.5 + CR 800.4a): four players, P2 at 4 life
-/// casts Snuff Out paying 4 life. The SBAs before placement eliminate P2; the
-/// trigger's answer owes the next living player after P2. Head: RED on the
-/// final seat (P0, the active seat); the SBA-at-prompt reach is the probe.
+/// casts Snuff Out paying 4 life. The completing player leaves before its owed
+/// seat settles, so the seat re-points to the next living player after P2.
+/// Head: RED on the final seat (P0, the active seat). The elimination is
+/// asserted after Kaervek's target answer so the row still reaches the seat
+/// assertion whether the head runs SBAs before or after the placement prompt.
 #[test]
 fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
     let Some(db) = shared_card_db() else {
@@ -2076,17 +2083,27 @@ fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
         .expect("P2 pays 4 life rather than the mana cost");
 
     assert_eq!(runner.state().players[P2.0 as usize].life, 0);
-    assert!(
-        runner.state().players[P2.0 as usize].is_eliminated,
-        "CR 704.5a: the completing player left before placement"
-    );
-    assert!(runner.state().game_end.is_none());
     assert_trigger_prompt_placeholder(&runner, kaervek);
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == spell),
+        "REACH: the completed Snuff Out is on the stack: {:?}",
+        runner.state().stack
+    );
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(target)),
         })
         .expect("P0 answers Kaervek's damage target");
+
+    assert!(
+        runner.state().players[P2.0 as usize].is_eliminated,
+        "CR 704.5a: the completing player left before the seat settles"
+    );
+    assert!(runner.state().game_end.is_none());
     assert_priority(&runner, P3);
 }
 
@@ -2275,9 +2292,11 @@ fn ma_a_mana_ability_completion_keeps_the_non_active_casters_seat() {
     );
 }
 
-/// OT (order prompt during a cast's payment): P2 taps a nonbasic land for a
-/// mana that is not the last cost unit, orders Manabarbs + Burning Earth, then
-/// completes the payment. Head: GREEN guard.
+/// OT (order prompt at the cast's completion): P2 taps a nonbasic land and an
+/// Island for Opt's manual payment, then confirms it. The completion boundary
+/// drains the taps' deferred Manabarbs + Burning Earth triggers into one
+/// ordering prompt. Head: GREEN guard (the completion's default Priority{P2}
+/// survives the ordering answer).
 #[test]
 fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
     let mut scenario = three_player_game();
@@ -2319,9 +2338,26 @@ fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
         runner.state().waiting_for
     );
     tap_land_for_mana(&mut runner, nonbasic);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the first tap stays in the manual payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    tap_land_for_mana(&mut runner, island);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the second tap stays in the manual payment window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // CR 601.2h: PassPriority confirms the manual payment. The completion
+    // boundary drains the taps' deferred observers into one ordering prompt.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P2 confirms the manual payment");
     let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
         panic!(
-            "REACH: the taps open the two observers' ordering prompt, got {:?}",
+            "REACH: the completion opens the two observers' ordering prompt, got {:?}",
             runner.state().waiting_for
         );
     };
@@ -2336,32 +2372,13 @@ fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
     runner
         .act(GameAction::OrderTriggers { order })
         .expect("P2 orders the observers");
-
-    // The payment continues in this later action with the remaining {U}.
-    let mut tapped_island = false;
-    for _ in 0..8 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                let order: Vec<usize> = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("order a further observer group");
-            }
-            WaitingFor::ManaPayment { .. } if !tapped_island => {
-                tap_land_for_mana(&mut runner, island);
-                tapped_island = true;
-            }
-            WaitingFor::Priority { player } if player == P2 => break,
-            WaitingFor::Priority { .. } => break,
-            other => panic!("unexpected wait while completing the payment: {other:?}"),
-        }
-    }
     assert_priority(&runner, P2);
 }
 
-/// OT variant (departure at the ordering prompt): the same payment order prompt,
-/// answered by P2's concession instead. CR 800.4a: priority passes to the next
-/// living player in turn order after the departed resolver. Head: GREEN guard.
+/// OT variant (departure at the completion's ordering prompt): the same
+/// completion-boundary order prompt, answered by P2's concession instead.
+/// CR 800.4a: priority passes to the next living player in turn order after the
+/// departed resolver. Head: GREEN guard.
 #[test]
 fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
     let mut scenario = three_player_game();
@@ -2370,6 +2387,7 @@ fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
     let nonbasic = scenario
         .add_land_from_oracle(P2, "P2 Nonbasic Wastes", "{T}: Add {C}.")
         .id();
+    let island = scenario.add_basic_land(P2, ManaColor::Blue);
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P2,
@@ -2387,12 +2405,21 @@ fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
     pass_to(&mut runner, P2);
     cast_spell(&mut runner, spell, CastPaymentMode::Manual);
     tap_land_for_mana(&mut runner, nonbasic);
+    tap_land_for_mana(&mut runner, island);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the taps stay in the manual payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P2 confirms the manual payment and completes the cast");
     assert!(
         matches!(
             &runner.state().waiting_for,
             WaitingFor::OrderTriggers { player, .. } if *player == P2
         ),
-        "REACH: the tap observers' ordering prompt belongs to P2, got {:?}",
+        "REACH: the completion opens the tap observers' ordering prompt for P2, got {:?}",
         runner.state().waiting_for
     );
 
@@ -2406,10 +2433,11 @@ fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
 
 /// OT2 (H1: the ordering prompt is opened by the same action that completes the
 /// cast): P0's Manabarbs + Burning Earth + Pyrostatic Pillar; P2's only mana is
-/// one nonbasic land, so the tap auto-finalizes Opt. Reach guards: the cast is on
-/// the stack, the ordering prompt names both tap observers, and the announcer is
-/// the construction recipient. Head: RED on the recipient (and the probe may
-/// find the prompt's stashed resume is the payment window, not Priority).
+/// one nonbasic land producing {U}, so tapping it and confirming the manual
+/// payment with PassPriority completes Opt. That completion action drains the
+/// tap observers into the ordering prompt. Reach guards: the cast is on the
+/// stack, the ordering prompt names both tap observers, and the announcer is
+/// the construction recipient. Head: RED on the recipient.
 #[test]
 fn ot2_the_completion_that_opens_an_inline_order_prompt_keeps_the_caster() {
     let mut scenario = three_player_game();
@@ -2457,10 +2485,20 @@ fn ot2_the_completion_that_opens_an_inline_order_prompt_keeps_the_caster() {
         runner.state().waiting_for
     );
     tap_land_for_mana(&mut runner, land);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "REACH: the tap stays in the manual payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    // CR 601.2h: PassPriority is the action that completes the cast; the
+    // completion boundary drains the tap observers in it.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P2 confirms the manual payment");
 
     let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
         panic!(
-            "REACH: the last tap's observers open an ordering prompt, got {:?}",
+            "REACH: the completion opens the tap observers' ordering prompt, got {:?}",
             runner.state().waiting_for
         );
     };

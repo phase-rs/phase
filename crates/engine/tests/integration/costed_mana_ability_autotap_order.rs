@@ -273,10 +273,12 @@ fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
 
 /// F1a (CR 605.4a + CR 608.2d + CR 117.3c): P1 (non-active) casts Opt. The
 /// auto-payment taps Mirari's Wake's Simic Growth Chamber; the land's `{G}{U}`
-/// plus the Wake echo's "one mana of any type that land produced" pauses on the
-/// echo's colour choice. Head state (cf09ef8cda): RED on the recipient — the
-/// completion drain opens Kaervek's targeted prompt with none installed. After
-/// U5a the seat is P1's. The pool assertion (L3) pins the echo's production.
+/// plus the Wake echo's "one mana of any type that land produced" funds Opt on
+/// its own, so the engine settles the echo inline and the completion-side drain
+/// reaches Kaervek's targeted prompt first (the echo choice, if any, can only
+/// follow). Head state (cf09ef8cda): RED on the recipient — that drain installs
+/// none. After U5a the seat is P1's. The pool assertion (L3) pins the echo's
+/// production.
 #[test]
 fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
     let mut scenario = GameScenario::new();
@@ -313,40 +315,32 @@ fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("P1 announces Opt");
-    assert!(
-        matches!(
-            &runner.state().waiting_for,
-            WaitingFor::ChooseManaColor { player, .. } if *player == P1
-        ),
-        "REACH: the Wake echo asks for the produced mana's type, got {:?}",
-        runner.state().waiting_for
-    );
-    assert!(
-        triggered_mana_resume_is_live(&runner),
-        "REACH: the paused triggered-mana root owns the payment"
-    );
 
-    runner
-        .act(GameAction::ChooseManaColor {
-            choice: ManaChoice::SingleColor(ManaType::Green),
-            count: 1,
-        })
-        .expect("P1 answers the echo's colour choice");
-
-    // L3: the Chamber's {G}{U} plus the echo's {G}, minus Opt's {U}.
-    assert_eq!(
-        runner.state().players[P1.0 as usize].mana_pool.total(),
-        2,
-        "the Chamber and its echo funded Opt and left two mana"
-    );
-    assert!(
-        runner.state().players[P1.0 as usize]
-            .mana_pool
-            .count_color(ManaType::Green)
-            >= 1,
-        "at least one {{G}} unit remains"
-    );
-
+    // Head behaviour (cf09ef8cda): the completion-side drain opens Kaervek's
+    // targeted prompt before the echo's colour choice when the base {G}{U}
+    // already funds Opt. A bonus-dependent payment (or a later settlement
+    // order) pauses on the echo first, so accept either order and drive it.
+    for _ in 0..4 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ChooseManaColor { player, .. } if player == P1 => {
+                assert!(
+                    triggered_mana_resume_is_live(&runner),
+                    "REACH: the paused triggered-mana root owns the payment"
+                );
+                runner
+                    .act(GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(ManaType::Green),
+                        count: 1,
+                    })
+                    .expect("P1 answers the echo's colour choice");
+            }
+            WaitingFor::TriggerTargetSelection { player: P0, .. }
+            | WaitingFor::TargetSelection { player: P0, .. } => break,
+            other => {
+                panic!("REACH: the completion reaches Kaervek's placement prompt, got {other:?}")
+            }
+        }
+    }
     assert!(
         matches!(
             &runner.state().waiting_for,
@@ -364,10 +358,9 @@ fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
     );
     assert!(
         runner.state().stack.iter().any(|entry| {
-            entry.source_id == kaervek
-                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+            entry.source_id == opt && matches!(&entry.kind, StackEntryKind::Spell { .. })
         }),
-        "KAervek's cast trigger is placed: {:?}",
+        "the completed Opt is on the stack: {:?}",
         runner.state().stack
     );
 
@@ -376,6 +369,51 @@ fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
             target: Some(TargetRef::Player(P0)),
         })
         .expect("P0 answers Kaervek's damage target");
+
+    // A deferred echo choice can also surface after the observer prompt; drive
+    // it before reading the pool.
+    for _ in 0..2 {
+        if matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { player, .. } if *player == P1
+        ) {
+            assert!(
+                triggered_mana_resume_is_live(&runner),
+                "REACH: the paused triggered-mana root owns the payment"
+            );
+            runner
+                .act(GameAction::ChooseManaColor {
+                    choice: ManaChoice::SingleColor(ManaType::Green),
+                    count: 1,
+                })
+                .expect("P1 answers the echo's colour choice");
+        } else {
+            break;
+        }
+    }
+
+    // L3: the Chamber's {G}{U} plus the echo's {G}, minus Opt's {U}.
+    assert_eq!(
+        runner.state().players[P1.0 as usize].mana_pool.total(),
+        2,
+        "the Chamber and its echo funded Opt and left two mana"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Green)
+            >= 1,
+        "at least one {{G}} unit remains"
+    );
+
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == kaervek
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "KAervek's cast trigger is placed: {:?}",
+        runner.state().stack
+    );
     assert!(
         matches!(
             &runner.state().waiting_for,

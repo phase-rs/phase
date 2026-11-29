@@ -80,8 +80,11 @@ fn e1_evoke_variant_completion_owes_the_non_active_caster_priority() {
     let kaervek = scenario.add_real_card(P0, "Kaervek the Merciless", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
     let mulldrifter = scenario.add_real_card(P1, "Mulldrifter", Zone::Hand, db);
-    // Evoke is {2}{U}: three blue sources fund it without an additional prompt.
-    for _ in 0..3 {
+    // CR 601.2b: the variant menu is offered only when more than one cast
+    // option is affordable. Five blue sources fund either the printed {4}{U}
+    // (MV 5) or the evoke {2}{U}; with only the evoke cost available the engine
+    // auto-elects Evoke and no `CastingVariantChoice` appears.
+    for _ in 0..5 {
         scenario.add_basic_land(P1, ManaColor::Blue);
     }
     let mut runner = scenario.build();
