@@ -1342,6 +1342,113 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
     Some(sub)
 }
 
+/// CR 608.2c + CR 609.3: Load migration for a look-and-split continuation
+/// saved before "exile one of them" chose from the looked-at remainder. That
+/// save carries the bottom step followed by `ChangeZone { Exile, ParentTarget }`
+/// and a bare tracked-set play grant; resumed as is, an exhausted remainder
+/// would exile the card put into hand. Rewrite it to the current shape: choose
+/// one card from the remainder still in the library, exile it, and grant play
+/// only to a card that actually reached exile. Every place a saved chain can
+/// wait is covered: a cast still being announced or paid for (each live
+/// pending cast), a stack entry not yet resolving (the spell or ability as
+/// cast), and a parked continuation. A save paused past the bottom step no
+/// longer shows its predecessor and stays on the runtime library redirect in
+/// `resolve`.
+pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
+    for owner in state.live_pending_cast_owners() {
+        if let Some(pending) = state.pending_cast_at_mut(owner) {
+            migrate_look_and_split_exile_chain(&mut pending.ability);
+        }
+    }
+    for entry in state.stack.iter_mut() {
+        if let Some(ability) = entry.ability_mut() {
+            migrate_look_and_split_exile_chain(ability);
+        }
+    }
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        migrate_look_and_split_exile_chain(&mut frame.pending.chain);
+    }
+}
+
+fn migrate_look_and_split_exile_chain(node: &mut ResolvedAbility) {
+    let is_bottom_of_looked_at_pile = matches!(
+        node.effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet { .. },
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    );
+    if is_bottom_of_looked_at_pile {
+        if let Some(exile) = node.sub_ability.as_deref_mut() {
+            if is_legacy_remainder_exile(exile) {
+                let mut exile = node.sub_ability.take().expect("checked above");
+                if let Effect::ChangeZone { origin, .. } = &mut exile.effect {
+                    *origin = Some(Zone::Library);
+                }
+                if let Some(Effect::GrantCastingPermission { target, .. }) = exile
+                    .sub_ability
+                    .as_deref_mut()
+                    .map(|grant| &mut grant.effect)
+                {
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                        filter: Box::new(TargetFilter::Any),
+                        caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                    };
+                }
+                let mut choose = (*exile).clone();
+                choose.effect = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Library,
+                    additional_zones: Vec::new(),
+                    zone_owner: Default::default(),
+                    filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                        vec![FilterProp::InZone {
+                            zone: Zone::Library,
+                        }],
+                    ))),
+                    chooser: Default::default(),
+                    candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Tracked,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: Default::default(),
+                    constraint: None,
+                };
+                choose.sub_ability = Some(exile);
+                node.sub_ability = Some(Box::new(choose));
+                return;
+            }
+        }
+    }
+    if let Some(sub) = node.sub_ability.as_deref_mut() {
+        migrate_look_and_split_exile_chain(sub);
+    }
+}
+
+/// The pre-migration exile step: an origin-less `ParentTarget` exile followed
+/// by a play grant over the bare chain set.
+fn is_legacy_remainder_exile(exile: &ResolvedAbility) -> bool {
+    matches!(
+        exile.effect,
+        Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Exile,
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && exile.sub_ability.as_deref().is_some_and(|grant| {
+        matches!(
+            grant.effect,
+            Effect::GrantCastingPermission {
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    })
+}
+
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -1492,9 +1599,10 @@ pub fn resolve(
     // looks the set up by exact id and would otherwise miss the sentinel.
     let mut effective_target_filter =
         crate::game::targeting::resolve_tracked_set_sentinel(state, parsed_target);
-    // CR 608.2c: After a dig that already routed ParentTarget to hand, a chained
-    // "exile one of them" must pick from the remaining looked-at cards in the
-    // tracked set — not re-exile the card already in hand (Expressive Iteration).
+    // CR 608.2c: Older look-and-split continuations encode their remainder
+    // exile as ParentTarget, which still carries the card put into hand.
+    // Preserve their library redirect. Current RevealHand continuations still
+    // use the hand-origin fallback for an explicitly chosen hand card.
     let mut exile_tracked_set_library_only = false;
     if let Effect::ChangeZone {
         destination: Zone::Exile,
