@@ -63744,7 +63744,9 @@ fn shared_exile_alt_cost_budget_is_spent_only_by_the_elected_permission() {
 /// cast the own permission also authorized. The cast spends nothing and the
 /// grant stays available for the rest of the pile — main's observable
 /// behaviour, not a rules-ideal reading: the engine offers no election between
-/// the pile grant and the card's own cast-from-exile permission.
+/// the pile grant and the card's own cast-from-exile permission. A synthetic,
+/// unprinted vanilla creature is the control: absent the own permission the
+/// elected grant is charged.
 #[test]
 fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
     use crate::types::ability::ExileGrantCostProvenance::NormalCost;
@@ -63754,10 +63756,11 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
     let scourge_text = "You may cast this card from exile.\n\
          When this creature becomes the target of a spell or ability an opponent controls, exile \
          this creature.";
-    let exiled = add_exiled_printed_creature(
+    // Synthetic control: no printed card is a vanilla {3} 3/3 Eldrazi Horror
+    let control = add_exiled_printed_creature(
         &mut state,
         player,
-        "Eternal Scourge",
+        "Synthetic Vanilla Horror",
         ManaCost::Cost {
             shards: vec![],
             generic: 3,
@@ -63768,7 +63771,7 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
     );
     state
         .objects
-        .get_mut(&exiled)
+        .get_mut(&control)
         .unwrap()
         .casting_permissions
         .push(CastingPermission::ExileWithAltCost {
@@ -63794,14 +63797,30 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
     assert_eq!(
         selected_exile_alt_cost_permission_single_use_group(
             &state,
-            exiled,
+            control,
             player,
             Some(CastingPermissionIndex(0)),
         ),
         Some(TrackedSetId(7)),
         "reach guard: without the own permission the elected grant is charged"
     );
+    assert!(
+        !own_exile_cast_permission(&state, &state.objects[&control], player),
+        "control: a vanilla creature has no printed cast-from-exile permission"
+    );
 
+    let exiled = add_exiled_printed_creature(
+        &mut state,
+        player,
+        "Eternal Scourge",
+        ManaCost::Cost {
+            shards: vec![],
+            generic: 3,
+        },
+        &["Eldrazi", "Horror"],
+        3,
+        3,
+    );
     // The own permission comes from the card's printed text through the same
     // parser a card-data export uses, not a hand-built StaticDefinition.
     let parsed = parse_oracle_text(
@@ -63811,13 +63830,6 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
         &["Creature".to_string()],
         &["Eldrazi".to_string(), "Horror".to_string()],
     );
-    assert!(
-        parsed
-            .statics
-            .iter()
-            .any(|def| matches!(&def.mode, StaticMode::GraveyardCastPermission { .. })),
-        "reach guard: the printed text parses to the cast-from-exile permission"
-    );
     {
         let obj = state.objects.get_mut(&exiled).unwrap();
         obj.base_trigger_definitions = Arc::new(parsed.triggers.clone());
@@ -63825,6 +63837,37 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
         obj.base_static_definitions = Arc::new(parsed.statics.clone());
         obj.static_definitions = parsed.statics.clone().into();
     }
+    state
+        .objects
+        .get_mut(&exiled)
+        .unwrap()
+        .casting_permissions
+        .push(CastingPermission::ExileWithAltCost {
+            source_id: None,
+            cost_provenance: NormalCost,
+            cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 3,
+            },
+            cast_transformed: false,
+            constraint: None,
+            granted_to: Some(player),
+            resolution_cleanup: None,
+            duration: None,
+            graveyard_replacement: None,
+            mana_spend_permission: None,
+            enters_with_counter: None,
+            enters_with_modifications: Default::default(),
+            cast_cost_modifier: None,
+            single_use_group: Some(TrackedSetId(7)),
+        });
+    assert!(
+        parsed
+            .statics
+            .iter()
+            .any(|def| matches!(&def.mode, StaticMode::GraveyardCastPermission { .. })),
+        "reach guard: the printed text parses to the cast-from-exile permission"
+    );
     assert!(
         own_exile_cast_permission(&state, &state.objects[&exiled], player),
         "reach guard: the fixture carries a functioning own exile permission"

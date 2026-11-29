@@ -18228,6 +18228,7 @@ mod tests {
             );
         }
 
+        // Northampton Farm is a printed land; this is its full Oracle text, checked verbatim against the MTGJSON card data (data/card-data.json, key "northampton farm").
         let farm = piles_of(
             "{T}: Add {C}.\n{1}, {T}: Exile target creature you own.\n{2}, {T}, Sacrifice this land: Return a creature card exiled with this land to the battlefield under your control. Return each other card exiled with this land to its owner's hand.",
             "Northampton Farm",
