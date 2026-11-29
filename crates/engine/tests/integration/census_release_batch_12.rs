@@ -199,36 +199,48 @@ fn nine_ringed_bo_exiles_the_targeted_spirit_and_burn_kills() {
 #[test]
 fn nine_ringed_bo_exiles_the_targeted_spirit_and_not_another_creature() {
     // The rider is bound to the creature the Bo targeted and damaged, not to
-    // every creature that dies this turn: a different non-Spirit creature
-    // killed here still reaches the graveyard, while the pinged Spirit's later
-    // death is exiled.
+    // every Spirit that dies this turn: the bystander is an untargeted Spirit
+    // of the same name -- printed 2/2, exactly like the targeted Kami -- and
+    // it is killed here in the same turn. It still reaches the graveyard,
+    // while the pinged Kami's later death is exiled. Neither the creature type
+    // nor the name can be what the rider follows; only the declared target is.
     let mut s = table();
     let bo = card(&mut s, P0, "Nine-Ringed Bo", Zone::Battlefield);
-    let kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
-    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let targeted_kami = card(&mut s, P0, "Kami of Ancient Law", Zone::Battlefield);
+    let bystander_kami = card(&mut s, P1, "Kami of Ancient Law", Zone::Battlefield);
     let first = card(&mut s, P0, "Shock", Zone::Hand);
     let second = card(&mut s, P0, "Shock", Zone::Hand);
     let mut r = s.build();
 
-    r.activate(bo, 0).target_object(kami).resolve();
+    r.activate(bo, 0).target_object(targeted_kami).resolve();
     settled(&r);
-    assert_eq!(damage_marked(&r, kami), 1);
-    assert_eq!(zone(&r, kami), Zone::Battlefield);
+    // Reach guard: the Bo's damage alone does not kill the Spirit (it has
+    // toughness 2), so the later death is one the rider has to cover.
+    assert_eq!(damage_marked(&r, targeted_kami), 1);
+    assert_eq!(zone(&r, targeted_kami), Zone::Battlefield);
+    // The bystander is a Spirit of the same name, so a rider installed on the
+    // creature type or the name would cover it too; it takes no Bo damage.
+    assert_eq!(damage_marked(&r, bystander_kami), 0);
+    assert_eq!(zone(&r, bystander_kami), Zone::Battlefield);
 
-    cast_at(&mut r, first, bears);
+    // CR 120.3e: Shock's damage is marked on the bystander Spirit; CR 704.5g:
+    // marked damage at or above its toughness means lethal damage, so it is
+    // destroyed; CR 700.4: it dies by being put into a graveyard from the
+    // battlefield.
+    cast_at(&mut r, first, bystander_kami);
 
     assert_eq!(
-        zone(&r, bears),
+        zone(&r, bystander_kami),
         Zone::Graveyard,
-        "the rider must not exile every creature that dies this turn"
+        "the rider must not exile an untargeted Spirit"
     );
     assert_eq!(zone(&r, bo), Zone::Battlefield);
 
     // CR 120.3e: Shock's damage is marked on the already-damaged Spirit;
     // CR 704.5g: that lethal damage destroys it.
-    cast_at(&mut r, second, kami);
+    cast_at(&mut r, second, targeted_kami);
 
-    assert_eq!(zone(&r, kami), Zone::Exile);
+    assert_eq!(zone(&r, targeted_kami), Zone::Exile);
     assert_eq!(zone(&r, bo), Zone::Battlefield);
 }
 
