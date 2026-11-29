@@ -256,6 +256,55 @@ fn source_intensity(
     .unwrap_or(0)
 }
 
+/// CR 400.7 + CR 608.2h + CR 113.7a + CR 603.10a + CR 122.1: the counter map of
+/// the source incarnation a resolving ability's counter read names, for an
+/// ability that carries no trigger projection — an activated ability announced
+/// for one object (CR 602.2a), or a reflexive/delayed body whose source has
+/// already left the battlefield (CR 603.10a). The LIVE object answers only while
+/// it is still that incarnation: every zone change bumps the incarnation
+/// (CR 400.7), so a source blinked in response ("put a counter on it, then if it
+/// has three or more ...") reads the object the ability was made for, never the
+/// later object at the same storage id. Once that incarnation has left, its EXIT
+/// last-known information answers (CR 608.2h: the game uses that object's last
+/// known information), the same authority `source_intensity` uses.
+///
+/// CR 400.7j: a source THIS resolution moved relatches to its new incarnation
+/// and is read live — the record is bound to `original_stamp`, so a stale stamp
+/// cannot ride it. `None` when the read carries no ability-borne incarnation or
+/// that incarnation left no record; the caller keeps the ordinary live/LKI read.
+fn ability_source_incarnation_counters<'s>(
+    state: &'s GameState,
+    ctx: &QuantityContext,
+    ability: Option<&ResolvedAbility>,
+) -> Option<&'s HashMap<CounterType, u32>> {
+    // Triggered provenance has its own exact-source read
+    // (`source_counters_lki_for_context`), including its latched fallback.
+    if ctx.trigger_source.is_some() {
+        return None;
+    }
+    let incarnation = ability.and_then(|ability| {
+        ability
+            .announced_source_incarnation
+            .or(ability.source_incarnation)
+    })?;
+    let live = state.objects.get(&ctx.source);
+    if let Some(object) = live.filter(|object| object.incarnation == incarnation) {
+        return Some(&object.counters);
+    }
+    // CR 400.7j: the ability's own resolution moved its source; the effect can
+    // still find the moved object for the rest of that resolution.
+    let is_relatched = state.resolution_source_relatch.is_some_and(|relatch| {
+        relatch.object_id == ctx.source
+            && relatch.original_stamp == incarnation
+            && live.is_some_and(|object| relatch.current_incarnation == object.incarnation)
+    });
+    if is_relatched {
+        return live.map(|object| &object.counters);
+    }
+    crate::game::filter::exit_lki_for_incarnation(state, ctx.source, incarnation)
+        .map(|lki| &lki.counters)
+}
+
 /// Returns a live source only when it is the exact observed trigger source.
 /// Non-triggered quantities retain their normal current-operation source read.
 fn source_object_for_context<'a>(
@@ -8877,16 +8926,25 @@ fn read_counters_on_scope<T>(
                 }
             }
         }
-        ObjectScope::Source
-        | ObjectScope::Anaphoric
+        ObjectScope::Source | ObjectScope::Anaphoric => {
+            // CR 400.7 + CR 608.2h + CR 113.7a + CR 603.10a + CR 122.1: a
+            // resolving ability's counter read names the source incarnation the
+            // ability belongs to, not whatever object now occupies the id.
+            if let Some(counters) = ability_source_incarnation_counters(state, &ctx, ability) {
+                return Some(read(counters));
+            }
+            read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
+        }
         // CR 120.1 + CR 608.2h: the per-iteration batch member's counters are
         // read via its live object, falling back to LKI (mirrors the
         // `Source`/`Anaphoric` live-with-LKI shape; `object_id_for_scope`
         // reads `ctx.damage_source`).
-        | ObjectScope::BatchSource => {
+        ObjectScope::BatchSource => {
             read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
         }
-        ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters)),
+        ObjectScope::RingBearer => {
+            object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters))
+        }
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| read(&snapshot.lki.counters)),
@@ -8948,9 +9006,7 @@ fn read_counters_on_scope<T>(
                 let departed = (!on_battlefield)
                     .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
                     .flatten();
-                departed
-                    .or_else(|| live.map(|obj| &obj.counters))
-                    .map(read)
+                departed.or_else(|| live.map(|obj| &obj.counters)).map(read)
             }),
         // CR 201.5a: the stamped granter; unbound, the symbol reads the ability's source (CR 113.7).
         ObjectScope::GrantingObject => read_counters_on_scope(
@@ -8963,13 +9019,11 @@ fn read_counters_on_scope<T>(
         ),
         // CR 400.7 + CR 608.2h + CR 122.2: the bound incarnation's counters; once it has
         // changed zones its counters ceased to exist, so only a resolution reads its LKI.
-        ObjectScope::SpecificObject { object } => read_specific_object(
-            state,
-            object,
-            ability,
-            &|o| Some(read(&o.counters)),
-            &|l| Some(read(&l.counters)),
-        ),
+        ObjectScope::SpecificObject { object } => {
+            read_specific_object(state, object, ability, &|o| Some(read(&o.counters)), &|l| {
+                Some(read(&l.counters))
+            })
+        }
         _ => object_for_scope(state, scope, ctx, targets).map(|obj| read(&obj.counters)),
     }
 }
