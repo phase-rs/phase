@@ -613,8 +613,12 @@ fn run_cabbage_case(accept: bool, restore_at_optional: bool, muzzled: bool) -> C
         }
     }
     obs.merchant_zone = runner.state().objects.get(&merchant).map(|obj| obj.zone);
-    obs.merchant_is_bottom =
-        runner.state().players[0].library.iter().last().copied() == Some(merchant);
+    obs.merchant_is_bottom = runner.state().players[0]
+        .library
+        .iter()
+        .next_back()
+        .copied()
+        == Some(merchant);
     if let Some(land) = obs.land {
         let obj = &runner.state().objects[&land];
         obs.land_zone = Some(obj.zone);
