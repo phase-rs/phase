@@ -304,11 +304,15 @@ pub(super) fn handle_trigger_target_selection_select_targets(
 }
 
 /// CR 601.2c + CR 603.3d + CR 115.6: Finish a triggered ability's target step
-/// from its selected slots. This is the single completion authority for both an
-/// answered final target prompt and a departure sweep that finds the target
-/// step complete with nothing left to announce (every slot that lost its legal
+/// from its selected slots. This is the single completion authority for an
+/// answered final target prompt, a departure sweep that finds the target step
+/// complete with nothing left to announce (every slot that lost its legal
 /// targets was an optional "up to N" declaration, including a min-0
-/// `multi_target`, so no target remains to choose).
+/// `multi_target`, so no target remains to choose), and the construction-time
+/// walk that auto-skips every remaining declaration
+/// (`begin_pending_trigger_target_selection`'s early finish, which uses
+/// [`complete_trigger_target_selection_inner`] and keeps its own caller's
+/// wait).
 ///
 /// Re-establishes the firing event context because the assignment recomputes
 /// target-spec legality; an empty selection for a zero-target-permitting
@@ -319,6 +323,26 @@ pub(super) fn handle_trigger_target_selection_select_targets(
 /// modal trigger's dilemma was already faced and matched when its modes were
 /// announced, so only the history record is owed here.
 pub(super) fn complete_trigger_target_selection(
+    state: &mut GameState,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let produced = complete_trigger_target_selection_inner(state, selected_slots, events)?;
+    // CR 603.12a: the last target of a reflexive sized by a completed
+    // repeated-payment frame retires that frame and resumes its still-resolving
+    // owner. Only a caller whose answer IS the reducer action's construction
+    // step owes this boundary; an inner caller (the construction-time walk)
+    // has a caller that owns the wait and the continuation.
+    finish_trigger_construction_at_priority_boundary(state, events, produced)
+}
+
+/// CR 601.2c + CR 603.3d + CR 115.6: [`complete_trigger_target_selection`] up
+/// to and including the placement finisher, without the CR 603.12a
+/// priority-boundary tail. Returns the finisher's own wait: `Priority` when the
+/// entry is now on the stack and no deferred sibling needs input, or the prompt
+/// a deferred sibling surfaced from the finisher's drain (the caller must
+/// surface it in place of its own wait).
+pub(super) fn complete_trigger_target_selection_inner(
     state: &mut GameState,
     selected_slots: &[Option<TargetRef>],
     events: &mut Vec<GameEvent>,
@@ -361,18 +385,14 @@ pub(super) fn complete_trigger_target_selection(
         .pending_trigger
         .take()
         .ok_or_else(|| EngineError::InvalidAction("No pending trigger".to_string()))?;
-    let produced = finalize_trigger_target_selection(
+    Ok(finalize_trigger_target_selection(
         state,
         trigger,
         ability,
         events,
         triggers::ConstructionSpanOwner::Finisher,
         ModeDilemmaMatching::AtModeChoice,
-    );
-    // CR 603.12a: the last target of a reflexive sized by a completed
-    // repeated-payment frame retires that frame and resumes its still-resolving
-    // owner.
-    finish_trigger_construction_at_priority_boundary(state, events, produced)
+    ))
 }
 
 pub(super) fn handle_trigger_target_selection_choose_target(

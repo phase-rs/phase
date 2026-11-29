@@ -377,7 +377,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
     state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
     let stack_len_before = state.stack.len();
 
-    let result = begin_pending_trigger_target_selection(&mut state);
+    let result = begin_pending_trigger_target_selection(&mut state, &mut Vec::new());
 
     assert!(
         matches!(result, Ok(None)),

@@ -19070,7 +19070,13 @@ pub(super) fn clear_pending_trigger_optional(state: &mut GameState) {
 /// SBAs, exile returns, delayed triggers, and layer evaluation still run.
 pub(super) fn begin_pending_trigger_target_selection(
     state: &mut GameState,
+    events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
+    // `events` is the caller's action buffer. This function only reads state
+    // until a construction completes without a prompt (the early finish below);
+    // that completion appends its targeting/dilemma/construction-span events
+    // here and returns any prompt its own deferred-sibling drain surfaced, for
+    // the caller to install. Every prompt branch emits nothing.
     let Some(trigger) = state.pending_trigger.as_ref() else {
         return Ok(None);
     };
@@ -19325,10 +19331,46 @@ pub(super) fn begin_pending_trigger_target_selection(
     // the other side: a slot that still has a legal target must still prompt, so
     // the finish must fire only when the cursor is at or past the slot count.
     if selection.current_slot >= target_slots.len() {
+        if state.pending_trigger_entry.is_some() {
+            // CR 601.2c + CR 603.3d + CR 700.17 (edition effective
+            // 2026-11-06): completion is the same authority an answered final
+            // `ChooseTarget` and a departure sweep use
+            // (`engine_stack::complete_trigger_target_selection_inner`). It
+            // assigns the declared slots (here every remaining declaration was
+            // declined) under the firing event window, takes the pending
+            // carrier, places the targets, and finalizes the in-construction
+            // entry — dilemma history, targeting events, the construction span,
+            // and the deferred-sibling drain.
+            //
+            // The CR 603.12a priority-boundary tail is deliberately NOT run: this
+            // function is entered from inside another handler (a reflexive's
+            // resolution step, trigger dispatch, a post-action pipeline), and
+            // `finish_trigger_construction_action` may run at most once per
+            // reducer action, at that handler's own seam. The tail's
+            // repeated-payment resume also needs the caller's own wait, which
+            // this function does not install.
+            let produced = super::engine_stack::complete_trigger_target_selection_inner(
+                state,
+                &selection.selected_slots,
+                events,
+            )?;
+            priority::clear_priority_passes(state);
+            // No prompt for this construction: `None` lets the caller continue
+            // (a mid-resolution reflexive keeps resolving) or fall through to a
+            // priority window. A prompt the finisher's deferred-sibling drain
+            // surfaced belongs to a different trigger's construction; surfacing
+            // it is required, or the caller would overwrite it with its own wait.
+            if matches!(produced, WaitingFor::Priority { .. }) {
+                return Ok(None);
+            }
+            return Ok(Some(produced));
+        }
+        // No mid-construction entry to finalize (manual/legacy state): assign the
+        // declared slots and release the carrier so the caller can hand priority
+        // back. The placement finisher needs a stack entry and cannot run here.
         let mut completed = ability.clone();
         // The assignment recomputes each spec's legality, so re-establish the
-        // firing event window it was built under (mirrors the answered-final-
-        // prompt authority in `engine_stack::complete_trigger_target_selection`).
+        // firing event window it was built under.
         let assignment_snapshot = super::triggers::push_trigger_event_context(
             state,
             trigger_event.as_ref(),
@@ -19342,19 +19384,8 @@ pub(super) fn begin_pending_trigger_target_selection(
         );
         super::triggers::restore_trigger_event_context(state, assignment_snapshot);
         assignment?;
-        if state.pending_trigger_entry.is_some() {
-            if !super::triggers::finalize_pending_trigger_entry(state, &completed) {
-                super::triggers::abandon_ceased_pending_trigger(state, &completed);
-            }
-        } else {
-            // No mid-construction entry to finalize (manual/legacy state): just
-            // release the carrier so the caller can hand priority back.
-            super::triggers::release_pending_trigger_construction(state);
-        }
+        super::triggers::release_pending_trigger_construction(state);
         priority::clear_priority_passes(state);
-        // No prompt: `None` lets the caller continue (a mid-resolution reflexive
-        // keeps resolving) or fall through to a priority window; the trigger is
-        // already finalized on the stack either way.
         return Ok(None);
     }
     Ok(Some(WaitingFor::TriggerTargetSelection {

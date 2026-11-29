@@ -139,9 +139,10 @@ fn push_first_target_trigger_appears_on_stack_during_prompt() {
     // Drive the engine pipeline forward — `begin_pending_trigger_target_selection`
     // translates the pending state into `WaitingFor::TriggerTargetSelection`,
     // matching what the action dispatcher does in production.
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let wf =
+        crate::game::engine::begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+            .expect("begin target selection")
+            .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
     assert!(matches!(
         state.waiting_for,
@@ -756,9 +757,10 @@ fn ceased_in_construction_trigger_recovers_without_panic_on_completion() {
     let entry_id = state
         .pending_trigger_entry
         .expect("push-first: trigger entry is in construction on the stack");
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let wf =
+        crate::game::engine::begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+            .expect("begin target selection")
+            .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
 
     // Manual surgery: drop ONLY the entry from the stack, modelling an unexpected

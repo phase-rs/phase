@@ -6169,7 +6169,8 @@ pub(super) fn replay_deferred_entry_events(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(Some(state.waiting_for.clone()));
     }
-    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state, events)?
+    {
         return Ok(Some(waiting_for));
     }
     Ok(None)

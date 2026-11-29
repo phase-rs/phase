@@ -873,7 +873,7 @@ fn run_post_action_pipeline_core(
         if !players::is_alive(state, player) {
             state.consumed_before_priority_trigger_events.clear();
             // CR 603.3c + CR 603.3d: a trigger this pass placed still announces its choices.
-            if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
+            if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
                 state.waiting_for = waiting_for;
                 persist_carried_recipient_across_prompt(
                     state,
@@ -911,7 +911,7 @@ fn run_post_action_pipeline_core(
         return Ok(state.waiting_for.clone());
     }
 
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
         state.waiting_for = waiting_for.clone();
         persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(waiting_for);

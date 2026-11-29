@@ -5448,7 +5448,7 @@ fn try_materialize_reflexive_trigger_inner(
         state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
         state.pending_trigger_entry = Some(entry_id);
 
-        match crate::game::engine::begin_pending_trigger_target_selection(state)
+        match crate::game::engine::begin_pending_trigger_target_selection(state, events)
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?
         {
             Some(wf) => {
@@ -5534,7 +5534,7 @@ fn try_materialize_reflexive_trigger_inner(
         state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
         state.pending_trigger_entry = Some(entry_id);
         if let Some(waiting_for) =
-            crate::game::engine::begin_pending_trigger_target_selection(state)
+            crate::game::engine::begin_pending_trigger_target_selection(state, events)
                 .map_err(|error| EffectError::InvalidParam(error.to_string()))?
         {
             state.waiting_for = waiting_for;

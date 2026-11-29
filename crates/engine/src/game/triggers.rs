@@ -12075,7 +12075,7 @@ pub(crate) fn handle_order_triggers(
             WaitingFor::DistributeAmong { .. } | WaitingFor::TriggerTargetSelection { .. }
         )
     {
-        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state)? {
+        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state, events)? {
             return Ok(wf);
         }
     }
@@ -16955,7 +16955,7 @@ fn dispatch_deferred_triggers_in_order(
             ) {
                 return Some(state.waiting_for.clone());
             }
-            return super::engine::begin_pending_trigger_target_selection(state)
+            return super::engine::begin_pending_trigger_target_selection(state, events_out)
                 .ok()
                 .flatten();
         }
@@ -30119,9 +30119,12 @@ pub mod tests {
                 declaration_records: Vec::new(),
             };
             process_triggers(&mut state, &[singleton_event]);
-            let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-                .expect("target selection setup must succeed")
-                .expect("Tolsimir trigger must request its target");
+            let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+                &mut state,
+                &mut Vec::new(),
+            )
+            .expect("target selection setup must succeed")
+            .expect("Tolsimir trigger must request its target");
             let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
                 panic!("expected trigger target selection, got {waiting:?}");
             };
@@ -33914,9 +33917,12 @@ pub mod tests {
             )],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -39822,9 +39828,12 @@ pub mod tests {
                 Vec::new(),
             )],
         );
-        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin target selection")
-            .expect("any-number trigger must prompt when targets exist");
+        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin target selection")
+        .expect("any-number trigger must prompt when targets exist");
         state.waiting_for = waiting_for;
 
         let result = crate::game::engine::apply(
@@ -39899,9 +39908,12 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         let result = crate::game::engine::apply(
@@ -40039,9 +40051,12 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         // Slot order is effect-first then sub_ability: [dmg0, dmg1, tap].
@@ -40445,9 +40460,12 @@ pub mod tests {
             }],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -40640,9 +40658,12 @@ pub mod tests {
         process_triggers(&mut state, &events);
 
         // Advance pending trigger → TriggerTargetSelection.
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin selection")
-            .expect("selection needed");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin selection")
+        .expect("selection needed");
         state.waiting_for = wf;
 
         // Three ChooseTarget actions, one per slot.
