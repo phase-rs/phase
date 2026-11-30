@@ -706,6 +706,7 @@ fn top_of_stack(state: &GameState) -> Option<TopOfStack> {
 /// `perform_declared` and the take's `perform_cycle`.
 /// Where a cycle must end: priority back with `holder`, with the frame's top of stack and at least
 /// its depth (accumulation beneath is admitted), at a window the period's reach admits.
+#[derive(Clone)]
 struct FrameEnd {
     reach: PeriodReach,
     depth: usize,
@@ -2888,11 +2889,11 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         performed,
         s_n,
         s_n1,
-        mut replay,
+        replay,
         second,
         pinned: _,
         executed,
-        mut events,
+        events,
         second_from,
         _probe,
     } = replayed;
@@ -2922,10 +2923,11 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
     // CR 800.4a: so has one a seat left in, whose pair spans a board change.
-    let (prior, current) = if second == CycleEnd::CameRound && !end.departed(&replay) {
-        (&s_n1, &replay)
+    // `past` is how many repetitions `current` lies beyond the asking frame.
+    let (prior, current, past) = if second == CycleEnd::CameRound && !end.departed(&replay) {
+        (&s_n1, &replay, 2)
     } else {
-        (&s_n, &s_n1)
+        (&s_n, &s_n1, 1)
     };
     let (verdict, growth) = certify_object_growth_frames(
         [&s_n, &s_n1, current],
@@ -2984,12 +2986,38 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         sign => sign,
     };
     // CR 800.4a + CR 732.2a: a loss period a seat left in is the threshold authority's, read on its
-    // first cycle alone; its second cycle stopped at a board the record does not answer, such as a
-    // target announced among the remaining seats (CR 603.3d + CR 601.2c).
-    let loss_departed = matches!(
-        (&sign, &second),
-        (Ok(PeriodSign::LossAxis(_)), CycleEnd::Departed(_))
-    );
+    // first cycle alone, however its second cycle ended: it may have stopped at a board the record
+    // does not answer, such as a target announced among the remaining seats (CR 603.3d +
+    // CR 601.2c).
+    let loss_departed = matches!(sign, Ok(PeriodSign::LossAxis(_))) && end.departed(&replay);
+    // CR 608.2c: the two replayed repetitions' priority frames, the second's absent when a seat
+    // left in it (CR 800.4a); every reader of a difference between the repetitions reads these.
+    let repetition_frames = std::cell::OnceCell::new();
+    let repetitions = || {
+        repetition_frames
+            .get_or_init(|| {
+                let cycle_frames = |from: &GameState| {
+                    let mut frames = Vec::new();
+                    replay_cycle(
+                        &mut from.clone(),
+                        &items,
+                        &end,
+                        &mut Vec::new(),
+                        Some(&mut frames),
+                        &mut Vec::new(),
+                    )
+                    .map(|_| frames)
+                };
+                let second_frames = if end.departed(&replay) {
+                    None
+                } else {
+                    Some(cycle_frames(&s_n1)?)
+                };
+                Ok((cycle_frames(&s_n)?, second_frames))
+            })
+            .as_ref()
+            .map_err(OfferRefusal::clone)
+    };
     // CR 104.2a + CR 732.2a: a second cycle the game ended in with its holder the winner was
     // performed, so the counting replay counts the period.
     let sign = match (sign, &second) {
@@ -3004,6 +3032,17 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             CycleEnd::HolderLeft(_) | CycleEnd::HolderCleanup(_) | CycleEnd::Departed(_),
         ) if first_pair_certifies(&verdict) && !loss_departed => {
             period_sign_check(&s_n, &s_n1, holder, library_cost).map(|_| PeriodSign::Spend)
+        }
+        // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
+        // replayed repetitions explains a pair the cover did not certify, so the period is signed.
+        (Err(OfferRefusal::Cover(ObjectGrowthVerdict::ResourceRecurrence(None))), _)
+            if repetitions().is_ok_and(|(first, second)| {
+                second
+                    .as_ref()
+                    .is_some_and(|second| crossing_explains(first, second))
+            }) =>
+        {
+            period_sign_check(prior, current, holder, library_cost)
         }
         (sign, _) => sign,
     };
@@ -3022,58 +3061,134 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     {
         return Err(stopped.clone());
     }
+    // CR 732.2a + CR 118.3: the count is the repetitions the reducer performs, and the offer
+    // states no other.
+    let count_by_replay = |choices: &[PinnedDecision]| -> Result<Confirmation, OfferRefusal> {
+        let points = pinned_decisions_to_points(choices, frame, holder)
+            .ok_or(OfferRefusal::UnanswerablePrompt)?;
+        let mut frames = Vec::new();
+        replay_cycle(
+            &mut prior.clone(),
+            &items,
+            &end,
+            &mut Vec::new(),
+            Some(&mut frames),
+            &mut Vec::new(),
+        )?;
+        let pair = Box::new([prior.clone(), current.clone()]);
+        let mut count = Count::default();
+        count.note(seats(&s_n), &s_n1, &CycleEnd::CameRound);
+        let mut last = second.clone();
+        let mut last_events = events[second_from..].to_vec();
+        if count.note(seats(&s_n1), &replay, &last) {
+            let run = TakeRun(end.clone());
+            let repetition = Repetition {
+                run: &run,
+                items: &items,
+                outcomes: Outcomes::Refused,
+                declared: None,
+                frame: Frame::HolderView,
+            };
+            let counted = crate::game::period_batch::perform(
+                &mut replay.clone(),
+                &repetition,
+                count.repetitions,
+                crate::game::period_batch::Until::Count(
+                    crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(count.repetitions),
+                ),
+                None,
+            );
+            count.repetitions += counted.repetitions;
+            count.departures.extend(counted.departures);
+            (last, last_events) = (counted.last, counted.last_events);
+        }
+        let parts = counted_offer(
+            &frames,
+            points,
+            count.survived(holder),
+            count.repetitions,
+            counted_ending(holder, &s_n, &last_events, &last).map(|kind| (kind, holder)),
+        );
+        Ok(counted_confirmation(
+            items.clone(),
+            choices.to_vec(),
+            performance,
+            span.reach,
+            count.departures,
+            pair,
+            #[cfg(any(test, feature = "test-support"))]
+            performed.clone(),
+            parts,
+        ))
+    };
+    // CR 732.2a + CR 704.3: an unbounded period is offered short of the first repetition the
+    // breakpoint authority names that cannot be taken with its proposer alive.
+    let unbounded_count = |delta: &ResourceVector,
+                           choices: &[PinnedDecision]|
+     -> Result<UnboundedRoad, OfferRefusal> {
+        let self_multiplying = derived_fodder_class(&s_n, &s_n1)
+            .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class));
+        let certified = crate::analysis::repetition_delta::certify(
+            [&s_n, &s_n1, current],
+            |state| normalize_period_frame(state, &items, &Written::NONE),
+            holder,
+        );
+        // CR 732.2a: a self-multiplying period is offered only with its law certified.
+        let multiplying = if self_multiplying {
+            Some(
+                certified
+                    .as_ref()
+                    .and_then(|certified| certified.object_law())
+                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
+            )
+        } else {
+            None
+        };
+        let Some(certified) = certified else {
+            return Ok(UnboundedRoad::Budget(multiplying));
+        };
+        let growth = ResourceVector::delta(&ResourceVector::period(&s_n, &s_n1), delta);
+        let horizon = crate::game::engine::repetition_budget(
+            frame,
+            &delta.advanced_by(&growth, -1),
+            &growth,
+            multiplying,
+        )
+        .saturating_sub(past);
+        match crate::analysis::repetition_delta::first_breakpoint(&certified, current, horizon) {
+            None => Ok(UnboundedRoad::Budget(multiplying)),
+            // CR 732.2a: the counting replay is a road a self-multiplying period does not take.
+            Some(_) if self_multiplying => Err(OfferRefusal::UncertifiedMultiplier),
+            Some(_) => {
+                count_by_replay(choices).map(|counted| UnboundedRoad::Counted(Box::new(counted)))
+            }
+        }
+    };
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
     let mut multiplying = None;
-    let (delta, departure, bounded, growth, counted_by) = match (sign, second) {
-        (Err(refusal), _) => return Err(refusal),
-        (Ok(PeriodSign::Unbounded(_)), _)
+    let (delta, departure, bounded, growth, counted_by) = match sign {
+        Err(refusal) => return Err(refusal),
+        Ok(PeriodSign::Unbounded(_))
             if verdict
                 == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead)) =>
         {
             return Err(OfferRefusal::GrowingLoss);
         }
-        (Ok(PeriodSign::Unbounded(unbounded)), _) => {
+        Ok(PeriodSign::Unbounded(unbounded)) => {
             let (delta, departure) = *unbounded;
-            // CR 732.2a: a self-multiplying period is offered only with its law certified.
-            if derived_fodder_class(&s_n, &s_n1)
-                .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
-            {
-                multiplying = Some(
-                    crate::analysis::repetition_delta::certify(
-                        [&s_n, &s_n1, current],
-                        |state| normalize_period_frame(state, &items, &Written::NONE),
-                        holder,
-                    )
-                    .and_then(|certified| certified.object_law())
-                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
-                );
+            match unbounded_count(&delta, &choices)? {
+                UnboundedRoad::Counted(counted) => return Ok(*counted),
+                UnboundedRoad::Budget(law) => multiplying = law,
             }
             (delta, departure, None, growth, CountedBy::Threshold)
         }
         // CR 704.5a + CR 732.2a: a loss period may be repeated only up to the threshold crossings
         // the authority measures on its replayed frames, and is offered at the count its
         // published declaration reaches when performed.
-        (Ok(PeriodSign::LossAxis(unbounded)), _) => {
-            let cycle_frames = |from: &GameState| {
-                let mut frames = Vec::new();
-                replay_cycle(
-                    &mut from.clone(),
-                    &items,
-                    &end,
-                    &mut Vec::new(),
-                    Some(&mut frames),
-                    &mut Vec::new(),
-                )
-                .map(|_| frames)
-            };
-            let second_frames = if loss_departed {
-                None
-            } else {
-                Some(cycle_frames(&s_n1)?)
-            };
-            let first_frames = cycle_frames(&s_n)?;
-            let repetition_growth = match &second_frames {
+        Ok(PeriodSign::LossAxis(unbounded)) => {
+            let (first_frames, second_frames) = repetitions()?;
+            let repetition_growth = match second_frames {
                 Some(second) => crate::analysis::resource::repetition_growth(
                     &first_frames.iter().collect::<Vec<_>>(),
                     &second.iter().collect::<Vec<_>>(),
@@ -3081,12 +3196,19 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 None => Default::default(),
             };
             let grows = !repetition_growth.0.is_zero() || !repetition_growth.1.is_empty();
+            let growth_read = grows
+                && verdict
+                    == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
+            // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
+            // replayed repetitions is counted by performance, from the first repetition's frames.
+            let explained = grows
+                && !growth_read
+                && second_frames
+                    .as_ref()
+                    .is_some_and(|second| crossing_explains(first_frames, second));
             // CR 732.2a: the two replayed repetitions charge differently, and only a cover that
             // certified the growth (CR 613.4c) makes that difference repeat.
-            if grows
-                && verdict
-                    != ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead))
-            {
+            if grows && !growth_read && !explained {
                 return Err(OfferRefusal::GrowingLoss);
             }
             let frames = match second_frames {
@@ -3096,12 +3218,12 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard.
             let cleanup = (verdict
                 == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::TurnCycle)))
-            .then(|| CleanupPair::measure(&frames, holder))
+            .then(|| CleanupPair::measure(frames, holder))
             .flatten();
-            let (takes, orders) = if grows {
+            let (takes, orders) = if growth_read {
                 ((Vec::new(), Vec::new()), Vec::new())
             } else {
-                measure_seat_takes(frame, holder, &s_n, &items, &end, &frames, &choices)
+                measure_seat_takes(frame, holder, &s_n, &items, &end, frames, &choices)
             };
             // CR 732.2a + CR 616.1e: a replacement order the record never made is a choice the
             // proposal names, so each order is declared, measured and performed, and the offer
@@ -3111,7 +3233,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 let mut declared = choices.clone();
                 declared.extend(order);
                 let (takes, _) =
-                    measure_seat_takes(frame, holder, &s_n, &items, &end, &frames, &declared);
+                    measure_seat_takes(frame, holder, &s_n, &items, &end, frames, &declared);
                 runs.push((declared, takes));
             }
             let reach = |parts: &BoundedOfferParts| match parts.schema.iteration_count {
@@ -3129,10 +3251,14 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 let offered = match replay_bounded_offer(
                     frame,
                     holder,
-                    &frames,
+                    frames,
                     &declared,
                     cleanup,
-                    repetition_growth.clone(),
+                    if growth_read {
+                        repetition_growth.clone()
+                    } else {
+                        Default::default()
+                    },
                     takes,
                 ) {
                     // A declared order the offer cannot state leaves the record's offer standing.
@@ -3151,6 +3277,22 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     best = Some((declared, parts, reaches, record));
                 }
             }
+            // CR 614.1a + CR 732.2a: a condition the threshold road reads only at its frames may
+            // cross inside its horizon, so a period with an in-class read is also counted by
+            // performance, and that count is published when it reaches further.
+            if !in_class_reads(first_frames.iter().chain(second_frames.iter().flatten())).is_empty()
+            {
+                let counted = count_by_replay(&choices);
+                match (&best, counted) {
+                    (None, counted) if explained => return counted,
+                    (Some((_, kept, ..)), Ok(counted))
+                        if counted.bounded.as_ref().map_or(0, reach) > reach(kept) =>
+                    {
+                        return Ok(counted);
+                    }
+                    _ => {}
+                }
+            }
             match best.map(|(declared, parts, reaches, record)| {
                 choices = declared;
                 (parts, reaches, record)
@@ -3158,6 +3300,11 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 Some((parts, reaches, record)) => {
                     (performed_reaches, recorded) = (reaches, record);
                     let delta = ResourceVector::period(prior, current);
+                    let growth = if explained {
+                        CoveredGrowth::PerformedOnly
+                    } else {
+                        growth
+                    };
                     (delta, None, Some(parts), growth, CountedBy::Threshold)
                 }
                 // CR 732.2a: the unbounded road states no growth.
@@ -3165,70 +3312,15 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 // No threshold: the unbounded road's.
                 None => {
                     let (delta, departure) = *unbounded;
+                    match unbounded_count(&delta, &choices)? {
+                        UnboundedRoad::Counted(counted) => return Ok(*counted),
+                        UnboundedRoad::Budget(law) => multiplying = law,
+                    }
                     (delta, departure, None, growth, CountedBy::Threshold)
                 }
             }
         }
-        // CR 732.2a + CR 118.3: the count is the repetitions the reducer performs, and the offer
-        // states no other.
-        (Ok(PeriodSign::Spend), second) => {
-            let points = pinned_decisions_to_points(&choices, frame, holder)
-                .ok_or(OfferRefusal::UnanswerablePrompt)?;
-            let mut frames = Vec::new();
-            replay_cycle(
-                &mut prior.clone(),
-                &items,
-                &end,
-                &mut Vec::new(),
-                Some(&mut frames),
-                &mut Vec::new(),
-            )?;
-            let pair = Box::new([prior.clone(), current.clone()]);
-            let mut count = Count::default();
-            count.note(seats(&s_n), &s_n1, &CycleEnd::CameRound);
-            let mut last = second;
-            let mut last_events = events.split_off(second_from);
-            if count.note(seats(&s_n1), &replay, &last) {
-                let run = TakeRun(end);
-                let repetition = Repetition {
-                    run: &run,
-                    items: &items,
-                    outcomes: Outcomes::Refused,
-                    declared: None,
-                    frame: Frame::HolderView,
-                };
-                let counted = crate::game::period_batch::perform(
-                    &mut replay,
-                    &repetition,
-                    count.repetitions,
-                    crate::game::period_batch::Until::Count(
-                        crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(count.repetitions),
-                    ),
-                    None,
-                );
-                count.repetitions += counted.repetitions;
-                count.departures.extend(counted.departures);
-                (last, last_events) = (counted.last, counted.last_events);
-            }
-            let parts = counted_offer(
-                &frames,
-                points,
-                count.survived(holder),
-                count.repetitions,
-                counted_ending(holder, &s_n, &last_events, &last).map(|kind| (kind, holder)),
-            );
-            return Ok(counted_confirmation(
-                items,
-                choices,
-                performance,
-                span.reach,
-                count.departures,
-                pair,
-                #[cfg(any(test, feature = "test-support"))]
-                performed,
-                parts,
-            ));
-        }
+        Ok(PeriodSign::Spend) => return count_by_replay(&choices),
     };
     let added_per_repetition = if bounded.is_none() {
         ResourceVector::delta(&ResourceVector::period(&s_n, &s_n1), &delta)
@@ -3293,6 +3385,202 @@ fn counted_confirmation(
         performed,
         bounded: Some(parts),
         multiplying: None,
+    }
+}
+
+/// CR 732.2a: the unbounded road's count: performed short of a named breakpoint, or the budget,
+/// with a self-multiplying period's certified object law.
+enum UnboundedRoad {
+    Counted(Box<Confirmation>),
+    Budget(Option<crate::analysis::repetition_delta::ObjectLaw>),
+}
+
+/// CR 614.1a + CR 614.15 + CR 608.2c: the in-class comparisons read at `frames` — each functioning
+/// one, and each of the abilities on the stack (CR 117.3b; a mana ability never waits there,
+/// CR 605.3a) — once each.
+fn in_class_reads<'a>(
+    frames: impl Iterator<Item = &'a GameState>,
+) -> Vec<crate::analysis::resource::FunctioningComparator> {
+    use crate::game::ability_scan::{ComparatorRead, ConditionComparator};
+    use crate::types::ability::QuantityExpr;
+    let mut reads = Vec::new();
+    for frame in frames {
+        let stacked = frame.stack.iter().flat_map(|entry| {
+            let (ability, condition) = match &entry.kind {
+                StackEntryKind::Spell { ability, .. } => (ability.as_deref(), None),
+                StackEntryKind::ActivatedAbility { ability, .. } => (Some(ability.as_ref()), None),
+                StackEntryKind::TriggeredAbility {
+                    ability, condition, ..
+                } => (Some(ability.as_ref()), condition.as_ref()),
+                StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => {
+                    (None, None)
+                }
+            };
+            ability.into_iter().flat_map(move |ability| {
+                let mut found = Vec::new();
+                if let Some(condition) = condition {
+                    crate::game::ability_scan::trigger_condition_comparators(condition, &mut found);
+                }
+                crate::game::ability_scan::resolved_ability_comparators(ability, &mut found);
+                crate::analysis::resource::bound_comparators(
+                    frame,
+                    ability.source_id,
+                    ability.controller,
+                    found,
+                )
+            })
+        });
+        for record in crate::analysis::resource::functioning_comparators(frame)
+            .into_iter()
+            .chain(stacked)
+        {
+            let in_class = matches!(
+                &record.read,
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs: QuantityExpr::Ref { qty },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                }) if in_class(qty)
+            );
+            if in_class && !reads.contains(&record) {
+                reads.push(record);
+            }
+        }
+    }
+    reads
+}
+
+/// CR 614.1a + CR 614.15 + CR 732.2a: whether an in-class condition answers differently at some
+/// aligned frame of the two replayed repetitions `first` and `second`.
+fn crossing_explains(first: &[GameState], second: &[GameState]) -> bool {
+    use crate::game::ability_scan::ComparatorRead;
+    let reads = in_class_reads(first.iter().chain(second));
+    first.iter().zip(second).any(|(a, b)| {
+        reads.iter().any(|record| {
+            let ComparatorRead::Stated(read) = &record.read else {
+                return false;
+            };
+            matches!(
+                (record.sides(a), record.sides(b)),
+                (Some((al, ar)), Some((bl, br)))
+                    if read.comparator.evaluate(al, ar) != read.comparator.evaluate(bl, br)
+            )
+        })
+    })
+}
+
+/// Whether a repetition's writes step `qty` in closed form: a state count or a tally, not a value
+/// fixed by the instance that produced it (CR 400.7) nor a count of distinct qualities (CR 201.2a,
+/// CR 205.2a, CR 700.8).
+fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
+    use crate::types::ability::{CyclingHistoryWindow, QuantityRef as Q, TurnWindow};
+    match qty {
+        Q::HandSize { .. }
+        | Q::LifeTotal { .. }
+        | Q::GraveyardSize { .. }
+        | Q::LifeAboveStarting
+        | Q::ObjectCount { .. }
+        | Q::PlayerCount { .. }
+        | Q::CountersOn { .. }
+        | Q::CountersOnObjects { .. }
+        | Q::PlayerCounter { .. }
+        | Q::TargetControllerCounter { .. }
+        | Q::Power { .. }
+        | Q::BasePower { .. }
+        | Q::Toughness { .. }
+        | Q::Intensity { .. }
+        | Q::ZoneCardCount { .. }
+        | Q::TargetZoneCardCount { .. }
+        | Q::CardsExiledBySource
+        | Q::DeployedBossCount
+        | Q::Devotion { .. }
+        | Q::UnspentMana { .. }
+        | Q::Speed { .. }
+        | Q::DungeonsCompleted => true,
+        Q::LifeLost { window, .. } | Q::SpellsCast { window, .. } => match window {
+            TurnWindow::ThisTurn => true,
+            TurnWindow::LastTurn => false,
+        },
+        // CR 702.29a: each cycling activation counts, this turn or this game.
+        Q::CardsCycled { window, .. } => match window {
+            CyclingHistoryWindow::ThisTurn | CyclingHistoryWindow::ThisGame => true,
+        },
+        // CR 701.54c + CR 701.54d: each tempt counts.
+        Q::RingTemptCount
+        | Q::LifeGainedThisTurn { .. }
+        | Q::EnteredThisTurn { .. }
+        | Q::SacrificedThisTurn { .. }
+        | Q::CrimesCommittedThisTurn
+        | Q::EnergyPaidOrLostThisTurn
+        | Q::CardsDrawnThisTurn { .. }
+        | Q::OpponentSpellsCastSinceLastTurn { .. }
+        | Q::BattlefieldEntriesThisTurn { .. }
+        | Q::LandsPlayedThisTurn { .. }
+        | Q::TurnsTaken
+        | Q::ZoneChangeCountThisTurn { .. }
+        | Q::ZoneChangeAggregateThisTurn { .. }
+        | Q::DamageDealtThisTurn { .. }
+        | Q::AttackedThisTurn { .. }
+        | Q::DescendedThisTurn
+        | Q::LoyaltyAbilitiesActivatedThisTurn { .. }
+        | Q::SpellsCastThisGame { .. }
+        | Q::CounterAddedThisTurn { .. }
+        | Q::CardsDiscardedThisTurn { .. }
+        | Q::TokensCreatedThisTurn { .. }
+        | Q::PlayerActionsThisTurn { .. }
+        | Q::CommanderCastFromCommandZoneCount => true,
+        Q::StartingLifeTotal { .. }
+        | Q::StartingDeckSize { .. }
+        | Q::TriggeringDiscoverValue
+        | Q::TriggeringScryLookCount
+        | Q::TriggeringScryBottomCount
+        | Q::Variable { .. }
+        | Q::ObjectManaValue { .. }
+        | Q::TargetObjectManaValue { .. }
+        | Q::ObjectColorCount { .. }
+        | Q::ObjectNameWordCount { .. }
+        | Q::NameStickerLetterCount { .. }
+        | Q::ObjectTypelineComponentCount { .. }
+        | Q::ManaSymbolsInManaCost { .. }
+        | Q::SelfManaValue
+        | Q::ExiledCardPower { .. }
+        | Q::TrackedSetSize
+        | Q::FilteredTrackedSetSize { .. }
+        | Q::ExiledFromHandThisResolution
+        | Q::PreviousEffectAmount { .. }
+        | Q::PreviousEffectCount
+        | Q::EventContextAmount
+        | Q::EventContextPlayerCount { .. }
+        | Q::AttachmentsOnLeavingObject { .. }
+        | Q::EventContextSourceCostX
+        | Q::EventContextSourceModesChosen
+        | Q::SpellsCastBeforeTriggeringSpell { .. }
+        | Q::CardsDrawnLastTurn { .. }
+        | Q::NotedNumber
+        | Q::ChosenNumber
+        | Q::PlayerChosenNumber { .. }
+        | Q::CostXPaid
+        | Q::KickerCount
+        | Q::AdditionalCostPaymentCount
+        | Q::AdditionalCostPaymentCountFor { .. }
+        | Q::ConvokedCreatureCount
+        | Q::TimesCostPaidThisResolution
+        | Q::ManaSpentToCast { .. }
+        | Q::ColorsInCommandersColorIdentity
+        | Q::CommanderManaValue { .. }
+        | Q::VoteCount { .. } => false,
+        Q::ObjectCountDistinct { .. }
+        | Q::ObjectCountBySharedQuality { .. }
+        | Q::DistinctCardTypes { .. }
+        | Q::SharedCardTypes { .. }
+        | Q::DistinctSubtypes { .. }
+        | Q::BasicLandTypeCount { .. }
+        | Q::PartySize { .. }
+        | Q::DistinctColorsAmong { .. }
+        | Q::DistinctCounterKindsAmong { .. }
+        | Q::BendTypesThisTurn
+        | Q::PropertyAggregate(_)
+        | Q::ControlledByEachPlayer { .. } => false,
     }
 }
 
@@ -5935,5 +6223,51 @@ mod tests {
         assert!(receipts.declare_budget_spent());
         receipts.at_mut(8);
         assert!(receipts.declare_budget_spent());
+    }
+
+    /// CR 614.1a + CR 201.2a: a crossing explains a repetition difference only through an
+    /// in-class count; a distinct-name count crossing between the repetitions does not.
+    #[test]
+    fn crossing_explains_reads_in_class_conditions_only() {
+        use crate::game::scenario::{GameScenario, P0};
+        const NECROBLOOM: &str = "Landfall — Whenever a land you control enters, create a 0/1 green Plant creature token. If you control seven or more lands with different names, create a 2/2 black Zombie creature token instead.\nLand cards in your graveyard have dredge 2. (You may return a land card from your graveyard to your hand and mill two cards instead of drawing a card.)";
+        const SCUTE: &str = "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature token. If you control six or more lands, create a token that's a copy of this creature instead.";
+        let frame = |name: &str, text: &str, power: i32, toughness: i32, lands: &[&str]| {
+            let mut scenario = GameScenario::new();
+            scenario.add_creature_from_oracle(P0, name, power, toughness, text);
+            for land in lands {
+                scenario.add_land(P0, land);
+            }
+            scenario.build().state().clone()
+        };
+        let names = [
+            "Land A", "Land B", "Land C", "Land D", "Land E", "Land F", "Land G",
+        ];
+        let six = frame("The Necrobloom", NECROBLOOM, 2, 7, &names[..6]);
+        let seven = frame("The Necrobloom", NECROBLOOM, 2, 7, &names);
+        let answers = |state: &GameState| -> Vec<Option<bool>> {
+            crate::analysis::resource::functioning_comparators(state)
+                .iter()
+                .map(|record| {
+                    let crate::game::ability_scan::ComparatorRead::Stated(read) = &record.read
+                    else {
+                        return None;
+                    };
+                    record
+                        .sides(state)
+                        .map(|(lhs, rhs)| read.comparator.evaluate(lhs, rhs))
+                })
+                .collect()
+        };
+        assert_eq!(
+            (answers(&six), answers(&seven)),
+            (vec![Some(false)], vec![Some(true)]),
+            "reach: the Necrobloom's distinct-name read crosses"
+        );
+        assert!(!crossing_explains(&[six], &[seven]));
+
+        let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
+        let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
+        assert!(crossing_explains(&[five], &[six]));
     }
 }

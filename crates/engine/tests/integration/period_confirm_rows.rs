@@ -1,6 +1,8 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
-use engine::analysis::decision_template::{IterationCount, PinnedDecision, ReplayMode};
+use engine::analysis::decision_template::{
+    IterationCount, PinnedDecision, RepetitionBound, ReplayMode,
+};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
@@ -12875,4 +12877,985 @@ fn a_basalt_take_matches_performing_every_repetition() {
         let (_, counted) = take_both_ways(runner.state(), n);
         assert!(counted.applied > 0, "take of {n}: {counted:?}");
     }
+}
+
+/// Verbatim Oracle text (Vengeance Mission).
+const VENGEANCE_MISSION: &str = "Whenever a creature dies, put a quest counter on this enchantment. Target opponent loses 1 life. That player loses 2 life instead if there are seven or more quest counters on this enchantment.";
+
+fn quest_counters(state: &GameState, id: ObjectId) -> u32 {
+    state.objects[&id]
+        .counters
+        .get(&CounterType::Generic("quest".into()))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// CR 608.2c + CR 614.15: Vengeance Mission's override replaces the life loss it restates, and
+/// the quest counter is put first: from five counters a death costs the targeted opponent 1
+/// (six counters), the next 2 (the seventh counter lands before the read); the other opponent
+/// and the Mission's controller lose nothing.
+#[test]
+fn a_vengeance_mission_death_costs_the_targeted_opponent_two_from_its_seventh_counter() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+    let mission = scenario
+        .add_enchantment_from_oracle(P0, "Vengeance Mission", VENGEANCE_MISSION)
+        .id();
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&mission)
+        .expect("the Mission")
+        .counters
+        .insert(CounterType::Generic("quest".into()), 5);
+    let aims_p1 = |action: &GameAction| {
+        i32::from(matches!(
+            action,
+            GameAction::ChooseTarget { target: Some(TargetRef::Player(seat)) } if *seat == P1
+        ))
+    };
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let index = ability(runner.state(), altar, true);
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &aims_p1);
+        seen.push((
+            quest_counters(runner.state(), mission),
+            lives(runner.state()),
+        ));
+    }
+    assert_eq!(seen, vec![(6, vec![20, 19, 20]), (7, vec![20, 17, 20])]);
+    assert_eq!(runner.life(p2), 20);
+}
+
+/// Verbatim Oracle text (From Father to Son).
+const FROM_FATHER_TO_SON: &str = "Search your library for a Vehicle card, reveal it, and put it into your hand. If this spell was cast from a graveyard, put that card onto the battlefield instead. Then shuffle.\nFlashback {4}{W}{W}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+
+fn moves_of(events: &[GameEvent], id: ObjectId) -> Vec<(Option<Zone>, Zone)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from,
+                to,
+                ..
+            } if *object_id == id => Some((*from, *to)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shuffles(events: &[GameEvent], seat: PlayerId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: engine::types::events::PlayerActionKind::ShuffledLibrary,
+                    ..
+                } if *player_id == seat
+            )
+        })
+        .count()
+}
+
+/// Resolves From Father to Son cast from `zone` (the hand, or the graveyard by flashback,
+/// CR 702.34a) with one Vehicle in P0's library; the Vehicle's moves and P0's shuffles.
+fn from_father_to_son(zone: Zone) -> (GameState, Vec<(Option<Zone>, Zone)>, usize) {
+    use engine::types::mana::{ManaCost, ManaCostShard};
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let vehicle = scenario
+        .add_creature_to_library_top(P0, "Test Vehicle", 3, 3)
+        .as_artifact()
+        .with_subtypes(vec!["Vehicle"])
+        .id();
+    scenario.add_card_to_library_top(P0, "Filler");
+    let cost = ManaCost::Cost {
+        generic: 3,
+        shards: vec![ManaCostShard::White],
+    };
+    let spell = match zone {
+        Zone::Hand => scenario
+            .add_spell_to_hand_from_oracle(P0, "From Father to Son", false, FROM_FATHER_TO_SON)
+            .with_mana_cost(ManaCost::zero())
+            .id(),
+        _ => {
+            let id = scenario
+                .add_spell_to_graveyard(P0, "From Father to Son", false)
+                .with_mana_cost(cost)
+                .from_oracle_text(FROM_FATHER_TO_SON)
+                .id();
+            let units = "WWWCCCC"
+                .chars()
+                .map(|c| {
+                    let color = if c == 'W' {
+                        ManaType::White
+                    } else {
+                        ManaType::Colorless
+                    };
+                    ManaUnit::new(color, ObjectId(9_999), false, vec![])
+                })
+                .collect();
+            scenario.with_mana_pool(P0, units);
+            id
+        }
+    };
+    let mut runner = scenario.build();
+    let mut events = runner.cast(spell).resolve().events().to_vec();
+    let WaitingFor::SearchChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected SearchChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(cards.contains(&vehicle), "the search offers the Vehicle");
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![vehicle],
+            })
+            .expect("the search resumes the spell")
+            .events,
+    );
+    let state = runner.state().clone();
+    (
+        state.clone(),
+        moves_of(&events, vehicle),
+        shuffles(&events, P0),
+    )
+}
+
+/// CR 701.23a + CR 608.2c + CR 614.15: From Father to Son puts the found Vehicle into its
+/// caster's hand; cast from a graveyard, the override puts it onto the battlefield instead of
+/// that hand move.
+#[test]
+fn from_father_to_son_puts_the_vehicle_where_its_cast_route_says() {
+    let (state, moves, shuffled) = from_father_to_son(Zone::Hand);
+    assert_eq!(moves, vec![(Some(Zone::Library), Zone::Hand)]);
+    assert_eq!(shuffled, 1);
+    assert!(state.players[0]
+        .hand
+        .iter()
+        .any(|id| state.objects[id].name == "Test Vehicle"));
+
+    let (state, moves, shuffled) = from_father_to_son(Zone::Graveyard);
+    assert_eq!(moves, vec![(Some(Zone::Library), Zone::Battlefield)]);
+    assert_eq!(shuffled, 1);
+    assert!(state
+        .battlefield
+        .iter()
+        .any(|id| state.objects[id].name == "Test Vehicle"));
+}
+
+/// Verbatim Oracle text (The Five Doctors).
+const THE_FIVE_DOCTORS: &str = "Kicker {5} (You may pay an additional {5} as you cast this spell.)\nSearch your library and/or graveyard for up to five Doctor cards, reveal them, and put them into your hand. If you search your library this way, shuffle. If this spell was kicked, put those cards onto the battlefield instead of putting them into your hand.";
+
+/// CR 701.23a: unkicked, The Five Doctors puts the Doctors it finds into its caster's hand
+/// without moving them through the battlefield.
+#[test]
+fn the_five_doctors_unkicked_puts_the_doctors_into_the_hand() {
+    use engine::types::mana::ManaCost;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let doctors: Vec<ObjectId> = (1..=3)
+        .map(|n| {
+            scenario
+                .add_creature_to_library_top(P0, &format!("Doctor {n}"), 2, 2)
+                .with_subtypes(vec!["Time Lord", "Doctor"])
+                .id()
+        })
+        .collect();
+    scenario.add_card_to_library_top(P0, "Filler");
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "The Five Doctors", false, THE_FIVE_DOCTORS)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let mut events = runner.cast(spell).resolve().events().to_vec();
+    let WaitingFor::SearchChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected SearchChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        doctors.iter().all(|id| cards.contains(id)),
+        "the search offers the Doctors"
+    );
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: doctors.clone(),
+            })
+            .expect("the search resumes the spell")
+            .events,
+    );
+    for id in &doctors {
+        assert_eq!(runner.state().objects[id].zone, Zone::Hand, "{id:?}");
+        assert!(
+            moves_of(&events, *id)
+                .iter()
+                .all(|(_, to)| *to != Zone::Battlefield),
+            "{id:?}: {:?}",
+            moves_of(&events, *id)
+        );
+    }
+    assert_eq!(shuffles(&events, P0), 1);
+}
+
+/// Board B: Phyrexian Altar, Walking Corpse and a Swamp on P0's battlefield and Gravecrawler in
+/// P0's graveyard; `p0` beside them, `p0_oracle` built from verbatim Oracle text, `p1` on P1's
+/// side, `libraries[seat]` Swamps in each library (20 when unnamed). A repetition casts
+/// Gravecrawler from the graveyard ("You may cast this card from your graveyard as long as you
+/// control a Zombie.") and sacrifices it to the Altar ("Sacrifice a creature: Add one mana of any
+/// color.").
+struct AltarLoop {
+    runner: GameRunner,
+    altar: ObjectId,
+    gravecrawler: ObjectId,
+    built: Vec<ObjectId>,
+    aim: Option<PlayerId>,
+    /// Whether the last half was the cast.
+    casts: bool,
+}
+
+impl AltarLoop {
+    fn new(
+        db: &CardDatabase,
+        p0: &[&str],
+        p0_oracle: &[(&str, &str)],
+        p1: &[&str],
+        lives: &[i32],
+        libraries: &[usize],
+        aim: Option<PlayerId>,
+    ) -> Self {
+        let mut scenario = GameScenario::new_n_player(lives.len() as u8, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (seat, life) in lives.iter().enumerate() {
+            scenario.with_life(PlayerId(seat as u8), *life);
+        }
+        let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+        let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Graveyard, db);
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+        for name in p0 {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let built = p0_oracle
+            .iter()
+            .map(|(name, text)| scenario.add_enchantment_from_oracle(P0, name, text).id())
+            .collect();
+        for name in p1 {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        for seat in 0..lives.len() {
+            for _ in 0..libraries.get(seat).copied().unwrap_or(20) {
+                scenario.add_real_card(PlayerId(seat as u8), "Swamp", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        Self {
+            runner,
+            altar,
+            gravecrawler,
+            built,
+            aim,
+            casts: false,
+        }
+    }
+
+    fn with_quest_counters(mut self, count: u32) -> Self {
+        let mission = self.built[0];
+        self.runner
+            .state_mut()
+            .objects
+            .get_mut(&mission)
+            .expect("the Mission")
+            .counters
+            .insert(CounterType::Generic("quest".into()), count);
+        self
+    }
+
+    fn score(&self) -> impl Fn(&GameAction) -> i32 {
+        let (gravecrawler, aim) = (self.gravecrawler, self.aim);
+        move |action: &GameAction| {
+            2 * names(&[gravecrawler])(action)
+                + chooses_color(ManaType::Black)(action)
+                + i32::from(matches!(
+                    (action, aim),
+                    (GameAction::ChooseTarget { target: Some(TargetRef::Player(seat)) }, Some(aim))
+                        if *seat == aim
+                ))
+        }
+    }
+
+    fn settle(&mut self) {
+        let score = self.score();
+        settle(&mut self.runner, &score);
+    }
+
+    fn decline(&mut self) {
+        act(&mut self.runner, GameAction::DeclineShortcut);
+        self.settle();
+    }
+
+    /// Recasts Gravecrawler and sacrifices it, a half at a time, until an offer stands at a
+    /// frame whose lives are `at` (any frame when `None`), declining every other offer; the
+    /// offered count. `None` when the drive ends first.
+    fn offer_at(&mut self, at: Option<&[i32]>) -> Option<u32> {
+        for _ in 0..40 {
+            self.casts = !self.casts;
+            let step = if self.casts {
+                let card_id = self.runner.state().objects[&self.gravecrawler].card_id;
+                self.runner.act(GameAction::CastSpell {
+                    object_id: self.gravecrawler,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                })
+            } else {
+                let ability_index = ability(self.runner.state(), self.altar, true);
+                self.runner.act(GameAction::ActivateAbility {
+                    source_id: self.altar,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+            };
+            if step.is_err() {
+                return None;
+            }
+            self.settle();
+            while let WaitingFor::LoopShortcut { schema, .. } = &self.runner.state().waiting_for {
+                let IterationCount::Fixed(count) = schema.iteration_count else {
+                    panic!("an unbounded count: {:?}", schema.iteration_count);
+                };
+                if at.is_none_or(|at| lives(self.runner.state()) == at) {
+                    return Some(count);
+                }
+                self.decline();
+            }
+            if self.runner.state().game_end.is_some() {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The offers standing at the next `n` offer frames, each with the lives at it; each is
+    /// declined.
+    fn offers(&mut self, n: usize) -> Vec<(u32, Vec<i32>)> {
+        let mut seen = Vec::new();
+        while seen.len() < n {
+            let Some(count) = self.offer_at(None) else {
+                break;
+            };
+            seen.push((count, lives(self.runner.state())));
+            self.decline();
+        }
+        seen
+    }
+
+    fn state(&self) -> &GameState {
+        self.runner.state()
+    }
+}
+
+fn winner(state: &GameState) -> Option<PlayerId> {
+    state.game_end.as_ref().and_then(|end| end.winner)
+}
+
+/// Verbatim Oracle text (Spellshock).
+const SPELLSHOCK: &str =
+    "Whenever a player casts a spell, this enchantment deals 2 damage to that player.";
+/// Verbatim Oracle text (Support Mission).
+const SUPPORT_MISSION: &str = "Whenever a creature you control enters, put a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment has five or more quest counters on it, instead put two +1/+1 counters on that creature.";
+
+/// CR 614.1a + CR 614.15 + CR 732.2a: Phial of Galadriel ("If you would gain life while you
+/// have 5 or less life, you gain twice that much life instead.") beside Zulaport Cutthroat
+/// ("Whenever this creature or another creature you control dies, each opponent loses 1 life and
+/// you gain 1 life.") on board B: each repetition P1 loses 1 and P0 gains 2 while at 5 or less,
+/// else 1. At the frame where P0 is at 5 and P1 at 18, the replayed pair straddles the doubling;
+/// the count is P1's life (CR 704.5a), and the take leaves P0 at 5 + 2 + 17 = 24.
+#[test]
+fn a_life_gain_doubling_crossing_inside_the_pair_is_offered_and_taken() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat", "Phial of Galadriel"],
+        &[],
+        &[],
+        &[1, 20],
+        &[],
+        None,
+    );
+    assert_eq!(
+        board.offer_at(Some(&[3, 19])),
+        Some(19),
+        "reach: the frame before the straddle"
+    );
+    board.decline();
+    assert_eq!(board.offer_at(Some(&[5, 18])), Some(18));
+    let after = taken(board.state(), 18);
+    assert_eq!(lives(&after), vec![24, 0]);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 614.1a + CR 119.3: the same board with Spellshock ("Whenever a player casts a spell, this
+/// enchantment deals 2 damage to that player.") from P0 at 10: each cast costs P0 2 before the
+/// sacrifice's gain, so P0 falls 1 a repetition to 7, then holds there (7 − 2 = 5, the gain
+/// doubled to 2). Each offer counts P1's life, and the take leaves P0 at 7.
+#[test]
+fn a_life_gain_doubling_that_turns_on_is_offered_at_each_frame() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat", "Phial of Galadriel"],
+        &[("Spellshock", SPELLSHOCK)],
+        &[],
+        &[10, 20],
+        &[],
+        None,
+    );
+    let offers = board.offers(4);
+    assert_eq!(
+        offers,
+        vec![
+            (19, vec![9, 19]),
+            (18, vec![8, 18]),
+            (17, vec![7, 17]),
+            (16, vec![7, 16])
+        ]
+    );
+    let count = board.offer_at(None).expect("the next offer");
+    assert_eq!(count, 15);
+    let after = taken(board.state(), count);
+    assert_eq!(lives(&after), vec![7, 0]);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 732.2a: from P0 at 20 Phial's doubling never applies; each offer counts P1's life and the
+/// take gains P0 1 a repetition.
+#[test]
+fn a_life_gain_doubling_that_never_applies_keeps_its_offer() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat", "Phial of Galadriel"],
+        &[],
+        &[],
+        &[20, 20],
+        &[],
+        None,
+    );
+    assert_eq!(board.offer_at(None), Some(19));
+    assert_eq!(lives(board.state()), vec![21, 19]);
+    let after = taken(board.state(), 19);
+    assert_eq!(lives(&after), vec![40, 0]);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 119.3 + CR 704.5a: Spellshock without Phial, P0 at L when offered: the k-th repetition's
+/// cast leaves P0 at L − (k − 1) − 2, so the count is L − 2 and the take leaves P0 at 2.
+#[test]
+fn a_spellshock_period_without_a_crossing_keeps_its_count() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Spellshock", SPELLSHOCK)],
+        &[],
+        &[10, 20],
+        &[],
+        None,
+    );
+    let offers = board.offers(2);
+    assert_eq!(offers, vec![(7, vec![9, 19]), (6, vec![8, 18])]);
+    let count = board.offer_at(None).expect("the next offer");
+    assert_eq!((count, lives(board.state())), (5, vec![7, 17]));
+    let after = taken(board.state(), count);
+    assert_eq!(lives(&after), vec![2, 12]);
+    assert_eq!(winner(&after), None);
+}
+
+/// CR 614.1a + CR 614.11 + CR 104.2b: Laboratory Maniac ("If you would draw a card while your
+/// library has no cards in it, you win the game instead.") beside Moldervine Reclamation
+/// ("Whenever a creature you control dies, you gain 1 life and draw a card.") and Altar of the
+/// Brood on board B: one draw a repetition, so from three cards the fourth repetition's draw is
+/// replaced by the win. Offered 4, and the take ends the game with P0 the winner.
+#[test]
+fn a_draw_replaced_by_a_win_is_counted_to_the_win() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &[
+            "Moldervine Reclamation",
+            "Laboratory Maniac",
+            "Altar of the Brood",
+        ],
+        &[],
+        &[],
+        &[20, 20],
+        &[4, 20],
+        None,
+    );
+    assert_eq!(board.offer_at(None), Some(4));
+    assert_eq!(board.state().players[0].library.len(), 3);
+    let after = taken(board.state(), 4);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 704.5a: the same board with Zulaport Cutthroat and P1 below P0's library: the count is
+/// P1's life, and the take draws one card a repetition but the last, whose Zulaport loss ends the
+/// game before Moldervine's draw resolves.
+#[test]
+fn a_draw_replacement_the_period_never_reaches_keeps_its_count() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &[
+            "Moldervine Reclamation",
+            "Laboratory Maniac",
+            "Altar of the Brood",
+            "Zulaport Cutthroat",
+        ],
+        &[],
+        &[],
+        &[20, 8],
+        &[30, 20],
+        None,
+    );
+    assert_eq!(board.offer_at(None), Some(7));
+    assert_eq!(lives(board.state()), vec![22, 7]);
+    let library = board.state().players[0].library.len();
+    let after = taken(board.state(), 7);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(after.players[0].library.len(), library - 6);
+}
+
+/// CR 614.1a + CR 704.5b: Moldervine Reclamation beside Phial ("If you would draw a card while
+/// you have no cards in hand, draw two cards instead.") from an empty hand: the first draw is
+/// doubled and the hand never empties again, so each repetition draws one card and the count is
+/// the cards left in P0's library.
+#[test]
+fn a_draw_doubling_crossed_before_the_offer_counts_the_library() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Moldervine Reclamation", "Phial of Galadriel"],
+        &[],
+        &[],
+        &[20, 20],
+        &[8, 20],
+        None,
+    );
+    assert_eq!(board.offer_at(None), Some(6));
+    assert_eq!(board.state().players[0].library.len(), 6);
+    let after = taken(board.state(), 6);
+    assert!(after.players[0].library.is_empty());
+    assert_eq!(winner(&after), None);
+    assert!(eliminated(&after).is_empty());
+}
+
+/// CR 608.2c + CR 614.15 + CR 732.2a: Vengeance Mission on board B with Zulaport, aimed at P1:
+/// each repetition P1 loses 1 to Zulaport and 1 to the Mission, 2 once the Mission's own counter
+/// makes seven. From five counters and P1 at 12: 12 → 10 → 7 → 4 → 1 → out, five repetitions.
+/// The record resolves the Mission before Zulaport, so the fifth repetition ends the game before
+/// its gain: P0 gains 4 and loses none.
+#[test]
+fn a_vengeance_mission_crossing_its_seventh_counter_is_counted_on_two_seats() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Vengeance Mission", VENGEANCE_MISSION)],
+        &[],
+        &[20, 14],
+        &[],
+        Some(P1),
+    )
+    .with_quest_counters(4);
+    assert_eq!(board.offer_at(Some(&[21, 12])), Some(5));
+    let mission = board.built[0];
+    assert_eq!(quest_counters(board.state(), mission), 5);
+    let after = taken(board.state(), 5);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(after.players[0].life, 25);
+    assert_eq!(quest_counters(&after, mission), 10);
+}
+
+/// CR 608.2c + CR 603.3d + CR 601.2c: the three-seat Vengeance board aimed at P1 from five
+/// counters with P1 at 10 and P2 at 11: the sixth counter costs P1 2 (8); from the seventh P1
+/// loses 3 a repetition and P2 1 while P1 remains (5, 2, out at the fourth; P2 7), then P2 alone
+/// loses 3 (4, 1, out at the seventh). Offered 7, and the take wins.
+#[test]
+fn a_vengeance_mission_crossing_on_three_seats_re_aims_at_the_seat_left() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Vengeance Mission", VENGEANCE_MISSION)],
+        &[],
+        &[20, 12, 12],
+        &[],
+        Some(P1),
+    )
+    .with_quest_counters(4);
+    assert_eq!(board.offer_at(Some(&[21, 10, 11])), Some(7));
+    let after = taken(board.state(), 7);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(eliminated(&after), vec![P1, PlayerId(2)]);
+}
+
+/// CR 800.4a + CR 603.3d: the same board at seven counters with P1 at 5 and P2 at 9, whose
+/// second replayed repetition removes P1 (5 → 2 → out); P2 then 8, 7 and 3 a repetition: 4, 1,
+/// out at the fifth. Offered 5, and the take wins.
+#[test]
+fn a_vengeance_mission_period_a_seat_leaves_in_is_read_on_its_first_repetition() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Vengeance Mission", VENGEANCE_MISSION)],
+        &[],
+        &[20, 12, 12],
+        &[],
+        Some(P1),
+    )
+    .with_quest_counters(4);
+    assert_eq!(board.offer_at(Some(&[23, 5, 9])), Some(5));
+    let after = taken(board.state(), 5);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(eliminated(&after), vec![P1, PlayerId(2)]);
+}
+
+/// CR 614.1a + CR 614.15 + CR 400.7: Support Mission on board B with Zulaport: Gravecrawler's
+/// entry puts a quest counter on the Mission and one +1/+1 counter on Gravecrawler, two from
+/// five quest counters; Gravecrawler then dies a new object. Each offer counts P1's life, and
+/// the take adds a quest counter a repetition and none of its +1/+1 counters to the Mission.
+#[test]
+fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Support Mission", SUPPORT_MISSION)],
+        &[],
+        &[20, 20],
+        &[],
+        None,
+    )
+    .with_quest_counters(2);
+    let offers = board.offers(4);
+    assert_eq!(
+        offers,
+        vec![
+            (19, vec![21, 19]),
+            (18, vec![22, 18]),
+            (17, vec![23, 17]),
+            (16, vec![24, 16])
+        ]
+    );
+    let count = board.offer_at(None).expect("the next offer");
+    let mission = board.built[0];
+    let quest = quest_counters(board.state(), mission);
+    let after = taken(board.state(), count);
+    assert_eq!(lives(&after)[1], 0);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(quest_counters(&after, mission), quest + count);
+    assert!(!after.objects[&mission]
+        .counters
+        .contains_key(&CounterType::Plus1Plus1));
+}
+
+/// CR 608.2c: Vengeance Mission below seven counters costs P1 2 a repetition with Zulaport; from
+/// P1 at 10 the count is 5, and the Mission never reaches seven counters.
+#[test]
+fn a_vengeance_mission_that_never_crosses_counts_two_a_repetition() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Vengeance Mission", VENGEANCE_MISSION)],
+        &[],
+        &[20, 12],
+        &[],
+        Some(P1),
+    );
+    assert_eq!(board.offer_at(Some(&[21, 10])), Some(5));
+    let after = taken(board.state(), 5);
+    assert_eq!(lives(&after)[1], 0);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 603.3b + CR 603.3d: Blood Artist ("Whenever this creature or another creature dies,
+/// target player loses 1 life and you gain 1 life.") aimed at its controller beside Zulaport and
+/// Phial on two seats: each death asks P0 to order the two triggers and to aim Blood Artist, and
+/// the batch's ordering marker is gone at the priority frame that follows.
+#[test]
+fn a_trigger_batch_finished_by_its_target_prompt_leaves_no_ordering_marker() {
+    let Some(db) = shared_card_db() else { return };
+    let board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat", "Blood Artist", "Phial of Galadriel"],
+        &[],
+        &[],
+        &[7, 20],
+        &[],
+        Some(P0),
+    );
+    let score = board.score();
+    let mut runner = board.runner;
+    cast(
+        &mut runner,
+        board.gravecrawler,
+        vec![],
+        CastPaymentMode::Auto,
+    );
+    settle(&mut runner, &score);
+    let index = ability(runner.state(), board.altar, true);
+    activate(&mut runner, board.altar, index);
+    let mut ordered = false;
+    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        ordered |= matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. });
+        let best = engine::ai_support::legal_actions(runner.state())
+            .into_iter()
+            .filter(|action| !matches!(action, GameAction::PassPriority | GameAction::CancelCast))
+            .max_by_key(|action| score(action))
+            .expect("an answer");
+        act(&mut runner, best);
+    }
+    let state = runner.state();
+    assert!(ordered, "reach: the order prompt was raised");
+    let triggers = state
+        .stack
+        .iter()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .count();
+    assert_eq!(triggers, 2, "reach: the batch holds both triggers");
+    assert!(
+        state
+            .decision_templates
+            .iter()
+            .all(|template| !template.key.is_ephemeral()),
+        "{:?}",
+        state.decision_templates
+    );
+}
+
+/// CR 603.3b + CR 732.2a: on that board from P0 at 7, P1 loses 1 a repetition to Zulaport and
+/// Blood Artist's loss and gain cancel on P0, so each offer counts P1's life and the take wins.
+#[test]
+fn an_ordered_and_targeted_trigger_batch_is_offered_and_taken() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat", "Blood Artist", "Phial of Galadriel"],
+        &[],
+        &[],
+        &[7, 20],
+        &[],
+        Some(P0),
+    );
+    let offers = board.offers(2);
+    assert_eq!(offers, vec![(19, vec![8, 19]), (18, vec![9, 18])]);
+    let count = board.offer_at(None).expect("the next offer");
+    let after = taken(board.state(), count);
+    assert_eq!(lives(&after)[1], 0);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 732.2a + CR 603.3d: Blood Artist and Phial on four seats from P0 at 1, aimed at P1: the
+/// counting run is published only beside a larger threshold reach, so the offer keeps the
+/// opponents' summed life, 59, and the take wins.
+#[test]
+fn a_four_seat_blood_artist_period_keeps_its_threshold_reach() {
+    let Some(db) = shared_card_db() else { return };
+    let runner = four_seat_altar_offer(
+        db,
+        &["Blood Artist", "Phial of Galadriel"],
+        &[],
+        None,
+        &[(P0, 1)],
+        P1,
+    );
+    let state = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", latest_verdict(state));
+    };
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(59));
+    assert_eq!(lives(state), vec![3, 19, 20, 20]);
+    let after = taken(state, 59);
+    assert_eq!(lives(&after), vec![64, 0, 0, 0]);
+    assert_eq!(winner(&after), Some(P0));
+}
+
+/// CR 732.2a + CR 704.3 + CR 119.3: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1
+/// life for each spell you've cast this turn.") and Rug of Smothering ("Whenever a player casts a
+/// spell, they lose 1 life for each spell they've cast this turn.") beside Genesis Chamber on
+/// board B, P0 at 8, the record resolving the Rug's trigger first: for the n-th spell P0 loses n,
+/// then gains n, so P0 is at 8 after every repetition until the cast whose loss is 8. With one
+/// spell cast the count is 6, then 5, then 4; the take leaves P0 at 8, and the next cast
+/// eliminates P0.
+#[test]
+fn an_unbounded_period_is_counted_short_of_its_first_breakpoint() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &[
+            "Genesis Chamber",
+            "Aetherflux Reservoir",
+            "Rug of Smothering",
+        ],
+        &[],
+        &[],
+        &[8, 20],
+        &[],
+        None,
+    );
+    let offers = board.offers(2);
+    assert_eq!(offers, vec![(6, vec![8, 20]), (5, vec![8, 20])]);
+    assert_eq!(board.offer_at(None), Some(4));
+    let mut after = GameRunner::from_state(taken(board.state(), 4));
+    assert_eq!(lives(after.state()), vec![8, 20]);
+    cast(
+        &mut after,
+        board.gravecrawler,
+        vec![],
+        CastPaymentMode::Auto,
+    );
+    let score = board.score();
+    settle(&mut after, &score);
+    assert_eq!(winner(after.state()), Some(P1));
+}
+
+/// CR 101.2 + CR 732.2a: Ward of Bones ("Each opponent who controls more creatures than you
+/// can't cast creature spells. …") with Grizzly Bears on P1's side; Genesis Chamber gives P0 a
+/// Myr each repetition, so P0's creatures rise by 1 a repetition and the cast past P1's count is
+/// refused. With five Bears the counts are 4, 3, 2; with seven, 6, 5, 4, 3, 2; with no Ward the
+/// budget.
+#[test]
+fn a_prohibition_crossing_bounds_an_unbounded_period() {
+    let Some(db) = shared_card_db() else { return };
+    for (bears, ward, expected) in [
+        (5, true, vec![4, 3, 2]),
+        (7, true, vec![6, 5, 4, 3, 2]),
+        (7, false, vec![1000, 1000]),
+    ] {
+        let p1: Vec<&str> = ward
+            .then_some("Ward of Bones")
+            .into_iter()
+            .chain(std::iter::repeat_n("Grizzly Bears", bears))
+            .collect();
+        let mut board = AltarLoop::new(db, &["Genesis Chamber"], &[], &p1, &[20, 20], &[], None);
+        let mut counts: Vec<u32> = board
+            .offers(expected.len() - 1)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let count = board.offer_at(None).expect("the last offer");
+        counts.push(count);
+        assert_eq!(counts, expected, "{bears} Bears, Ward {ward}");
+        if ward {
+            let mut after = GameRunner::from_state(taken(board.state(), count));
+            let card_id = after.state().objects[&board.gravecrawler].card_id;
+            let cast = after.act(GameAction::CastSpell {
+                object_id: board.gravecrawler,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            });
+            assert!(
+                cast.is_err(),
+                "the cast past P1's creature count is refused"
+            );
+        }
+    }
+}
+
+/// CR 704.5g + CR 603.3d + CR 601.2c: Mayhem Devil ("Whenever a player sacrifices a permanent,
+/// this creature deals 1 damage to any target.") pinging P1's Steel Wall ("Defender (This
+/// creature can't attack.)", 0/4) with one damage marked: offered 3, and the take's third ping
+/// destroys the wall.
+#[test]
+fn a_survival_crossing_of_an_opponents_permanent_bounds_an_unbounded_period() {
+    let Some(db) = shared_card_db() else { return };
+    let (runner, wall) = altar_devil_offered(LoopDetectionMode::Interactive, P1, "Steel Wall", db);
+    let state = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("no offer");
+    };
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(3));
+    assert_eq!(state.objects[&wall].damage_marked, 1);
+    let after = taken(state, 3);
+    assert_eq!(after.objects[&wall].zone, Zone::Graveyard);
+}
+
+/// CR 702.11b + CR 732.2a: Samwise Gamgee ("Whenever another nontoken creature you control
+/// enters, create a Food token. …") beside Shimmer Dragon ("As long as you control four or more
+/// artifacts, this creature has hexproof. …"): each repetition makes a Food, so P0's artifact
+/// count crosses four, which changes nothing the period does. The first frame's breakpoint is
+/// counted by replay to the budget; later frames keep today's unbounded offer.
+#[test]
+fn a_breakpoint_that_changes_nothing_keeps_the_budget() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Samwise Gamgee", "Shimmer Dragon"],
+        &[],
+        &[],
+        &[20, 20],
+        &[],
+        None,
+    );
+    let mut bounds = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(board.offer_at(None), Some(1000));
+        let WaitingFor::LoopShortcut { schema, .. } = &board.state().waiting_for else {
+            unreachable!()
+        };
+        bounds.push(schema.repetition_bound);
+        board.decline();
+    }
+    assert_eq!(
+        bounds,
+        vec![RepetitionBound::Measured, RepetitionBound::Unmeasured]
+    );
+}
+
+/// CR 603.3b + CR 603.3d + CR 704.5a: Zulaport Cutthroat beside Extractor Demon ("Whenever
+/// another creature leaves the battlefield, you may have target player mill two cards.") on four
+/// seats, the record aiming the Demon at P1: each repetition every opponent loses 1 to Zulaport
+/// and P0 gains 1, and the mill costs no life. From lives 21, 19, 19, 19 the count is 19, and
+/// the take ends the game with P0 at 40.
+#[test]
+fn an_ordered_optional_target_batch_on_four_seats_is_offered_and_taken() {
+    let Some(db) = shared_card_db() else { return };
+    let runner = four_seat_altar_offer(
+        db,
+        &["Zulaport Cutthroat", "Extractor Demon"],
+        &[],
+        None,
+        &[],
+        P1,
+    );
+    let state = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", latest_verdict(state));
+    };
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(19));
+    assert_eq!(lives(state), vec![21, 19, 19, 19]);
+    let after = taken(state, 19);
+    assert_eq!(lives(&after), vec![40, 0, 0, 0]);
+    assert_eq!(winner(&after), Some(P0));
 }

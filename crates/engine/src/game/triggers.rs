@@ -17181,6 +17181,9 @@ pub(crate) fn finish_trigger_construction_action(
     state.trigger_construction_finisher_ran_this_action = true;
 
     let Some(player) = state.pending_trigger_construction_priority_recipient else {
+        if matches!(produced, WaitingFor::Priority { .. }) {
+            clear_completed_batch_order_templates(state);
+        }
         return produced;
     };
 
@@ -17236,7 +17239,16 @@ pub(crate) fn finish_trigger_construction_action(
     }
 
     state.pending_trigger_construction_priority_recipient = None;
+    clear_completed_batch_order_templates(state);
     WaitingFor::Priority { player }
+}
+
+/// CR 603.3b: a batch whose last construction prompt finished reaches priority with its
+/// ephemeral ordering markers dropped; a parked tail (non-empty queue) keeps them.
+fn clear_completed_batch_order_templates(state: &mut GameState) {
+    if state.deferred_triggers.is_empty() {
+        state.clear_ephemeral_trigger_order_templates();
+    }
 }
 
 fn drain_deferred_trigger_queue_unchecked(
