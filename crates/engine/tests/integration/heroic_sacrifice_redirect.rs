@@ -13,23 +13,22 @@
 //! resolver + `damage_done_applier` end to end. Every Oracle text here is
 //! verbatim Scryfall text.
 //!
-//! SCOPE / KNOWN GAP (pre-existing, NOT introduced or asserted here): Heroic
-//! Sacrifice's third sentence — "When that creature dies this turn, put its
-//! counters on up to one target creature you control and draw a card." — is
-//! chunked with the "and draw a card" conjunct as a SIBLING of the
-//! `CreateDelayedTrigger` rather than inside its payload, so the draw happens on
-//! resolution instead of on death. That is identical before and after this
-//! change (it is present in the committed `data/card-data.json` baseline) and
-//! lives in the clause-assembly/delayed-payload subsystem, not the damage
-//! redirection this file covers. These fixtures therefore stock a library so the
-//! stray draw is inert, and deliberately assert NOTHING about the draw — pinning
-//! the wrong placement would bless it.
+//! SCOPE: Heroic Sacrifice's third sentence — "When that creature dies this
+//! turn, put its counters on up to one target creature you control and draw a
+//! card." — nests the draw inside the CR 603.7a delayed payload (the chunker
+//! keeps when/whenever-headed bodies whole), so the draw and the counter move
+//! both wait for death. `heroic_sacrifice_draw_and_counters_wait_for_death`
+//! pins that placement end to end; the stocked libraries below feed that real
+//! draw.
 
 use super::rules::damage_ability;
 use engine::game::effects::deal_damage;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
+use engine::types::counter::CounterType;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 /// Verbatim Heroic Sacrifice (Scryfall-verified).
 const HEROIC_SACRIFICE_TEXT: &str = "Choose target creature you control. Until end of turn, all damage that would be dealt to you and creatures you control is dealt to the chosen creature instead (if it's still on the battlefield). When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
@@ -37,6 +36,88 @@ const HEROIC_SACRIFICE_TEXT: &str = "Choose target creature you control. Until e
 /// Verbatim Gideon's Sacrifice (Scryfall-verified) — the inline "this turn"
 /// duration spelling with an untyped permanent leg.
 const GIDEONS_SACRIFICE_TEXT: &str = "Choose a creature or planeswalker you control. All damage that would be dealt this turn to you and permanents you control is dealt to the chosen permanent instead (if it's still on the battlefield).";
+
+fn hand_count(runner: &GameRunner, player: PlayerId) -> usize {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map(|p| p.hand.len())
+        .unwrap_or(0)
+}
+
+fn counters(runner: &GameRunner, id: engine::types::identifiers::ObjectId) -> u32 {
+    runner
+        .state()
+        .objects
+        .get(&id)
+        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .unwrap_or(0)
+}
+
+/// CR 603.7a + CR 608.2c: the "and draw a card" conjunct belongs to the
+/// delayed payload. Resolving Heroic Sacrifice draws nothing and moves no
+/// counters; when the chosen creature dies, the delayed trigger moves its
+/// counters onto the chosen recipient and draws a card.
+///
+/// Revert guards: with the draw back as a payload sibling, the post-resolution
+/// hand count reads 2 instead of 1; with the counter move detached from the
+/// trigger, the recipient stays at 0.
+#[test]
+fn heroic_sacrifice_draw_and_counters_wait_for_death() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Filler A", "Filler B"]);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Heroic Sacrifice", true, HEROIC_SACRIFICE_TEXT)
+        .id();
+    let protector = scenario
+        .add_creature(P0, "Chosen Creature", 2, 2)
+        .with_plus_counters(2)
+        .id();
+    let recipient = scenario.add_creature(P0, "Recipient", 2, 2).id();
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(spell).target_objects(&[protector]).resolve();
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "resolving the spell draws nothing (only Murder remains)"
+    );
+    assert_eq!(
+        counters(&runner, recipient),
+        0,
+        "no counters move on resolution"
+    );
+
+    // The second declared object feeds the delayed trigger's own target slot
+    // (CR 603.3d intent pool); the protector is dead by then, so the trigger
+    // takes the recipient.
+    runner
+        .cast(murder)
+        .target_objects(&[protector, recipient])
+        .resolve();
+
+    assert_eq!(
+        runner.state().objects[&protector].zone,
+        Zone::Graveyard,
+        "the chosen creature died"
+    );
+    assert_eq!(
+        counters(&runner, recipient),
+        2,
+        "the dead creature's counters moved on death"
+    );
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "exactly one card drawn on death"
+    );
+}
 
 /// CR 611.2a + CR 614.9 + CR 614.1a: the whole card, through the production
 /// cast pipeline.

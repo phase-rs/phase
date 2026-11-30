@@ -238,6 +238,114 @@ fn declared_death_watcher_requires_a_unique_numbered_creature_and_exact_head() {
     }
 }
 
+/// CR 603.7a + CR 608.2c: Heroic Sacrifice's "and draw a card" conjunct nests
+/// inside the delayed payload (draw on death), instead of resolving as a
+/// sibling when the spell resolves.
+#[test]
+fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
+    // Verbatim Heroic Sacrifice (Scryfall).
+    let text = "Choose target creature you control. Until end of turn, all damage that would be dealt to you and creatures you control is dealt to the chosen creature instead (if it's still on the battlefield). When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
+    let parsed = parse(text, "Heroic Sacrifice", &[], &["Instant"], &[]);
+    let mut node = parsed.abilities.first().expect("spell ability");
+    let delayed = loop {
+        match node.effect.as_ref() {
+            Effect::Draw { .. } => {
+                panic!("draw must not resolve with the spell body")
+            }
+            Effect::CreateDelayedTrigger { effect, .. } => break (node, effect),
+            _ => {}
+        }
+        node = node
+            .sub_ability
+            .as_deref()
+            .expect("delayed trigger in chain");
+    };
+    let (delayed_node, payload) = delayed;
+    assert!(
+        matches!(payload.effect.as_ref(), Effect::MoveCounters { .. }),
+        "payload head is the counter move, got {:?}",
+        payload.effect
+    );
+    let nested = payload
+        .sub_ability
+        .as_deref()
+        .expect("draw nested in the delayed payload");
+    assert!(
+        matches!(nested.effect.as_ref(), Effect::Draw { .. }),
+        "payload tail is the draw, got {:?}",
+        nested.effect
+    );
+    assert!(
+        delayed_node.sub_ability.is_none(),
+        "no draw sibling after the delayed trigger"
+    );
+}
+
+/// CR 603.7b + CR 608.2c: kept-whole whenever bodies lower end to end — the
+/// plural head batches, "from your hand" binds origin Hand, and an "instead"
+/// the payload cannot model raises an honest swallow warning instead of
+/// resolving a conjunct immediately.
+#[test]
+fn whenever_delayed_bodies_lower_end_to_end() {
+    let parsed = parse(
+        "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!("plural head must be one delayed trigger");
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, .. } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert!(trigger.batched, "one or more batches");
+    assert!(matches!(effect.effect.as_ref(), Effect::LoseLife { .. }));
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in payload");
+    assert!(matches!(gain.effect.as_ref(), Effect::GainLife { .. }));
+    assert!(parsed.abilities[0].sub_ability.is_none());
+
+    let parsed = parse(
+        "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    let Effect::CreateDelayedTrigger { condition, .. } = parsed.abilities[0].effect.as_ref() else {
+        panic!("from-hand head must be one delayed trigger");
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, .. } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert_eq!(trigger.origin, Some(Zone::Hand));
+
+    let parsed = parse(
+        "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. }
+                if detector == "Replacement_Instead"
+        )),
+        "unmodeled instead must warn, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
 const DIAGNOSTIC_JULIUS: &str = "Dr. Julius Jumblemorph is every creature type (even if this card isn't on the battlefield).\nWhenever a host you control enters, you may search your library and/or graveyard for a card with augment and combine it with that host. If you search your library this way, shuffle.";
 const DIAGNOSTIC_JERMANE: &str = "{G}, {T}: Put two +1/+1 counters on target creature with four or more legs.\n{1}{G}{G}, {T}: Until end of turn, all creatures able to block target creature with four or more legs do so.";
