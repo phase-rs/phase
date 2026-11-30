@@ -6089,7 +6089,11 @@ pub(crate) fn apply_parent_chain_context(
         object_player_assignment: std::mem::take(&mut child.context.object_player_assignment),
         ..SpellContext::default()
     };
+    let child_resolving_controller = child.context.resolving_controller;
     child.context = parent.context.clone();
+    // Unscoped handoffs can lead into an already-bound player iteration.
+    child.context.resolving_controller =
+        child_resolving_controller.or(child.context.resolving_controller);
     child.context.settled_damage_guards = child_settled_guards;
     child.context.parked_damage_batch = child_parked_batch;
     child.context.face_down_in_exile |= child_face_down_in_exile;
@@ -21680,6 +21684,12 @@ fn optional_effect_infeasibility(
 /// The instruction-level arms of [`optional_effect_is_infeasible`].
 fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
     match &ability.effect {
+        // CR 101.2 + CR 608.2d: declining a prohibited search also skips its
+        // optional delivery and shuffle.
+        Effect::SearchLibrary { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            search_library::optional_search_is_infeasible(state, effective.as_ref())
+        }
         Effect::PutSticker { .. } => stickers::optional_is_infeasible(state, ability),
         Effect::PutChosenCounter {
             target,
@@ -25286,7 +25296,7 @@ fn scoped_player_sacrifice_ability(
 ) -> ResolvedAbility {
     let mut scoped = template.clone();
     scoped.set_original_controller_recursive(original_controller);
-    scoped.set_controller_recursive(player);
+    scoped.bind_resolution_actor_recursive(player);
     scoped.set_scoped_player_recursive(player);
     scoped
 }
@@ -26633,7 +26643,7 @@ pub(crate) fn drain_pending_discard_batch(
             // Refurbished Familiar and Aclazotz, Deepest Betrayal.
             state.cost_payment_failed_flag = false;
             scoped.set_original_controller_recursive(fan_out.original_controller);
-            scoped.set_controller_recursive(*pid);
+            scoped.bind_resolution_actor_recursive(*pid);
             scoped.set_scoped_player_recursive(*pid);
             resolve_ability_chain(state, &scoped, events, 1)?;
             if state.waiting_for == initial_waiting_for {
@@ -26668,7 +26678,7 @@ pub(crate) fn drain_pending_discard_batch(
             for &remaining_pid in fan_out.remaining_players[i + 1..].iter().rev() {
                 let mut remaining_scoped = (*fan_out.scoped_template).clone();
                 remaining_scoped.set_original_controller_recursive(fan_out.original_controller);
-                remaining_scoped.set_controller_recursive(remaining_pid);
+                remaining_scoped.bind_resolution_actor_recursive(remaining_pid);
                 remaining_scoped.set_scoped_player_recursive(remaining_pid);
                 remaining_scoped.sub_link = SubAbilityLink::SequentialSibling;
                 if let Some(prev) = tail {
@@ -29850,6 +29860,8 @@ fn resolve_chain_body(
     // empty-library no-op publishes the empty reveal and the `Dig` missing
     // reason that later "it"/revealed-card instructions read, which the decline
     // path would skip.
+    let auto_decline_prohibited_search =
+        ability.optional_for.is_none() && matches!(&ability.effect, Effect::SearchLibrary { .. });
     let auto_decline_infeasible_optional = matches!(
         &ability.effect,
         Effect::CastFromZone { .. }
@@ -29900,6 +29912,7 @@ fn resolve_chain_body(
     // its "If you do" rider stays gated.
     if optional_is_infeasible
         && (auto_decline_infeasible_optional
+            || auto_decline_prohibited_search
             || auto_decline_short_sacrifice
             || host_effect_impossible
             || optional_infeasibility == Some(OptionalInfeasibility::Conjunction))
@@ -34036,7 +34049,7 @@ pub(crate) fn bind_scoped_seat(
 ) -> ResolvedAbility {
     let mut bound = template.clone();
     bound.set_original_controller_recursive(controller);
-    bound.set_controller_recursive(seat);
+    bound.bind_resolution_actor_recursive(seat);
     bound.set_scoped_player_recursive(seat);
     bound
 }

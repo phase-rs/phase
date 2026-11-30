@@ -8310,7 +8310,8 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
                                     keys.contains(searcher) && searchers.insert(*searcher)
                                 })
                         }
-                        _ => false,
+                        (ScopedLibrarySearchCompletion::Deliver, Some(_))
+                        | (ScopedLibrarySearchCompletion::ShuffleThenPlace { .. }, None) => false,
                     }
             }
         };

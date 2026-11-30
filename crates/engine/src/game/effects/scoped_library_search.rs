@@ -209,7 +209,18 @@ pub(super) fn start_with_completion(
     {
         return Err(EffectError::SearchAlreadyActive);
     }
-    let acceptance_authorities = matching_players
+    let participants: Vec<_> = matching_players
+        .iter()
+        .copied()
+        .filter(|&player| {
+            !ability.optional
+                || !search_library::optional_search_is_infeasible(
+                    state,
+                    &bind_search_participant(ability, player),
+                )
+        })
+        .collect();
+    let acceptance_authorities = participants
         .iter()
         .copied()
         .map(|player| {
@@ -223,7 +234,7 @@ pub(super) fn start_with_completion(
         .collect();
     let phase = if ability.optional {
         ScopedLibrarySearchPhase::CollectAcceptance {
-            remaining_players: matching_players.to_vec(),
+            remaining_players: participants,
             accepted_players: Vec::new(),
             acceptance_authorities,
             current_player: None,
@@ -231,7 +242,7 @@ pub(super) fn start_with_completion(
     } else {
         ScopedLibrarySearchPhase::CollectAcceptance {
             remaining_players: Vec::new(),
-            accepted_players: matching_players.to_vec(),
+            accepted_players: participants,
             acceptance_authorities,
             current_player: None,
         }
@@ -540,6 +551,16 @@ pub(crate) fn complete_replaced_selection(
     advance_selection(state, events)
 }
 
+fn bind_search_participant(template: &ResolvedAbility, player: PlayerId) -> ResolvedAbility {
+    let mut scoped = template.clone();
+    if scoped.original_controller.is_none() {
+        scoped.set_original_controller_recursive(template.controller);
+    }
+    scoped.bind_resolution_actor_recursive(player);
+    scoped.set_scoped_player_recursive(player);
+    scoped
+}
+
 /// CR 101.4 + CR 701.23i: after every optional answer is known, prepare every
 /// accepted search against one cloned snapshot and commit the complete group
 /// atomically before the first APNAP selection prompt.
@@ -563,13 +584,8 @@ fn prepare_scoped_group(
     let template = (*pending.ability).clone();
     let mut prepared_group = Vec::with_capacity(accepted.len());
     for player in accepted.iter().copied() {
-        let mut scoped = template.clone();
+        let mut scoped = bind_search_participant(&template, player);
         scoped.optional = false;
-        scoped.set_original_controller_recursive(
-            template.original_controller.unwrap_or(template.controller),
-        );
-        scoped.set_controller_recursive(player);
-        scoped.set_scoped_player_recursive(player);
         prepared_group.push((
             player,
             search_library::prepare_effective_search(state, &scoped)?,
@@ -751,9 +767,7 @@ fn prepared_candidate_is_live(
     {
         return false;
     }
-    let mut ability = (*pending.ability).clone();
-    ability.set_controller_recursive(choice.player);
-    ability.set_scoped_player_recursive(choice.player);
+    let ability = bind_search_participant(&pending.ability, choice.player);
     let context = crate::game::filter::FilterContext::from_ability(&ability);
     crate::game::filter::matches_target_filter_in_owner_zone(
         state,

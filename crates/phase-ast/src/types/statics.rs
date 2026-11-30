@@ -49,12 +49,6 @@ pub enum SearchProhibitionSubject {
     CauseController,
 }
 
-impl SearchProhibitionSubject {
-    fn is_searcher(&self) -> bool {
-        matches!(self, Self::Searcher)
-    }
-}
-
 /// Legacy name retained as a type alias during the codebase-wide rename.
 /// Prefer `ProhibitionScope` in new code.
 pub type CastingProhibitionScope = ProhibitionScope;
@@ -1430,7 +1424,8 @@ pub enum StaticMode {
     /// library (Ashiok, Dream Render). A prohibited search does nothing.
     CantSearchLibrary {
         cause: ProhibitionScope,
-        #[serde(default, skip_serializing_if = "SearchProhibitionSubject::is_searcher")]
+        // Older Opponents definitions are ambiguous between the two bindings.
+        // Require the subject even when it is Searcher.
         subject: SearchProhibitionSubject,
     },
     /// CR 701.23f + CR 614.1a: "If an opponent would search a library, that
@@ -5046,6 +5041,15 @@ where
             }
         }
         other => {
+            if other
+                .get("CantSearchLibrary")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|fields| !fields.contains_key("subject"))
+            {
+                return Err(serde::de::Error::custom(
+                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                ));
+            }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {
                 return mode.map_err(serde::de::Error::custom);
             }
@@ -6266,8 +6270,8 @@ mod tests {
             assert_eq!(StaticMode::from_str(text).unwrap(), mode);
             let json = serde_json::to_value(&mode).unwrap();
             assert_eq!(
-                json["CantSearchLibrary"].get("subject").is_none(),
-                subject == SearchProhibitionSubject::Searcher,
+                json["CantSearchLibrary"]["subject"],
+                serde_json::to_value(subject).unwrap(),
             );
             assert_eq!(serde_json::from_value::<StaticMode>(json).unwrap(), mode);
         }

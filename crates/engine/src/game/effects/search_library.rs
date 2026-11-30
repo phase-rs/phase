@@ -649,6 +649,54 @@ fn continue_search_ordering(
     search_ordering_outcomes(state, next, disposition)
 }
 
+/// Bind the search's participants and apply the same prohibition for an
+/// optional offer and for execution.
+fn search_participants(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_player: Option<&TargetFilter>,
+    source_zones: &[Zone],
+) -> Option<(PlayerId, PlayerId, bool)> {
+    let searched_zone_owner = match target_player {
+        // CR 608.2b: a declared player with no legal referent has no library to search.
+        Some(filter) if filter.names_one_player() => {
+            super::resolve_player_for_context_ref(state, ability, filter)?
+        }
+        Some(filter) if super::declared_player_slot_is_empty(state, ability, filter) => {
+            return None;
+        }
+        Some(filter) => resolve_library_owner(state, ability, filter),
+        None => ability.controller,
+    };
+    let searcher = match target_player {
+        Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
+        _ => ability.controller,
+    };
+    let cause_controller = ability
+        .context
+        .resolving_controller
+        .unwrap_or(ability.controller);
+    let library_prohibited = source_zones.contains(&Zone::Library)
+        && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
+    Some((searcher, searched_zone_owner, library_prohibited))
+}
+
+pub(super) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::SearchLibrary {
+        target_player,
+        source_zones,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    search_participants(state, ability, target_player.as_ref(), source_zones).is_none_or(
+        |(_, _, library_prohibited)| {
+            library_prohibited && source_zones.iter().all(|zone| *zone == Zone::Library)
+        },
+    )
+}
+
 /// CR 701.23a + CR 701.23i: compute one effective search from immutable game
 /// state. Scoped/APNAP preparation calls this for every participant against the
 /// same snapshot and commits the complete group only after all preparations
@@ -686,27 +734,11 @@ pub(crate) fn prepare_effective_search(
                 ))
             }
         };
-    let searched_zone_owner = match target_player.as_ref() {
-        // CR 608.2b: a declared player with no legal referent has no library to search.
-        Some(filter) if filter.names_one_player() => {
-            let Some(player) = super::resolve_player_for_context_ref(state, ability, filter) else {
-                return Ok(None);
-            };
-            player
-        }
-        Some(filter) if super::declared_player_slot_is_empty(state, ability, filter) => {
-            return Ok(None);
-        }
-        Some(filter) => resolve_library_owner(state, ability, filter),
-        None => ability.controller,
+    let Some((searcher, searched_zone_owner, library_prohibited)) =
+        search_participants(state, ability, target_player.as_ref(), &source_zones)
+    else {
+        return Ok(None);
     };
-    let searcher = match target_player.as_ref() {
-        Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
-        _ => ability.controller,
-    };
-    let cause_controller = ability.original_controller.unwrap_or(ability.controller);
-    let library_prohibited = source_zones.contains(&Zone::Library)
-        && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
     let effective_zones: Vec<_> = source_zones
         .into_iter()
         .filter(|zone| !(library_prohibited && *zone == Zone::Library))

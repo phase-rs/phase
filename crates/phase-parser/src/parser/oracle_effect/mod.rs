@@ -32821,6 +32821,11 @@ fn chain_prior_targeted_player(clauses: &[ClauseIr]) -> bool {
     false
 }
 
+/// CR 601.2c + CR 608.2c: Binds a later plural subject ("each of them") to
+/// the player targets announced by the nearest earlier independent clause.
+/// Continuation clauses carry the antecedent forward. The nearest independent
+/// clause must unconditionally declare a player-only target group whose
+/// targeting specification allows multiple players.
 fn chain_plural_player_group(clauses: &[ClauseIr]) -> Option<ChosenGroupId> {
     let clause = clauses
         .iter()
