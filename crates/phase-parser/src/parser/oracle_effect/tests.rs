@@ -31194,9 +31194,8 @@ fn invisible_woman_verbatim_binds_evasion_to_pumped_target() {
                             Some(TargetFilter::ParentTarget),
                             "the evasion sub must inherit (not redeclare) the target, got {target:?}"
                         );
-                        // CR 611.2a: the evasion's own "this turn" wins over
-                        // the sentence-leading "until the end of your next
-                        // turn" — the trailing peel is what the split sees.
+                        // CR 611.2a: the evasion's trailing "this turn" is
+                        // retained on both duration carriers.
                         assert_eq!(
                             def.duration,
                             Some(crate::types::ability::Duration::UntilEndOfTurn),
