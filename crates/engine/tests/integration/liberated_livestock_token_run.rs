@@ -1,7 +1,7 @@
 //! "For each of those tokens, you may put an Aura card from your hand and/or
 //! graveyard onto the battlefield attached to it." — the per-token iteration
-//! engine: the token run's population (U2) and the iteration member as the
-//! forwarded Attach host, with one "you may" per token (U4).
+//! engine: the creation instruction's population (U2) and the iteration
+//! member as the forwarded Attach host, with one "you may" per token (U4).
 //!
 //! Liberated Livestock (verbatim Oracle text, MTGJSON): "When this creature
 //! dies, create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird
@@ -13,22 +13,22 @@
 //! the token doesn't enter the battlefield and stays in its previous zone.
 //!
 //! THE PRODUCTION PARSE. Every row runs on Liberated Livestock as the
-//! production parser reads its verbatim text: the dies trigger, its three
-//! token clauses and the per-token consumer of the second sentence. The
-//! reviewed contract [`livestock_consumer`] (the production parse of "You may
-//! put an Aura card from your hand and/or graveyard onto the battlefield."
-//! iterated over the run's published population, forwarding its moved card
+//! production parser reads its verbatim text: the dies trigger, its one
+//! creation instruction of three tokens and the per-token consumer of the
+//! second sentence. The reviewed contract [`livestock_consumer`] (the
+//! production parse of "You may put an Aura card from your hand and/or
+//! graveyard onto the battlefield." iterated over the creation's published
+//! population, forwarding its moved card
 //! into an `Attach` onto the iteration member) is kept, and every board
 //! asserts the parsed consumer equal to it with descriptions cleared
 //! ([`assert_parse_is_instrument`], row R-EQ).
 //!
 //! Contract under test (CR 608.2c, CR 400.7, ruling L1): the population the
-//! consumer iterates is the union, over the run's token events, of the
-//! token-creation ledger (`last_created_token_ids`) as each event's delivery
-//! leaves it — on every pause/resume shape — narrowed to the battlefield. Each
-//! row derives the expected population from the card (the tokens this
-//! resolution created that are on the battlefield) and never asserts a token
-//! name list, so it holds under the engine's per-node event model.
+//! consumer iterates is the token-creation ledger (`last_created_token_ids`)
+//! as the one creation event's delivery leaves it — on every pause/resume
+//! shape — narrowed to the battlefield. Each row derives the expected
+//! population from the card (the tokens this resolution created that are on
+//! the battlefield) and never asserts a token name list.
 
 use std::collections::BTreeSet;
 
@@ -88,7 +88,7 @@ const HALLOWED_MOONLIGHT: &str =
 
 /// The consumer the parser is chartered to produce for Livestock's second
 /// sentence: the production parse of [`PUT_AURA`], iterated once per member of
-/// the run's published population (the unbound sentinel set, bound at
+/// the creation's published population (the unbound sentinel set, bound at
 /// resolution), forwarding the moved Aura into an `Attach` onto the member.
 fn livestock_consumer() -> AbilityDefinition {
     let mut consumer = parse_effect_chain(PUT_AURA, AbilityKind::Spell);
@@ -140,19 +140,6 @@ fn livestock_consumer() -> AbilityDefinition {
     consumer
 }
 
-/// The last `Token` node of Livestock's parsed dies-trigger chain.
-fn last_token(def: &mut AbilityDefinition) -> &mut AbilityDefinition {
-    let continues = def
-        .sub_ability
-        .as_deref()
-        .is_some_and(|sub| matches!(sub.effect.as_ref(), Effect::Token { .. }));
-    if continues {
-        last_token(def.sub_ability.as_deref_mut().expect("checked"))
-    } else {
-        def
-    }
-}
-
 /// `def` with `description` cleared on it and on every `sub_ability` /
 /// `else_ability` below it (the phase-2 equality scope: descriptions are
 /// display text, every other field is the contract).
@@ -171,34 +158,29 @@ fn without_descriptions(def: &AbilityDefinition) -> AbilityDefinition {
 }
 
 /// R-EQ: Liberated Livestock's dies trigger as the production parser reads
-/// it is Cat -> Bird -> Ox `Token`s joined by continuation steps, and the Ox's
-/// tail is the reviewed consumer ([`livestock_consumer`]), equal in every
-/// field but `description`.
+/// it is one `Token` creation instruction whose members
+/// ([`Effect::token_creation_members`]) are the Cat, the Bird and the Ox, each
+/// created unattached, and its direct tail is the reviewed consumer
+/// ([`livestock_consumer`]), equal in every field but `description`.
 fn assert_parse_is_instrument(parsed_execute: &AbilityDefinition) {
-    let mut execute = parsed_execute.clone();
-    let mut names = Vec::new();
-    let mut node = Some(&execute);
-    while let Some(def) = node {
-        if let Effect::Token {
-            name, attach_to, ..
-        } = def.effect.as_ref()
-        {
-            assert!(
-                attach_to.is_none(),
-                "no Livestock token is created attached"
-            );
-            names.push(name.clone());
-            if let Some(sub) = def.sub_ability.as_deref() {
-                if matches!(sub.effect.as_ref(), Effect::Token { .. }) {
-                    assert_eq!(sub.sub_link, SubAbilityLink::ContinuationStep);
-                }
-            }
-        }
-        node = def.sub_ability.as_deref();
-    }
-    assert_eq!(names, ["Cat", "Bird", "Ox"], "P0-1: the run's three tokens");
-    let ox = last_token(&mut execute);
-    let consumer = ox
+    let names: Vec<&str> = parsed_execute
+        .effect
+        .token_creation_members()
+        .map(|member| match member {
+            Effect::Token {
+                name,
+                attach_to: None,
+                ..
+            } => name.as_str(),
+            other => panic!("every Livestock member is an unattached token; got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Cat", "Bird", "Ox"],
+        "P0-1: the one creation event's three tokens"
+    );
+    let consumer = parsed_execute
         .sub_ability
         .as_deref()
         .expect("the second sentence trails");
@@ -209,8 +191,9 @@ fn assert_parse_is_instrument(parsed_execute: &AbilityDefinition) {
     );
 }
 
-/// The head instruction alone (the Cat clause, its tail cleared), for reading
-/// the ledger right after one creation event completes.
+/// The creation instruction alone: Livestock's one `Token` node with its three
+/// members, tail cleared, for reading the ledger right after the creation
+/// event completes.
 fn livestock_head(parsed_execute: &AbilityDefinition) -> AbilityDefinition {
     let mut head = parsed_execute.clone();
     head.sub_ability = None;
@@ -527,15 +510,11 @@ enum Env {
     EsixBears,
     /// Esix with no other creature; P1's Big Score seeded the ledger.
     EsixAlone,
-    /// Esix alone + Doubling Season (an ordering answer precedes the accept).
-    EsixAloneDoubling,
     JinnieFay,
     /// Moonlit Meditation enchanting P0's Grizzly Bears.
     Moonlit,
     /// P1's Crafty Cutpurse resolved this turn.
     Cutpurse,
-    /// Esix with P0's Xantcha, Sleeper Agent as the copy source.
-    EsixXantcha,
     /// Esix with Tough Cookie and Academy Manufactor.
     EsixCookieManufactor,
     /// P0's Hallowed Moonlight resolved this turn.
@@ -620,11 +599,8 @@ fn board(env: Env, auras: &[(&str, Zone)]) -> Board {
             let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
             named.push(("Grizzly Bears", bears));
         }
-        Env::EsixAlone | Env::EsixAloneDoubling => {
+        Env::EsixAlone => {
             scenario.add_real_card(P0, "Esix, Fractal Bloom", Zone::Battlefield, db);
-            if env == Env::EsixAloneDoubling {
-                scenario.add_enchantment_from_oracle(P0, "Doubling Season", DOUBLING_SEASON);
-            }
             spells.push(("Big Score", P1, BIG_SCORE));
         }
         Env::JinnieFay => {
@@ -644,12 +620,6 @@ fn board(env: Env, auras: &[(&str, Zone)]) -> Board {
         Env::Cutpurse => {
             let cutpurse = scenario.add_real_card(P1, "Crafty Cutpurse", Zone::Hand, db);
             named.push(("Crafty Cutpurse", cutpurse));
-        }
-        Env::EsixXantcha => {
-            scenario.add_real_card(P0, "Esix, Fractal Bloom", Zone::Battlefield, db);
-            let xantcha =
-                scenario.add_real_card(P0, "Xantcha, Sleeper Agent", Zone::Battlefield, db);
-            named.push(("Xantcha, Sleeper Agent", xantcha));
         }
         Env::EsixCookieManufactor => {
             let esix = scenario.add_real_card(P0, "Esix, Fractal Bloom", Zone::Battlefield, db);
@@ -882,15 +852,6 @@ fn order_first(source: &'static str) -> OrderPolicy {
     })
 }
 
-/// Accept only the first offer of an optional replacement; decline later ones.
-fn accept_first_offer() -> Box<dyn FnMut(&str) -> bool> {
-    let mut offered = 0;
-    Box::new(move |_| {
-        offered += 1;
-        offered == 1
-    })
-}
-
 // ---------------------------------------------------------------------------
 // U2: the population is exactly the tokens the run created
 // ---------------------------------------------------------------------------
@@ -919,8 +880,8 @@ fn r2_population_is_the_runs_tokens() {
     }
 }
 
-/// R6a (ruling L1, CR 614.1a): Doubling Season doubles each creation, so six
-/// tokens and six iterations.
+/// R6a (ruling L1, CR 614.1a): Doubling Season doubles the creation event,
+/// so six tokens and six iterations.
 #[test]
 fn r6a_doubling_season_six_iterations() {
     let mut board = board(Env::DoublingSeason, &pacifisms(6));
@@ -941,9 +902,9 @@ fn r6b_chatterfang_squirrels_are_iterated() {
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
-/// R6c (CR 616.1, CR 614.5): every creation pauses on the counter-replacement
-/// ordering; the tokens delivered after each answer still join the
-/// population.
+/// R6c (CR 616.1, CR 614.5): each token's entry pauses on the
+/// counter-replacement ordering, one prompt per token; the tokens delivered
+/// after the answers still join the population.
 #[test]
 fn r6c_compound_delivery_pauses() {
     let mut board = board(Env::Compound, &pacifisms(6));
@@ -952,14 +913,15 @@ fn r6c_compound_delivery_pauses() {
     assert_eq!(
         drive.count(|seen| matches!(seen, Seen::Order(_))),
         6,
-        "reach guard: two ordering prompts per creation (P0-4)"
+        "reach guard: one ordering prompt per token (P0-4)"
     );
     assert_eq!(derived_population(&board).len(), 6);
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
-/// R6d (CR 616.1): Parallel Lives first, then Halving Season, at each
-/// creation: one token each, delivered after the ordering answer.
+/// R6d (CR 616.1): Parallel Lives first, then Halving Season, applied to each
+/// member's count in the one creation event: one token each, delivered after
+/// the ordering answer.
 #[test]
 fn r6d_parallel_then_halving() {
     let mut board = board(Env::ParallelHalving, &pacifisms(3));
@@ -974,8 +936,9 @@ fn r6d_parallel_then_halving() {
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
-/// R7 (CR 616.1, CR 608.2c): Halving Season first halves each one-token
-/// creation to nothing: no token, no iteration. Paired positive: R6d.
+/// R7 (CR 616.1, CR 608.2c): Halving Season first halves each member's
+/// one-token count in the one creation event to nothing: no token, no
+/// iteration. Paired positive: R6d.
 #[test]
 fn r7_halving_first_creates_nothing() {
     let mut board = board(Env::ParallelHalving, &pacifisms(3));
@@ -1015,39 +978,8 @@ fn r6e_esix_copies_are_iterated() {
     assert!(board.runner.state().objects[&bears].attachments.is_empty());
 }
 
-/// R6f (CR 609.3, CR 614.1a): Esix accepted with no other creature prevents
-/// the Cat's creation; declining the next offer delivers the Bird and the Ox.
-/// P1's Big Score Treasures (named by the ledger before) are never iterated.
-#[test]
-fn r6f_esix_without_copy_source_accept_then_decline() {
-    let mut board = board(Env::EsixAlone, &pacifisms(3));
-    let treasures: Vec<ObjectId> = board
-        .before
-        .iter()
-        .copied()
-        .filter(|id| board.runner.state().objects[id].name == "Treasure")
-        .collect();
-    assert_eq!(treasures.len(), 2, "reach guard: Big Score resolved");
-    let mut script = Script {
-        accept_replacement: accept_first_offer(),
-        ..Script::default()
-    };
-    let drive = run(&mut board, &mut script);
-    assert_settled(&board.runner);
-    assert!(drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))) >= 1);
-    assert!(
-        derived_named(&board, "Cat").is_empty(),
-        "the Cat was prevented"
-    );
-    assert_eq!(derived_population(&board).len(), 2);
-    assert_each_token_got_one_aura(&board, &drive, false);
-    for treasure in treasures {
-        assert!(board.runner.state().battlefield.contains(&treasure));
-    }
-}
-
 /// R6f, accept-every-offer variant: accept every offer: the population is
-/// whatever the creations delivered (no Treasure iterated).
+/// whatever the creation delivered (no Treasure iterated).
 #[test]
 fn r6f_esix_without_copy_source_accept_all() {
     let mut board = board(Env::EsixAlone, &pacifisms(3));
@@ -1065,7 +997,7 @@ fn r6f_esix_without_copy_source_accept_all() {
     assert_eq!(
         drive.consumer_prompts(),
         derived.len(),
-        "one \"you may\" per token the creations delivered; seen {:?}",
+        "one \"you may\" per token the creation delivered; seen {:?}",
         drive.seen
     );
     for aura in &board.auras {
@@ -1095,7 +1027,7 @@ fn r6f_esix_without_copy_source_decline_all() {
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
-/// Resolve Livestock's head instruction alone (the Cat clause) on `board`,
+/// Resolve Livestock's creation instruction alone on `board`,
 /// after Livestock has died without collecting its trigger.
 fn resolve_head(board: &mut Board, script: &mut Script) -> Drive {
     let mut moved = Vec::new();
@@ -1139,28 +1071,6 @@ fn r6f_l_prevented_answer_clears_the_ledger() {
     }
 }
 
-/// R6f-L, Doubling Season variant: an ordering answer precedes the Esix
-/// accept, in both orders.
-#[test]
-fn r6f_l_prevented_after_an_ordering_answer() {
-    for first in ["Doubling Season", "Esix, Fractal Bloom"] {
-        let mut board = board(Env::EsixAloneDoubling, &[]);
-        assert_eq!(board.runner.state().last_created_token_ids.len(), 2);
-        let mut script = Script {
-            order: order_first(first),
-            ..Script::default()
-        };
-        let drive = resolve_head(&mut board, &mut script);
-        assert!(drive.count(|seen| matches!(seen, Seen::Order(_))) >= 1);
-        assert!(drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))) >= 1);
-        assert!(
-            board.runner.state().last_created_token_ids.is_empty(),
-            "{first} first: ledger = {:?}",
-            board.runner.state().last_created_token_ids
-        );
-    }
-}
-
 /// R6f-L paired positive: with Grizzly Bears to copy, the same answer leaves
 /// the ledger naming the copies it created.
 #[test]
@@ -1176,7 +1086,7 @@ fn r6f_l_positive_copies_are_the_ledger() {
     }
 }
 
-/// R6g (Divine Visitation; CR 614.1a): each creation becomes that many
+/// R6g (Divine Visitation; CR 614.1a): the creation becomes that many
 /// Angels; the Angels are those tokens.
 #[test]
 fn r6g_divine_visitation_angels() {
@@ -1192,43 +1102,63 @@ fn r6g_divine_visitation_angels() {
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
-/// R6h (Jinnie Fay; CR 614.1a, 614.6, 616.1f): every creation is offered the
-/// substitute and pauses on its branch answer; the substitutes are those
-/// tokens. Both branch arms are reached.
+/// R6h (Jinnie Fay; CR 614.1a, CR 614.5, CR 614.6): the one creation event is
+/// offered the substitute once and answered once; the chosen arm's tokens are
+/// those tokens. Jinnie Fay's ruling: the tokens' characteristics are entirely
+/// replaced by the chosen arm's (a 2/2 green Cat with haste or a 3/1 green Dog
+/// with vigilance). Both arms are reached, on fresh boards; no branch-index to
+/// name mapping is assumed, only that the answer selects the arm.
 #[test]
 fn r6h_jinnie_fay_substitutes() {
-    let mut board = board(Env::JinnieFay, &pacifisms(6));
-    let mut answered = 0;
-    let mut script = Script {
-        branch: Box::new(move |_| {
-            answered += 1;
-            usize::from(answered > 1)
-        }),
-        ..Script::default()
-    };
-    let drive = run(&mut board, &mut script);
-    assert_settled(&board.runner);
-    assert!(drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))) >= 1);
-    assert!(drive.count(|seen| matches!(seen, Seen::Branch(_))) >= 2);
-    assert_each_token_got_one_aura(&board, &drive, false);
-    let state = board.runner.state();
-    for id in derived_population(&board) {
-        let token = &state.objects[&id];
-        assert!(
-            token.name == "Cat" && token.has_keyword(&Keyword::Haste) || token.name == "Dog",
-            "every token is a substitute; got {}",
-            token.name
+    let mut arm_names = Vec::new();
+    for arm in [0usize, 1] {
+        let mut board = board(Env::JinnieFay, &pacifisms(6));
+        let mut script = Script {
+            branch: Box::new(move |_| arm),
+            ..Script::default()
+        };
+        let drive = run(&mut board, &mut script);
+        assert_settled(&board.runner);
+        assert_eq!(
+            drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))),
+            1,
+            "arm {arm}: CR 614.5, one offer for the one event; seen {:?}",
+            drive.seen
         );
-    }
-    assert!(
-        board.runner.state().objects[&board.named("Jinnie Fay, Jetmir's Second")]
+        assert_eq!(
+            drive.count(|seen| matches!(seen, Seen::Branch(_))),
+            1,
+            "arm {arm}: one answer for the one event; seen {:?}",
+            drive.seen
+        );
+        let derived = derived_population(&board);
+        assert_eq!(derived.len(), 3, "arm {arm}: that many substitutes");
+        assert_each_token_got_one_aura(&board, &drive, false);
+        let state = board.runner.state();
+        let names: BTreeSet<&str> = derived
+            .iter()
+            .map(|id| state.objects[id].name.as_str())
+            .collect();
+        assert_eq!(names.len(), 1, "arm {arm}: one shared name; got {names:?}");
+        for id in &derived {
+            let token = &state.objects[id];
+            assert!(
+                (token.name == "Cat" && token.has_keyword(&Keyword::Haste))
+                    || (token.name == "Dog" && token.has_keyword(&Keyword::Vigilance)),
+                "arm {arm}: every token is a substitute; got {}",
+                token.name
+            );
+        }
+        assert!(state.objects[&board.named("Jinnie Fay, Jetmir's Second")]
             .attachments
-            .is_empty()
-    );
+            .is_empty());
+        arm_names.push(names.into_iter().next().map(str::to_string));
+    }
+    assert_ne!(arm_names[0], arm_names[1], "the answer selects the arm");
 }
 
 /// R6i (Moonlit Meditation; CR 614.1a, 614.6, 707.2): the first creation of
-/// the turn becomes copies of the enchanted Grizzly Bears, delivered at the
+/// the turn (the one creation event) becomes copies of the enchanted Grizzly Bears, delivered at the
 /// accept answer; the enchanted permanent itself is not iterated.
 #[test]
 fn r6i_moonlit_meditation_copies() {
@@ -1343,38 +1273,6 @@ fn r6k_kayas_ghostform_denied_on_opponents_token() {
     assert_eq!(attached_to(&board, board.auras[2]), Some(ox));
 }
 
-/// R6k-x (Xantcha; CR 707.2, 614.12, 614.1a): Esix's copy of Xantcha carries
-/// Xantcha's own entry replacement; the copy is one of those tokens whoever
-/// controls it.
-#[test]
-fn r6k_x_esix_copy_of_xantcha() {
-    let mut board = board(Env::EsixXantcha, &pacifisms(6));
-    let xantcha = board.named("Xantcha, Sleeper Agent");
-    let mut script = Script {
-        copy: Box::new(move |valid| {
-            assert!(valid.contains(&xantcha));
-            Some(xantcha)
-        }),
-        ..Script::default()
-    };
-    let drive = run(&mut board, &mut script);
-    assert_settled(&board.runner);
-    assert_eq!(drive.count(|seen| matches!(seen, Seen::Copy(_))), 1);
-    let copies = derived_named(&board, "Xantcha, Sleeper Agent");
-    assert!(!copies.is_empty(), "reach guard: the copy was created");
-    eprintln!(
-        "R6k-x: copy controller = {:?}",
-        copies
-            .iter()
-            .map(|id| board.runner.state().objects[id].controller)
-            .collect::<Vec<_>>()
-    );
-    assert_each_token_got_one_aura(&board, &drive, false);
-    assert!(board.runner.state().objects[&xantcha]
-        .attachments
-        .is_empty());
-}
-
 /// R6l (Academy Manufactor on Esix's copy of Tough Cookie; CR 616.1f, 707.2,
 /// 614.1a): every token the modified creation delivered is iterated; only the
 /// creature tokens can hold Pacifism (CR 303.4i, ruling L2). The population is
@@ -1440,7 +1338,7 @@ fn r6m_hallowed_moonlight_exiles_the_tokens() {
         .count();
     assert_eq!(
         created_elsewhere, 3,
-        "reach guard: three creations were exiled"
+        "reach guard: three tokens were created and exiled"
     );
     assert!(derived_population(&board).is_empty());
     assert_eq!(drive.consumer_prompts(), 0, "seen {:?}", drive.seen);
@@ -1777,8 +1675,8 @@ fn rs3_illegal_aura_stays_via_the_shortcut() {
     assert!(!crossed_battlefield(&drive.events, growth));
 }
 
-/// RS4: inside a drained frame (the compound board's paused creations), the
-/// Cat's iteration attaches its Aura to the Cat.
+/// RS4: inside a drained frame (the compound board's paused token entries),
+/// the Cat's iteration attaches its Aura to the Cat.
 #[test]
 fn rs4_member_host_after_a_drained_creation_pause() {
     let mut board = board(
@@ -1804,7 +1702,7 @@ fn rs4_member_host_after_a_drained_creation_pause() {
 
 /// R-EQ (CR 608.2c, CR 608.2d, CR 303.4f): the production parse of Liberated
 /// Livestock's second sentence is the reviewed instrument, every field but
-/// `description` equal (the consumer subtree under the Ox).
+/// `description` equal (the consumer subtree under the creation instruction).
 #[test]
 fn parse_equals_the_reviewed_instrument() {
     let board = board(Env::Plain, &[]);

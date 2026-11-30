@@ -36869,28 +36869,6 @@ impl Effect {
     define_nested_definition_walk!([]; for_each_nested_definition; as_deref);
     define_nested_definition_walk!([mut]; for_each_nested_definition_mut; as_deref_mut);
 
-    /// CR 111.1 + CR 608.2c: whether this effect, hanging off its predecessor
-    /// through `link`, extends a token run — the head `Effect::Token` and the
-    /// token definitions continuing the same instruction ("create a Cat, a
-    /// Bird, and an Ox"), whose created tokens together form the population a
-    /// following "for each of those tokens, …" names. A member is an unattached
-    /// `Effect::Token` joined by `SubAbilityLink::ContinuationStep`; a token
-    /// created attached to something or a separate sentence's token ends the
-    /// run.
-    ///
-    /// Single authority shared by the parser (producer admission over
-    /// `AbilityDefinition` chains) and the engine (population publication over
-    /// resolved chains), so the two layers cannot disagree on run membership.
-    pub fn extends_token_run(&self, link: SubAbilityLink) -> bool {
-        matches!(
-            self,
-            Effect::Token {
-                attach_to: None,
-                ..
-            }
-        ) && link == SubAbilityLink::ContinuationStep
-    }
-
     /// CR 107.3 + CR 608.2c: Returns the `QuantityExpr` carrying this effect's
     /// primary count/amount, for the full class of count- and amount-bearing
     /// effects (token creation, counters, draws, damage, mill, discard, etc.).
@@ -47476,25 +47454,6 @@ mod tests {
             enter_with_counters: vec![],
             additional_members: Vec::new(),
         }
-    }
-
-    /// CR 111.1 + CR 608.2c: a token run is unattached `Effect::Token`s joined
-    /// by continuation steps; a separate sentence, a token created attached,
-    /// and any other effect end it.
-    #[test]
-    fn extends_token_run_admits_only_unattached_continuation_tokens() {
-        let token = goblin_token(TokenAttackDestination::ControllerChooses);
-        assert!(token.extends_token_run(SubAbilityLink::ContinuationStep));
-        assert!(!token.extends_token_run(SubAbilityLink::SequentialSibling));
-        let mut attached = token.clone();
-        if let Effect::Token { attach_to, .. } = &mut attached {
-            *attach_to = Some(TargetFilter::SelfRef);
-        }
-        assert!(!attached.extends_token_run(SubAbilityLink::ContinuationStep));
-        let other = Effect::PhaseIn {
-            target: TargetFilter::SelfRef,
-        };
-        assert!(!other.extends_token_run(SubAbilityLink::ContinuationStep));
     }
 
     fn copy_token(attack_destination: TokenAttackDestination) -> Effect {

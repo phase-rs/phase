@@ -20248,31 +20248,17 @@ mod token_anaphor_rewrite_tests {
     /// iterates a published population, sub chain included, and only that
     /// def. Synthetic defs [Token, D1, D2]: D1 repeats over `repeat_for` with
     /// an `Attach { SelfRef, ParentTarget }` sub, D2 is the same `Attach`
-    /// after it. No printed card has a population consumer followed by
+    /// after it. The Token def is Liberated Livestock's Cat clause, parsed.
+    /// No printed card has a population consumer followed by
     /// another token-anaphor def; the nearest printed cards are Liberated
     /// Livestock and Dack Fayden, Helping Hand.
     #[test]
     fn population_consumer_survives_the_post_token_pass() {
-        let token = AbilityDefinition::new(
+        let token = crate::parser::oracle_effect::parse_effect_chain(
+            "Create a 1/1 white Cat creature token with lifelink.",
             AbilityKind::Spell,
-            Effect::Token {
-                name: "Cat".to_string(),
-                power: PtValue::Fixed(1),
-                toughness: PtValue::Fixed(1),
-                types: vec!["Creature".to_string(), "Cat".to_string()],
-                colors: Vec::new(),
-                keywords: Vec::new(),
-                tapped: false,
-                count: QuantityExpr::Fixed { value: 1 },
-                owner: TargetFilter::Controller,
-                attach_to: None,
-                enters_attacking: false,
-                attack_destination: Default::default(),
-                supertypes: Vec::new(),
-                static_abilities: Vec::new(),
-                enter_with_counters: Vec::new(),
-            },
         );
+        assert!(matches!(&*token.effect, Effect::Token { .. }));
         let run = |repeat_for: QuantityExpr| -> Vec<AbilityDefinition> {
             let mut consumer = AbilityDefinition::new(
                 AbilityKind::Spell,

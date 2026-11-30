@@ -1430,7 +1430,7 @@ fn nearest_referent_producer_is_single_hit_reveal_until(clauses: &[ClauseIr]) ->
 /// population is established, by runtime evidence, to reach a following
 /// per-member iteration ("For each of those <type>, …"). Two shapes are
 /// admitted: the set a reveal-until keeps onto the battlefield, and the tokens
-/// a plain token run creates. Every other producer is declined, so a for-each
+/// one plain token-creation instruction creates. Every other producer is declined, so a for-each
 /// clause over it keeps its prior (honest) parse; a further shape joins as one
 /// arm here plus its own runtime row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1439,10 +1439,11 @@ enum AdmittedPopulationProducer {
     /// battlefield. `filter` is the reveal's until-filter — the population's
     /// own characterization, which a restating noun must agree with.
     RevealUntilKeptOnBattlefield { filter: TargetFilter },
-    /// CR 111.1 + CR 111.2: the tokens a plain token run (one `Effect::Token`
-    /// or a "create A, B, and C" sequence, [`Effect::extends_token_run`])
-    /// creates — replacement-added tokens included, since the engine publishes
-    /// the delivery's whole created referent.
+    /// CR 111.1 + CR 111.2: the tokens one plain `Effect::Token` instruction
+    /// creates, a shared-verb list's members included
+    /// ([`Effect::token_creation_members`]) — replacement-added tokens
+    /// included, since the engine publishes the delivery's whole created
+    /// referent.
     CreatedTokens,
 }
 
@@ -1458,8 +1459,8 @@ impl AdmittedPopulationProducer {
         let filter = match self {
             AdmittedPopulationProducer::RevealUntilKeptOnBattlefield { filter } => filter,
             // CR 111.1: only the object-status noun "tokens" restates a token
-            // run's population; "those permanents/creatures" after a token run
-            // is not claimed (it keeps its prior parse).
+            // creation's population; "those permanents/creatures" after a
+            // token creation is not claimed (it keeps its prior parse).
             AdmittedPopulationProducer::CreatedTokens => {
                 return matches!(anaphor, nom_quantity::PopulationAnaphor::Tokens);
             }
@@ -1496,8 +1497,8 @@ impl AdmittedPopulationProducer {
     /// permanent, because admission requires a rest destination other than the
     /// battlefield ([`reveal_until_kept_on_battlefield`]).
     ///
-    /// CR 111.1 + CR 400.7: a token run's population is every token it created
-    /// that is still on the battlefield (the same published-population form).
+    /// CR 111.1 + CR 400.7: a token creation's population is every token it
+    /// created that is still on the battlefield (the same published-population form).
     fn population_filter(&self) -> TargetFilter {
         match self {
             AdmittedPopulationProducer::RevealUntilKeptOnBattlefield { .. }
@@ -1510,14 +1511,14 @@ impl AdmittedPopulationProducer {
     /// CR 608.2c + CR 611.2c: whether a pronoun grant after this producer
     /// ("They're goaded ...") is rewritten to read the producer's published
     /// population. A reveal-until's population is bound for every sentinel in
-    /// its chain when the reveal resolves; a token run's is bound only for the
-    /// run's adjacent per-member consumer (a `repeat_for`), so a grant after a
-    /// token run is never rewritten to the sentinel. Printed token-then-"They"
+    /// its chain when the reveal resolves; a token creation's is bound only for
+    /// the instruction's direct per-member consumer (a `repeat_for`), so a
+    /// grant after a token creation is never rewritten to the sentinel. Printed token-then-"They"
     /// grants (Goldwardens' Gambit, Eiganjo Uprising, Saheeli, Filigree
     /// Master, Mardu Monument) already bind `LastCreated` when their subject is
     /// parsed (`subject.rs`, `ctx.token_created_in_chain`) and never reach this
-    /// rewrite; the `false` arm keeps a `ParentTarget` grant after a token run,
-    /// which no printed card has, off the unbound sentinel.
+    /// rewrite; the `false` arm keeps a `ParentTarget` grant after a token
+    /// creation, which no printed card has, off the unbound sentinel.
     fn grants_read_population(&self) -> bool {
         match self {
             AdmittedPopulationProducer::RevealUntilKeptOnBattlefield { .. } => true,
@@ -1618,9 +1619,9 @@ enum PopulationWalkStep {
 /// above and in [`classify_population_walk_step`]).
 fn admitted_population_producer(clauses: &[ClauseIr]) -> Option<AdmittedPopulationProducer> {
     let mut patches: Vec<&ContinuationAst> = Vec::new();
-    // CR 608.2c: a token run's population is published by adjacency — the
-    // engine joins the run only to the node directly after its last token —
-    // so a token producer reached across a transparent instruction is declined.
+    // CR 608.2c: a token creation's population is published by adjacency —
+    // the engine binds it only to the node directly after the token
+    // instruction — so a token producer reached across a transparent instruction is declined.
     let mut passed_transparent = false;
     for clause in clauses.iter().rev() {
         match &clause.disposition {
@@ -1710,21 +1711,29 @@ fn classify_population_walk_step(
         || *optional
         || unless_pay.is_some()
         || unlowered_guard.is_some();
-    // A `sub_ability` stops the walk for every effect but a token, whose
-    // sequence tail is checked for a plain token run below.
-    if clause_guarded
-        || parsed_guarded
-        || (sub_ability.is_some() && !matches!(effect, Effect::Token { .. }))
-    {
+    // A `sub_ability` stops the walk for every effect, a token instruction
+    // included: a shared-verb token list folds into one instruction, so any
+    // tail is a separate instruction the engine never publishes to.
+    if clause_guarded || parsed_guarded || sub_ability.is_some() {
         return PopulationWalkStep::Stop;
     }
     let unpatched = patches.is_empty() && intrinsic.is_none();
     match effect {
-        // CR 111.1 + CR 111.2: an unattached token instruction whose sequence
-        // tail (if any) is a plain token run publishes the tokens it created.
-        Effect::Token {
-            attach_to: None, ..
-        } if unpatched && sub_ability.as_deref().is_none_or(is_plain_token_run_tail) => {
+        // CR 111.1 + CR 608.2c: one creation instruction whose every member
+        // is created unattached publishes its tokens. An attached member (The
+        // Companion of the Wilds' Royal Role) declines.
+        Effect::Token { .. }
+            if unpatched
+                && effect.token_creation_members().all(|member| {
+                    matches!(
+                        member,
+                        Effect::Token {
+                            attach_to: None,
+                            ..
+                        }
+                    )
+                }) =>
+        {
             PopulationWalkStep::Producer(AdmittedPopulationProducer::CreatedTokens)
         }
         // CR 701.24a: a library shuffle names no population.
@@ -1751,22 +1760,6 @@ fn classify_population_walk_step(
         ),
         _ => PopulationWalkStep::Stop,
     }
-}
-
-/// CR 111.1 + CR 608.2c: whether `def` and every definition below it is a
-/// plain token-run member: it extends the run ([`Effect::extends_token_run`])
-/// and carries nothing but its effect, description and tail — no condition,
-/// optionality, repeat, else branch, cost, scope or guard. The struct-update
-/// equality covers every `AbilityDefinition` field, including any added later.
-fn is_plain_token_run_tail(def: &AbilityDefinition) -> bool {
-    std::iter::successors(Some(def), |def| def.sub_ability.as_deref()).all(|def| {
-        def.effect.extends_token_run(def.sub_link)
-            && AbilityDefinition {
-                description: None,
-                sub_ability: None,
-                ..def.clone()
-            } == AbilityDefinition::new(AbilityKind::Spell, (*def.effect).clone())
-    })
 }
 
 /// CR 701.20a: a reveal-until whose matching cards are each put onto the
@@ -67908,9 +67901,10 @@ fn instead_child_projects_the_parent_pin_with_independent_clause_state() {
 
 #[cfg(test)]
 mod token_population_walk_tests {
-    //! CR 111.1 + CR 608.2c: a token run ("create A, B, and C") is the admitted
-    //! producer of "for each of those tokens, …", and the iteration member is
-    //! the host of "put … onto the battlefield attached to it".
+    //! CR 111.1 + CR 608.2c: one token-creation instruction ("create A, B, and
+    //! C", one event) is the admitted producer of "for each of those tokens,
+    //! …", and the iteration member is the host of "put … onto the battlefield
+    //! attached to it".
     use super::*;
 
     const LIBERATED_LIVESTOCK: &str = "When this creature dies, create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird creature token with flying, and a 2/4 white Ox creature token. For each of those tokens, you may put an Aura card from your hand and/or graveyard onto the battlefield attached to it.";
@@ -67957,21 +67951,8 @@ mod token_population_walk_tests {
         )
     }
 
-    /// The last definition of the clause's token sequence tail.
-    fn last_tail_def(clause: &mut ClauseIr) -> &mut AbilityDefinition {
-        let mut node = clause
-            .parsed
-            .sub_ability
-            .as_deref_mut()
-            .expect("a token sequence tail");
-        while node.sub_ability.is_some() {
-            node = node.sub_ability.as_deref_mut().expect("checked");
-        }
-        node
-    }
-
-    /// R1: Liberated Livestock's dies trigger parses with no gap: the three
-    /// tokens, then the per-token optional Aura put whose moved Aura is
+    /// R1: Liberated Livestock's dies trigger parses with no gap: one creation
+    /// instruction of the three tokens, then the per-token optional Aura put whose moved Aura is
     /// forwarded into an Attach hosted by the iteration member.
     #[test]
     fn liberated_livestock_parses_the_per_token_aura_put() {
@@ -67988,20 +67969,23 @@ mod token_population_walk_tests {
             .as_deref()
             .expect("the dies trigger's effect");
         assert!(!any_unimplemented(execute), "{execute:?}");
-        let nodes = chain_nodes(execute);
-        let names: Vec<&str> = nodes
-            .iter()
-            .take(3)
-            .filter_map(|node| match &*node.effect {
-                Effect::Token { name, .. } => Some(name.as_str()),
-                _ => None,
+        let names: Vec<&str> = execute
+            .effect
+            .token_creation_members()
+            .map(|member| match member {
+                Effect::Token {
+                    name,
+                    attach_to: None,
+                    ..
+                } => name.as_str(),
+                other => panic!("expected an unattached token member, got {other:?}"),
             })
             .collect();
-        assert_eq!(names, ["Cat", "Bird", "Ox"], "{nodes:?}");
-        for member in &nodes[1..3] {
-            assert_eq!(member.sub_link, SubAbilityLink::ContinuationStep);
-        }
-        let consumer = nodes[3];
+        assert_eq!(names, ["Cat", "Bird", "Ox"], "{execute:?}");
+        let consumer = execute
+            .sub_ability
+            .as_deref()
+            .expect("the second sentence trails the creation");
         assert_eq!(
             consumer.repeat_for,
             Some(QuantityExpr::Ref {
@@ -68041,24 +68025,29 @@ mod token_population_walk_tests {
     }
 
     /// R1n-a / R1n-b guard: a plain token sequence and a single token are
-    /// admitted token producers.
+    /// admitted token producers. A shared-verb list is one instruction: its
+    /// members fold into the one `Effect::Token` node.
     #[test]
     fn plain_token_runs_are_admitted() {
-        assert!(is_token_producer(&token_clause(THREE_TOKENS)));
+        let three = token_clause(THREE_TOKENS);
+        assert!(three.parsed.sub_ability.is_none());
+        assert_eq!(three.parsed.effect.token_creation_members().count(), 3);
+        assert!(is_token_producer(&three));
         let single = token_clause("Create a Treasure token.");
         assert!(single.parsed.sub_ability.is_none());
         assert!(is_token_producer(&single));
     }
 
-    /// R1n-a: a token clause whose tail holds a non-token instruction is not a
-    /// token producer. Synthetic: the tail is spliced onto Liberated
-    /// Livestock's token run; the only printed cards with "For each of those
-    /// tokens" (Liberated Livestock, Goldwardens' Gambit, Reckless Crew) follow
-    /// a plain run. Nearest printed card: Liberated Livestock.
+    /// R1n-a: a token clause with any tail is not a token producer: the
+    /// engine publishes the instruction's tokens only to its direct sub.
+    /// Synthetic: each tail is spliced onto Liberated Livestock's creation
+    /// instruction; the only printed cards with "For each of those tokens"
+    /// (Liberated Livestock, Goldwardens' Gambit, Reckless Crew) follow a
+    /// plain creation. Nearest printed card: Liberated Livestock.
     #[test]
     fn token_run_with_a_non_token_tail_is_declined() {
         let mut gain_life = token_clause(THREE_TOKENS);
-        last_tail_def(&mut gain_life).sub_ability = Some(Box::new(AbilityDefinition::new(
+        gain_life.parsed.sub_ability = Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::GainLife {
                 amount: QuantityExpr::Fixed { value: 1 },
@@ -68068,7 +68057,7 @@ mod token_population_walk_tests {
         assert!(is_stop(&gain_life));
 
         let mut attach = token_clause(THREE_TOKENS);
-        last_tail_def(&mut attach).sub_ability = Some(Box::new(AbilityDefinition::new(
+        attach.parsed.sub_ability = Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Attach {
                 attachment: TargetFilter::SelfRef,
@@ -68079,52 +68068,45 @@ mod token_population_walk_tests {
             },
         )));
         assert!(is_stop(&attach));
+
+        let mut token_tail = token_clause(THREE_TOKENS);
+        token_tail.parsed.sub_ability = Some(Box::new(parse_effect_chain(
+            "Create a Treasure token.",
+            AbilityKind::Spell,
+        )));
+        assert!(is_stop(&token_tail), "a Token tail stops the walk too");
     }
 
-    /// R1n-b: a token member carrying any rider, or not joined as the same
-    /// instruction, is not a plain run member. Synthetic: each rider is
-    /// spliced onto Liberated Livestock's Ox; no printed card has "For each of
-    /// those tokens" after a run with such a member. Nearest printed card:
-    /// Liberated Livestock.
+    /// Decision 3 (CR 111.1 + CR 608.2c): a folded token list with an attached
+    /// member is not a "those tokens" producer. Real card: The Companion of
+    /// the Wilds ("When The Companion of the Wilds enters the battlefield,
+    /// create a Food token, a 1/1 black Rat creature token with "This creature
+    /// can't block," and a Royal role token attached to a creature you
+    /// control."), whose Royal Role member is created attached.
     #[test]
     fn token_run_with_a_rider_member_is_declined() {
-        let riders: [(&str, fn(&mut AbilityDefinition)); 6] = [
-            ("condition", |def| {
-                def.condition = Some(AbilityCondition::TriggerEventTargetExploitedBySource)
-            }),
-            ("optional", |def| def.optional = true),
-            ("repeat_for", |def| {
-                def.repeat_for = Some(QuantityExpr::Fixed { value: 2 })
-            }),
-            ("else_ability", |def| {
-                def.else_ability = Some(Box::new(AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    Effect::GainLife {
-                        amount: QuantityExpr::Fixed { value: 1 },
-                        player: TargetFilter::Controller,
-                    },
-                )))
-            }),
-            ("attach_to", |def| {
-                if let Effect::Token { attach_to, .. } = &mut *def.effect {
-                    *attach_to = Some(TargetFilter::ParentTarget);
-                }
-            }),
-            ("sequential link", |def| {
-                def.sub_link = SubAbilityLink::SequentialSibling
-            }),
-        ];
-        for (label, rider) in riders {
-            let mut clause = token_clause(THREE_TOKENS);
-            rider(last_tail_def(&mut clause));
-            assert!(is_stop(&clause), "a {label} member must stop the walk");
-        }
+        let clause = token_clause(
+            "Create a Food token, a 1/1 black Rat creature token with \"This creature can't block,\" and a Royal role token attached to a creature you control.",
+        );
+        let members: Vec<&Effect> = clause.parsed.effect.token_creation_members().collect();
+        assert_eq!(members.len(), 3, "{:?}", clause.parsed.effect);
+        assert!(
+            matches!(
+                members.last(),
+                Some(Effect::Token {
+                    attach_to: Some(_),
+                    ..
+                })
+            ),
+            "reach guard: the Royal Role member is attached: {members:?}"
+        );
+        assert!(is_stop(&clause), "an attached member must stop the walk");
     }
 
     /// R1n-a: a token producer reached across a transparent instruction is
-    /// declined (the engine publishes a run's population by adjacency only).
-    /// Synthetic text: no printed card has an instruction between its token run
-    /// and "For each of those tokens"; nearest printed cards: Liberated
+    /// declined (the engine publishes a creation's population by adjacency
+    /// only). Synthetic text: no printed card has an instruction between its
+    /// token creation and "For each of those tokens"; nearest printed cards: Liberated
     /// Livestock and Reckless Crew.
     #[test]
     fn token_producer_across_a_transparent_step_is_declined() {
