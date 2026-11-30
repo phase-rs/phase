@@ -7817,6 +7817,24 @@ pub(super) fn apply_clause_continuation(
             // controller over the union of exiled cards.
             let d = &mut defs[bound_index];
             super::lift_distributive_exile_top_scope(&mut d.effect, &mut d.player_scope);
+            // CR 406.3: "instructed to look at a card and then exile it face
+            // down" — the looking player keeps the look. The rewrite above
+            // erased the Dig look step, so chain the conceal that re-binds it
+            // to the just-published exiled set; without it visibility redacts
+            // the cards from their own controller and a trailing "cast from
+            // among them" cannot choose. Face-up exile needs nothing (public).
+            // The grantee is the recorded exiler — the controller in the
+            // usual shape, the performing subject when one is named (Vulcan
+            // Mind-Meld's "Target opponent looks … then exiles it").
+            if face_down {
+                append_conceal_sub_ability(
+                    d,
+                    PermissionGrantee::ObjectExiler,
+                    TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                );
+            }
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" patches the
         // preceding private `Dig` into the Hideaway shape — the controller
@@ -7877,7 +7895,11 @@ pub(super) fn apply_clause_continuation(
                 _ => unreachable!(),
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
-            append_conceal_sub_ability(previous, PermissionGrantee::AbilityController);
+            append_conceal_sub_ability(
+                previous,
+                PermissionGrantee::AbilityController,
+                TargetFilter::ParentTarget,
+            );
             // CR 122.1: a "... face down with a <type> counter on it" rider (The
             // Dragon-Kami Reborn) places the counters on the CHOSEN dug card.
             // Append after the conceal so each `PutCounter { ParentTarget }`
@@ -7903,17 +7925,24 @@ pub(super) fn apply_clause_continuation(
     }
 }
 
-/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card
-/// face down and binds its look to `grantee`.
-fn append_conceal_sub_ability(dig: &mut AbilityDefinition, grantee: PermissionGrantee) {
+/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card(s)
+/// face down and binds their look to `grantee`. `target` names the exiled cards:
+/// `ParentTarget` for the Dig-choice flow (the chosen card), the just-published
+/// set sentinel for the look-then-exile-all rewrite (ExileTop publishes a set
+/// but binds no targets).
+fn append_conceal_sub_ability(
+    previous: &mut AbilityDefinition,
+    grantee: PermissionGrantee,
+    target: TargetFilter,
+) {
     let conceal = Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::HideawayConceal {
-            target: TargetFilter::ParentTarget,
+            target,
             grantee: Some(grantee),
         },
     ));
-    let mut cursor = dig;
+    let mut cursor = previous;
     while cursor.sub_ability.is_some() {
         cursor = cursor
             .sub_ability
@@ -15527,6 +15556,57 @@ mod tests {
             "the intervening def must be left untouched, got {:?}",
             defs[1].effect
         );
+    }
+
+    /// CR 406.3: a face-down look-then-exile-all fold keeps the controller's
+    /// look via a conceal on the just-published set; face-up exile (public)
+    /// chains no conceal.
+    #[test]
+    fn exile_looked_at_card_face_down_chains_conceal_on_published_set() {
+        for face_down in [true, false] {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                ContinuationAst::ExileLookedAtCard {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    face_down,
+                },
+                AbilityKind::Spell,
+                &env,
+            );
+            assert!(
+                matches!(
+                    &*defs[0].effect,
+                    Effect::ExileTop {
+                        face_down: rewritten,
+                        ..
+                    } if *rewritten == face_down
+                ),
+                "the Dig must rewrite into an ExileTop carrying face_down={face_down}"
+            );
+            let conceal = defs[0].sub_ability.as_deref();
+            if face_down {
+                let conceal = conceal.expect("face-down fold must chain a conceal");
+                assert!(
+                    matches!(
+                        &*conceal.effect,
+                        Effect::HideawayConceal {
+                            target: TargetFilter::TrackedSet { id },
+                            grantee: Some(PermissionGrantee::ObjectExiler),
+                        } if id.0 == 0
+                    ),
+                    "conceal binds the just-published set, got {:?}",
+                    conceal.effect
+                );
+            } else {
+                assert!(conceal.is_none(), "face-up fold chains no conceal");
+            }
+        }
     }
 
     #[test]

@@ -25632,11 +25632,15 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card
-    /// face down and link it to the source in the `exile_links` pool. Chained as
+    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card(s)
+    /// face down and link them to the source in the `exile_links` pool. Chained as
     /// a `sub_ability` after the `Effect::Dig` of a Hideaway ETB ability
     /// (`database/hideaway.rs`); `target` is `ParentTarget` (the card the Dig
-    /// continuation exiled), never announced. Resolver: `game/effects/hideaway.rs`.
+    /// continuation exiled), never announced. After a look-then-exile-all
+    /// `Effect::ExileTop` rewrite the same step targets the just-published set
+    /// (`TrackedSetId(0)` sentinel — ExileTop publishes a set but binds no
+    /// targets) to keep the CR 406.3 look the rewrite erased. Resolver:
+    /// `game/effects/hideaway.rs`.
     HideawayConceal {
         #[serde(default = "default_target_filter_parent")]
         target: TargetFilter,

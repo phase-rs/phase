@@ -6858,7 +6858,8 @@ fn zurgo_and_ojutai_one_or_more_player_or_battle_trigger() {
 /// CR 406.3 + CR 701.20e + CR 400.7i: Gonti, Canny Acquisitor. "look at the
 /// top card of that player's library, then exile it face down" must rewrite
 /// the private `Dig` look step into a face-down `ExileTop` (issue #1316: the
-/// card was looked at but never left the library), and the follow-on "You may
+/// card was looked at but never left the library), keep the controller's look
+/// via a conceal on the just-published set, and the follow-on "You may
 /// play that card for as long as it remains exiled, and mana of any type can
 /// be spent" grant must bind to the exiled card via the tracked set.
 #[test]
@@ -6888,10 +6889,25 @@ fn trigger_combat_damage_look_then_exile_face_down_grants_impulse_play() {
         execute.effect
     );
 
-    let grant = execute
+    let conceal = execute
         .sub_ability
         .as_ref()
-        .expect("the impulse-play grant must chain after the exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got: {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("the impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
