@@ -445,6 +445,7 @@ mod issue_11338_firebender_ascension_parse;
 mod issue_11338_observer_copies;
 mod issue_1135_ents_fury_fight;
 mod issue_11393_counter_placement_instructions;
+mod issue_11393_destroy_instruction_boundaries;
 mod issue_1156_coin_of_mastery;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
