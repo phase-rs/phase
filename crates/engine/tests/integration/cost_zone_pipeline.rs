@@ -16919,7 +16919,6 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
 // pause families, driven around a real cast by the non-active player.
 // ---------------------------------------------------------------------------
 
-const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
 const OPT_ORACLE: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
 
 /// CR 117.3c + CR 603.3b: the durable construction recipient, read through the
@@ -16939,10 +16938,17 @@ fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
         .is_some_and(|value| !value.is_null())
 }
 
-fn add_kaervek_for_completion_row(scenario: &mut GameScenario) -> ObjectId {
-    scenario
-        .add_creature_from_oracle(P0, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
-        .id()
+fn add_kaervek_for_completion_row(
+    scenario: &mut GameScenario,
+    db: &engine::database::card_db::CardDatabase,
+) -> ObjectId {
+    engine::game::scenario_db::GameScenarioDbExt::add_real_card(
+        scenario,
+        P0,
+        "Kaervek the Merciless",
+        engine::types::zones::Zone::Battlefield,
+        db,
+    )
 }
 
 fn add_opt_for_completion_row(scenario: &mut GameScenario) -> ObjectId {
@@ -17020,9 +17026,12 @@ fn assert_kaervek_prompt_and_answer_keeps_p1(runner: &mut GameRunner, kaervek: O
 /// completion drain opens Kaervek's prompt with none installed.
 #[test]
 fn f1b_opponent_may_triggered_mana_completion_owes_the_caster() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let kaervek = add_kaervek_for_completion_row(&mut scenario);
+    let kaervek = add_kaervek_for_completion_row(&mut scenario, db);
     let _bonus =
         opponent_may_mana_added_bonus_observer(&mut scenario, "M Opponent-May Mana-Added Bonus");
     let opt = add_opt_for_completion_row(&mut scenario);
@@ -17055,9 +17064,12 @@ fn f1b_opponent_may_triggered_mana_completion_owes_the_caster() {
 /// Kaervek's prompt with none installed.
 #[test]
 fn m1_optional_triggered_mana_completion_owes_the_caster() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let kaervek = add_kaervek_for_completion_row(&mut scenario);
+    let kaervek = add_kaervek_for_completion_row(&mut scenario, db);
     let _bonus = optional_mana_added_bonus_observer(&mut scenario, "M Optional Mana-Added Bonus");
     let opt = add_opt_for_completion_row(&mut scenario);
     scenario.add_basic_land(P1, ManaColor::Blue);

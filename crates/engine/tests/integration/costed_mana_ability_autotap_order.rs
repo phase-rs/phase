@@ -252,7 +252,6 @@ fn nested_sub_cost_echo_settles_inline_before_catacombs_production_echo_prompt()
 // ---------------------------------------------------------------------------
 
 const OPT_ORACLE: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
-const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
 
 /// CR 117.3c + CR 603.3b: the durable construction recipient, read through the
 /// serialized authoritative state because the field is crate-private.
@@ -281,13 +280,20 @@ fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
 /// production.
 #[test]
 fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_enchantment_from_oracle(P1, "Mirari's Wake", MIRARI_ECHO_ORACLE);
     scenario.add_land_from_oracle(P1, "Simic Growth Chamber", SIMIC_CHAMBER_ORACLE);
-    let kaervek = scenario
-        .add_creature_from_oracle(P0, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
-        .id();
+    let kaervek = engine::game::scenario_db::GameScenarioDbExt::add_real_card(
+        &mut scenario,
+        P0,
+        "Kaervek the Merciless",
+        engine::types::zones::Zone::Battlefield,
+        db,
+    );
     let opt = scenario
         .add_spell_to_hand_from_oracle(P1, "Opt", true, OPT_ORACLE)
         .with_mana_cost(ManaCost::Cost {

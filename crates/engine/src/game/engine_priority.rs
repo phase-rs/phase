@@ -1208,8 +1208,10 @@ fn sba_choice_requires_combined_trigger_batch(waiting_for: &WaitingFor) -> bool 
     )
 }
 
-/// CR 800.4j: re-point a named priority recipient who has left the game to the
-/// next player in turn order still in it. With no named recipient, the active
+/// Re-point a named priority recipient who has left the game to the next player
+/// in turn order still in it. For a departed non-active recipient, apply the
+/// CR 800.4a next-seat handoff to the deferred CR 117.3c grant; CR 800.4j
+/// governs a departed active player. With no named recipient, the active
 /// player receives the priority — or, once the active player has left, the next
 /// player in turn order still in it (`living_priority_seat`).
 fn priority_recipient_after_departure(state: &GameState, recipient: Option<PlayerId>) -> PlayerId {

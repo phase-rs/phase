@@ -1747,7 +1747,6 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
 //     U5a removes the completion drain).
 // ---------------------------------------------------------------------------
 
-const KAERVEK_ORACLE: &str = "Whenever an opponent casts a spell, Kaervek deals damage equal to that spell's mana value to any target.";
 /// Synthetic cast observer for rows that need a non-targetable watcher: Kaervek's
 /// printed trigger shape, with a fictional name and "this creature" as the
 /// subject so no real card is given text or keywords it does not have.
@@ -1778,15 +1777,11 @@ fn assert_construction_recipient(runner: &GameRunner, expected: PlayerId, contex
     );
 }
 
-fn add_kaervek(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    // CR 105.1: the printed Kaervek is black. The oracle-only fixture would
-    // otherwise be colorless, making the observer a legal "target nonblack
-    // creature" for Snuff Out (o3) and forcing a target prompt before the
-    // alternative-cost choice.
-    scenario
-        .add_creature_from_oracle(player, "Kaervek the Merciless", 5, 4, KAERVEK_ORACLE)
-        .with_color(vec![ManaColor::Black])
-        .id()
+fn add_kaervek(scenario: &mut GameScenario, player: PlayerId, db: &CardDatabase) -> ObjectId {
+    // CR 105.2 + CR 202.2c: the printed Kaervek ({5}{B}{R}) is black and red.
+    // Loading the printed card keeps it a nonblack-target exclusion for Snuff
+    // Out (o3), so no target prompt precedes the alternative-cost choice.
+    scenario.add_real_card(player, KAERVEK, Zone::Battlefield, db)
 }
 
 fn stack_has_trigger_from(runner: &GameRunner, source: ObjectId) -> bool {
@@ -1929,7 +1924,7 @@ fn r2n_an_active_casters_multi_step_completion_keeps_the_caster_seat() {
         scenario.add_basic_land(P0, ManaColor::White);
     }
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
-    let kaervek = add_kaervek(&mut scenario, P1);
+    let kaervek = add_kaervek(&mut scenario, P1, db);
     let spell = scenario.add_real_card(P0, "A Good Day to Pie", Zone::Hand, db);
     let mut runner = scenario.build();
 
@@ -2010,7 +2005,7 @@ fn o2_an_ordinary_multi_step_completion_owes_the_non_active_caster() {
     }
     let first = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let second = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
-    let kaervek = add_kaervek(&mut scenario, P0);
+    let kaervek = add_kaervek(&mut scenario, P0, db);
     let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
     let mut runner = scenario.build();
 
@@ -2064,7 +2059,7 @@ fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
     scenario.with_life(P2, 4);
     scenario.add_basic_land(P2, ManaColor::Black);
     let target = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
-    let kaervek = add_kaervek(&mut scenario, P0);
+    let kaervek = add_kaervek(&mut scenario, P0, db);
     let spell = scenario.add_real_card(P2, "Snuff Out", Zone::Hand, db);
     let mut runner = scenario.build();
 
@@ -2183,7 +2178,7 @@ fn f2a_a_replacement_answered_cast_still_owes_the_caster() {
     scenario.add_artifact_from_oracle(P0, "Vedalken Orrery", VEDALKEN_ORRERY_ORACLE);
     let fodder = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
     let victim = scenario.add_creature(P1, "Splinters Victim", 2, 2).id();
-    let kaervek = add_kaervek(&mut scenario, P1);
+    let kaervek = add_kaervek(&mut scenario, P1, db);
     scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
     let spell = scenario.add_real_card(P0, "Bone Splinters", Zone::Hand, db);
@@ -2558,7 +2553,7 @@ fn sr_a_mid_announcement_save_round_trips_to_the_casters_seat() {
     }
     let first = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let second = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
-    let kaervek = add_kaervek(&mut scenario, P0);
+    let kaervek = add_kaervek(&mut scenario, P0, db);
     let spell = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
     let mut runner = scenario.build();
 

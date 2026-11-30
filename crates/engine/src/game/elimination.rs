@@ -7651,7 +7651,7 @@ mod tests {
         assert_eq!(
             carried,
             Some(PlayerId(2)),
-            "CR 800.4j: the drop hands back the next living seat, not the departed recipient"
+            "For a departed non-active recipient, apply the CR 800.4a next-seat handoff to the deferred CR 117.3c grant; CR 800.4j governs a departed active player: the drop hands back the next living seat"
         );
         assert_eq!(state.pending_trigger, None);
         assert_eq!(state.pending_trigger_entry, None);
@@ -7661,7 +7661,7 @@ mod tests {
         );
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(2)),
-            "CR 800.4j: priority goes to the next living player, got {:?}",
+            "CR 800.4a + CR 117.3c: priority goes to the next living player, got {:?}",
             state.waiting_for
         );
     }
