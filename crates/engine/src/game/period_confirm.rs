@@ -1486,6 +1486,10 @@ fn related_order(
     }
     let keys = order_keys(replay)?;
     let related = end.related.borrow();
+    let unmade_order = pending_answers(items, done).and_then(|mut candidates| {
+        candidates
+            .find(|&at| !done[at] && matches!(items[at].action, GameAction::OrderTriggers { .. }))
+    });
     let order = match related
         .iter()
         .find(|order| order.iter().any(|key| keys.contains(key)))
@@ -1496,12 +1500,22 @@ fn related_order(
             .chain(keys.iter().filter(|key| !recorded.contains(key)))
             .filter_map(|key| keys.iter().position(|prompted| prompted == key))
             .collect(),
-        None => (0..keys.len()).collect(),
+        None => match unmade_order {
+            Some(at) if matches!(&items[at].action, GameAction::OrderTriggers { order } if order.len() <= keys.len()) =>
+            {
+                let GameAction::OrderTriggers { order: recorded } = &items[at].action else {
+                    unreachable!()
+                };
+                recorded
+                    .iter()
+                    .copied()
+                    .chain((0..keys.len()).filter(|i| !recorded.contains(i)))
+                    .collect()
+            }
+            _ => (0..keys.len()).collect(),
+        },
     };
-    if let Some(at) = pending_answers(items, done).and_then(|mut candidates| {
-        candidates
-            .find(|&at| !done[at] && matches!(items[at].action, GameAction::OrderTriggers { .. }))
-    }) {
+    if let Some(at) = unmade_order {
         done[at] = true;
     }
     Some(GameAction::OrderTriggers { order })
@@ -1929,14 +1943,15 @@ fn replay_cycle_ordered(
                 )?;
                 continue;
             }
-            // CR 603.3b + CR 732.2a: after a departure an order the record made answers the
-            // triggers that remain.
-            if let Some((order, seat)) = end
-                .departed(replay)
-                .then(|| related_order(replay, end, items, &mut done))
-                .flatten()
-                .zip(replay.waiting_for.acting_player())
+            // CR 603.3b + CR 732.2a: an order the record made answers the triggers.
+            if let Some((order, seat)) =
+                related_order(replay, end, items, &mut done).zip(replay.waiting_for.acting_player())
             {
+                let ordered: Option<Vec<OrderKey>> = match &order {
+                    GameAction::OrderTriggers { order } => order_keys(replay)
+                        .map(|keys| order.iter().filter_map(|&i| keys.get(i).cloned()).collect()),
+                    _ => None,
+                };
                 step(
                     replay,
                     seat,
@@ -1944,6 +1959,12 @@ fn replay_cycle_ordered(
                     OfferRefusal::UnanswerablePrompt,
                     events,
                 )?;
+                if let Some(ordered) = ordered {
+                    let mut related = end.related.borrow_mut();
+                    if !related.contains(&ordered) {
+                        related.push(ordered);
+                    }
+                }
                 continue;
             }
             // CR 608.2d: an order the period did not record meets a choice with one option.

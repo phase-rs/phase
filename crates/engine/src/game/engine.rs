@@ -6863,7 +6863,7 @@ pub(crate) fn certify_object_growth_frames(
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
         let second = without(&cs_n1, &cs_n2, &second_remade);
-        let Some((mut fodder, _k)) = derived_fodder_class(&first.0, &first.1) else {
+        let Some(mut classes) = derived_fodder_classes(&first.0, &first.1) else {
             let covers = |(prior, current): &(GameState, GameState), floors| {
                 crate::analysis::resource::resource_recurrence_covers(
                     prior, current, caster, floors, executed,
@@ -6874,9 +6874,17 @@ pub(crate) fn certify_object_growth_frames(
             return (rises_held(verdict), CoveredGrowth::PerformedOnly);
         };
         // CR 111.1: what the period minted beside its remade tokens is judged on the same frames.
-        crate::analysis::resource::project_object_for_loop(&mut fodder);
+        for (fodder, _) in &mut classes {
+            crate::analysis::resource::project_object_for_loop(fodder);
+        }
+        let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
         let refusals = |(prior, current): &(GameState, GameState)| {
-            crate::analysis::resource::fodder_growth_cover_refusals(prior, current, &fodder, caster)
+            crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                prior,
+                current,
+                &fodder_classes,
+                caster,
+            )
         };
         let ((first, first_growth), (second, second_growth)) =
             (refusals(&first), refusals(&second));
@@ -6888,21 +6896,32 @@ pub(crate) fn certify_object_growth_frames(
         );
     }
     // CR 732.2a board recurrence on BOTH pairs — two disjoint recurrence shapes:
-    //  - fodder-growth (one HOMOGENEOUS class of k >= 1 members was reproduced each period,
-    //    `derived_fodder_class` is `Some`): cover modulo the inert reproduced fodder class (the
-    //    cover consumes only the class, never k).
+    //  - fodder-growth (one or more classes of members was reproduced each period,
+    //    `derived_fodder_classes` is `Some`): cover modulo the inert reproduced fodder classes (the
+    //    cover consumes only the classes, never k).
     //  - nothing minted: `resource_recurrence_covers` on each pair. A PARTIAL period never
     //    reaches here covered (the drive re-taps a tapped source and aborts first), so the
     //    drive+cover IS the period-boundary check.
-    match derived_fodder_class(s_n, s_n1) {
-        Some((mut fodder, _k)) => {
-            crate::analysis::resource::project_object_for_loop(&mut fodder);
-            let (first, first_growth) = crate::analysis::resource::fodder_growth_cover_refusals(
-                &cs_n, &cs_n1, &fodder, caster,
-            );
-            let (second, second_growth) = crate::analysis::resource::fodder_growth_cover_refusals(
-                &cs_n1, &cs_n2, &fodder, caster,
-            );
+    match derived_fodder_classes(s_n, s_n1) {
+        Some(mut classes) => {
+            for (fodder, _) in &mut classes {
+                crate::analysis::resource::project_object_for_loop(fodder);
+            }
+            let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
+            let (first, first_growth) =
+                crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                    &cs_n,
+                    &cs_n1,
+                    &fodder_classes,
+                    caster,
+                );
+            let (second, second_growth) =
+                crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                    &cs_n1,
+                    &cs_n2,
+                    &fodder_classes,
+                    caster,
+                );
             (
                 ObjectGrowthVerdict::FodderGrowth([first, second]),
                 first_growth.max(second_growth),
@@ -7051,30 +7070,47 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
 /// class that mint can reproduce, and publishing it as one is a promise the collapse cannot keep
 /// (CR 732.2a). What such an object is instead is the board cover's question, answered by
 /// `analysis::resource::certify_instructed_library_departure`.
+/// All reproduced fodder classes of one period, grouped by intrinsic copiable values and content.
+fn derived_fodder_classes(
+    before: &GameState,
+    after: &GameState,
+) -> Option<Vec<(crate::game::game_object::GameObject, u32)>> {
+    let new_ids = minted_battlefield_ids(before, after);
+    if new_ids.is_empty() {
+        return None;
+    }
+    let mut classes: Vec<(crate::game::game_object::GameObject, u32)> = Vec::new();
+    for id in &new_ids {
+        let Some(obj) = after.objects.get(id) else {
+            return None;
+        };
+        if crate::game::transform::stored_double_face(obj).is_some() {
+            return None;
+        }
+        let obj_values = crate::game::printed_cards::intrinsic_copiable_values(obj);
+        if let Some((_, k)) = classes.iter_mut().find(|(class, _)| {
+            crate::analysis::resource::fodder_content_eq(class, obj)
+                && crate::game::printed_cards::intrinsic_copiable_values(class) == obj_values
+        }) {
+            *k += 1;
+        } else {
+            classes.push((obj.clone(), 1));
+        }
+    }
+    let total_counted: usize = classes.iter().map(|(_, k)| *k as usize).sum();
+    (total_counted == new_ids.len()).then_some(classes)
+}
+
 fn derived_fodder_class(
     before: &GameState,
     after: &GameState,
 ) -> Option<(crate::game::game_object::GameObject, u32)> {
-    let new_ids = minted_battlefield_ids(before, after);
-    let mut members = new_ids.iter().filter_map(|id| after.objects.get(id));
-    let class = members.next()?.clone();
-    if crate::game::transform::stored_double_face(&class).is_some() {
-        return None;
+    let classes = derived_fodder_classes(before, after)?;
+    if classes.len() == 1 {
+        classes.into_iter().next()
+    } else {
+        None
     }
-    let class_values = crate::game::printed_cards::intrinsic_copiable_values(&class);
-    let mut k: u32 = 1;
-    for other in members {
-        if crate::game::transform::stored_double_face(other).is_some()
-            || !crate::analysis::resource::fodder_content_eq(&class, other)
-            || crate::game::printed_cards::intrinsic_copiable_values(other) != class_values
-        {
-            return None;
-        }
-        k += 1;
-    }
-    // Fail-closed on a partial resolve: an id in `after.battlefield` with no `after.objects` entry
-    // was silently skipped by the `filter_map` above and must not be counted as homogeneous.
-    (k as usize == new_ids.len()).then_some((class, k))
 }
 
 /// The reproduced fodder class of one accepted object-growth period, plus whether that
