@@ -48068,6 +48068,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -52299,6 +52300,51 @@ fn parse_effect_chain_ir_body(
     let resolved_chain_root = std::mem::take(&mut ctx.resolved_chain_root);
     if let Some(ir) = parse_reciprocal_graveyard_choice_ir(text, kind) {
         return ir;
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some((effect, rest)) = nom_on_lower(text, &lower, |input| {
+        imperative::parse_arrange_library_top(input, ctx)
+    }) {
+        let source = &text[..text.len() - rest.len()];
+        let rest = rest.trim();
+        let mut builder = ClauseIrBuilder::new(text);
+        builder
+            .clause(
+                source,
+                parsed_clause(effect),
+                (!rest.is_empty()).then_some(ClauseBoundary::Sentence),
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None,
+                },
+            )
+            .push();
+        if !rest.is_empty() {
+            let rest = rest.trim_end_matches('.').trim_end();
+            let parsed = parse_effect_clause(rest, ctx);
+            builder
+                .clause(
+                    rest,
+                    parsed,
+                    None,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .push();
+        }
+        return EffectChainIr {
+            clauses: builder.finish(),
+            kind,
+            continuation_kind: Some(kind),
+            player_scope_rewrite: PlayerScopeRewrite::Apply,
+            chain_rounding: None,
+            actor: ctx.actor.clone(),
+            in_trigger: ctx.in_trigger,
+            repeat_until: None,
+            injected_color_choice: InjectedColorChoice::Permitted,
+        };
     }
     if let Some(ir) = parse_keeper_dispose_rest_ir(text, kind, ctx) {
         return ir;

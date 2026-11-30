@@ -69,6 +69,7 @@ export function getPlayerId(): PlayerId {
  */
 export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   if (!waitingFor || waitingFor.type === "GameOver") return null;
+  if (waitingFor.type === "LibraryTopArrangement") return waitingFor.data.chooser;
   // `VoteChoice.actor` names who submits the next `ChooseOption`. Classic
   // Council's-dilemma votes carry `{ type: "SubjectActs" }` so the current
   // subject (`player`) acts for themselves. Battlebond friend-or-foe (no

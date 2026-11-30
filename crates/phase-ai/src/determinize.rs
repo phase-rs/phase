@@ -144,6 +144,15 @@ fn pinned_known_ids(state: &GameState, ai_player: PlayerId) -> HashSet<ObjectId>
     ids.extend(state.revealed_cards.iter().copied());
     // One-shot reveals, never cleared.
     ids.extend(state.public_revealed_cards.iter().copied());
+    if let engine::types::game_state::WaitingFor::LibraryTopArrangement { chooser, sets } =
+        &state.waiting_for
+    {
+        if engine::game::turn_control::decision_audience_for_player(state, *chooser)
+            .contains(&ai_player)
+        {
+            ids.extend(sets.iter().flat_map(|set| set.cards.iter().copied()));
+        }
+    }
     // CR 701.20e: a looked-at card is known only to the looking player.
     if state.private_look_player == Some(ai_player) {
         ids.extend(state.private_look_ids.iter().copied());
@@ -255,6 +264,51 @@ mod tests {
 
     fn name_of(state: &GameState, id: ObjectId) -> String {
         state.objects[&id].name.clone()
+    }
+
+    #[test]
+    fn pending_library_arrangement_only_pins_the_choosers_private_look() {
+        let chooser = PlayerId(0);
+        let holder = PlayerId(1);
+        let bystander = PlayerId(2);
+        let mut scenario = engine::game::scenario::GameScenario::new_n_player(3, 42);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        scenario.with_library_top(holder, &["Looked At", "Also Looked At"]);
+        let source = scenario.add_planeswalker_from_oracle(
+            chooser, "Inzerva, Master of Insights", "Inzerva", 4,
+            "[−2]: Look at the top two cards of each other player's library, then put any number of them on the bottom of that library and the rest on top in any order. Scry 2.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.activate(source, 0).resolve();
+        set_deck(
+            runner.state_mut(),
+            holder,
+            vec![deck_entry("Looked At", 1), deck_entry("Also Looked At", 1)],
+        );
+        let engine::types::game_state::WaitingFor::LibraryTopArrangement { sets, .. } =
+            &runner.state().waiting_for
+        else {
+            panic!("Inzerva must reach an arrangement prompt");
+        };
+        let cards = &sets[0].cards;
+        assert!(!cards.is_empty());
+        let known_to_chooser = pinned_known_ids(runner.state(), chooser);
+        let known_to_bystander = pinned_known_ids(runner.state(), bystander);
+        assert!(cards.iter().all(|id| known_to_chooser.contains(id)));
+        assert!(cards.iter().all(|id| !known_to_bystander.contains(id)));
+        let chooser_view = determinize_opponents(runner.state(), chooser, &mut rng(7));
+        assert!(cards
+            .iter()
+            .all(|&id| name_of(&chooser_view, id) == name_of(runner.state(), id)));
+        assert!(
+            (0..16).any(|seed| {
+                let other_view = determinize_opponents(runner.state(), bystander, &mut rng(seed));
+                cards
+                    .iter()
+                    .any(|&id| name_of(&other_view, id) != name_of(runner.state(), id))
+            }),
+            "the bystander must be able to resample an unknown card"
+        );
     }
 
     fn rng(seed: u64) -> ChaCha20Rng {

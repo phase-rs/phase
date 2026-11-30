@@ -411,6 +411,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::Draw { .. }
         | Effect::Token { .. }
         | Effect::Scry { .. }
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Explore
         | Effect::Investigate

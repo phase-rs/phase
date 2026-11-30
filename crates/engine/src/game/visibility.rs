@@ -161,6 +161,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
@@ -811,17 +812,18 @@ pub(crate) fn identity_projection_for_viewer(
     // CR 701.22a: Scry instructs the player to look at the top N cards of
     // their library before ordering them. Those cards remain in the library,
     // so explicitly preserve their identities for the player making the choice.
-    let scry_visible: HashSet<ObjectId> = if let WaitingFor::ScryChoice {
-        player, ref cards, ..
-    } = state.waiting_for
-    {
-        if can_view_private_for_player(player) {
+    let scry_visible: HashSet<ObjectId> = match &state.waiting_for {
+        WaitingFor::ScryChoice { player, cards } if can_view_private_for_player(*player) => {
             cards.iter().copied().collect()
-        } else {
-            HashSet::new()
         }
-    } else {
-        HashSet::new()
+        WaitingFor::LibraryTopArrangement { chooser, sets }
+            if can_view_private_for_player(*chooser) =>
+        {
+            sets.iter()
+                .flat_map(|set| set.cards.iter().copied())
+                .collect()
+        }
+        _ => HashSet::new(),
     };
 
     // CR 701.25a: "To 'surveil N' means to look at the top N cards of your
@@ -1531,6 +1533,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::UntapLandForMana { .. }
         | GameAction::SpendPoolMana { .. }
         | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::SelectCards { .. }
         | GameAction::ChooseRemoveCounterCostDistribution { .. }
         | GameAction::SelectCoinFlips { .. }
@@ -3047,6 +3050,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 source_id,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
             };
+        }
+    }
+
+    // CR 701.20e + CR 723.4: only the chooser's private-view audience sees the cards.
+    if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut filtered.waiting_for {
+        if !can_view_private_for_player(*chooser) {
+            for set in sets {
+                set.cards.fill(ObjectId(0));
+            }
         }
     }
 

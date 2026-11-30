@@ -2863,6 +2863,9 @@ pub fn convert_available_action(
         GameAction::SpendPoolMana { .. } | GameAction::UnspendPoolMana { .. } => {
             AvailableActionConversion::Unsupported("upstream.mana-pool-entries-missing")
         }
+        GameAction::ArrangeLibraryTop { .. } => {
+            AvailableActionConversion::Unsupported("local.library-arrangement-unsupported")
+        }
         GameAction::SelectCards { .. } => AvailableActionConversion::Skip,
         GameAction::ChooseRemoveCounterCostDistribution { .. } => {
             AvailableActionConversion::Unsupported("local.counter-cost-distribution-unsupported")
@@ -4930,6 +4933,7 @@ fn waiting_for_type(waiting_for: &WaitingFor) -> &'static str {
         WaitingFor::TargetSelection { .. } => "TargetSelection",
         WaitingFor::DeclareAttackers { .. } => "DeclareAttackers",
         WaitingFor::DeclareBlockers { .. } => "DeclareBlockers",
+        WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
         WaitingFor::ScryChoice { .. } => "ScryChoice",
         WaitingFor::DigChoice { .. } => "DigChoice",
         WaitingFor::SurveilChoice { .. } => "SurveilChoice",

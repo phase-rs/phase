@@ -2042,6 +2042,10 @@ pub fn fallback_action(
             })
         }
 
+        WaitingFor::LibraryTopArrangement { .. } => {
+            issued(|action| matches!(action, GameAction::ArrangeLibraryTop { .. }))
+        }
+
         // CR 901.15: Planar deck arrange requires exactly `keep_on_top` cards
         // on top — pick the highest-valued looked-at planes.
         WaitingFor::ArrangePlanarDeckTopChoice {
@@ -4656,6 +4660,14 @@ pub(crate) fn deterministic_choice(
             .iter()
             .find(|action| matches!(action, GameAction::SubmitSideboard { .. }))
             .cloned();
+    }
+
+    if let WaitingFor::LibraryTopArrangement { chooser, sets } = &state.waiting_for {
+        return Some(engine::ai_support::library_top_arrangement_action(
+            *chooser,
+            sets,
+            |_, id| intrinsic_value(state, id),
+        ));
     }
 
     if actions.len() == 1 {
@@ -17817,6 +17829,38 @@ mod tests {
 
     /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
     /// and a 1/1 MV-2 creature. Returns `(state, land, creature)`.
+    #[test]
+    fn library_arrangement_fast_path_uses_the_looked_at_cards() {
+        let mut scenario = engine::game::scenario::GameScenario::new();
+        let player = PlayerId(0);
+        let holder = PlayerId(1);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        scenario.with_library_top(holder, &["One", "Two", "Untouched"]);
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            player, "Ransack", false,
+            "Look at the top five cards of target player's library. Put any number of them on the bottom of that library in any order and the rest on top of the library in any order.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(holder).resolve();
+        let WaitingFor::LibraryTopArrangement { sets, .. } = &runner.state().waiting_for else {
+            panic!("Ransack must reach an arrangement prompt");
+        };
+        let looked_at = sets[0].cards.clone();
+        let action = deterministic_choice(runner.state(), player, &AiConfig::default(), &[], None)
+            .expect("library arrangement has a deterministic decision");
+        let GameAction::ArrangeLibraryTop { arrangements } = &action else {
+            panic!("expected the arrangement action");
+        };
+        assert_eq!(arrangements[0].holder, holder);
+        assert!(arrangements[0]
+            .bottom
+            .iter()
+            .all(|id| looked_at.contains(id)));
+        runner
+            .act(action)
+            .expect("deterministic action must be legal");
+    }
+
     fn forced_sacrifice_state() -> (GameState, ObjectId, ObjectId) {
         let mut state = commander_discard_state();
         let ai = PlayerId(0);

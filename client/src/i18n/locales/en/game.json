@@ -1518,6 +1518,14 @@
     }
   },
   "cardChoice": {
+    "libraryArrangement": {
+      "title": "Arrange library cards",
+      "subtitle": "Move cards between piles and order each pile from first to last.",
+      "library": "Library of {{player}}",
+      "moveEarlier": "Move earlier",
+      "moveToTop": "Move to top",
+      "moveToBottom": "Move to bottom"
+    },
     "eachPlayerCopyChosen": {
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",

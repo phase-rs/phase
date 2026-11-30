@@ -6,6 +6,8 @@ import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
 import { useGameStore } from "../../../stores/gameStore";
+import { dispatchInteraction } from "../../../game/dispatch";
+import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
 import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
@@ -152,6 +154,109 @@ export function ReorderableTopChoice({
         </Reorder.Group>
       </div>
       <p className="mt-1 shrink-0 text-center text-xs text-slate-400">{reorderHint}</p>
+    </ChoiceOverlay>
+  );
+}
+
+type LibraryArrangementChoice = Extract<WaitingFor, { type: "LibraryTopArrangement" }>;
+
+export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementChoice["data"] }) {
+  const { t } = useTranslation("game");
+  const dispatch = useGameDispatch();
+  const objects = useGameStore((s) => s.gameState?.objects);
+  const interactionId = useGameStore((s) => s.viewerInteraction?.opportunities.find(
+    ({ response }) =>
+      response.type === "schema" && response.data.spec.type === "libraryTopArrangement",
+  )?.interactionId);
+  const hoverProps = useInspectHoverProps();
+  const [arrangements, setArrangements] = useState(() =>
+    data.sets.map(({ holder, cards }) => ({ holder, top: cards, bottom: [] as ObjectId[] })),
+  );
+
+  function reorder(holder: number, pile: "top" | "bottom", order: ObjectId[]) {
+    setArrangements((current) =>
+      current.map((entry) => entry.holder === holder ? { ...entry, [pile]: order } : entry),
+    );
+  }
+
+  function move(holder: number, pile: "top" | "bottom", id: ObjectId) {
+    const other = pile === "top" ? "bottom" : "top";
+    setArrangements((current) => current.map((entry) => {
+      if (entry.holder !== holder) return entry;
+      return {
+        ...entry,
+        [pile]: entry[pile].filter((card) => card !== id),
+        [other]: [...entry[other], id],
+      };
+    }));
+  }
+
+  function confirm() {
+    if (interactionId) {
+      void dispatchInteraction({
+        interactionId,
+        response: { type: "libraryTopArrangement", data: { arrangements } },
+      });
+    } else {
+      void dispatch({ type: "ArrangeLibraryTop", data: { arrangements } });
+    }
+  }
+
+  return (
+    <ChoiceOverlay
+      title={t("cardChoice.libraryArrangement.title")}
+      subtitle={t("cardChoice.libraryArrangement.subtitle")}
+      maxWidthClassName="max-w-[58rem]"
+      footer={<ConfirmButton onClick={confirm} />}
+    >
+      <div className="flex min-h-0 flex-col gap-4 overflow-auto">
+        {arrangements.map(({ holder, top, bottom }) => (
+          <section key={holder}>
+            <h3>{t("cardChoice.libraryArrangement.library", { player: getOpponentDisplayName(holder) })}</h3>
+            {(["top", "bottom"] as const).map((pile) => {
+              const cards = pile === "top" ? top : bottom;
+              return (
+                <div key={pile} className="overflow-x-auto">
+                  <h4>{t(pile === "top" ? "cardChoice.badges.top" : "cardChoice.badges.bottom")}</h4>
+                  <Reorder.Group
+                    axis="x"
+                    values={cards}
+                    onReorder={(order) => reorder(holder, pile, order)}
+                    className="flex w-max gap-2"
+                  >
+                    {cards.map((id, index) => {
+                      const card = objects?.[id];
+                      return (
+                        <Reorder.Item key={id} value={id} className="flex shrink-0 flex-col gap-1">
+                          {card && (
+                            <div {...hoverProps(id)}>
+                              <CardImage {...objectImageProps(card)} size="normal" className={CHOICE_CARD_IMAGE_CLASS} />
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            disabled={index === 0}
+                            onClick={() => {
+                              const order = cards.slice();
+                              [order[index - 1], order[index]] = [order[index]!, order[index - 1]!];
+                              reorder(holder, pile, order);
+                            }}
+                          >
+                            {t("cardChoice.libraryArrangement.moveEarlier")}
+                          </button>
+                          <button type="button" onClick={() => move(holder, pile, id)}>
+                            {t(pile === "top" ? "cardChoice.libraryArrangement.moveToBottom" : "cardChoice.libraryArrangement.moveToTop")}
+                          </button>
+                        </Reorder.Item>
+                      );
+                    })}
+                  </Reorder.Group>
+                </div>
+              );
+            })}
+          </section>
+        ))}
+      </div>
     </ChoiceOverlay>
   );
 }

@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4434
-- **Total card appearances across root causes:** 4466 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4432
+- **Total card appearances across root causes:** 4464 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -2731,7 +2731,7 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 
 </details>
 
-### 7. Wrong / dropped zone parameters on zone-change effect  (206 cards)
+### 7. Wrong / dropped zone parameters on zone-change effect  (205 cards)
 
 **Signature.** ChangeZone/ChangeZoneAll/Dig uses the wrong origin/destination zone, drops a count, inverts hand↔library, defaults origin to Exile, or omits a graveyard/owner-library routing.
 
@@ -2876,7 +2876,6 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 - Prismatic Undercurrents
 - Purging Scythe
 - Radagast the Brown
-- Ransack
 - Realms Uncharted
 - Reins of the Vinesteed
 - Reset
@@ -3164,7 +3163,7 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 
 </details>
 
-### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (176 cards)
+### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (175 cards)
 
 **Signature.** Effect recipient / filter controller / chooser uses You/Controller where Opponent/TargetPlayer/ScopedPlayer/DefendingPlayer is required, or per-player fan-out is dropped.
 
@@ -3257,7 +3256,6 @@ Devour counters belong only to that entrant's event, never the next copy's batch
 - Infernal Offering
 - Inferno of the Star Mounts
 - Intrude on the Mind
-- Inzerva, Master of Insights
 - Kitt Kanto, Mayhem Diva
 - Kogla, the Titan Ape
 - Kraven the Hunter
