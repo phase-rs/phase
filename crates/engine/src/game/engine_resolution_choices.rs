@@ -594,7 +594,7 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     // who is still in the game.
     let reverted_to = effects::rebind_open_resolution_object_choice_to_live_controller(state);
     let Some(current) = effects::open_resolution_object_choice_candidates(state) else {
-        return Ok(DepartureSettlement::NotSettled);
+        return settle_copy_chosen_selection_after_departure(state, events);
     };
     let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
         return Ok(DepartureSettlement::NotSettled);
@@ -625,6 +625,106 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     }
     resume_instructions_after_departure(state, events)?;
     Ok(DepartureSettlement::Settled)
+}
+
+/// CR 800.4a + CR 608.2d: refresh the copy-source options after the
+/// departure removes objects or ends control effects. Revisit the current
+/// chooser through the normal walk so an impossible choice is skipped
+/// (CR 101.3) and a forced single is recorded exactly as on first entry.
+fn settle_copy_chosen_selection_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EachPlayerCopyChosenSelection {
+        player,
+        eligible,
+        min,
+        max,
+        choose_filter,
+        copy_modifications,
+        scale,
+        choose_scope,
+        source_id,
+        source_controller,
+        remaining_players,
+        all_choices,
+        scoped_players,
+        trigger_event,
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let player = *player;
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let params = effects::each_player_copy_chosen::CopyChosenParams {
+        choose_filter: choose_filter.clone(),
+        min: *min,
+        max: *max,
+        copy_modifications: copy_modifications.clone(),
+        scale: scale.clone(),
+        choose_scope: *choose_scope,
+        source_id: *source_id,
+        source_controller: *source_controller,
+        scoped_players: scoped_players.clone(),
+        trigger_event: trigger_event.clone(),
+    };
+    let previous_trigger_event = std::mem::replace(
+        &mut state.current_trigger_event,
+        params.trigger_event.clone(),
+    );
+    let current = params.eligible_objects(state, player);
+    state.current_trigger_event = previous_trigger_event;
+    if current.len() == eligible.len()
+        && current
+            .iter()
+            .all(|id| eligible.contains(&TargetRef::Object(*id)))
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    let players_left = std::iter::once(player)
+        .chain(remaining_players.iter().copied())
+        .collect();
+    let all_choices = all_choices.clone();
+    let base = events.len();
+    advance_copy_chosen_selection(state, player, players_left, all_choices, &params, events)?;
+    // The walk re-offered the live pool, prompted the next chooser, or paused the
+    // copy on a replacement choice: that prompt still stands.
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        retain_triggers_of_resumed_span(state, events, base);
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    resume_departure_instructions_and_collect_span(state, events, base)?;
+    Ok(DepartureSettlement::Settled)
+}
+
+fn advance_copy_chosen_selection(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    players_left: Vec<crate::types::player::PlayerId>,
+    all_choices: Vec<CopyChosenSelection>,
+    params: &effects::each_player_copy_chosen::CopyChosenParams,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    // Priority sentinel: `advance_to_next_player` writes `waiting_for` only when
+    // it prompts the next chooser or the action phase pauses.
+    set_priority(state, player);
+    // Restore the original trigger context while the choice walk continues.
+    let previous_trigger_event = std::mem::replace(
+        &mut state.current_trigger_event,
+        params.trigger_event.clone(),
+    );
+    let result = effects::each_player_copy_chosen::advance_to_next_player(
+        state,
+        players_left,
+        all_choices,
+        params,
+        events,
+    );
+    state.current_trigger_event = previous_trigger_event;
+    result.map_err(|error| EngineError::InvalidAction(format!("{error:?}")))
 }
 
 /// CR 800.4a + CR 608.2c + CR 609.3: after a player leaves, an open
@@ -713,9 +813,17 @@ fn resume_instructions_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // CR 603.10a: the departure's own zone changes are not part of the resumed
-    // instructions' event span.
     let base = events.len();
+    resume_departure_instructions_and_collect_span(state, events, base)
+}
+
+/// CR 603.10a: collect from the resumed choice's first event, after the
+/// departure's own zone changes.
+fn resume_departure_instructions_and_collect_span(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    base: usize,
+) -> Result<(), EngineError> {
     resume_with_error_propagation(state, events)?;
     // CR 603.2: collect the resumed instructions' observers ("whenever a creature
     // dies").
@@ -3356,6 +3464,7 @@ pub(super) fn handle_resolution_choice(
                         enters_with_modifications,
                         cast_transformed,
                         additional_cost,
+                        alternative_cost,
                         cleanup,
                     },
             },
@@ -3380,9 +3489,15 @@ pub(super) fn handle_resolution_choice(
                         // rider threads into the elected permission, whose
                         // finalize application is its only application point.
                         enters_with_modifications,
-                        cost: crate::types::ability::ResolutionCastCost::FullCost {
-                            mana_spend_permission,
-                            additional_cost,
+                        // CR 118.9: an alternative cost replaces the printed cost.
+                        cost: match alternative_cost {
+                            Some(cost) => {
+                                crate::types::ability::ResolutionCastCost::Alternative { cost }
+                            }
+                            None => crate::types::ability::ResolutionCastCost::FullCost {
+                                mana_spend_permission,
+                                additional_cost,
+                            },
                         },
                     },
                     events,
@@ -6000,14 +6115,15 @@ pub(super) fn handle_resolution_choice(
                 state.private_look_ids.clear();
                 state.private_look_player = None;
                 set_priority(state, player);
-                if decline_runs_continuation {
-                    super::engine::resume_pending_continuation_if_priority(state, events)
-                        .expect("a settled reveal choice must resume its continuation");
-                } else {
+                if !decline_runs_continuation {
                     let _ = state
                         .clear_active_ability_continuation_or_batch_delivery_child()
                         .expect("declined reveal cannot clear a buried continuation");
                 }
+                // CR 117.3b: finish the resolution before granting priority,
+                // including when declining skips the optional continuation.
+                super::engine::resume_pending_continuation_if_priority(state, events)
+                    .expect("a settled reveal choice must resume its continuation");
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     state.waiting_for.clone(),
                 ));
@@ -6046,8 +6162,19 @@ pub(super) fn handle_resolution_choice(
                     frame.pending.chain.context.optional_effect_performed = true;
                 }
             }
+            let events_before_resume = events.len();
             super::engine::resume_pending_continuation_if_priority(state, events)
                 .expect("a settled reveal choice must resume its continuation");
+            // CR 603.2 + CR 603.3: A later answer has a new event buffer.
+            // Queue completed instructions' triggers for the next priority boundary.
+            // An accepted as-enters reveal leaves collection to its entry owner.
+            if !decline_runs_continuation && state.game_end.is_none() {
+                super::triggers::park_observer_triggers_if_paused(
+                    state,
+                    events,
+                    events_before_resume,
+                );
+            }
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
         (
@@ -10302,27 +10429,17 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 source_controller,
                 scoped_players,
-                trigger_event: trigger_event.clone(),
+                trigger_event,
             };
-            // Priority sentinel — `advance_to_next_player` writes `waiting_for`
-            // only when it prompts the next chooser or the action phase pauses.
             let events_before = events.len();
-            set_priority(state, player);
-            // CR 608.2: restore the phenomenon trigger event across the
-            // collection/action continuation.
-            let previous_trigger_event = state.current_trigger_event.clone();
-            state.current_trigger_event = trigger_event;
-            let drive_result = effects::each_player_copy_chosen::advance_to_next_player(
+            advance_copy_chosen_selection(
                 state,
+                player,
                 remaining_players,
                 all_choices,
                 &params,
                 events,
-            );
-            state.current_trigger_event = previous_trigger_event;
-            if let Err(e) = drive_result {
-                return Err(EngineError::InvalidAction(format!("{e:?}")));
-            }
+            )?;
             // CR 603.2 + CR 603.3b: trigger bookkeeping across the paused walk,
             // mirroring the `CategoryChoice` arm. If the walk settled back to
             // Priority, the pipeline places this action's triggers with the parked
@@ -13948,6 +14065,8 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             });
 
         let window = WaitingFor::CastOffer {

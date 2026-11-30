@@ -8,7 +8,7 @@ use super::ability::{
 };
 use super::card_type::CardType;
 use super::confirmed_misparse::MisparseClass;
-use super::format::{DeckCopyLimit, DeckSizeOverride};
+use super::format::{DeckCopyLimit, DeckSizeOverride, PregameColorChoice};
 use super::keywords::Keyword;
 use super::mana::{ManaColor, ManaCost};
 use super::oracle_diagnostic::OracleDiagnostic;
@@ -335,6 +335,13 @@ pub struct CardFace {
         deserialize_with = "deserialize_deck_size_override"
     )]
     pub deck_size_override: Option<DeckSizeOverride>,
+    /// CR 903.4b: this commander's player chooses its color before the game begins (Clara
+    /// Oswald, The Prismatic Piper, Faceless One). The choice applies during deck construction
+    /// and throughout the game, and it affects the commander's color identity. Stamped from the
+    /// face's own Oracle text by the card-data build. `None` for every other face, keeping
+    /// serialized card data byte-identical for the corpus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pregame_color_choice: Option<PregameColorChoice>,
     /// CR 717.1: Lit-up roll numbers for Attraction card variants (d6 values 1–6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attraction_lights: Vec<u8>,
@@ -501,5 +508,42 @@ mod deck_size_override_compat_tests {
             .remove("no_maximum_deck_size");
         let face: CardFace = serde_json::from_value(missing).expect("missing key parses");
         assert_eq!(face.deck_size_override, None);
+    }
+}
+
+#[cfg(test)]
+mod pregame_color_choice_field_tests {
+    use std::num::NonZeroU8;
+
+    use super::*;
+
+    /// CR 903.4b: a marked face serializes the pre-game color choice under its own key.
+    #[test]
+    fn marked_face_serializes_the_choice_under_its_own_key() {
+        let face = CardFace {
+            pregame_color_choice: Some(PregameColorChoice::Colors(NonZeroU8::MIN)),
+            ..CardFace::default()
+        };
+        let json = serde_json::to_value(&face).expect("face serializes");
+        assert_eq!(
+            json["pregame_color_choice"],
+            serde_json::json!({"type": "Colors", "data": 1}),
+            "the marker must serialize under its own key, got: {json}"
+        );
+    }
+
+    /// An unmarked face omits the key, so the rest of the corpus serializes byte-identically,
+    /// and card data without the key (the integration fixture, older exports) reads `None`.
+    #[test]
+    fn unmarked_face_omits_the_key_and_reads_back_as_none() {
+        let json = serde_json::to_value(CardFace::default()).expect("face serializes");
+        assert!(
+            json.get("pregame_color_choice").is_none(),
+            "an unmarked face must omit the key, got: {json}"
+        );
+
+        let face: CardFace =
+            serde_json::from_value(json).expect("a face without the key deserializes");
+        assert_eq!(face.pregame_color_choice, None);
     }
 }
