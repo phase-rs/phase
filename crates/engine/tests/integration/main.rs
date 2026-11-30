@@ -112,6 +112,7 @@ mod departed_source_anaphor;
 mod derived_target_carriers;
 mod descendants_fury_sacrificed_referent_4795;
 mod distinct_player_choice_reference;
+mod distortion_strike_pump_evasion;
 mod do_this_only_once_each_turn;
 mod doran_attack_block_pump;
 mod double_strike_first_strike_trigger_removes_attacker;
