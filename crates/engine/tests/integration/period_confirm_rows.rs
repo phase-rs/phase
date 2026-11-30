@@ -12595,7 +12595,7 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     let toughness = offered.objects[&swiftspear].toughness.expect("a creature");
     let pool = offered.players[0].mana_pool.total();
     let (state, counted) = take_both_ways(offered, 5);
-    assert!(counted.applied > 0, "{counted:?}");
+    assert_eq!(counted.applied, 2, "{counted:?}");
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(
         (
@@ -12607,6 +12607,29 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     assert_eq!(state.players[0].mana_pool.total(), pool + 10);
     let (auto, _) = isochron_drive(false, db);
     assert!(!is_offer(auto.state()));
+}
+
+/// CR 601.2h: Isochron Scepter's ("{2}, {T}: You may copy the exiled card. …") first cycle pays
+/// its {2} from both Sol Rings' ("{T}: Add {C}{C}.") floating mana and the next from one, so the
+/// activation's payment record names the other Sol Ring only while the two read alike.
+/// The rename is synthetic. The nearest printed card is Mirage Mirror ("{2}: This artifact becomes a copy of target artifact, creature, enchantment, or land until end of turn."): a Mirror holding Sol Ring's copy that becomes a copy of Mox Diamond reads unlike the Sol Ring it paid as.
+#[test]
+fn a_payment_source_that_reads_unlike_its_successor_refuses() {
+    use engine::analysis::repetition_delta::probe_certification_for_tests;
+    let db = shared_card_db().expect("card db");
+    let (mut runner, _) = isochron_drive(true, db);
+    let frames = captured_frames(&mut runner, 2);
+    let window = |s1: &GameState| {
+        probe_certification_for_tests([&frames[0], s1, &frames[2]], GameState::clone, P0, |_| {})
+    };
+    assert!(
+        window(&frames[1]).is_some_and(|probe| probe.condition_one),
+        "reach: the window's first cycle advanced is its second"
+    );
+    let mut unlike = frames[1].clone();
+    let ring = battlefield_id(&unlike, "Sol Ring");
+    unlike.objects.get_mut(&ring).expect("a Sol Ring").name = "Mox Diamond".to_string();
+    assert!(window(&unlike).is_none());
 }
 
 /// The objects `slice` moves from `from` to `to`, in record order.

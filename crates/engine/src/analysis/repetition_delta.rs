@@ -2018,6 +2018,8 @@ pub(crate) enum Holder {
     Record,
     /// The mana unit with this pip, whose source it is.
     Unit(ManaPipId),
+    /// A payment record's copy of the source of a unit it spent, which names no unit.
+    Payment,
 }
 
 /// A prompt's offered choice set or snapshot, of any type.
@@ -3777,7 +3779,7 @@ impl AdvanceOperands for BlockHistoryPair {
 impl AdvanceOperands for ManaSpentSourceSnapshot {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self { source_id, lki } = self;
-        source_id.operands(f);
+        f(Operand::Object(source_id, Holder::Payment));
         lki_operands(lki, *source_id, f);
     }
 }
@@ -7230,6 +7232,56 @@ fn producer_map(
     }
 }
 
+/// CR 106.3: each source of a pool-positional unit `template` spends, to its successor's. A
+/// payment record names a spent unit only by its source, so that name moves only when every unit
+/// `template` spends from it moves to one source, the units outside the pool to the name `record`
+/// gives the source; otherwise it maps to `None`.
+fn payment_sources(
+    template: &RepetitionSlice,
+    pool: &[(PoolPositional, PoolPositional)],
+    record: impl Fn(ObjectId) -> Option<ObjectId>,
+) -> BTreeMap<ObjectId, Option<ObjectId>> {
+    let mut map = BTreeMap::new();
+    for (unit, next) in pool {
+        let to = Some(next.unit.source_id);
+        map.entry(unit.unit.source_id)
+            .and_modify(|mapped: &mut Option<ObjectId>| {
+                if *mapped != to {
+                    *mapped = None;
+                }
+            })
+            .or_insert(to);
+    }
+    for (entry, slot) in template.entries.iter().enumerate() {
+        let Some(ResolvedRulesCommand::ManaSpend(spend)) = &slot.command else {
+            continue;
+        };
+        for (within, spent) in spend.units.iter().enumerate() {
+            if !pool
+                .iter()
+                .any(|(unit, _)| (unit.entry, unit.within) == (entry, within))
+            {
+                if let Some(mapped) = map.get_mut(&spent.unit.source_id) {
+                    if *mapped != record(spent.unit.source_id) {
+                        *mapped = None;
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// CR 601.2h: a payment record's read of one source, taken as it paid, stands for another
+/// only when the two read alike on the frame.
+fn reads_alike(frame: &GameState, recorded: ObjectId, successor: ObjectId) -> bool {
+    recorded == successor
+        || matches!(
+            (frame.objects.get(&recorded), frame.objects.get(&successor)),
+            (Some(a), Some(b)) if a.snapshot_for_mana_spent() == b.snapshot_for_mana_spent()
+        )
+}
+
 /// A unit's producer as a settlement node ordinal; a command-produced unit has none, so it is not
 /// pool-positional.
 fn producer_ordinal(node: &RulesExecutionNodeRef) -> Option<u64> {
@@ -7487,6 +7539,15 @@ fn advance_identities(
             .map(|(_, next)| next)
     };
     let producers = producer_map(pool)?;
+    let payment_sources = payment_sources(template, pool, |id| match successor(id) {
+        Some((_, next)) => Some(next.id),
+        None => {
+            let mut value = id.0;
+            rebase
+                .advance(Allocator::Object, &mut value)
+                .map(|()| ObjectId(value))
+        }
+    });
     let mut slice = template.clone();
     let mut represented = true;
     let mut draws = rebase.draws.as_deref().map(<[Draw]>::iter);
@@ -7527,6 +7588,14 @@ fn advance_identities(
         Operand::Object(id, holder) => {
             let unit_source = match holder {
                 Holder::Unit(pip) => unit_successor(pip.0).map(|next| next.unit.source_id),
+                Holder::Payment => match payment_sources.get(id) {
+                    Some(Some(source)) if reads_alike(frame, *id, *source) => Some(*source),
+                    Some(_) => {
+                        represented = false;
+                        None
+                    }
+                    None => None,
+                },
                 Holder::Record => None,
             };
             match (unit_source, successor(*id)) {
@@ -14083,6 +14152,69 @@ mod tests {
         assert_eq!(
             producer_map(&pairs(&[(1, 10), (2, 10)])),
             Err(BatchRefusal::Unrepresentable)
+        );
+    }
+
+    /// CR 106.3: a payment record's source moves to the one source its pool-positional units move
+    /// to, and to none when they part or a unit spent from outside the pool keeps another name.
+    #[test]
+    fn a_payment_source_moves_only_to_one_successor_source() {
+        use crate::types::mana::ManaType;
+        let unit = |source| ManaUnit::new(ManaType::Colorless, ObjectId(source), false, Vec::new());
+        let node = RulesExecutionNodeRef::ActivatedMana(SettlementNodeOrdinal(0));
+        let positional = |within, source| PoolPositional {
+            payer: PlayerId(0),
+            entry: 0,
+            within,
+            slot: 0,
+            unit: unit(source),
+            producer: node,
+        };
+        let pairs = |sources: &[(u64, u64)]| -> Vec<(PoolPositional, PoolPositional)> {
+            sources
+                .iter()
+                .enumerate()
+                .map(|(within, &(from, to))| (positional(within, from), positional(within, to)))
+                .collect()
+        };
+        let spending = |sources: &[u64]| RepetitionSlice {
+            entries: im::vector![Arc::new(ResolvedCommandJournalEntry {
+                ordinal: ResolvedCommandOrdinal(0),
+                node,
+                command: Some(ResolvedRulesCommand::ManaSpend(ResolvedManaSpendCommand {
+                    payer: PlayerId(0),
+                    recipient: ManaPaymentRecipient::Player(PlayerId(0)),
+                    payment: node,
+                    units: sources
+                        .iter()
+                        .map(|&source| ResolvedManaSpentUnit {
+                            unit: unit(source),
+                            producer: node,
+                        })
+                        .collect(),
+                })),
+            })],
+            ..RepetitionSlice::default()
+        };
+        let kept = |id| Some(id);
+        assert_eq!(
+            payment_sources(&spending(&[3, 4]), &pairs(&[(3, 4), (4, 4)]), kept),
+            BTreeMap::from([
+                (ObjectId(3), Some(ObjectId(4))),
+                (ObjectId(4), Some(ObjectId(4)))
+            ])
+        );
+        assert_eq!(
+            payment_sources(&spending(&[3, 3]), &pairs(&[(3, 4), (3, 5)]), kept),
+            BTreeMap::from([(ObjectId(3), None)])
+        );
+        assert_eq!(
+            payment_sources(&spending(&[3, 3]), &pairs(&[(3, 4)]), kept),
+            BTreeMap::from([(ObjectId(3), None)])
+        );
+        assert_eq!(
+            payment_sources(&spending(&[3, 3]), &pairs(&[(3, 3)]), kept),
+            BTreeMap::from([(ObjectId(3), Some(ObjectId(3)))])
         );
     }
 
