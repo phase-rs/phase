@@ -905,7 +905,7 @@ fn end_of_combat_prune_covers_both_callers_selectively() {
             affected_players: RestrictionPlayerScope::SpecificPlayer(P1),
             expiry: RestrictionExpiry::EndOfTurn,
             activity: ProhibitedActivity::Attack {
-                defended: engine::types::triggers::AttackTargetFilter::Player,
+                defended: Some(engine::types::triggers::AttackTargetFilter::Player),
                 protected_player: Some(P0),
                 protected_scope: None,
             },

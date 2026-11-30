@@ -8482,8 +8482,12 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
         let (input, _) =
             preceded(alt((tag("can't"), tag("cannot"))), tag(" attack")).parse(input)?;
         let (input, defended) = parse_cant_attack_defended_scope_nom(input)?;
-        // CR 508.1c: a bare "can't attack" names no defended scope, so no attack
-        // target is legal (`None`) — distinct from "can't attack you".
+        // A bare "can't attack" with no defended scope is a blanket ban, not
+        // a player-only ban — fail closed like the Advokist arm above so a
+        // missing scope never narrows the prohibition.
+        let Some(defended) = defended else {
+            return Err(oracle_err(input));
+        };
         Ok((input, defended))
     })?;
     let rest_lower = &rest_lower[rest_lower.len() - rest_orig.len()..];
@@ -8535,7 +8539,7 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
                 // in `add_restriction`.
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended,
+                    defended: Some(defended),
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -8591,7 +8595,7 @@ fn try_parse_you_cant_attack_targeted_player_prohibition(
                 // CR 514.2: end-of-current-turn cleanup for "this turn".
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::Player,
+                    defended: Some(AttackTargetFilter::Player),
                     protected_player: None,
                     protected_scope: Some(RestrictionPlayerScope::ParentTargetedPlayer),
                 },
@@ -8726,7 +8730,7 @@ fn try_parse_controlled_creatures_cant_attack_prohibition(
                 affected_players: RestrictionPlayerScope::ScopedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended,
+                    defended: Some(defended),
                     protected_player: None,
                     protected_scope: None,
                 },

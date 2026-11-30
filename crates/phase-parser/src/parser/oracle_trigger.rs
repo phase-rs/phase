@@ -6024,7 +6024,7 @@ fn parse_may_pay_decline_restriction(input: &str) -> Option<ParsedEffectClause> 
             affected_players: RestrictionPlayerScope::ScopedPlayer,
             expiry: RestrictionExpiry::EndOfCombat,
             activity: ProhibitedActivity::Attack {
-                defended,
+                defended: Some(defended),
                 protected_player: None,
                 protected_scope: None,
             },

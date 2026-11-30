@@ -74,8 +74,8 @@ fn legal_targets(runner: &GameRunner, creature: ObjectId) -> Vec<AttackTarget> {
 fn peace_counters(runner: &GameRunner, peace: ObjectId) -> u32 {
     runner.state().objects[&peace]
         .counters
-        .iter()
-        .map(|(_, n)| *n)
+        .values()
+        .copied()
         .sum()
 }
 

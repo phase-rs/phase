@@ -45606,24 +45606,6 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
     ));
     assert!(connector.duration.is_none());
 
-    // CR 508.1c: a bare "can't attack this turn" names no defended scope, so it
-    // bars every attack target (Peace in Our Time).
-    let unscoped = parse_effect_chain("they can't attack this turn.", AbilityKind::Spell);
-    assert!(matches!(
-        unscoped.effect.as_ref(),
-        Effect::AddRestriction {
-            restriction: GameRestriction::ProhibitActivity {
-                affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
-                expiry: RestrictionExpiry::EndOfTurn,
-                activity: ProhibitedActivity::Attack {
-                    defended: None,
-                    protected_player: None,
-                },
-                ..
-            }
-        }
-    ));
-
     let planeswalker_only = parse_effect_chain(
         "that player can't attack planeswalkers you control during their next turn.",
         AbilityKind::Spell,
@@ -45786,7 +45768,7 @@ fn that_player_cant_attack_bare_scope_fails_closed() {
                     GameRestriction::ProhibitActivity {
                         activity:
                             ProhibitedActivity::Attack {
-                                defended: AttackTargetFilter::Player,
+                                defended: Some(AttackTargetFilter::Player),
                                 ..
                             },
                         ..
@@ -45856,7 +45838,7 @@ fn willie_lumpkin_verbatim_scope_parses() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::PlayerOrPermanents,
+                        defended: Some(AttackTargetFilter::PlayerOrPermanents),
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45890,7 +45872,7 @@ fn sandswirl_wanderglyph_verbatim_scope_parses() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45931,7 +45913,7 @@ fn you_cant_attack_that_player_emits_targeted_protected_scope() {
                         affected_players: RestrictionPlayerScope::SourceController,
                         expiry: RestrictionExpiry::EndOfTurn,
                         activity: ProhibitedActivity::Attack {
-                            defended: AttackTargetFilter::Player,
+                            defended: Some(AttackTargetFilter::Player),
                             protected_player: None,
                             protected_scope: Some(RestrictionPlayerScope::ParentTargetedPlayer),
                         },
@@ -89965,7 +89947,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
                 assert_eq!(
                     *activity,
                     ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::Player,
+                        defended: Some(AttackTargetFilter::Player),
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -90008,7 +89990,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
                             activity: ProhibitedActivity::Attack { defended, .. },
                             ..
                         }
-                    } if *defended == crate::types::triggers::AttackTargetFilter::Player
+                    } if *defended == Some(crate::types::triggers::AttackTargetFilter::Player)
                 )
             })
         })

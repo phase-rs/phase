@@ -4822,7 +4822,11 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // as "no changes". Same key as the trigger projection of the
             // same axis ("attack target", not "target").
             if let GameRestriction::ProhibitActivity {
-                activity: ProhibitedActivity::Attack { defended, .. },
+                activity:
+                    ProhibitedActivity::Attack {
+                        defended: Some(defended),
+                        ..
+                    },
                 ..
             } = restriction
             {
@@ -19171,7 +19175,7 @@ mod tests {
         };
         let attack_ban = |defended: AttackTargetFilter| {
             prohibit(ProhibitedActivity::Attack {
-                defended,
+                defended: Some(defended),
                 protected_player: None,
                 protected_scope: None,
             })

@@ -11843,7 +11843,7 @@ card into your hand at the beginning of your next end step.";
             affected_players: RestrictionPlayerScope::SpecificPlayer(player),
             expiry,
             activity: ProhibitedActivity::Attack {
-                defended: AttackTargetFilter::Player,
+                defended: Some(AttackTargetFilter::Player),
                 protected_player: None,
                 protected_scope: None,
             },

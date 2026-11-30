@@ -422,9 +422,9 @@ fn jace_trigger_clause_parses_to_subtype_defended_restriction() {
             );
             assert_eq!(
                 *defended,
-                AttackTargetFilter::Planeswalker {
+                Some(AttackTargetFilter::Planeswalker {
                     subtype: Some("Jace".to_string())
-                },
+                }),
                 "the defended scope names the Jace subtype"
             );
             assert_eq!(
@@ -1123,9 +1123,9 @@ fn jace_unbound_scoped_player_falls_back_to_controller() {
             affected_players: RestrictionPlayerScope::ScopedPlayer,
             expiry: RestrictionExpiry::EndOfTurn,
             activity: ProhibitedActivity::Attack {
-                defended: AttackTargetFilter::Planeswalker {
+                defended: Some(AttackTargetFilter::Planeswalker {
                     subtype: Some("Jace".to_string()),
-                },
+                }),
                 protected_player: None,
                 protected_scope: None,
             },

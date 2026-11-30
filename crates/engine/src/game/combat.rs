@@ -12792,7 +12792,7 @@ mod tests {
                 affected_players: crate::types::ability::RestrictionPlayerScope::AllPlayers,
                 expiry: crate::types::ability::RestrictionExpiry::EndOfTurn,
                 activity: crate::types::ability::ProhibitedActivity::Attack {
-                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
                     protected_player: None,
                     protected_scope: Some(
                         crate::types::ability::RestrictionPlayerScope::ParentObjectTarget {
@@ -12840,7 +12840,7 @@ mod tests {
                     player: PlayerId(1),
                 },
                 activity: crate::types::ability::ProhibitedActivity::Attack {
-                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
                     protected_player: Some(PlayerId(0)),
                     protected_scope: None,
                 },

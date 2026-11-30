@@ -44858,7 +44858,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
                 affected_players: RestrictionPlayerScope::ScopedPlayer,
                 expiry: RestrictionExpiry::EndOfCombat,
                 activity: ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::Player,
+                    defended: Some(AttackTargetFilter::Player),
                     protected_player: None,
                     protected_scope: None,
                 },
