@@ -3332,7 +3332,7 @@ impl PartialEq for LinkedExileSnapshot {
     }
 }
 
-/// See the `PartialEq` of [`LinkedExileSnapshot`]: the `supplier` is not part of a position.
+/// See the `PartialEq` of [`LinkedExileSnapshot`]: loop detection skips the `supplier`; `RenderingStrict` compares it.
 impl PartialEq for ExileLink {
     fn eq(&self, other: &Self) -> bool {
         let ExileLink {
