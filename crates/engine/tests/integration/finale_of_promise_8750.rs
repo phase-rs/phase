@@ -515,6 +515,7 @@ fn counterspell_copies_cannot_target_sibling_copies() {
         .expect("Counterspell targets the original Divination");
 
     let first_copy = ObjectId(b.runner.state().next_object_id);
+    let second_copy = ObjectId(b.runner.state().next_object_id + 1);
     assert_eq!(order_copies(&mut b.runner, &[divination, divination]), 2);
     let original_stack = [divination, counterspell];
     let mut counter_copies = Vec::new();
@@ -546,7 +547,10 @@ fn counterspell_copies_cannot_target_sibling_copies() {
                 .collect::<Vec<_>>(),
             original_stack,
         );
-        for sibling in std::iter::once(first_copy).chain(counter_copies.iter().copied()) {
+        for sibling in [first_copy, second_copy]
+            .into_iter()
+            .chain(counter_copies.iter().copied())
+        {
             assert!(!target_slots[0]
                 .legal_alternatives
                 .contains(&TargetRef::Object(sibling)));
@@ -570,6 +574,7 @@ fn counterspell_copies_cannot_target_sibling_copies() {
     let stack = &b.runner.state().stack;
     assert_eq!(stack.len(), 6);
     assert_eq!(stack[2].id, first_copy);
+    assert_eq!(stack[3].id, second_copy);
     assert_eq!(b.runner.state().objects[&stack[2].id].name, "Divination");
     assert_eq!(b.runner.state().objects[&stack[3].id].name, "Divination");
     assert_eq!(counter_copies, [stack[4].id, stack[5].id]);

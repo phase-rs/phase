@@ -1107,6 +1107,12 @@ pub(crate) fn eliminate_players(
         }
         super::effects::finish_player_scope_reveal_if_complete(state, events);
 
+        let abandoned_spell_copy_prompt =
+            super::effects::copy_choice::reconcile_staged_spell_copy_batch_after_departure(
+                state,
+                &leaving_set,
+            );
+
         // CR 800.4a + CR 800.4g: a copy announcement is reconciled with the
         // players still in the game: its prefix is replayed on the current
         // board, and the copy's controller chooses the replacement announcer
@@ -1359,7 +1365,7 @@ pub(crate) fn eliminate_players(
                 .is_none();
         if state.pending_replacement.is_none()
             && matches!(state.waiting_for, WaitingFor::Priority { .. })
-            && (settled_interrupted_resolution || unpaused_zone_tail)
+            && (settled_interrupted_resolution || unpaused_zone_tail || abandoned_spell_copy_prompt)
         {
             resume = DepartureResume::ResolutionTail;
         }

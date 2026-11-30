@@ -428,8 +428,7 @@ fn source_projection_characteristics<'a>(
                     source
                 }
                 Some(ProtectionSourceRef::NameOnly) | None => state
-                    .objects
-                    .get(&source_id)
+                    .targeting_source_object(source_id)
                     .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
             }
         }

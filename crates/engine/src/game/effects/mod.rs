@@ -3654,6 +3654,15 @@ fn drive_spell_copy_batch(
     }
     while pending.next_iteration < pending.total_iterations {
         let iteration = pending.next_iteration;
+        let mut bound = (*pending.ability).clone();
+        rebind_member_driven_parent_target(&mut bound, pending.tracked_members[iteration]);
+        // CR 800.4d + CR 707.10: a departed copier neither orders nor
+        // creates a spell copy. Keep advancing through the remaining members.
+        let copier = copy_spell::resolve_copy_controller(state, &bound);
+        if !crate::game::players::is_alive(state, copier) {
+            pending.next_iteration += 1;
+            continue;
+        }
         if open_member_order_choice(
             state,
             &pending.ability,
@@ -3665,8 +3674,6 @@ fn drive_spell_copy_batch(
             return ResolutionProgress::Waiting;
         }
         pending.next_iteration += 1;
-        let mut bound = (*pending.ability).clone();
-        rebind_member_driven_parent_target(&mut bound, pending.tracked_members[iteration]);
         // CR 707.10: a member that left the stack or can't be copied yields
         // no copy; the rest of the batch continues.
         let Ok(Some(copy)) = copy_spell::prepare(state, &bound) else {

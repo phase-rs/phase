@@ -11,6 +11,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const DISPLAY: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
@@ -24,6 +25,7 @@ struct Board {
     bolt: ObjectId,
     shock: ObjectId,
     creature: ObjectId,
+    grizzly_bears: ObjectId,
     silver_knight: ObjectId,
     counters: [ObjectId; 2],
     bell: ObjectId,
@@ -103,6 +105,7 @@ fn build_board(mut scenario: GameScenario, with_staff: bool) -> Board {
         )
     });
     let creature = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+    let grizzly_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let silver_knight = scenario
         .add_creature(P1, "Silver Knight", 2, 2)
         .from_oracle_text_with_keywords(
@@ -135,6 +138,7 @@ fn build_board(mut scenario: GameScenario, with_staff: bool) -> Board {
         bolt,
         shock,
         creature,
+        grizzly_bears,
         silver_knight,
         counters,
         bell,
@@ -509,9 +513,18 @@ fn stage_counterspell_copy(mut b: Board) -> (Board, ObjectId) {
     assert!(target_slots[0]
         .legal_alternatives
         .contains(&TargetRef::Player(P0)));
+    assert!(target_slots[0]
+        .legal_alternatives
+        .contains(&TargetRef::Object(b.grizzly_bears)));
     assert!(!target_slots[0]
         .legal_alternatives
         .contains(&TargetRef::Object(b.silver_knight)));
+    assert!(b
+        .runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(b.silver_knight)),
+        })
+        .is_err());
     retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
     (b, bolt_copy)
 }
@@ -692,6 +705,15 @@ fn magecraft_observes_the_completed_copy_batch() {
         panic!("expected two SpellCopied events, got {copied:?}");
     };
     assert_eq!((*original_bolt, *original_shock), (b.bolt, b.shock));
+    let first_copied = publication
+        .iter()
+        .position(|event| matches!(event, GameEvent::SpellCopied { .. }))
+        .expect("the batch emits SpellCopied");
+    for copy in [bolt_copy, shock_copy] {
+        assert!(publication[..first_copied].iter().any(
+            |event| matches!(event, GameEvent::StackPushed { object_id } if object_id == copy)
+        ));
+    }
     if let WaitingFor::OrderTriggers {
         player: P0,
         triggers,
@@ -719,6 +741,94 @@ fn magecraft_observes_the_completed_copy_batch() {
 
     finish(&mut b.runner);
     assert_eq!(library_count(&b.runner), before_display - 3);
+}
+
+#[test]
+fn conceding_during_retarget_discards_the_staged_copy_batch() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let archmage = scenario.add_real_card(P0, "Archmage Emeritus", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let shock = scenario.add_real_card(P1, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+    );
+    let mut b = build_board(scenario, false);
+    let is_magecraft = |entry: &engine::types::game_state::StackEntry| matches!(entry.kind, StackEntryKind::TriggeredAbility { source_id, .. } if source_id == archmage);
+
+    b.runner.act(GameAction::PassPriority).expect("pass to P1");
+    b.runner.cast(bolt).target_player(P2).commit();
+    b.runner.cast(shock).target_player(P2).commit();
+    for _ in 0..2 {
+        b.runner.act(GameAction::PassPriority).expect("pass to P0");
+    }
+    begin_display(&mut b.runner, b.display, &[bolt, shock]);
+    b.runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(bolt), TargetRef::Object(shock)],
+        })
+        .expect("announce Display of Power's targets");
+    assert!(is_magecraft(b.runner.state().stack.last().unwrap()));
+    b.runner.resolve_top();
+    assert_eq!(b.runner.state().stack.last().unwrap().id, b.display);
+    b.runner.resolve_top();
+    choose_copy(&mut b.runner, &[bolt, shock], bolt);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: bolt_copy,
+        ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected the Bolt copy's retarget prompt");
+    };
+    retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: shock_copy,
+        ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected the Shock copy's retarget prompt");
+    };
+    assert_ne!(bolt_copy, shock_copy);
+    assert_eq!(
+        b.runner
+            .state()
+            .active_repeat_for()
+            .and_then(|frame| frame.staged_copies.as_ref())
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // CR 800.4d + CR 707.10: neither copy can be created once P0 has left.
+    let concession = b
+        .runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes during the second retarget");
+    assert!(!concession.events.iter().any(|event| match event {
+        GameEvent::SpellCopied { controller: P0, .. } => true,
+        GameEvent::StackPushed { object_id } => [bolt_copy, shock_copy].contains(object_id),
+        GameEvent::AbilityTriggered { source_id, .. } => *source_id == archmage,
+        _ => false,
+    }));
+    let state = b.runner.state();
+    assert_eq!(
+        state.stack.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [bolt, shock]
+    );
+    assert!(state.deferred_triggers.is_empty());
+    assert!(state.pending_trigger.is_none());
+    assert!(state.pending_trigger_order.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!([bolt_copy, shock_copy]
+        .iter()
+        .all(|id| !state.objects.contains_key(id)));
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P1 | P2 }
+    ));
 }
 
 #[test]

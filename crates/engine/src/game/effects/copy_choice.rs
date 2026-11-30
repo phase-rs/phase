@@ -435,6 +435,40 @@ pub(crate) fn reconcile_copy_announcement_after_departure(
     Ok(Some((walk, picks)))
 }
 
+/// CR 800.4d + CR 707.10: unpublished spell copies owned by a player who
+/// left are never created. Clear that player's batch prompt so the normal
+/// resolution drain can finish the frame and resume the remaining instructions.
+pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
+    state: &mut GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+) -> bool {
+    let abandoned = match state.waiting_for {
+        WaitingFor::CopyRetarget {
+            player, copy_id, ..
+        } if staged_copy(state, copy_id).is_some() => Some(player),
+        WaitingFor::MemberOrderChoice {
+            player,
+            purpose: crate::types::game_state::MemberOrderPurpose::SpellCopies,
+            ..
+        } => Some(player),
+        _ => None,
+    };
+    let Some(copies) = state
+        .active_repeat_for_mut()
+        .and_then(|frame| frame.staged_copies.as_mut())
+    else {
+        return false;
+    };
+    copies.retain(|copy| !leaving.contains(&copy.entry.controller));
+    let Some(player) = abandoned.filter(|player| leaving.contains(player)) else {
+        return false;
+    };
+    let next = crate::game::players::next_player(state, player);
+    state.waiting_for = WaitingFor::Priority { player: next };
+    state.priority_player = next;
+    true
+}
+
 /// CR 707.10c / CR 601.2c: THE gate and advance for `ChooseTarget` — the
 /// walk's decided picks after answering `pick` at the current position, or
 /// `Err` when `pick` is not an answerable choice there. Retarget asks the
