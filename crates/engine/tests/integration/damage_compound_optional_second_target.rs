@@ -2,10 +2,11 @@
 //! target <Y>" lets the second target be skipped, and a skipped second target
 //! damages nothing.
 
+use engine::game::ability_utils::chain_retarget_slots;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{RetargetScope, WaitingFor};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::{ObjectId, TargetRef};
@@ -290,4 +291,136 @@ fn drakuseth_can_choose_itself_as_an_other_target() {
     assert_resolved(&runner);
     assert_eq!(runner.state().players[1].life, 20 - 4);
     assert_eq!(runner.state().objects[&drakuseth].damage_marked, 3);
+}
+
+const DEFLECTING_SWAT: &str =
+    "If you control a commander, you may cast this spell without paying its mana cost.\n\
+     You may choose new targets for target spell or ability.";
+
+fn drakuseth_retarget_prompt(target_drakuseth: bool) -> (GameRunner, ObjectId, usize, TargetRef) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakuseth = scenario
+        .add_creature(P0, "Drakuseth, Maw of Flames", 7, 7)
+        .as_legendary()
+        .with_subtypes(vec!["Dragon"])
+        .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
+        .id();
+    let brontodon = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+    let swat = scenario
+        .add_spell_to_hand_from_oracle(P1, "Deflecting Swat", true, DEFLECTING_SWAT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
+        .unwrap();
+    let second = TargetRef::Object(if target_drakuseth {
+        drakuseth
+    } else {
+        brontodon
+    });
+    answer_targets(
+        &mut runner,
+        &[Some(TargetRef::Player(P1)), Some(second.clone()), None],
+    );
+    let trigger_id = runner.state().stack.back().expect("Drakuseth trigger").id;
+
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    for unit in mana(&[ManaType::Red, ManaType::Colorless, ManaType::Colorless]) {
+        runner.state_mut().players[1].mana_pool.add(unit);
+    }
+    runner
+        .cast(swat)
+        .target_object(trigger_id)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P1
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+
+    let WaitingFor::RetargetChoice {
+        player,
+        scope,
+        stack_entry_index,
+        current_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Deflecting Swat's retarget prompt");
+    };
+    assert_eq!(*player, P1);
+    assert!(matches!(scope, RetargetScope::All));
+    assert_eq!(current_targets, &[TargetRef::Player(P1), second.clone()]);
+    let index = *stack_entry_index;
+    assert_eq!(runner.state().stack[index].id, trigger_id);
+    (runner, drakuseth, index, second)
+}
+
+fn drakuseth_trigger_targets(runner: &GameRunner, index: usize) -> Vec<TargetRef> {
+    chain_retarget_slots(runner.state().stack[index].ability().unwrap())
+        .into_iter()
+        .map(|binding| binding.current)
+        .collect()
+}
+
+#[test]
+fn drakuseth_retarget_rejects_duplicates_and_accepts_a_swap() {
+    let (mut runner, drakuseth, index, second) = drakuseth_retarget_prompt(true);
+    let player = TargetRef::Player(P1);
+    let original = vec![player.clone(), second.clone()];
+    for new_targets in [
+        vec![None, Some(player.clone())],
+        vec![Some(second.clone()), None],
+    ] {
+        assert!(runner
+            .act(GameAction::RetargetSpell { new_targets })
+            .is_err());
+        assert_eq!(drakuseth_trigger_targets(&runner, index), original);
+    }
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(second.clone()), Some(player.clone())],
+        })
+        .expect("a swap preserves distinctness in the final target set");
+    assert_eq!(
+        drakuseth_trigger_targets(&runner, index),
+        vec![second, player]
+    );
+
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+    assert_eq!(runner.life(P1), 20 - 3);
+    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 4);
+}
+
+#[test]
+fn drakuseth_retarget_changes_only_the_second_damage_recipient() {
+    let (mut runner, drakuseth, _, second) = drakuseth_retarget_prompt(false);
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None, Some(TargetRef::Object(drakuseth))],
+        })
+        .expect("a distinct new second target is legal");
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+
+    assert_eq!(runner.life(P1), 20 - 4);
+    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 3);
+    let TargetRef::Object(brontodon) = second else {
+        unreachable!("the original second target was Ancient Brontodon");
+    };
+    assert_eq!(runner.state().objects[&brontodon].damage_marked, 0);
 }
