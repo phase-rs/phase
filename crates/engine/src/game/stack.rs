@@ -1532,16 +1532,10 @@ pub fn stack_object_controller(state: &GameState, entry: &StackEntry) -> PlayerI
 /// it and [`group_key`] coalesces on it, so two entries are only "the same thing
 /// twice" when they would be drawn under the same player.
 ///
-/// It differs from `stack_object_controller` in exactly the CR 601.2a
-/// announcement window: between `announce_spell_on_stack` and cast
-/// finalization the `StackEntry` is on the stack while its object is still in
-/// its ORIGIN zone, and an off-stack, off-battlefield object's `controller` is
-/// its OWNER. A cast from a zone the caster does not own (Gonti / Etali /
-/// Memory Plunder) would then report the wrong seat for both players until
-/// finalization. Only the caster holds priority in that window, so the rules
-/// readers that use `stack_object_controller` cannot observe it; this display
-/// projection can, so it keeps the entry's by-default controller until the
-/// object reaches the stack.
+/// CR 601.2a: the player proposing a spell becomes its controller. Between
+/// `announce_spell_on_stack` and cast finalization, the engine has a stack
+/// entry but the card is still in its origin zone. The display uses the
+/// entry's controller until the object reaches the stack.
 ///
 /// CR 113.8: an ability has no `state.objects` row keyed by `entry.id`, so the
 /// `map_or` fallback is the CR 113.8 answer (the controller fixed at trigger or
@@ -6459,9 +6453,8 @@ struct StackGroupKey {
 /// visually-identical triggers that fire against different targets (e.g.
 /// N copies of "target player loses 1 life" picking different players)
 /// remain separate — coalescing them would misrepresent the resolution.
-/// Includes the controller (CR 112.2) for the same reason: the drawn card
-/// carries one seat marker, so entries drawn under different seats are not
-/// interchangeable.
+/// A drawn row carries one seat marker: entries coalesce only when
+/// [`stack_display_controller`] gives their rows the same seat.
 fn group_key(
     state: &GameState,
     entry: &StackEntry,
@@ -6499,8 +6492,7 @@ fn group_key(
         | StackEntryKind::CombatDamage { .. } => None,
     };
     StackGroupKey {
-        // CR 112.2 + CR 613.1b: coalesce only within one controller, by the
-        // same authority the drawn row's seat uses.
+        // Use the row's seat for both spells and abilities.
         controller: stack_display_controller(state, entry),
         source_name,
         tag,

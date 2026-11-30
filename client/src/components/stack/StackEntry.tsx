@@ -1,4 +1,4 @@
-import { useContext, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -26,7 +26,6 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
-import { StackPanelExitingContext } from "./stackPanelExit.ts";
 import { YieldMuteIcon } from "./YieldMuteIcon.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import type {
@@ -147,7 +146,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       ? pendingCast.cost
       : sourceObj?.mana_cost;
   const isTriggered = entry.kind.type === "TriggeredAbility";
-  const panelExiting = useContext(StackPanelExitingContext);
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   // CR 400.7 + CR 704.5d: the card identity an `AllCopies` yield matches on.
   // Prefer the engine-stamped `source_card_id` (set on triggered abilities so it
@@ -378,7 +376,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </div>
       )}
 
-      {!panelExiting && !isSpell && localized?.oracle_text && (
+      {!isSpell && localized?.oracle_text && (
         <PopoverMenu
           ariaLabel={t("stack.readAbility")}
           variant="dialog"
@@ -504,7 +502,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           dismisses on outside-click/Escape (the bespoke in-card menu did none of
           these). Each option dispatches SetPriorityYield; the frontend only names
           the source + scope (Add) or echoes a stored YieldTarget (Remove). */}
-      {!panelExiting && isTriggered && (
+      {isTriggered && (
         <PopoverMenu
           ariaLabel={matchingYield ? t("priorityYield.menuButtonActive") : t("priorityYield.menuButton")}
           menuWidthPx={248}
