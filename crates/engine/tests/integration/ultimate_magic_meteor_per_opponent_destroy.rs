@@ -20,8 +20,8 @@
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    AbilityCondition, AbilityDefinition, ContinuousModification, Duration, Effect, PerPlayerScope,
-    SubAbilityLink, TargetFilter, ZoneOwner,
+    AbilityCondition, AbilityDefinition, ContinuousModification, CopyChooseScope, Duration, Effect,
+    PerPlayerScope, PlayerFilter, SubAbilityLink, TargetFilter, ZoneOwner,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -920,12 +920,28 @@ fn highcliff_felidar_relative_superlative_stays_unsupported() {
     assert!(has_unimplemented(&parsed));
 }
 
+/// Benthic Anomaly's copy of one of the chosen creatures is the rule's second
+/// supported continuation: the controller's pick from the chosen set, whoever
+/// controls it (its runtime is in `benthic_anomaly_summed_copy`).
 #[test]
-fn benthic_anomaly_copy_consumer_stays_unsupported() {
+fn benthic_anomaly_copy_consumer_is_the_controllers_pick() {
     let text = "Devoid (This card has no color.)\nWhen you cast this spell, for each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its power is equal to the total power of those creatures, its toughness is equal to the total toughness of those creatures, and it's a colorless Eldrazi creature.";
     let parsed = parse(text, "Benthic Anomaly", &["Devoid"], &["Creature"]);
+    let defs = all_defs(&parsed);
     assert!(
-        all_defs(&parsed).iter().any(|d| is_trailing_gap(d)),
+        !defs.iter().any(|d| is_trailing_gap(d)),
+        "{:#?}",
+        parsed.triggers
+    );
+    assert!(
+        defs.iter().any(|d| matches!(
+            &*d.effect,
+            Effect::EachPlayerCopyChosen {
+                choose_filter: TargetFilter::TrackedSet { .. },
+                choose_scope: CopyChooseScope::Any,
+                ..
+            }
+        ) && d.player_scope == Some(PlayerFilter::Controller)),
         "{:#?}",
         parsed.triggers
     );

@@ -10,7 +10,8 @@ use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::ManaTapState;
 use super::game_state::{
-    CastOccurrence, CyclingOccurrence, LKISnapshot, MayTriggerOrigin, TriggerSourceContext,
+    CastOccurrence, CyclingOccurrence, LKISnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin,
+    TriggerSourceContext,
 };
 use super::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use super::identifiers::{
@@ -390,14 +391,16 @@ pub enum ResolutionCastCost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         additional_cost: Option<crate::types::mana::ManaCost>,
     },
-    /// CR 118.9 + CR 702.62a: Cast paying a specific alternative mana cost
-    /// borrowed from a keyword (e.g., The Face of Boe's suspend cost). The
-    /// mana cost is explicit (not `SelfManaCost`) and payment is `Auto` so the
-    /// pool is drained automatically during resolution (the triggering player's
-    /// pool already holds the keyword cost before the trigger resolves). `None`
-    /// from `effective_keyword_mana_cost` aborts before this is constructed
-    /// (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
-    AlternativeMana { cost: crate::types::mana::ManaCost },
+    /// CR 118.9: Cast paying an alternative cost instead of the mana cost, with
+    /// `Auto` payment. A mana alternative (`AbilityCost::Mana`) is borrowed from
+    /// a keyword (The Face of Boe's suspend cost; the triggering player's pool
+    /// already holds it) and becomes the permission's mana cost. A non-mana one
+    /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+    /// Mindrender's life) zeroes the mana cost and rides the permission as its
+    /// `alt_ability_cost`, which the cast pays through the additional-cost
+    /// authority. `None` from `effective_keyword_mana_cost` aborts before this
+    /// is constructed (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
+    Alternative { cost: AbilityCost },
 }
 
 #[cfg(test)]
@@ -1553,11 +1556,64 @@ pub(crate) fn cost_paid_object_snapshot_ids_eq(
 /// `GameObject::incarnation` at that same moment — a companion "note the
 /// type of mana spent to pay this activation cost" effect (Jeweled Amulet)
 /// must refuse to act if the object's live incarnation no longer matches
-/// (CR 400.7: bounced/flickered since).
+/// (CR 400.7: bounced/flickered since). `mana_spent_source_snapshots` names
+/// the source of each mana unit at payment time, which "mana from a Treasure
+/// was spent to activate this ability" reads (CR 602.2b applies CR 601.2h's
+/// payment to activation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotedManaPayment {
     pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
     pub source_incarnation: u64,
+}
+
+/// CR 601.2h + CR 602.2b: the mana that paid one activation's mana sub-cost —
+/// each unit's type and its source at payment time. The shape of the source's
+/// transient `GameObject::mana_spent_to_activate` latch, drained into that
+/// activation's `NotedManaPayment` by `push_ability_entry`. A save written before
+/// the latch named sources holds the bare type list; it decodes with no sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ActivationManaSpend {
+    pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+}
+
+impl<'de> Deserialize<'de> for ActivationManaSpend {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Current {
+            types: Vec<ManaType>,
+            #[serde(default)]
+            mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(Vec<ManaType>),
+            Current(Current),
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Legacy(types) => Self {
+                types,
+                mana_spent_source_snapshots: Vec::new(),
+            },
+            Wire::Current(Current {
+                types,
+                mana_spent_source_snapshots,
+            }) => Self {
+                types,
+                mana_spent_source_snapshots,
+            },
+        })
+    }
+}
+
+impl ActivationManaSpend {
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty() && self.mana_spent_source_snapshots.is_empty()
+    }
 }
 
 pub fn is_x_remove_counter_cost_count(count: u32) -> bool {
@@ -5634,8 +5690,8 @@ impl ResolvedAbility {
     /// carries, so loop normalization ranks the incarnations inside it (its
     /// attachment pins) through the same visitor it uses for the stored
     /// snapshots: the activation record's source, a discarded card's, and the
-    /// paid, effect-context and amassed-army objects', and every captured
-    /// `cost_paid_objects` record's.
+    /// paid, effect-context and amassed-army objects', every captured
+    /// `cost_paid_objects` record's, and the noted activation payment's sources.
     pub(crate) fn for_each_loop_lki_snapshot_mut(
         &mut self,
         f: &mut impl FnMut(&mut crate::types::game_state::LKISnapshot),
@@ -5658,6 +5714,11 @@ impl ResolvedAbility {
             )
         {
             f(&mut snapshot.lki);
+        }
+        if let Some(noted) = self.noted_mana_payment.as_mut() {
+            for snapshot in &mut noted.mana_spent_source_snapshots {
+                f(&mut snapshot.lki);
+            }
         }
         for (_, child) in self.child_links_mut() {
             child.for_each_loop_lki_snapshot_mut(f);

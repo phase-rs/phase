@@ -427,6 +427,9 @@ pub(crate) fn resolved_battlefield_object_ids(
         .extract_in_zone()
         .unwrap_or(crate::types::zones::Zone::Battlefield);
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+    let pile = crate::game::filter::scan_linked_pile(state, target, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     crate::game::targeting::zone_object_ids(state, zone)
         .into_iter()
         .filter(|id| crate::game::filter::matches_target_filter(state, *id, target, &ctx))
@@ -4938,6 +4941,7 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 // revealed card's "isn't prepared" question fails closed here,
                 // as before this field existed.
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 // The reveal subject carries no intensity; no reader asks a
@@ -5005,6 +5009,10 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
         // CR 722.3a + CR 608.2h: Carry the exit-time prepared designation so
         // LKI look-backs built from a zone-change record answer "prepared".
         was_prepared: record.was_prepared,
+        // CR 701.54b: a zone-change record carries no Ring-bearer designation;
+        // the protection matcher reads the exit snapshot
+        // (`zones::capture_exit_lki`), never one rebuilt from a record.
+        ring_bearer_of: None,
         // CR 608.2h: The zone-change record already froze the exit-time attachment set
         // (the departure sever unattaches everything the instant the host leaves,
         // CR 701.3d), so carry it through rather than dropping it on the way into the
@@ -10544,8 +10552,12 @@ fn instruction_outlives_declined_gate(
         distribution,
         target_chooser,
         target_constraints,
-        multi_target,
         force_block_attacker,
+        // CR 601.2c: "up to N targets" only chooses how many of the effect's
+        // targets are announced (the targets themselves are the effect's
+        // filters, audited below). Its bounds are inert only when both are
+        // printed constants, checked in the conjunction below.
+        multi_target,
         // Reads the object an earlier instruction announced, so it can name a
         // gated result: only the default origin is unbound.
         target_reads,
@@ -10558,12 +10570,12 @@ fn instruction_outlives_declined_gate(
         // CR 611.2e: when the instruction's continuous effect starts, not what
         // it names.
         entry_onset: _,
-        // Printed, and naming no object or player: "up to N targets" only lets
-        // the target list be empty (the targets are the effect's filters, audited
-        // below); when the target is chosen; how the ability is labelled, which
-        // kind of ability it is, whether it can be copied, whether it still
-        // resolves with illegal targets (CR 608.2b, read only at the stack root),
-        // and X's minimum (every audited quantity is a fixed number).
+        // Printed, and naming no object or player: whether the target list may
+        // be empty; when the target is chosen; how the ability is labelled,
+        // which kind of ability it is, whether it can be copied, whether it
+        // still resolves with illegal targets (CR 608.2b, read only at the
+        // stack root), and X's minimum (every audited quantity is a fixed
+        // number).
         optional_targeting: _,
         target_choice_timing: _,
         description: _,
@@ -10639,8 +10651,11 @@ fn instruction_outlives_declined_gate(
         && distribution.is_none()
         && target_chooser.is_none()
         && target_constraints.is_empty()
-        && multi_target.is_none()
         && force_block_attacker.is_none()
+        // CR 601.2c: the declined-gate audit admits only literal bounds; dynamic
+        // bounds are outside this proof. Stack targets and their count are
+        // determined at announcement.
+        && multi_target.as_ref().is_none_or(|spec| spec.has_fixed_bounds())
         && *target_reads == crate::types::ability::TargetReadOrigin::OwnAnnouncement;
     unbound
         && duration
@@ -11123,7 +11138,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
     };
     let mut quantities_fixed = true;
     effect.for_each_quantity_expr(&mut |quantity| {
-        quantities_fixed &= quantity_is_fixed(quantity);
+        quantities_fixed &= quantity.is_literal();
     });
     LaterInstructionAudit {
         referents: referents.filter(|_| quantities_fixed),
@@ -11131,44 +11146,11 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
     }
 }
 
-/// Whether `quantity` is a printed number rather than a count of something.
-fn quantity_is_fixed(quantity: &QuantityExpr) -> bool {
-    match quantity {
-        QuantityExpr::Fixed { value: _ } => true,
-        QuantityExpr::Ref { qty: _ }
-        | QuantityExpr::DivideRounded {
-            inner: _,
-            divisor: _,
-            rounding: _,
-        }
-        | QuantityExpr::Offset {
-            inner: _,
-            offset: _,
-        }
-        | QuantityExpr::ClampMin {
-            inner: _,
-            minimum: _,
-        }
-        | QuantityExpr::Multiply {
-            factor: _,
-            inner: _,
-        }
-        | QuantityExpr::Sum { exprs: _ }
-        | QuantityExpr::UpTo { max: _ }
-        | QuantityExpr::Power {
-            base: _,
-            exponent: _,
-        }
-        | QuantityExpr::Difference { left: _, right: _ }
-        | QuantityExpr::Max { exprs: _ } => false,
-    }
-}
-
 /// Whether a printed power or toughness is a fixed number.
 fn pt_value_is_fixed(value: &PtValue) -> bool {
     match value {
         PtValue::Fixed(_) => true,
-        PtValue::Quantity(quantity) => quantity_is_fixed(quantity),
+        PtValue::Quantity(quantity) => quantity.is_literal(),
         PtValue::Variable(_) => false,
     }
 }
@@ -11931,10 +11913,13 @@ fn effect_fields_read_filter_population(
                         enters_with_modifications,
                         mana_spend_permission: _,
                         cast_cost_modifier: _,
+                        single_use_group: _,
+                        alt_ability_cost,
                     } => {
                         constraint.as_ref().is_some_and(has_cast_constraint)
                             || duration.as_ref().is_some_and(has_duration)
                             || has_pending_enters(enters_with_modifications)
+                            || alt_ability_cost.as_deref().is_some_and(has_cost)
                     }
                     CastingPermission::ExileWithAltAbilityCost {
                         cost,
@@ -11949,7 +11934,6 @@ fn effect_fields_read_filter_population(
                             || duration.as_ref().is_some_and(has_duration)
                     }
                     CastingPermission::AdventureCreature
-                    | CastingPermission::ExileWithEnergyCost
                     | CastingPermission::WarpExile { .. }
                     | CastingPermission::Plotted { .. }
                     | CastingPermission::Foretold { .. } => false,
@@ -12698,9 +12682,12 @@ fn protection_target_reads_filter_population(
     target: &crate::types::keywords::ProtectionTarget,
     leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
-    use crate::types::keywords::ProtectionTarget;
+    use crate::types::keywords::{ProtectionColorSet, ProtectionTarget};
     match target {
-        ProtectionTarget::Filter(filter) => filter::filter_operands_contain(filter, leaf),
+        ProtectionTarget::Filter(filter)
+        | ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(filter)) => {
+            filter::filter_operands_contain(filter, leaf)
+        }
         ProtectionTarget::Color(_)
         | ProtectionTarget::CardType(_)
         | ProtectionTarget::Quality(_)
@@ -12711,8 +12698,12 @@ fn protection_target_reads_filter_population(
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::Everything
         | ProtectionTarget::FromPlayer(_)
-        // A color set (CR 702.16i) carries no TargetFilter operand and does not read LastCreated.
-        | ProtectionTarget::EachColor(_) => false,
+        | ProtectionTarget::RingBearers
+        // These color sets (CR 702.16i) carry no TargetFilter operand and do not read LastCreated.
+        | ProtectionTarget::EachColor(
+            ProtectionColorSet::OutsideCommanderColorIdentity
+            | ProtectionColorSet::AmongPermanentsYouControl,
+        ) => false,
     }
 }
 
@@ -19009,7 +19000,7 @@ fn when_you_do_mandatory_parent_did_nothing(
 ///   may play that card this turn") moves nothing (Cait Sith, Fortune Teller;
 ///   Hidetsugu, Devouring Chaos). Scoped to the direct reader: other consumers
 ///   after a permission node keep the established cleared ledger, because
-///   "cards exiled with this enchantment" readers (Court of Locthwain) would
+///   "cards exiled with this artifact" readers (Idol of Endurance) would
 ///   otherwise narrow to the current resolution's exile. Deliberately excludes
 ///   `CastFromZone`, which can also cast during resolution.
 /// - CR 121.1: a draw (putting the top card of a library into a hand) is not
@@ -19048,6 +19039,37 @@ fn keeps_this_way_ledger_for_following_head(ability: &ResolvedAbility) -> bool {
             ability.effect,
             Effect::GrantCastingPermission { .. } | Effect::Draw { .. }
         ) || is_this_way_head(ability.condition.as_ref()))
+}
+
+/// CR 608.2c: Whether this node is a characteristic-changing step applied to the
+/// object the preceding instruction just moved (a `GenericEffect` bound to
+/// `ParentTarget` — "put it onto the battlefield … It's a Borg artifact
+/// creature", the expansion of `assimilate`) and is directly followed by a
+/// "… this way" reader, including the negated "If you can't" form. The step is
+/// part of the moving instruction, not a separate instruction, so the reader's
+/// "this way" still names the move. The caller applies this only when the node
+/// moved no objects.
+fn moved_object_step_keeps_ledger_for_this_way_head(ability: &ResolvedAbility) -> bool {
+    let reads_this_way_ledger = |condition: &AbilityCondition| {
+        // "If you can't" is the negated form: unwrap one `Not` and ask the same question.
+        let unwrapped = if let AbilityCondition::Not { condition } = condition {
+            &**condition
+        } else {
+            condition
+        };
+        unwrapped.zone_changed_this_way_head().is_some()
+    };
+    matches!(
+        ability.effect,
+        Effect::GenericEffect {
+            target: Some(TargetFilter::ParentTarget),
+            ..
+        }
+    ) && ability
+        .sub_ability
+        .as_ref()
+        .and_then(|sub| sub.condition.as_ref())
+        .is_some_and(reads_this_way_ledger)
 }
 
 /// CR 603.12 + CR 701.9a: Effect kinds whose reflexive "when you do" needs an
@@ -29245,8 +29267,7 @@ fn resolve_chain_body(
         // an empty moving clause clears, and a nonmoving clause (Xathrid
         // Demon's "each opponent loses life ...") restores this ledger for the
         // fallback that follows. Every other non-moving node keeps the
-        // ordinary reset (Court of Locthwain's linked-exile permission,
-        // CR 406.6).
+        // ordinary reset (a linked-exile permission reader, CR 406.6).
         let ledger_before_fan_out = state.last_zone_changed_ids.clone();
         // CR 608.2f (F1): a gated bare-token fan-out resolves as one
         // simultaneous action (one compound event, one pipeline run), so a
@@ -31340,7 +31361,13 @@ fn resolve_chain_body(
     // member of the head's gated run) directly followed by a "this way" head
     // leaves the moving instruction's ledger in place for the head. A draw's
     // frame holds and restores that ledger across any replacement of its draws.
-    if !keeps_this_way_ledger_for_following_head(ability) {
+    // A step that only changes the object the preceding instruction moved (the
+    // expansion of `assimilate`) is part of that instruction and keeps the
+    // ledger too.
+    if !keeps_this_way_ledger_for_following_head(ability)
+        && !(zone_changed_ids.is_empty()
+            && moved_object_step_keeps_ledger_for_this_way_head(ability))
+    {
         state.last_zone_changed_ids = zone_changed_ids;
     }
     let linked_batch =
@@ -43449,8 +43476,36 @@ mod tests {
             r#"{"type":"DestroyAll","target":{"type":"LastCreated"}}"#
         ));
         // Token (Witch's Mark): a fixed, ability-free token on its own target.
+        // Its printed host is "up to one target creature you control", carried
+        // by the ability's `multi_target` (not by the effect) and announced as
+        // the spell is cast, so it must not read as governing the Role.
         let role = r#"{"type":"Token","name":"Wicked Role","power":{"type":"Fixed","value":0},"toughness":{"type":"Fixed","value":0},"types":["Enchantment","Aura","Role"],"colors":[],"keywords":[],"tapped":false,"count":{"type":"Fixed","value":1},"owner":{"type":"Controller"},"attach_to":{"type":"Typed","type_filters":["Creature"],"controller":"You","properties":[]},"enters_attacking":false,"supertypes":[],"static_abilities":[],"enter_with_counters":[]}"#;
         assert!(survives(DRAW, role));
+        let mut role_with_optional_host = sentence(role);
+        role_with_optional_host.multi_target = Some(
+            serde_json::from_str(r#"{"min":0,"max":{"type":"Fixed","value":1}}"#)
+                .expect("the printed up-to-one host must parse"),
+        );
+        assert!(
+            !declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_optional_host]))
+                .is_empty(),
+            "the printed \"up to one target creature you control\" host is announced, not gated"
+        );
+        // The declined-gate audit admits only literal bounds; dynamic bounds are
+        // outside this proof. Stack targets and their count are determined at
+        // announcement.
+        let mut role_with_dynamic_host = sentence(role);
+        role_with_dynamic_host.multi_target = Some(
+            serde_json::from_str(
+                r#"{"min":0,"max":{"type":"Ref","qty":{"type":"Variable","name":"X"}}}"#,
+            )
+            .expect("the dynamic up-to-X host must parse"),
+        );
+        assert!(
+            declined_gate_surviving_instructions(&gated(DRAW, vec![role_with_dynamic_host]))
+                .is_empty(),
+            "the declined-gate audit admits only literal bounds; a dynamic target-count bound is outside this proof"
+        );
         assert!(!survives(
             DRAW,
             &role.replace(r#""keywords":[]"#, r#""keywords":["Haste"]"#)
@@ -46362,6 +46417,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -50855,6 +50911,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -56580,6 +56637,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -56687,6 +56746,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -56767,6 +56828,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),
@@ -63941,6 +64004,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::Any,
                     grantee: Default::default(),
@@ -63967,6 +64032,8 @@ mod tests {
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::Any,
                     grantee: Default::default(),
@@ -66131,6 +66198,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -66274,18 +66342,21 @@ mod tests {
                         owner: PlayerId(0),
                         mana_value: 2,
                         incarnation: state.objects[&exiled_a].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: exiled_b,
                         owner: PlayerId(0),
                         mana_value: 3,
                         incarnation: state.objects[&exiled_b].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: exiled_c,
                         owner: PlayerId(1),
                         mana_value: 4,
                         incarnation: state.objects[&exiled_c].incarnation,
+                        supplier: None,
                     },
                 ],
                 ..crate::types::game_state::ZoneChangeRecord::test_minimal(
@@ -67689,6 +67760,7 @@ mod tests {
             source_id: source,
             exiled_id: land_card,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let token_rider = ResolvedAbility::new(
@@ -72700,7 +72772,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -72868,6 +72940,7 @@ mod tests {
             exiled_id: exiled,
             source_id: source,
             kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
     }
 
@@ -72893,7 +72966,7 @@ mod tests {
             "CR 305.2b: no land drop left, no offer"
         );
         let lingering =
-            play_instruction(source, Some(land), CastFromZoneDriver::LingeringPermission);
+            play_instruction(source, Some(land), CastFromZoneDriver::PER_OBJECT_LINGERING);
         assert!(
             !optional_effect_is_infeasible(&state, &lingering),
             "a lingering Play grant is not probed"
@@ -73056,7 +73129,7 @@ mod tests {
 
         // A lingering Play grant is always grantable and unprobed.
         let (state, source, _) = play_feasibility_board(Zone::Exile, false);
-        let lingering = play_instruction(source, None, CastFromZoneDriver::LingeringPermission);
+        let lingering = play_instruction(source, None, CastFromZoneDriver::PER_OBJECT_LINGERING);
         assert!(
             !optional_effect_is_infeasible(&state, &lingering),
             "a lingering Play grant with no link is not probed"
@@ -73399,7 +73472,7 @@ mod tests {
         for mode in [CardPlayMode::Cast, CardPlayMode::Play] {
             for driver in [
                 CastFromZoneDriver::DuringResolution,
-                CastFromZoneDriver::LingeringPermission,
+                CastFromZoneDriver::PER_OBJECT_LINGERING,
             ] {
                 let mut ability = ResolvedAbility::new(
                     Effect::CastFromZone {
@@ -73451,7 +73524,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -73948,7 +74021,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -74071,7 +74144,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,

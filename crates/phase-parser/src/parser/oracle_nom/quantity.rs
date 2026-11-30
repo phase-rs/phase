@@ -2329,17 +2329,53 @@ pub(crate) enum PopulationAnaphor {
 /// ("of those cards that …", "of those opponents who …") or a noun that is not
 /// a type word ("of those colors", "of those tokens") declines.
 pub(crate) fn parse_population_anaphor(input: &str) -> OracleResult<'_, PopulationAnaphor> {
-    preceded(
-        tag("of "),
-        alt((
-            value(PopulationAnaphor::Pronoun, tag("them")),
-            map(
-                preceded(alt((tag("those "), tag("these "))), parse_type_filter_word),
-                PopulationAnaphor::Restated,
-            ),
-        )),
-    )
+    preceded(tag("of "), parse_population_referent).parse(input)
+}
+
+/// CR 608.2c: the demonstrative population itself — "them", "those
+/// <noun>", "these <noun>" — without its leading preposition.
+fn parse_population_referent(input: &str) -> OracleResult<'_, PopulationAnaphor> {
+    alt((
+        value(PopulationAnaphor::Pronoun, tag("them")),
+        map(
+            preceded(alt((tag("those "), tag("these "))), parse_type_filter_word),
+            PopulationAnaphor::Restated,
+        ),
+    ))
     .parse(input)
+}
+
+/// CR 608.2c: an object-property aggregate over a demonstrative population —
+/// "the total power of those creatures", "the greatest power among them" —
+/// whose antecedent the caller has proven to be the chain-published set of
+/// `population` objects. A noun naming another population ("those
+/// artifacts") declines. Intentionally unavailable to the context-free
+/// quantity entry points, which cannot tell what "those" names.
+pub(crate) fn parse_restated_population_aggregate_ref<'a>(
+    input: &'a str,
+    population: &TypeFilter,
+) -> OracleResult<'a, QuantityRef> {
+    let (rest, (function, property)) = parse_object_property_aggregate_head(input)?;
+    let (rest, anaphor) = parse_population_referent(rest)?;
+    let restates = match &anaphor {
+        PopulationAnaphor::Pronoun => true,
+        PopulationAnaphor::Restated(type_filter) => type_filter == population,
+    };
+    if !restates {
+        return Err(oracle_err(input));
+    }
+    let source = CardTypeSetSource::TrackedSet {
+        set: TrackedAnaphorSource::ChainSet,
+        caused_by: None,
+        filter: None,
+    };
+    Ok((
+        rest,
+        QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(function, property, source)
+                .expect("tracked populations support every aggregate property"),
+        ),
+    ))
 }
 
 fn parse_object_property_aggregate_head(
@@ -7260,11 +7296,11 @@ fn parse_mana_spent_to_cast_ref(input: &str) -> OracleResult<'_, QuantityRef> {
         ));
     }
 
-    if let Ok((rest, source_filter)) = parse_mana_from_source_spent_to_cast(input) {
+    if let Ok((rest, (source_filter, scope))) = parse_mana_from_source_spent_to_pay(input) {
         return Ok((
             rest,
             QuantityRef::ManaSpentToCast {
-                scope: CastManaObjectScope::SelfObject,
+                scope,
                 metric: CastManaSpentMetric::FromSource { source_filter },
             },
         ));
@@ -7303,16 +7339,52 @@ fn parse_mana_spent_to_cast_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     ))
 }
 
-/// CR 106.3 + CR 601.2h: Parse
-/// "mana from [a/an] <source-filter> [source] spent to cast <self>" and the
-/// "that was spent" variant.
-pub(crate) fn parse_mana_from_source_spent_to_cast(input: &str) -> OracleResult<'_, TargetFilter> {
+/// CR 106.3 + CR 601.2h + CR 602.2b: Parse
+/// "mana from [a/an] <source-filter> [source] spent to cast <self>" (and the
+/// "that was spent" variant) or "... spent to activate this ability", with the
+/// payment it reads.
+fn parse_mana_from_source_spent_to_pay(
+    input: &str,
+) -> OracleResult<'_, (TargetFilter, CastManaObjectScope)> {
     let (rest, _) = tag("mana from ").parse(input)?;
     let (rest, source_filter) = parse_mana_source_filter(rest)?;
-    let (rest, _) = alt((tag(" that was spent to cast "), tag(" spent to cast "))).parse(rest)?;
-    // SelfObject literal retained: this ref form never accepts "that" subjects.
-    let (rest, _scope) = parse_mana_spent_self_subject(rest)?;
-    Ok((rest, source_filter))
+    let (rest, _) = opt(tag(" that was")).parse(rest)?;
+    let (rest, scope) = alt((
+        |i| {
+            let (rest, _) = tag(" spent to cast ").parse(i)?;
+            // SelfObject literal retained: this ref form never accepts "that" subjects.
+            let (rest, _scope) = parse_mana_spent_self_subject(rest)?;
+            Ok((rest, CastManaObjectScope::SelfObject))
+        },
+        preceded(tag(" "), parse_spent_to_activate_this_ability),
+    ))
+    .parse(rest)?;
+    Ok((rest, (source_filter, scope)))
+}
+
+/// CR 602.2b + CR 601.2h: "spent to activate this ability" — the resolving
+/// activation's own payment, the activation counterpart of "spent to cast <self>".
+pub(crate) fn parse_spent_to_activate_this_ability(
+    input: &str,
+) -> OracleResult<'_, CastManaObjectScope> {
+    value(
+        CastManaObjectScope::ResolvingActivation,
+        tag("spent to activate this ability"),
+    )
+    .parse(input)
+}
+
+/// CR 601.2h + CR 602.2b: the payment a "... was spent to <pay>" condition reads:
+/// "spent to cast <subject>" (the subject anaphora selects the cast object) or
+/// "spent to activate this ability".
+pub(crate) fn parse_mana_spent_payment_subject(
+    input: &str,
+) -> OracleResult<'_, CastManaObjectScope> {
+    alt((
+        preceded(tag("spent to cast "), parse_mana_spent_self_subject),
+        parse_spent_to_activate_this_ability,
+    ))
+    .parse(input)
 }
 
 /// CR 106.3 + CR 601.2h: the name-independent head of "using mana produced by
