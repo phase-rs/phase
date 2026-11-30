@@ -553,7 +553,7 @@ fn samut_grants_split_second_to_both_spell_types_and_limits_priority_responses()
             WaitingFor::Priority { player: P1 }
         ));
         assert_live_spell(cast.state(), burn, P0, ty);
-        let (actions, _, _) = legal_actions_for_viewer(cast.state(), P1);
+        let (actions, _, actions_by_object) = legal_actions_for_viewer(cast.state(), P1);
         assert!(!shock_offer(&actions, shock));
         assert!(pyromancer_offer(&actions, pyromancer).is_none());
         let err = cast
@@ -567,12 +567,14 @@ fn samut_grants_split_second_to_both_spell_types_and_limits_priority_responses()
             if message == "Split second prevents activating a non-mana ability"));
         assert!(!cast.state().objects[&pyromancer].tapped);
         assert_eq!(cast.state().stack.len(), 1);
-        let mana = actions
-            .into_iter()
-            .find(|action| {
-                matches!(action, GameAction::TapLandForMana { .. })
-                    && action.source_object() == Some(mountain)
+        let mana = actions_by_object
+            .get(&mountain)
+            .and_then(|actions| {
+                actions
+                    .iter()
+                    .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
             })
+            .cloned()
             .expect("Mountain can still make mana");
         let before = cast.state().players[1].mana_pool.total();
         cast.act(mana).unwrap();
