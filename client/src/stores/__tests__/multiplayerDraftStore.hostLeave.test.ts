@@ -138,7 +138,7 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
 });
 
 vi.mock("../../adapter/p2p-draft-guest", async () => {
-  const persistence = await import("../../services/draftPersistence");
+  const { withActiveDraftPointer } = await import("../../services/draftPersistence");
   return {
     P2PDraftGuest: vi.fn().mockImplementation(function (
       _peer: unknown,
@@ -146,14 +146,25 @@ vi.mock("../../adapter/p2p-draft-guest", async () => {
       _conn: unknown,
       connection: { roomCode?: string; displayName?: string },
     ) {
+      let listener: ((event: unknown) => void) | null = null;
       const instance = {
-        onEvent: () => () => {},
+        onEvent: (l: (event: unknown) => void) => {
+          listener = l;
+          return () => { listener = null; };
+        },
+        // Like the real guest, hand the committed pointer to the lifecycle
+        // owner, which publishes it, inside the recovery-pointer transaction.
         initialize: vi.fn(async () => {
-          persistence.saveActiveDraftGuest({
-            roomCode: connection?.roomCode ?? "GGGGG",
-            displayName: connection?.displayName ?? "G",
-            hostPeerId,
-          });
+          await withActiveDraftPointer((recovery) => listener?.({
+            type: "recoveryCommitted",
+            pointer: {
+              roomCode: connection?.roomCode ?? "GGGGG",
+              displayName: connection?.displayName ?? "G",
+              hostPeerId,
+              capabilityId: `capability-${hostPeerId}`,
+            },
+            recovery,
+          }));
         }),
         leave: vi.fn(async () => {}),
         dispose: vi.fn(),
@@ -193,6 +204,11 @@ import {
   inspectActiveDraftPod,
   loadDraftHostSession,
 } from "../../services/draftPersistence";
+
+/** The session the tagged host loader yields, or `null` where the untagged loader returned `null`. */
+function loadedSession(result: Awaited<ReturnType<typeof loadDraftHostSession>>) {
+  return "session" in result ? result.session : null;
+}
 
 function hostConfig(persistenceId: string, signal?: AbortSignal) {
   return {
@@ -234,7 +250,7 @@ async function openHost(persistenceId: string, roomCode: string, signal?: AbortS
     .resolves.toEqual({ status: "opened" });
   // Antecedent: the pod's durable record and locator exist before it is left.
   expect(locator()).toBe(`${persistenceId}/${roomCode}`);
-  expect(await loadDraftHostSession(persistenceId)).not.toBeNull();
+  expect(loadedSession(await loadDraftHostSession(persistenceId))).not.toBeNull();
 }
 
 function startB(kind: "host" | "guest") {
@@ -347,9 +363,9 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
       await flush();
 
       expect(fakeHost("XXAAA").terminateDraft).toHaveBeenCalledOnce();
-      expect(await loadDraftHostSession("pod-X")).toBeNull();
+      expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
       expect(locator()).toBe(bKind === "host" ? "pod-B/BBHHH" : "absent");
-      if (bKind === "host") expect(await loadDraftHostSession("pod-B")).not.toBeNull();
+      if (bKind === "host") expect(loadedSession(await loadDraftHostSession("pod-B"))).not.toBeNull();
       expectBLive(bKind);
     });
 
@@ -368,7 +384,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
 
       expect(fakeHost("XXAAA").terminateDraft).toHaveBeenCalledOnce();
       expect(fakeHost("XXAAA").dispose).toHaveBeenCalledOnce();
-      expect(await loadDraftHostSession("pod-X")).toBeNull();
+      expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
       expect(locator()).toBe(bKind === "host" ? "pod-B/BBHHH" : "absent");
       expectBLive(bKind);
     });
@@ -391,9 +407,9 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await flush();
 
     expect(fakeHost("XXAAA").terminateDraft).toHaveBeenCalledOnce();
-    expect(await loadDraftHostSession("pod-X")).toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
     expect(locator()).toBe("pod-B/BBHHH");
-    expect(await loadDraftHostSession("pod-B")).not.toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-B"))).not.toBeNull();
     expectBLive("host");
   });
 
@@ -418,7 +434,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await flush();
 
     expect(locator()).toBe("absent");
-    expect(await loadDraftHostSession("pod-X")).toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
     expectBLive("guest");
   });
 
@@ -458,7 +474,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
 
       expect(fakeHost("SSXXX").terminateDraft).toHaveBeenCalledOnce();
       expect(locator()).toBe("pod-S/SSBBB");
-      expect((await loadDraftHostSession("pod-S"))?.roomCode).toBe("SSBBB");
+      expect(loadedSession(await loadDraftHostSession("pod-S"))?.roomCode).toBe("SSBBB");
       const s = useMultiplayerDraftStore.getState();
       expect({ role: s.role, phase: s.phase, roomCode: s.roomCode }).toEqual({ role: "host", phase: "lobby", roomCode: "SSBBB" });
       expect(fakeHost("SSBBB").terminateDraft).not.toHaveBeenCalled();
@@ -474,7 +490,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await vi.waitFor(() => expect(probe.gameTerminateEntered).toBe(1));
     await expectParked(leaving);
 
-    // No route abort: X is still `activeHostAdapter` when B's own `hostDraft`
+    // No route abort: X is still the installed host when B's own `hostDraft`
     // call detaches it directly (`hostDraft`'s own entry, not `abortOwner`).
     const hostTerm = hold("host");
     probe.hostRoomCodes.push("DDBBB");
@@ -494,7 +510,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
 
     expect(fakeHost("DDAAA").terminateDraft).toHaveBeenCalledOnce();
     expect(locator()).toBe("pod-D/DDBBB");
-    expect((await loadDraftHostSession("pod-D"))?.roomCode).toBe("DDBBB");
+    expect(loadedSession(await loadDraftHostSession("pod-D"))?.roomCode).toBe("DDBBB");
     const s = useMultiplayerDraftStore.getState();
     expect({ role: s.role, phase: s.phase, roomCode: s.roomCode }).toEqual({ role: "host", phase: "lobby", roomCode: "DDBBB" });
     expect(fakeHost("DDBBB").terminateDraft).not.toHaveBeenCalled();
@@ -505,7 +521,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     // X never reaches "opened": its own `P2PDraftHost.initialize()` is parked,
     // then rejects, so this is `hostDraft`'s own initialization-failure
     // `finally` -- not `leave`'s direct dispose and not a route abort -- that
-    // first nulls `activeHostAdapter`/`activeHostPersistenceId` for X.
+    // first detaches X as the installed host.
     probe.hostRoomCodes.push("XXAAA");
     const initGate = gate();
     probe.hostInitializeGate = initGate.promise.then(() => {
@@ -553,7 +569,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await flush();
 
     expect(locator()).toBe("pod-X/XXBBB");
-    expect((await loadDraftHostSession("pod-X"))?.roomCode).toBe("XXBBB");
+    expect(loadedSession(await loadDraftHostSession("pod-X"))?.roomCode).toBe("XXBBB");
     const s = useMultiplayerDraftStore.getState();
     expect({ role: s.role, phase: s.phase, roomCode: s.roomCode }).toEqual({ role: "host", phase: "lobby", roomCode: "XXBBB" });
     expect(fakeHost("XXAAA").dispose).toHaveBeenCalledOnce();
@@ -570,7 +586,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await useMultiplayerDraftStore.getState().leave(false);
 
     expect(locator()).toBe("pod-X/XXAAA");
-    expect(await loadDraftHostSession("pod-X")).not.toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).not.toBeNull();
   });
 
   it("disposes a left host once when leave(false) is called twice on it", async () => {
@@ -580,7 +596,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await Promise.all([first, second]);
 
     expect(fakeHost("XXAAA").terminateDraft).toHaveBeenCalledOnce();
-    expect(await loadDraftHostSession("pod-X")).toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
     expect(locator()).toBe("absent");
   });
 
@@ -588,7 +604,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await openHost("pod-X", "XXAAA");
     await useMultiplayerDraftStore.getState().leave(false);
     expect(fakeHost("XXAAA").terminateDraft).toHaveBeenCalledOnce();
-    expect(await loadDraftHostSession("pod-X")).toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).toBeNull();
     expect(locator()).toBe("absent");
     const s = useMultiplayerDraftStore.getState();
     expect({ role: s.role, phase: s.phase }).toEqual({ role: null, phase: "idle" });
@@ -598,7 +614,7 @@ describe("leave(false) of a host finishes ending it when a newer session takes t
     await openHost("pod-X", "XXAAA");
     await useMultiplayerDraftStore.getState().leave(true);
     expect(fakeHost("XXAAA").terminateDraft).not.toHaveBeenCalled();
-    expect(await loadDraftHostSession("pod-X")).not.toBeNull();
+    expect(loadedSession(await loadDraftHostSession("pod-X"))).not.toBeNull();
     expect(locator()).toBe("pod-X/XXAAA");
   });
 });

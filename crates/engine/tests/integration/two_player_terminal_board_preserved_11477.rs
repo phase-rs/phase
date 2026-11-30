@@ -4,7 +4,7 @@
 //!
 //! Under CR 104.1, a two-player game ends immediately when a player wins or
 //! loses. CR 800.4a ("all objects owned by that player leave the game...") is
-//! an optional multiplayer continuation rule ("Unlike two-player games,
+//! a multiplayer continuation rule ("Unlike two-player games,
 //! multiplayer games can continue after one or more players have left the game",
 //! CR 800.4) and does not dismantle the terminal battlefield state of a 1v1 game.
 

@@ -53,6 +53,7 @@ use engine::types::zones::{EtbTapState, Zone};
 fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token: ObjectId) {
     let ability = ResolvedAbility::new(
         Effect::ChangeZoneAll {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
             origin: Some(Zone::Exile),
             destination: Zone::Battlefield,
             target: TargetFilter::ExiledBySource,
@@ -60,6 +61,7 @@ fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token
             enter_tapped: EtbTapState::Tapped,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -131,6 +133,7 @@ fn mechtitan_core_returns_exiled_pile_tapped_after_token_leaves() {
             exiled_id: exiled,
             source_id: core,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
     }
     // A control card exiled by a DIFFERENT source must never come back.
@@ -146,6 +149,7 @@ fn mechtitan_core_returns_exiled_pile_tapped_after_token_leaves() {
         exiled_id: unrelated,
         source_id: other_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 
     install_mechtitan_return_trigger(state, core, token);

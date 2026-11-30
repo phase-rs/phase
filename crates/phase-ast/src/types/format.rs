@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU8;
 
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +86,50 @@ impl DeckCopyLimit {
             (DeckCopyLimit::UpTo(_), DeckCopyLimit::Unlimited) => true,
             (DeckCopyLimit::Unlimited, DeckCopyLimit::UpTo(_)) => false,
             (DeckCopyLimit::UpTo(n), DeckCopyLimit::UpTo(m)) => n <= m,
+        }
+    }
+}
+
+/// CR 903.5a: A per-card deck-construction maximum-size override. The
+/// Commander maximum ("the minimum deck size and the maximum deck size are
+/// both 100") is lifted by a face whose rules text prints a maximum-size
+/// override — either the Class A sentence ("A deck with this commander has
+/// no maximum deck size", Whtz, the Bibliophile) or the Class B sentence
+/// ("your starting deck can contain any number of cards beyond the maximum
+/// deck size", The Covert Blue Mage). `None` on the face means no override.
+///
+/// A new enum rather than a sibling of [`DeckCopyLimit`]: the copy-count
+/// axis (CR 100.2a / CR 903.5b) cannot absorb a size-ceiling axis (CR 903.5a)
+/// without conflating rule sections. Exhaustive `match` everywhere — no
+/// wildcards — so a future variant forces every consumer through review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum DeckSizeOverride {
+    NoMaximum,
+}
+
+/// CR 903.4b: a commander's ability to choose its color before the game begins.
+///
+/// Clara Oswald, The Prismatic Piper and Faceless One print the paragraph "If ~ is your
+/// commander, choose a color before the game begins. ~ is the chosen color." Under CR 903.4b
+/// the choice applies during deck construction and throughout the game, and it affects the
+/// commander's color identity. CR 607.2p links the choice to the characteristic-defining
+/// ability printed with it in the same paragraph ("~ is the chosen color").
+///
+/// `Colors(n)` counts the colors the ability has its player choose. A printing that chooses
+/// more colors is `Colors(n)` with a larger `n`, never a sibling variant; a different kind of
+/// pre-game identity choice would be a new variant. The type never holds a chosen color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PregameColorChoice {
+    Colors(NonZeroU8),
+}
+
+impl PregameColorChoice {
+    /// The number of colors this ability has its player choose.
+    pub fn color_count(self) -> usize {
+        match self {
+            PregameColorChoice::Colors(count) => usize::from(count.get()),
         }
     }
 }
@@ -221,6 +266,42 @@ mod tests {
         assert_eq!(parsed, DeckCopyLimit::Unlimited);
         let parsed: DeckCopyLimit = serde_json::from_str(r#"{"type":"UpTo","data":9}"#).unwrap();
         assert_eq!(parsed, DeckCopyLimit::UpTo(9));
+    }
+
+    #[test]
+    fn deck_size_override_serializes_as_tagged_union() {
+        // Unit variant emits {"type": "..."} with no "data" field — the same
+        // tagged shape as DeckCopyLimit::Unlimited. Consumers switch on
+        // `.type`, never destructure `.data` unconditionally.
+        let no_maximum = serde_json::to_string(&DeckSizeOverride::NoMaximum).unwrap();
+        assert_eq!(no_maximum, r#"{"type":"NoMaximum"}"#);
+
+        // Round-trips.
+        let parsed: DeckSizeOverride = serde_json::from_str(r#"{"type":"NoMaximum"}"#).unwrap();
+        assert_eq!(parsed, DeckSizeOverride::NoMaximum);
+    }
+
+    #[test]
+    fn pregame_color_choice_serializes_as_tagged_union() {
+        // CR 903.4b: the choice count rides in `data`, the sibling markers'
+        // adjacently tagged shape (DeckCopyLimit::UpTo(7) is {"type":"UpTo","data":7}).
+        let one_color = PregameColorChoice::Colors(NonZeroU8::MIN);
+        let serialized = serde_json::to_string(&one_color).unwrap();
+        assert_eq!(serialized, r#"{"type":"Colors","data":1}"#);
+
+        // Round-trips.
+        let parsed: PregameColorChoice = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(parsed, one_color);
+
+        // Choosing zero colors is unrepresentable, so such a payload never loads.
+        let zero_colors =
+            serde_json::from_str::<PregameColorChoice>(r#"{"type":"Colors","data":0}"#);
+        assert!(
+            zero_colors.is_err(),
+            "a zero-color choice must not deserialize, got: {zero_colors:?}"
+        );
+
+        assert_eq!(one_color.color_count(), 1);
     }
 
     #[test]

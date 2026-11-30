@@ -1,0 +1,30 @@
+Frozen predecessor-writer fixture for #11393. Calming Verse is paused at
+P1's choice of which Umbra armor replaces destruction of their Courser of
+Kruphix (object 3). The offered sources are Hyena Umbra (4) and Spider
+Umbra (5). The wire has one AbilityContinuation frame and a pending inline
+Destroy of object 3 by Calming Verse (7). It has no BatchDelivery frame.
+
+Writer commit: cddec394aae8bbf541107f4cff69f7d07df97875
+Test-only writer source SHA-256: 70c777d9c626bca0ae8f6fb91364dc34f3801691ee194923e349cb0bf4d22fb0
+Fixture SHA-256: e9eddb36640510e7c979392872fad0e99d4c7e29d658001500bbe22615d70431
+
+The integration test issue_11393_destroy_instruction_boundaries::
+calming_verse_resumes_the_second_instruction_once_after_an_umbra_choice
+cast the printed spell and passed priority from both players. Its
+temporary PHASE_11393_INLINE_CALMING_SAVE writer verified the live prompt
+and absence of an active batch before writing the unmodified bytes from
+serde_json::to_vec(&PersistedGameState::capture(state.clone())). As in the
+test, the two printed Auras were attached during setup to leave the real
+spell and replacement actions under test.
+
+Test invocation on the predecessor, with PHASE_11393_INLINE_CALMING_SAVE
+set to the local output path:
+
+  cargo test --offline --locked -j 1 -p phase-engine --features test-support --test integration_4 issue_11393_destroy_instruction_boundaries -- --nocapture --test-threads=4
+
+The writer reached the replacement choice and captured this fixture.
+A separate run on cddec394a verified the resumed outcome after correcting
+the test's ledger assertion. Choosing Hyena Umbra moves it first,
+then the caster's Courser and Spider Umbra go to the graveyard once.
+The opposing Courser stays on the battlefield, and Chainsaw has one
+rev counter at priority. Preserve these bytes as written by that engine.

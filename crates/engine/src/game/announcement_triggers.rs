@@ -116,8 +116,8 @@ fn claim_indices(
         .extend(occurrences);
 }
 
-/// Records that an ordinary collector outside this module (a paused cost span)
-/// already collected `events[start..end]`, so announcement staging at the end
+/// Records that an ordinary collector outside this module (a paused cost span, or
+/// `copy_spell`'s inline `SpellCopied` collection) already collected `events[start..end]`, so announcement staging at the end
 /// of the action does not collect them a second time.
 pub(crate) fn claim_ordinary_collected_span(
     state: &mut GameState,
@@ -149,6 +149,7 @@ fn retained_by_cost_owners(state: &GameState) -> Vec<GameEvent> {
         Some(
             PendingCostMoveResume::WardSacrificePayment { .. }
             | PendingCostMoveResume::ReplacementMayCost { .. }
+            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
             | PendingCostMoveResume::Foretell { .. }
             | PendingCostMoveResume::CollectEvidencePayment { .. }
             | PendingCostMoveResume::UnlessBouncePayment { .. }
@@ -157,6 +158,7 @@ fn retained_by_cost_owners(state: &GameState) -> Vec<GameEvent> {
             | PendingCostMoveResume::LoyaltyActivation { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
             | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
+            | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. },
         )
         | None => {}
@@ -188,6 +190,42 @@ fn announcement_owned_from(state: &GameState, start: usize) -> Option<usize> {
     Some(start.max(owned_from))
 }
 
+enum InlineTriggerCustody {
+    Unowned,
+    Announcement(usize),
+    CombatDamage,
+}
+
+impl InlineTriggerCustody {
+    fn read(state: &GameState, start: usize) -> Self {
+        if state.combat_damage_batch_parked() {
+            Self::CombatDamage
+        } else {
+            announcement_owned_from(state, start).map_or(Self::Unowned, Self::Announcement)
+        }
+    }
+
+    fn unowned_end(&self, start: usize, events_len: usize) -> usize {
+        match self {
+            Self::Unowned => events_len,
+            Self::Announcement(from) => (*from).min(events_len),
+            Self::CombatDamage => start,
+        }
+    }
+}
+
+/// Whether the entire instruction span is available to an ordinary collector,
+/// without staging an announcement or running its immediate mana triggers.
+pub(crate) fn ordinary_resolution_owns_inline_trigger_span(
+    state: &GameState,
+    start: usize,
+    events_len: usize,
+) -> bool {
+    !state.payment_transaction_replay
+        && state.payment_transaction.is_none()
+        && InlineTriggerCustody::read(state, start).unowned_end(start, events_len) == events_len
+}
+
 /// CR 601.2h + CR 602.2b + CR 603.3 + CR 605.4a: the entry for a collector
 /// that scans `events[start..]` of the current action buffer inline (a
 /// resolution choice, a mana-colour choice, a change-zone iteration). Under a
@@ -204,17 +242,24 @@ fn announcement_owned_from(state: &GameState, start: usize) -> Option<usize> {
 /// the carrier holds until the announcement's drain; classifying the span's
 /// contexts through `triggers::partition_collected_mana_frame_contexts` is the
 /// follow-up route.
+///
+/// An inline span has two owners: the live announcement, which stages it into
+/// its carrier here, and a parked combat damage batch, which takes custody of its
+/// answering action's events at that action's boundary
+/// (`combat_damage::take_answer_events_into_batch`). Nothing is staged here for
+/// the batch; the caller collects nothing inline, and the batch's one placement
+/// collects those events once it completes (CR 510.2 + CR 510.3a + CR 603.3b).
 pub(crate) fn take_inline_trigger_span(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     start: usize,
 ) -> std::ops::Range<usize> {
-    let Some(owned_from) = announcement_owned_from(state, start) else {
-        return start..events.len();
-    };
-    triggers::resolve_tap_mana_triggers_inline(state, events, start);
-    stage_announcement_trigger_events(state, events, start);
-    start..owned_from.min(events.len())
+    let custody = InlineTriggerCustody::read(state, start);
+    if matches!(custody, InlineTriggerCustody::Announcement(_)) {
+        triggers::resolve_tap_mana_triggers_inline(state, events, start);
+        stage_announcement_trigger_events(state, events, start);
+    }
+    start..custody.unowned_end(start, events.len())
 }
 
 /// CR 601.2c + CR 603.2: stage a spell's announcement triggers while
@@ -575,6 +620,7 @@ fn take_completed_cast_prefix(state: &mut GameState, owner: PendingCastOwner) ->
             PendingCostMoveResume::SacrificeForCost { .. }
             | PendingCostMoveResume::WardSacrificePayment { .. }
             | PendingCostMoveResume::ReplacementMayCost { .. }
+            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
             | PendingCostMoveResume::Foretell { .. }
             | PendingCostMoveResume::CollectEvidencePayment { .. }
             | PendingCostMoveResume::UnlessBouncePayment { .. }
@@ -584,6 +630,7 @@ fn take_completed_cast_prefix(state: &mut GameState, owner: PendingCastOwner) ->
             | PendingCostMoveResume::LoyaltyActivation { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
+            | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. },
         )
         | None => Vec::new(),

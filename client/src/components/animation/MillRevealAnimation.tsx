@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import { useEffect, useRef } from "react";
 
+import { batchGapMs, type BatchTiming } from "../../animation/batchTiming.ts";
 import {
   ResolvedAnimationImage,
   type AnimationImageSnapshot,
@@ -14,30 +15,35 @@ export interface MillCard {
 
 interface MillRevealAnimationProps {
   cards: MillCard[];
-  /** The first card's place in its step's mill order, which staggers it. */
-  startIndex?: number;
+  /** Where this reveal's first card falls in its step's mill batch. */
+  timing: BatchTiming;
   from: { x: number; y: number };
   to: { x: number; y: number };
+  /** Scales the flight, and the stagger's base, when presentation runs faster than 1. */
+  timeScale?: number;
   onComplete: () => void;
 }
 
 const CARD_WIDTH = 80;
 const CARD_HEIGHT = 112;
-const STAGGER_MS = 80;
+/** The gap between consecutive milled cards, before the step compresses it. */
+const MILL_STAGGER_MS = 80;
 const FLIGHT_DURATION = 0.35;
 
 function MillCardElement({
   card,
   from,
   to,
-  index,
+  delayMs,
+  flightMs,
   isLast,
   onComplete,
 }: {
   card: MillCard;
   from: { x: number; y: number };
   to: { x: number; y: number };
-  index: number;
+  delayMs: number;
+  flightMs: number;
   isLast: boolean;
   onComplete: () => void;
 }) {
@@ -48,7 +54,7 @@ function MillCardElement({
   const glowColor = card.colors.length > 0
     ? card.colors[0]
     : "#6366f1";
-  const delay = index * (STAGGER_MS / 1000);
+  const delay = delayMs / 1000;
 
   const midX = (from.x + to.x) / 2;
   const midY = Math.min(from.y, to.y) - 60;
@@ -68,7 +74,7 @@ function MillCardElement({
         opacity: [0, 1, 0],
       }}
       transition={{
-        duration: FLIGHT_DURATION,
+        duration: flightMs / 1000,
         delay,
         ease: "easeInOut",
         times: [0, 0.4, 1],
@@ -137,7 +143,7 @@ function MillCardElement({
             `0 0 8px ${glowColor}66`,
           ],
         }}
-        transition={{ duration: FLIGHT_DURATION, delay, times: [0, 0.4, 1] }}
+        transition={{ duration: flightMs / 1000, delay, times: [0, 0.4, 1] }}
         style={{
           position: "absolute",
           inset: 0,
@@ -151,17 +157,37 @@ function MillCardElement({
 
 export function MillRevealAnimation({
   cards,
-  startIndex = 0,
+  timing,
   from,
   to,
+  timeScale = 1,
   onComplete,
 }: MillRevealAnimationProps) {
   const completedRef = useRef(false);
   const displayedCards = cards;
+  // One gap, compressed so this batch's last card still leaves inside the
+  // step's first half; the rule itself lives in batchTiming.
+  const gapMs = batchGapMs(MILL_STAGGER_MS, timing, timeScale);
+  const lastIndex = Math.max(0, timing.index + displayedCards.length - 1);
+  // Departures count from the step's start. A card presented after its turn
+  // leaves at once; one that leaves late flies faster, so it also lands inside
+  // the step.
+  const elapsedMs = timing.elapsedMs ?? 0;
+  const movementOf = (index: number) => {
+    const departureMs = Math.max(index * gapMs, elapsedMs);
+    return {
+      delayMs: departureMs - elapsedMs,
+      flightMs: Math.max(
+        0,
+        Math.min(FLIGHT_DURATION * 1000 * timeScale, timing.stepMs - departureMs),
+      ),
+    };
+  };
+  const last = movementOf(lastIndex);
+  const expectedMs = last.delayMs + last.flightMs + 500;
 
   // Safety timeout: if onAnimationComplete never fires, clean up after expected duration + buffer
   useEffect(() => {
-    const expectedMs = (startIndex + displayedCards.length - 1) * STAGGER_MS + FLIGHT_DURATION * 1000 + 500;
     const timer = setTimeout(() => {
       if (!completedRef.current) {
         completedRef.current = true;
@@ -169,7 +195,7 @@ export function MillRevealAnimation({
       }
     }, expectedMs);
     return () => clearTimeout(timer);
-  }, [displayedCards.length, onComplete, startIndex]);
+  }, [onComplete, expectedMs]);
 
   const handleComplete = () => {
     if (!completedRef.current) {
@@ -186,7 +212,7 @@ export function MillRevealAnimation({
           card={card}
           from={from}
           to={to}
-          index={startIndex + i}
+          {...movementOf(timing.index + i)}
           isLast={i === displayedCards.length - 1}
           onComplete={handleComplete}
         />
