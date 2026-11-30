@@ -52,6 +52,7 @@ fn graveyard_split_card_cast_offers_face_choice_for_affordable_half() {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
                 alt_ability_cost: None,
             });
     }
@@ -110,6 +111,7 @@ fn exiled_split_card_free_cast_permission_stays_free_after_face_choice() {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
                 alt_ability_cost: None,
             });
     }

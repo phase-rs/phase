@@ -3095,7 +3095,7 @@ pub struct AttachmentSnapshot {
 /// CR 603.10a + CR 607.2a: Snapshot of a single card linked as "exiled with"
 /// a source at the instant before that source leaves the battlefield.
 /// Readers that consult the live card gate on [`Self::is_still_exiled`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct LinkedExileSnapshot {
     pub exiled_id: ObjectId,
     pub owner: PlayerId,
@@ -3107,6 +3107,46 @@ pub struct LinkedExileSnapshot {
     /// no live object has (fail-closed, mirroring `CostPaidObjectSnapshot`).
     #[serde(default = "crate::types::ability::legacy_incarnation")]
     pub incarnation: u64,
+    /// CR 607.5 + CR 607.2a: the exile's ability provenance, copied from
+    /// the link. `None` is unattributed (e.g. costs, replacement effects,
+    /// or saves predating the field), not a known granted supplier.
+    /// See [`crate::game::game_object::ExileSupplier`] for attributed exiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<crate::game::game_object::ExileSupplier>,
+}
+
+/// CR 607.5: the `supplier` is attribution metadata read by a pile reader, not part of
+/// what a position is. It carries the exiling object's incarnation and copy-effect ids,
+/// which advance every cycle of a loop, so comparing it would make two otherwise
+/// identical positions of a repeating game differ (loop detection compares
+/// `GameState`s). Everything else about the card compares.
+impl PartialEq for LinkedExileSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let LinkedExileSnapshot {
+            exiled_id,
+            owner,
+            mana_value,
+            incarnation,
+            supplier: _,
+        } = self;
+        *exiled_id == other.exiled_id
+            && *owner == other.owner
+            && *mana_value == other.mana_value
+            && *incarnation == other.incarnation
+    }
+}
+
+/// See the `PartialEq` of [`LinkedExileSnapshot`]: the `supplier` is not part of a position.
+impl PartialEq for ExileLink {
+    fn eq(&self, other: &Self) -> bool {
+        let ExileLink {
+            exiled_id,
+            source_id,
+            kind,
+            supplier: _,
+        } = self;
+        *exiled_id == other.exiled_id && *source_id == other.source_id && *kind == other.kind
+    }
 }
 
 impl LinkedExileSnapshot {
@@ -4088,11 +4128,16 @@ pub enum LookGrant {
     Player { player: PlayerId },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct ExileLink {
     pub exiled_id: ObjectId,
     pub source_id: ObjectId,
     pub kind: ExileLinkKind,
+    /// CR 607.5 + CR 607.2a: the resolving ability's provenance, for readers
+    /// that scope the linked pile to their own pair. `None` means no
+    /// attributable activated or triggered ability made the exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<crate::game::game_object::ExileSupplier>,
 }
 
 /// CR 702.xxx: Paradigm (Strixhaven) first-resolution record.
@@ -45696,6 +45741,9 @@ impl GameState {
                 owner: _,
                 mana_value: _,
                 incarnation,
+                // Attribution metadata, not part of a position (see the manual
+                // `PartialEq` on `LinkedExileSnapshot`).
+                supplier: _,
             } in snapshots
             {
                 f(*exiled_id, incarnation);
@@ -61579,6 +61627,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 owner: PlayerId(0),
                 mana_value: 0,
                 incarnation,
+                supplier: None,
             };
             record.attachments = vec![attachment.clone()];
             record.linked_exile_snapshot = vec![linked.clone()];
@@ -71168,6 +71217,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         };
         let json = serde_json::to_string(&link).unwrap();
         let deserialized: ExileLink = serde_json::from_str(&json).unwrap();
@@ -73509,6 +73559,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         state.pending_trigger = Some(Box::new(PendingTrigger {
             source_id: ObjectId(5),
