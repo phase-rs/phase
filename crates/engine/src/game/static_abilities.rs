@@ -2038,7 +2038,7 @@ fn transient_player_protection_from(
                 _ => continue,
             };
             if crate::game::keywords::source_matches_protection_target_for_player(
-                quality, player_id, source,
+                state, quality, player_id, source,
             ) {
                 return true;
             }
@@ -2334,9 +2334,10 @@ pub fn player_protection_from_object_with_source_name(
                 | ProtectionTarget::ChosenPlayer
                 | ProtectionTarget::Filter(_)
                 | ProtectionTarget::FromPlayer(_)
+                | ProtectionTarget::RingBearers
                 | ProtectionTarget::EachColor(_) => source.is_some_and(|source_obj| {
                     crate::game::keywords::source_matches_protection_target_for_player(
-                        target, player_id, source_obj,
+                        state, target, player_id, source_obj,
                     )
                 }),
             };
@@ -2444,6 +2445,7 @@ fn all_matching_player_protections(
                 _ => continue,
             };
             if let Some(resolved) = crate::game::keywords::matching_protection_quality(
+                state,
                 quality,
                 crate::game::keywords::ProtectionBearer::Player(player_id),
                 source_ref,
@@ -2554,6 +2556,11 @@ fn all_matching_player_protections(
                 // inert like the arms above (no quality to resolve). Object-level
                 // sets expand through `keywords::resolve_granted_protection`.
                 ProtectionTarget::EachColor(_) => None,
+                // CR 701.54b: the designation reads the same way for a player
+                // bearer as for an object (`keywords::matching_protection_quality`).
+                ProtectionTarget::RingBearers => source_ref
+                    .is_ring_bearer(state)
+                    .then_some(MatchedProtectionQuality::RingBearers),
             };
             if let Some(quality) = matched {
                 if !out.contains(&quality) {

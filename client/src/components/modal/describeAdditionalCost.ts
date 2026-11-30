@@ -39,6 +39,48 @@ export function describeAdditionalCost(
   }
 }
 
+/**
+ * CR 118.9: Display copy for the non-mana alternative cost a during-resolution
+ * cast offer pays instead of the spell's mana cost (Amped Raptor's energy, The
+ * Infamous Cruelclaw's discard, Bismuth Mindrender's life), phrased to follow
+ * "by". Like `describeAdditionalCost`, it maps the engine's typed cost to copy
+ * and computes nothing.
+ */
+export function describeAlternativeCastCost(
+  cost: SerializedAbilityCost,
+  t: TFunction<"game">,
+): string {
+  switch (cost.type) {
+    case "PayEnergy": {
+      const amount = fixedAmount(cost.amount);
+      if (amount !== null) return t("cascadeChoice.altCostEnergyAmount", { amount });
+      return isSelfManaValue(cost.amount)
+        ? t("cascadeChoice.altCostEnergyManaValue")
+        : t("cascadeChoice.altCostGeneric");
+    }
+    case "PayLife": {
+      const amount = fixedAmount(cost.amount);
+      if (amount !== null) return t("cascadeChoice.altCostLifeAmount", { amount });
+      return isSelfManaValue(cost.amount)
+        ? t("cascadeChoice.altCostLifeManaValue")
+        : t("cascadeChoice.altCostGeneric");
+    }
+    case "Discard":
+      return fixedAmount(cost.count) === 1
+        ? t("cascadeChoice.altCostDiscard")
+        : t("cascadeChoice.altCostGeneric");
+    default:
+      return t("cascadeChoice.altCostGeneric");
+  }
+}
+
+/** Whether the engine sent a `QuantityExpr` reading the spell's own mana value. */
+function isSelfManaValue(amount: unknown): boolean {
+  if (typeof amount !== "object" || amount === null) return false;
+  const expr = amount as { type?: unknown; qty?: { type?: unknown } };
+  return expr.type === "Ref" && expr.qty?.type === "SelfManaValue";
+}
+
 /** The engine-provided number of a `QuantityExpr` the engine sent as `Fixed`. */
 function fixedAmount(amount: unknown): number | null {
   if (

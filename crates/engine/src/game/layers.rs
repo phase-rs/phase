@@ -58,7 +58,7 @@ use crate::types::game_state::{
     DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
 use crate::types::layers::{
     ActiveContinuousEffect, Layer, ProtectionGrantOccurrence, ProtectionRiderGrant,
@@ -869,6 +869,9 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
                         single_use_group,
                         single_use: true,
                         ..
+                    } => *single_use_group,
+                    CastingPermission::ExileWithAltCost {
+                        single_use_group, ..
                     } => *single_use_group,
                     _ => None,
                 })
@@ -5655,6 +5658,7 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::InTrackedSet { .. }
         | FilterProp::HasColor { .. }
@@ -9685,6 +9689,10 @@ fn expand_granted_activated_abilities(
                     host_source_id,
                     recipient_controller,
                 );
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
+                let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
+                let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids
                     .iter()
                     .copied()
@@ -9862,6 +9870,10 @@ fn expand_granted_triggered_abilities(
                     host_source_id,
                     recipient_controller,
                 );
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
+                let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
+                let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids
                     .iter()
                     .copied()
@@ -10213,19 +10225,23 @@ pub(crate) fn transient_gate_conditions(
         .chain(tce.condition.as_ref())
 }
 
-/// CR 611.2a + CR 500.7: whether a granted-turn window still holds — the
-/// single authority for the `UntilEndOfGrantedTurn` reading, shared by
-/// liveness (`transient_effect_is_live`) and both
-/// `transient_grants_static_mode_to_*` queries. The window holds exactly
-/// while its bound turn is the turn in progress (mirrors the
-/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); an unbound
-/// anaphor never holds (fail-closed). Every other duration holds here —
-/// this predicate answers only the granted-turn window.
+/// CR 611.2a + CR 500.7: whether granted turn `turn` is the turn in progress —
+/// the single authority for every `UntilEndOfGrantedTurn` reading (transient
+/// durations and stored restrictions alike). The window holds exactly while
+/// its bound turn is `current_extra_turn` (mirrors the
+/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); `None` or the
+/// default id (which `begin_next_turn` never binds) never holds
+/// (fail-closed).
+pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTurnId>) -> bool {
+    turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
+}
+
+/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
+/// still holds. Every other duration holds here — this predicate answers only
+/// the granted-turn window.
 pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
-        Duration::UntilEndOfGrantedTurn { turn } => {
-            turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
-        }
+        Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
         _ => true,
     }
 }
@@ -10523,10 +10539,13 @@ fn apply_combat_assignment_rule_effects_filtered(
         let condition_controller = combat_effect_condition_controller(state, &effect);
         let ctx =
             FilterContext::from_source_with_controller(effect.source_id, condition_controller);
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+        let scan_ctx = ctx.scoped_to(&pile);
         let affected_ids: Vec<ObjectId> = scan_ids
             .iter()
             .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &ctx))
+            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
             .filter(|&&id| {
                 effect.condition.as_ref().is_none_or(|condition| {
                     evaluate_condition_with_recipient(
@@ -12875,13 +12894,16 @@ fn apply_continuous_effect_filtered(
             condition_uses_recipient
                 || evaluate_condition(state, condition, condition_controller, effect.source_id)
         });
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+        let scan_ctx = ctx.scoped_to(&pile);
         newly_affected_ids = scan_ids
             .iter()
             // Incremental fast path: re-apply only to the freshly-entered objects.
             // The rest of the battlefield was not reset and keeps its prior derived
             // values, so re-applying to it would double-apply.
             .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &ctx))
+            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
             .filter(|&&id| {
                 non_recipient_condition_passes
                     && effect.condition.as_ref().is_none_or(|condition| {
@@ -23022,6 +23044,7 @@ mod tests {
             exiled_id: exiled,
             source_id: host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         state.layers_dirty.mark_full();
@@ -24234,6 +24257,7 @@ mod tests {
             exiled_id: material,
             source_id: locus,
             kind: ExileLinkKind::CraftMaterial,
+            supplier: None,
         });
 
         // A card exiled by a DIFFERENT source (not Locus) with a {T}: gain 9
@@ -24266,6 +24290,7 @@ mod tests {
             exiled_id: other_exiled,
             source_id: other_source,
             kind: ExileLinkKind::CraftMaterial,
+            supplier: None,
         });
 
         state.layers_dirty.mark_full();
@@ -24675,6 +24700,7 @@ mod tests {
             exiled_id: exiled_creature,
             source_id: cauldron,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         // Exiled NON-creature (artifact) card with {T}: gain 7 life — excluded by
@@ -24705,6 +24731,7 @@ mod tests {
             exiled_id: exiled_artifact,
             source_id: cauldron,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         // A creature you control WITH a +1/+1 counter — SHOULD receive the grant.
@@ -25372,6 +25399,7 @@ mod tests {
                 exiled_id: provider,
                 source_id: host,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             provider_abilities.push((provider, ability));
         }
@@ -25477,6 +25505,7 @@ mod tests {
             exiled_id: provider,
             source_id: host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let m = state.objects.len() as u64;
@@ -28100,6 +28129,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         }
     }
 
@@ -32263,6 +32294,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,

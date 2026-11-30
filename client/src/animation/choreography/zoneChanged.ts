@@ -26,7 +26,7 @@ export const presentZoneChanged: Choreography = (effect, context) => {
 
         if (fromZone === "Stack") {
           const snapshot = visiblePreEventSnapshot(object_id);
-          const stackPos = { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
+          const stackPos = classic.stackPosition(object_id);
           classic.spawnCastArc(stackPos, pos, snapshot, "resolve-permanent", Math.min(1, pace));
         }
       }
@@ -34,7 +34,7 @@ export const presentZoneChanged: Choreography = (effect, context) => {
   } else if (fromZone === "Stack" && toZone === "Graveyard") {
     if (vfxQuality !== "minimal") {
       const snapshot = visiblePreEventSnapshot(object_id);
-      const stackPos = { x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 };
+      const stackPos = classic.stackPosition(object_id);
       classic.spawnCastArc(stackPos, stackPos, snapshot, "resolve-spell", Math.min(1, pace));
     }
   } else if (fromZone === "Library" && toZone === "Graveyard") {

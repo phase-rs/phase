@@ -504,14 +504,12 @@ fn advance_to_target_prompt(runner: &mut GameRunner) {
 /// entry 89 S-a/S-b). Verbatim Oracle.
 ///
 /// The row asserts the CLASS axis is correct — three declared creatures take
-/// -3/-0, -2/-0 and -1/-0 — and PINS two readings that are **known bad** and
-/// are accepted residue, so a future fix trips this row **on purpose**:
+/// -3/-0, -2/-0 and -1/-0 — and PINS one reading that is **known bad** and is
+/// accepted residue, so a future fix trips this row **on purpose**:
 ///
-///   * **(i)** the head slot is DECLINABLE although "target creature an
-///     opponent controls" is printed mandatory. Cause (`[source-read]`,
-///     outside phase 6's items): `oracle_trigger.rs`'s `has_up_to` stamps the
-///     head ability's `optional_targeting` whenever the trigger text contains
-///     "up to".
+///   * **(i)** fixed: the head slot "target creature an opponent controls" is
+///     mandatory. `oracle_trigger.rs`'s `has_up_to` now needs the "up to" to
+///     govern the body's first target phrase (CR 115.6).
 ///   * **(ii)** an "other target creature" conjunct lowers to other-than-**the
 ///     source**, where Oracle's "other" means other than the **earlier target
 ///     instance**. No rule defines "other" or "another" in card text; the
@@ -552,12 +550,8 @@ fn blue_dragon_three_conjuncts_with_known_bad_lock() {
 
     let slots = first_prompt_slots(runner.state());
     assert_eq!(slots.len(), 3, "three announced instances: {slots:?}");
-    // KNOWN BAD (i) — residue #32. Oracle prints the head mandatory.
-    assert!(
-        slots[0].0,
-        "KNOWN BAD (residue #32 (i)): the mandatory head is stamped declinable. \
-         A fix for `has_up_to` is EXPECTED to trip this assertion on purpose."
-    );
+    // CR 115.6: Oracle prints the head mandatory.
+    assert!(!slots[0].0, "the mandatory head is not declinable");
     assert!(
         slots[1].0,
         "the 'up to one' conjuncts are declinable (CR 115.6)"

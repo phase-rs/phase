@@ -1815,7 +1815,6 @@ export type CastingPermission =
        *  unaffected by it. */
       cast_cost_modifier?: CastCostModifier;
     }
-  | { type: "ExileWithEnergyCost" }
   | { type: "WarpExile"; castable_after_turn: number };
 
 // ── Game Restriction ────────────────────────────────────────────────────
@@ -1824,7 +1823,11 @@ export type RestrictionExpiry =
   | { type: "EndOfTurn" }
   | { type: "EndOfCombat" }
   | { type: "UntilPlayerNextTurn"; player: PlayerId }
-  | { type: "UntilEndOfNextTurnOf"; player: PlayerId };
+  | { type: "UntilEndOfNextTurnOf"; player: PlayerId }
+  // CR 611.2a + CR 500.7: the granted extra turn named by the preceding
+  // instruction of the same resolution; `turn` is `ExtraTurnId` (a u64
+  // serialized as a number, 0 = no minted turn).
+  | { type: "UntilEndOfGrantedTurn"; turn: number };
 
 export type RestrictionScope =
   | { type: "SourcesControlledBy"; data: PlayerId }
@@ -2968,6 +2971,10 @@ export type CastOfferKind =
       // ("by paying {R}{R} in addition to its other costs", Ogre Battlecaster).
       // Absent for every other paid offer.
       additional_cost?: ManaCost;
+      // CR 118.9: a non-mana alternative cost paid instead of the mana cost
+      // (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+      // Mindrender's life). Absent when the offer pays the printed cost.
+      alternative_cost?: SerializedAbilityCost;
       // CR 614.1a + CR 608.2n: optional cast-this-way redirect.
       graveyard_replacement?: SpellStackToGraveyardReplacement;
       // CR 608.2c + CR 611.2a: optional cast-this-way gains-modifications
@@ -3433,12 +3440,14 @@ export type WaitingFor =
       choose_filter: TargetFilter;
       copy_modifications?: unknown[];
       scale?: unknown;
-      // CR 102.1 + CR 103.1: whose battlefield the chooser's pool was drawn from
-      // (their own or a seat-neighbor's). Resolver-internal; the modal renders the
-      // precomputed public `eligible` list and ignores this.
+      // CR 102.1 + CR 103.1 + CR 608.2c: whose battlefield the chooser's pool
+      // was drawn from (their own or a seat-neighbor's; `Any` has no controller
+      // restriction, so `choose_filter` alone names the pool). Resolver-internal;
+      // the modal renders the precomputed public `eligible` list and ignores this.
       choose_scope?:
         | { type: "Chooser" }
-        | { type: "Neighbor"; direction: { type: "Left" | "Right" } };
+        | { type: "Neighbor"; direction: { type: "Left" | "Right" } }
+        | { type: "Any" };
       source_id: ObjectId;
       source_controller: PlayerId;
       remaining_players: PlayerId[];

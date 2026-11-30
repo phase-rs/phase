@@ -4092,7 +4092,7 @@ fn validate_blockers_core(
         for kw in &attacker.keywords {
             if let Keyword::Protection(target) = kw {
                 if crate::game::keywords::source_matches_protection_target(
-                    target, attacker, blocker,
+                    state, target, attacker, blocker,
                 ) {
                     return Err(format!(
                         "{blocker_id:?} cannot block {attacker_id:?} (protection)",
@@ -4869,13 +4869,6 @@ pub fn creature_cant_attack(state: &GameState, obj_id: ObjectId) -> bool {
     creature_cant_attack_gated(state, obj_id, &gates)
 }
 
-/// CR 508.1c: The three-part "can't attack" restriction check, extracted
-/// verbatim from `get_valid_attacker_ids` so display, enforcement, and
-/// eligibility share one authority. Reproduces ALL THREE sub-checks: (1) local
-/// `CantAttack` / `CantAttackOrBlock` definitions scoped to
-/// `attack_defended.is_none()` (a defender-scoped "can't attack player X" must
-/// NOT count — the creature can still attack someone else); (2) remote gated
-/// `CantAttack`; (3) remote gated `CantAttackOrBlock`.
 /// `StaticCheckContext` targeting `obj_id` — the shared context both the
 /// enforcement bools (`check_static_ability`) and the source collectors
 /// (`check_static_ability_sources`) pass to the static layer.
@@ -4926,6 +4919,15 @@ fn local_cant_attack_def_applies(
         }
 }
 
+/// CR 508.1c: The four-part "can't attack" restriction check, extracted
+/// verbatim from `get_valid_attacker_ids` so display, enforcement, and
+/// eligibility share one authority. Reproduces ALL FOUR sub-checks: (1) local
+/// `CantAttack` / `CantAttackOrBlock` definitions scoped to
+/// `attack_defended.is_none()` (a defender-scoped "can't attack player X" must
+/// NOT count — the creature can still attack someone else); (2) remote gated
+/// `CantAttack`; (3) remote gated `CantAttackOrBlock`; (4) a resolved
+/// player-bound `CantAttack` on the creature's current controller
+/// (`player_transient_static_modes`).
 fn creature_cant_attack_gated(
     state: &GameState,
     obj_id: ObjectId,
@@ -4954,6 +4956,15 @@ fn creature_cant_attack_gated(
             StaticMode::CantAttackOrBlock,
             &static_target_ctx(obj_id),
         ))
+    // CR 508.1c + CR 611.2c: a resolved "[that player] can't attack this turn"
+    // (Peace in Our Time) restricts the PLAYER, so it is bound to them as a
+    // `SpecificPlayer` transient effect instead of grafted onto objects. It
+    // changes no characteristics, so it modifies the rules: it reaches every
+    // creature the player controls when attackers are declared, including one
+    // gained after the effect began. Read it through the creature's CURRENT
+    // controller (CR 508.1a: the creatures the active player controls).
+    || crate::game::static_abilities::player_transient_static_modes(state, obj.controller)
+        .any(|(_, mode)| matches!(mode, StaticMode::CantAttack))
 }
 
 /// CR 508.1c: sorted, deduped carriers of every functioning "can't attack"
@@ -5149,6 +5160,13 @@ fn cant_attack_sources_gated(
             &static_target_ctx(obj_id),
         ));
     }
+    // CR 508.1c: the player-bound arm of `creature_cant_attack_gated`, read off the
+    // same iterator; the carrier is the object whose ability created the effect.
+    sources.extend(
+        crate::game::static_abilities::player_transient_static_modes(state, obj.controller)
+            .filter(|(_, mode)| matches!(mode, StaticMode::CantAttack))
+            .map(|(source_id, _)| source_id),
+    );
     sources.sort_unstable();
     sources.dedup();
     sources
@@ -6098,17 +6116,25 @@ fn attack_passes_temporary_prohibition(
         let crate::types::ability::GameRestriction::ProhibitActivity {
             source,
             affected_players,
+            expiry,
             activity:
                 crate::types::ability::ProhibitedActivity::Attack {
                     defended,
                     protected_player,
                     protected_scope,
                 },
-            ..
         } = restriction
         else {
             continue;
         };
+        // CR 514.2 + CR 500.7: the single in-force gate. A still-pre-armed
+        // `UntilEndOfNextTurnOf` attack ban ("that player can't attack you …
+        // during their next turn" — Willie Lumpkin) and a granted-turn window
+        // that names a different turn are dormant, so the ban does not leak onto
+        // the creating turn (e.g. an added combat phase).
+        if !super::turns::restriction_is_in_force(state, expiry) {
+            continue;
+        }
         // New restrictions snapshot the protected player on resolution. Legacy
         // serialized restrictions have no snapshot and retain their historic
         // source-controller lookup.
@@ -8725,7 +8751,9 @@ pub fn can_block_pair_with_precomputed(
     }
     for kw in &attacker.keywords {
         if let Keyword::Protection(target) = kw {
-            if crate::game::keywords::source_matches_protection_target(target, attacker, blocker) {
+            if crate::game::keywords::source_matches_protection_target(
+                state, target, attacker, blocker,
+            ) {
                 return false;
             }
         }
@@ -12783,6 +12811,84 @@ mod tests {
             &gates,
             &[PlayerId(1)],
         ));
+    }
+
+    #[test]
+    fn prearmed_next_turn_attack_prohibition_is_dormant_until_armed() {
+        // CR 514.2 + CR 500.7: a `UntilEndOfNextTurnOf` attack ban ("that player
+        // can't attack you … during their next turn") is created pre-armed and only
+        // takes force at the restricted player's next turn start, when
+        // `turns.rs::begin_next_turn` converts it to `EndOfTurn`. The declare-
+        // attackers gate must skip the dormant marker, matching the cast and
+        // activate gates, so an added combat on the creating turn stays legal.
+        let mut state = setup();
+        state.active_player = PlayerId(1);
+        state.phase = Phase::DeclareAttackers;
+        let attacker = create_creature(&mut state, PlayerId(1), "Attacker", 2, 2);
+        let source = create_creature(&mut state, PlayerId(0), "Restriction Source", 1, 1);
+        state
+            .restrictions
+            .push(crate::types::ability::GameRestriction::ProhibitActivity {
+                source,
+                affected_players: crate::types::ability::RestrictionPlayerScope::SpecificPlayer(
+                    PlayerId(1),
+                ),
+                expiry: crate::types::ability::RestrictionExpiry::UntilEndOfNextTurnOf {
+                    player: PlayerId(1),
+                },
+                activity: crate::types::ability::ProhibitedActivity::Attack {
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    protected_player: Some(PlayerId(0)),
+                    protected_scope: None,
+                },
+            });
+        let gates = CombatStaticGates::compute(&state);
+        assert!(
+            attack_passes_temporary_prohibition(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+            ),
+            "the dormant pre-armed ban must not reject the creating turn's attack"
+        );
+        assert!(
+            attacker_can_attack_target(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+                &gates,
+                &[PlayerId(1)],
+            ),
+            "an added-combat attack is legal while the marker is still pre-armed"
+        );
+
+        // Arm exactly as `turns.rs::begin_next_turn` does at the restricted
+        // player's next turn start.
+        let crate::types::ability::GameRestriction::ProhibitActivity { expiry, .. } =
+            &mut state.restrictions[0]
+        else {
+            unreachable!("the test pushed exactly one ProhibitActivity restriction");
+        };
+        *expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
+        let gates = CombatStaticGates::compute(&state);
+        assert!(
+            !attack_passes_temporary_prohibition(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+            ),
+            "the armed ban rejects the attack during the restricted player's next turn"
+        );
+        assert!(
+            !attacker_can_attack_target(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+                &gates,
+                &[PlayerId(1)],
+            ),
+            "the armed declaration is rejected"
+        );
     }
 
     /// Test adapter: derive both defender-scoped cap sets from `state` exactly
@@ -20017,12 +20123,12 @@ mod tests {
         let blue_obj = state.objects.get(&blue_source).unwrap();
         // Red source matches the chosen color → protection prevents it.
         assert!(
-            crate::game::keywords::protection_prevents_from(granted_obj, red_obj),
+            crate::game::keywords::protection_prevents_from(&state, granted_obj, red_obj),
             "protection from chosen color (red) should prevent a red source"
         );
         // Blue source differs → not prevented.
         assert!(
-            !crate::game::keywords::protection_prevents_from(granted_obj, blue_obj),
+            !crate::game::keywords::protection_prevents_from(&state, granted_obj, blue_obj),
             "protection from chosen color (red) should NOT prevent a blue source"
         );
     }
@@ -20114,13 +20220,13 @@ mod tests {
         let blue_obj = runner.state().objects.get(&blue_source).unwrap();
         // The chosen color (white) is now baked in → a white source is prevented.
         assert!(
-            crate::game::keywords::protection_prevents_from(granted_obj, white_obj),
+            crate::game::keywords::protection_prevents_from(runner.state(), granted_obj, white_obj),
             "after answering the color choice with White, the target must have \
              effective protection from white"
         );
         // An off-color (blue) source is unaffected.
         assert!(
-            !crate::game::keywords::protection_prevents_from(granted_obj, blue_obj),
+            !crate::game::keywords::protection_prevents_from(runner.state(), granted_obj, blue_obj),
             "protection from the chosen color (white) must NOT prevent a blue source"
         );
     }
