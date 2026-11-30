@@ -10,11 +10,10 @@ import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
   buildPlayerBattlefieldView,
-  getAllOpponentIds,
   getBoardChoiceView,
+  getBoardOpponentIds,
   getBattlefieldSacrificeChoice,
   getWaitingForObjectChoiceIds,
-  getOpponentIds,
   getSeatCount,
   isSplitBoardActive,
   isOneOnOne,
@@ -60,13 +59,9 @@ export const GameBoard = memo(function GameBoard({
   // Track which opponent is focused (expanded) in multiplayer
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
 
-  const isGameOver = gameState?.waiting_for?.type === "GameOver";
-
   const opponents = useMemo(() => {
-    return isGameOver
-      ? getAllOpponentIds(gameState, myId)
-      : getOpponentIds(gameState, myId);
-  }, [gameState, myId, isGameOver]);
+    return getBoardOpponentIds(gameState, myId);
+  }, [gameState, myId]);
 
   const focusedId = resolveFocusedOpponent(focusedOpponent, opponents);
   const playerBattlefieldView = useMemo(

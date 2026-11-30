@@ -164,6 +164,16 @@ describe("getVisibleBoardPlayerIds", () => {
     };
     expect(getVisibleBoardPlayerIds(state, 0, null, "focused")).toEqual([0, 1]);
   });
+
+  it("keeps multiplayer post-game focus on a live opponent", () => {
+    // P1 left earlier (CR 800.4a emptied its board), then P0 lost to P2.
+    const state = {
+      ...makeState([0, 1, 2], [1, 0]),
+      waiting_for: { type: "GameOver" as const, data: { winner: 2 } },
+    };
+    expect(getVisibleBoardPlayerIds(state, 0, null, "focused")).toEqual([0, 2]);
+    expect(getVisibleBoardPlayerIds(state, 0, null, "split")).toEqual([0, 2]);
+  });
 });
 
 describe("split board ownership helpers", () => {
