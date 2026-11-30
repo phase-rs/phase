@@ -9,6 +9,10 @@ import {
 import { type QueuedStep, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import {
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { LifeTotal } from "../LifeTotal.tsx";
 
@@ -237,6 +241,67 @@ describe("LifeTotal", () => {
 
       expect(screen.getByText("20")).toBeInTheDocument();
       expect(screen.queryByText("287")).not.toBeInTheDocument();
+    });
+
+    it("keeps the CARDS label even when hideLabel is set", () => {
+      // Every seat header passes hideLabel — for the Horde that used to leave a
+      // bare number that read as "0 life".
+      setHordeSeat(0, 0);
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("0")).toBeInTheDocument();
+      expect(screen.getByText("CARDS")).toBeInTheDocument();
+      expect(screen.queryByText("20")).not.toBeInTheDocument();
+    });
+
+    it("shows remaining creatures when the library is empty", () => {
+      // The reported confusion: library at zero while the Horde keeps playing.
+      // The readout must answer WHY — creatures still on the board.
+      setHordeSeat(0, 0);
+      const ooze = gameObjectFactory.creature().onBattlefield().controlledBy(0).withId(101).build();
+      const beast = gameObjectFactory.creature().onBattlefield().controlledBy(0).withId(102).build();
+      const phasedOut = gameObjectFactory
+        .creature()
+        .onBattlefield()
+        .controlledBy(0)
+        .withId(103)
+        .build({ phase_status: { status: "PhasedOut", cause: "Directly" } });
+      const mine = gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(104).build();
+      useGameStore.setState((s) => {
+        const prev = s.gameState ?? buildGameState();
+        return {
+          gameState: {
+            ...prev,
+            objects: buildObjectMap(ooze, beast, phasedOut, mine),
+            battlefield: [101, 102, 103, 104],
+          },
+        };
+      });
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("0")).toBeInTheDocument();
+      expect(screen.getByText(/2 creatures left/)).toBeInTheDocument();
+    });
+
+    it("hides the creatures suffix while cards remain", () => {
+      setHordeSeat(0, 5);
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("5")).toBeInTheDocument();
+      expect(screen.queryByText(/creature/)).not.toBeInTheDocument();
+    });
+
+    it("tooltips the full defeat condition with live counts", () => {
+      setHordeSeat(0, 0);
+      render(<LifeTotal playerId={0} />);
+
+      // The old tooltip said "defeated when its library runs out" — omitting
+      // the creature clause is exactly what made 0 cards look like death.
+      const readout = screen.getByTestId("horde-clock-0");
+      const tooltip = readout.getAttribute("title") ?? "";
+      expect(tooltip).toContain("controls no creatures");
+      expect(tooltip).toContain("this deck: 0 cards, 0 creatures");
+      expect(readout).toHaveAttribute("aria-label", tooltip);
     });
   });
 });

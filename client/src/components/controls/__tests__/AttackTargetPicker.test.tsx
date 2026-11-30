@@ -12,6 +12,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
+  gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 
@@ -641,6 +642,75 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
     );
     expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Attack Opp 3 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
+  });
+
+  describe("Horde seats (no life total)", () => {
+    function makeHordeState(librarySize: number, hordeCreatures: number) {
+      const state = makeState();
+      state.players = state.players.map((player) =>
+        player.id === 1
+          ? {
+              ...player,
+              // Frozen starting value — the labels below must never show it.
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: librarySize }, (_, n) => 500 + n),
+            }
+          : player,
+      );
+      if (hordeCreatures > 0) {
+        const creatures = Array.from({ length: hordeCreatures }, (_, i) =>
+          gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(201 + i).build(),
+        );
+        state.objects = { ...state.objects, ...buildObjectMap(...creatures) };
+        state.battlefield = creatures.map((c) => c.id);
+      }
+      return state;
+    }
+
+    it("labels a Horde seat by deck count instead of life", () => {
+      useGameStore.setState({ gameState: makeHordeState(34, 0) });
+      renderPicker();
+
+      expect(
+        screen.getByRole("button", { name: /Attack Opp 2 \(Horde — 34 cards\) with 3 creatures/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("projects the mill without Lethal while Horde creatures remain", () => {
+      const state = makeHordeState(3, 2);
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 3 → 1 cards, mills 2)").length).toBeGreaterThan(0);
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      // Projected to zero, but creatures remain — still not lethal.
+      expect(screen.getAllByText("Opp 2 (Horde — 3 → 0 cards, mills 4)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+    });
+
+    it("marks Lethal only when the mill empties the deck with no creatures left", () => {
+      const state = makeHordeState(2, 0);
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 2 → 0 · Lethal)").length).toBeGreaterThan(0);
+    });
   });
 });
 

@@ -7,6 +7,7 @@ import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts"
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { hordeCreatureCount, hordeLibraryCount, seatHasNoLifeTotal } from "../../hooks/useHordeClock.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -180,12 +181,36 @@ export function AttackTargetPicker({
 
   function getTargetLabel(target: AttackTarget, showProjectedLife = false): string {
     if (target.type === "Player") {
-      const readout = lifeReadout(gameState, target.data);
       const name = target.data === myId
         ? t("attackTargetPicker.you")
         : teamBased && Math.floor(target.data / 2) === Math.floor(myId / 2)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
+      // A seat with no life total (the Horde) has no life to project: damage
+      // mills its library instead, and it loses only once its libraries are
+      // empty AND it controls no creatures. Label the deck and project the
+      // mill — the engine preview's `life_loss` is pre-redirect, so it doubles
+      // as the milled count (same before-blockers caveat as life projections).
+      if (seatHasNoLifeTotal(gameState, target.data)) {
+        const library = hordeLibraryCount(gameState, target.data);
+        const assignedDamage = showProjectedLife
+          ? (assignedTotalsByTarget.get(attackTargetKey(target))?.lifeLoss ?? 0)
+          : 0;
+        if (assignedDamage <= 0) {
+          return t("attackTargetPicker.hordeTarget", { name, library });
+        }
+        const projected = Math.max(0, library - assignedDamage);
+        if (projected === 0 && hordeCreatureCount(gameState, target.data) === 0) {
+          return t("attackTargetPicker.hordeTargetLethal", { name, library, projected });
+        }
+        return t("attackTargetPicker.hordeTargetProjected", {
+          name,
+          library,
+          projected,
+          milled: assignedDamage,
+        });
+      }
+      const readout = lifeReadout(gameState, target.data);
       if (readout.magnitude === "Unbounded") {
         return t("attackTargetPicker.playerTarget", { name, life: formatLifeReadout(readout) });
       }

@@ -454,6 +454,9 @@
     "playerTarget": "{{name}} (Player — {{life}} life)",
     "playerTargetProjected": "{{name}} (Player — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Player — {{life}} → {{projectedLife}} · Lethal)",
+    "hordeTarget": "{{name}} (Horde — {{library}} cards)",
+    "hordeTargetProjected": "{{name}} (Horde — {{library}} → {{projected}} cards, mills {{milled}})",
+    "hordeTargetLethal": "{{name}} (Horde — {{library}} → {{projected}} · Lethal)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battle)",
     "you": "You",
@@ -499,7 +502,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "The Horde has no life total — damage mills its library instead. The Horde loses when its libraries are empty and it controls no creatures (this deck: {{library}} cards, {{creatures}} creatures).",
+    "creaturesLeft_one": "{{count}} creature left",
+    "creaturesLeft_few": "{{count}} creatures left",
+    "creaturesLeft_many": "{{count}} creatures left",
+    "creaturesLeft_other": "{{count}} creatures left"
   },
   "phaseStop": {
     "untapLabel": "Untap step",

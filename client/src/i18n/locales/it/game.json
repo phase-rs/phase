@@ -418,6 +418,9 @@
     "playerTarget": "{{name}} (Giocatore — {{life}} punti vita)",
     "playerTargetProjected": "{{name}} (Giocatore — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Giocatore — {{life}} → {{projectedLife}} · Letale)",
+    "hordeTarget": "{{name}} (Orda — {{library}} carte)",
+    "hordeTargetProjected": "{{name}} (Orda — {{library}} → {{projected}} carte, macina {{milled}})",
+    "hordeTargetLethal": "{{name}} (Orda — {{library}} → {{projected}} · Letale)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battaglia)",
     "you": "Tu",
@@ -463,7 +466,11 @@
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "libraryLabel": "CARTE",
-    "libraryTooltip": "L'Orda non ha punti vita. I danni e la perdita di punti vita le fanno invece macinare carte dal grimorio: è sconfitta quando il suo grimorio finisce, quindi questo numero è il suo vero orologio."
+    "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
+    "creaturesLeft_one": "{{count}} creatura rimasta",
+    "creaturesLeft_few": "{{count}} creature rimaste",
+    "creaturesLeft_many": "{{count}} creature rimaste",
+    "creaturesLeft_other": "{{count}} creature rimaste"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",

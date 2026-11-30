@@ -418,6 +418,9 @@
     "playerTarget": "{{name}} (Spieler — {{life}} Leben)",
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
+    "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
+    "hordeTargetProjected": "{{name}} (Horde — {{library}} → {{projected}} Karten, millt {{milled}})",
+    "hordeTargetLethal": "{{name}} (Horde — {{library}} → {{projected}} · Tödlich)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",
@@ -463,7 +466,11 @@
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
     "libraryLabel": "KARTEN",
-    "libraryTooltip": "Die Horde hat keine Lebenspunkte. Schaden und Lebensverlust lassen sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen – sie ist besiegt, wenn ihre Bibliothek leer ist. Diese Zahl ist ihre echte Uhr."
+    "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
+    "creaturesLeft_one": "{{count}} Kreatur übrig",
+    "creaturesLeft_few": "{{count}} Kreaturen übrig",
+    "creaturesLeft_many": "{{count}} Kreaturen übrig",
+    "creaturesLeft_other": "{{count}} Kreaturen übrig"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
