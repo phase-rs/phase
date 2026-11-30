@@ -302,8 +302,9 @@ fn concession_that_ends_the_game_puts_no_trigger_on_the_stack() {
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(P0) }
     );
-    // Reach guard: the bear left the battlefield with its owner.
-    assert_eq!(zone(&runner, bear), Zone::Exile);
+    // CR 104.1 + CR 800.4 (issue #11477): in a two-player game, the loser's
+    // battlefield permanents remain on the battlefield for post-game review.
+    assert_eq!(zone(&runner, bear), Zone::Battlefield);
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().deferred_triggers.is_empty());
     assert_eq!(

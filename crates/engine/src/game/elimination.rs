@@ -678,33 +678,20 @@ pub(crate) fn eliminate_players(
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
     let departure_end = events.len();
 
-    // CR 800.4 + CR 104.1: in a two-player game, a player leaving ends the game
-    // immediately (CR 104.1). CR 800.4a's departure sweep ("all objects owned by
-    // that player leave the game...") is a multiplayer continuation rule
-    // ("Unlike two-player games, multiplayer games can continue after one or
-    // more players have left the game", CR 800.4) and does not dismantle the
-    // terminal board state of a two-player game.
-    if state.players.len() > 2 {
-        // CR 800.4a: after ALL owned-exiles, end control effects the leaving players
-        // control and exile anything still under a leaver's control. Runs ONCE over
-        // the full `leaving_set` — the retain+sweep scope is what makes a co-leaver's
-        // steal of a survivor's object revert instead of being over-exiled.
-        end_control_effects_for_leaving_players(
-            state,
-            &leaving_set,
-            pre_elimination_monarch,
-            events,
-        );
+    // CR 800.4a: after ALL owned-exiles, end control effects the leaving players
+    // control and exile anything still under a leaver's control. Runs ONCE over
+    // the full `leaving_set` — the retain+sweep scope is what makes a co-leaver's
+    // steal of a survivor's object revert instead of being over-exiled.
+    end_control_effects_for_leaving_players(state, &leaving_set, pre_elimination_monarch, events);
 
-        // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
-        // player controlled any objects on the stack not represented by cards, those
-        // objects cease to exist. Then, if there are any objects still controlled by
-        // that player, those objects are exiled." Both run AFTER the first two steps
-        // — the owned-object exiles inside `do_eliminate` and the control-effect end
-        // directly above — which is why this cannot live in `do_eliminate`.
-        remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
-        retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
-    }
+    // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
+    // player controlled any objects on the stack not represented by cards, those
+    // objects cease to exist. Then, if there are any objects still controlled by
+    // that player, those objects are exiled." Both run AFTER the first two steps
+    // — the owned-object exiles inside `do_eliminate` and the control-effect end
+    // directly above — which is why this cannot live in `do_eliminate`.
+    remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+    retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -1688,10 +1675,21 @@ fn exile_owned_objects_on_player_left_game(
                 && !state.battlefield.contains(id)
         })
         .collect();
-    let mut to_exile: Vec<_> = state
-        .battlefield
-        .iter()
-        .copied()
+    // CR 800.4 + CR 104.1 (issue #11477): in a two-player game, a player leaving
+    // ends the game immediately (CR 104.1). CR 800.4a's departure sweep is a
+    // multiplayer continuation rule ("Unlike two-player games, multiplayer games
+    // can continue after one or more players have left the game", CR 800.4) and
+    // does not dismantle the terminal board state of a two-player game. Battlefield
+    // permanents remain on the battlefield for post-game review, while non-battlefield
+    // zones (hand, library, graveyard, command, stack) are swept.
+    let battlefield_objects: Box<dyn Iterator<Item = crate::types::identifiers::ObjectId>> =
+        if state.players.len() <= 2 {
+            Box::new(std::iter::empty())
+        } else {
+            Box::new(state.battlefield.iter().copied())
+        };
+
+    let mut to_exile: Vec<_> = battlefield_objects
         .chain(
             non_battlefield_zones
                 .into_iter()
@@ -1854,6 +1852,14 @@ fn end_control_effects_for_leaving_players(
     // every object whose control TCE was pruned. evaluate_layers is pure (no events).
     super::layers::mark_layers_full(state);
     super::layers::evaluate_layers(state);
+
+    // CR 800.4 + CR 104.1 (issue #11477): in a two-player game, a player leaving
+    // ends the game immediately (CR 104.1). CR 800.4a's departure sweep is a
+    // multiplayer continuation rule and does not dismantle the terminal board state
+    // of a two-player game, so step 4 does not exile battlefield permanents.
+    if state.players.len() <= 2 {
+        return;
+    }
 
     // CR 800.4a: "if there are any objects still controlled by that player, those
     // objects are exiled" — e.g. an object whose base_controller reverted to a
@@ -2513,20 +2519,14 @@ fn do_eliminate(
     // the departure ends a two-player game: "At the end of each game, all
     // face-down conspiracy cards must be revealed to all players."
     super::conspiracy::reveal_face_down_conspiracies(state, player, events);
-    // CR 800.4 + CR 104.1: in a two-player game, a player leaving ends the game
-    // immediately (CR 104.1). CR 800.4a's departure sweep ("all objects owned by
-    // that player leave the game...") is a multiplayer continuation rule
-    // ("Unlike two-player games, multiplayer games can continue after one or
-    // more players have left the game", CR 800.4) and does not dismantle the
-    // terminal board state of a two-player game.
-    if state.players.len() > 2 {
-        // CR 800.4a: All objects the player owns leave the game (exiled). Route each
-        // through the zone pipeline under the `PlayerLeftGame` exempt cause — "This
-        // is not a state-based action", and no replacement effect applies to a
-        // player leaving the game, so the consult is skipped while the
-        // unconditional primitive guards still run (PLAN §3).
-        exile_owned_objects_on_player_left_game(state, player, events);
-    }
+    // CR 800.4a: All objects the player owns leave the game (exiled). Route each
+    // through the zone pipeline under the `PlayerLeftGame` exempt cause — "This
+    // is not a state-based action", and no replacement effect applies to a
+    // player leaving the game, so the consult is skipped while the
+    // unconditional primitive guards still run (PLAN §3).
+    // In two-player games (CR 104.1 vs CR 800.4), battlefield permanents remain
+    // on the battlefield for post-game review, while non-battlefield zones are swept.
+    exile_owned_objects_on_player_left_game(state, player, events);
     crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
 
     state.auto_pass.remove(&player);
