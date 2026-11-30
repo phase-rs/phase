@@ -11242,8 +11242,9 @@ fn build_oracle_face_inner(
     // Blue Mage class). Read at deck-validation time, never at runtime.
     face.deck_size_override = compute_no_maximum_deck_size(&face);
     // CR 903.4b: a commander whose player chooses its color before the game begins. Only the
-    // pre-game choice is recorded, for deck construction; the paragraph's "~ is the chosen color"
-    // sentence still parses as unimplemented.
+    // pre-game choice is recorded. Deck validation and the companion check read it, and the deck
+    // load latches the colors the deck fixes for the whole game; the paragraph's "~ is the chosen
+    // color" sentence still parses as unimplemented.
     face.pregame_color_choice = face
         .oracle_text
         .as_deref()

@@ -648,8 +648,8 @@ fn parse_pregame_color_choice_paragraph<'a>(
 /// on Clara Oswald). Reminder text is stripped per line and the first match wins. The
 /// card-data build is the only caller. Line dispatch and the coverage skip lists never call
 /// it, so the paragraph's "~ is the chosen color" sentence still parses as unimplemented and
-/// the card stays red in coverage until the pre-game choice and its Layer-5 color are
-/// modelled (phase-rs/phase#5819).
+/// the card stays red in coverage until the prompt for a choice the deck leaves open and the
+/// Layer-5 color are modelled (phase-rs/phase#5819).
 pub fn compute_pregame_color_choice_from_text(
     text: &str,
     card_name: &str,
