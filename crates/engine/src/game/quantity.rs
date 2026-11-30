@@ -336,10 +336,11 @@ fn linked_exile_for_context(
     ctx.trigger_source
         .as_ref()
         .map(|source| {
-            // CR 607.2a + CR 400.7: the linked pile is the cards still in the exile zone
-            // as the objects the trigger latched; a card that left exile after the
-            // trigger latched its pile (a CR 610.3 return, for one) is not "the exiled
-            // card", including when another effect exiled it again.
+            // CR 607.2a + CR 400.7 + CR 608.2h: the linked pile (`linked_exile_pile`:
+            // the latched cards plus, while the bound incarnation is still current,
+            // cards it has exiled since) filtered to cards still in exile as the same
+            // objects; a card that left exile (a CR 610.3 return, for one) is not "the
+            // exiled card", including when another effect exiled it again.
             crate::game::players::linked_exile_pile(state, source)
                 .into_iter()
                 .filter(|linked| linked.is_still_exiled(state))
@@ -5040,6 +5041,9 @@ fn filter_population_anchor_ids(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Option<Vec<ObjectId>> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     let ids = match filter {
         TargetFilter::LastZoneChanged => state.last_zone_changed_ids.clone(),
         TargetFilter::TrackedSet { id } => tracked_set_object_ids(state, *id),
@@ -5143,6 +5147,9 @@ fn matching_object_ids_in_filter_universe(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     if let TargetFilter::Not { filter: inner } = filter {
         let excluded: HashSet<ObjectId> =
             matching_object_ids_in_filter_universe(state, inner, filter_ctx)
@@ -5225,6 +5232,9 @@ pub(crate) fn object_count_matching_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     object_count_matching_candidate_ids(
         state,
         matching_object_ids_in_filter_universe(state, filter, filter_ctx),
@@ -5245,6 +5255,9 @@ pub(crate) fn object_count_matching_candidate_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     let mut seen = HashSet::new();
     let mut ids: Vec<ObjectId> = candidate_ids
         .into_iter()
@@ -5681,6 +5694,9 @@ fn resolve_ref(
                 std::collections::HashSet::new();
             // CR 108.2 + CR 109.1: distinct qualities among the cards in the
             // zone when the filter names cards; generic queries see every object.
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
             for id in zone_population_ids(state, zone, filter) {
                 // CR 400.3 + CR 109.5 + CR 108.4a: graveyard/hand/library
                 // membership is owner-scoped, not controller-scoped, so a
@@ -6079,6 +6095,10 @@ fn resolve_ref(
                             .with_granting_object(ctx.granting_object),
                     }
                     .with_pre_entry_battlefield(filter_ctx.pre_entry_battlefield);
+                    // CR 607.2a: a pile filter's direct `ExiledBySource`
+                    // membership reads the link store once per player's scan.
+                    let pile = crate::game::filter::scan_linked_pile(state, filter, &pctx);
+                    let pctx = pctx.scoped_to(&pile);
                     usize_to_i32_saturating(
                         zone_ids
                             .iter()
@@ -6104,6 +6124,9 @@ fn resolve_ref(
             let zone = filter
                 .extract_in_zone()
                 .unwrap_or(crate::types::zones::Zone::Battlefield);
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
             crate::game::targeting::zone_object_ids(state, zone)
                 .iter()
                 .filter_map(|&id| {
@@ -12507,6 +12530,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -19192,16 +19216,19 @@ mod tests {
             source_id: source,
             exiled_id: linked_artifact,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             source_id: source,
             exiled_id: linked_creature,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             source_id: other_source,
             exiled_id: unlinked,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -19252,6 +19279,7 @@ mod tests {
             source_id: source,
             exiled_id: linked,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -19307,6 +19335,7 @@ mod tests {
                 source_id: source,
                 exiled_id: id,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             linked_ids.push(id);
         }
@@ -19325,6 +19354,7 @@ mod tests {
             source_id: other_source,
             exiled_id: other_exiled,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -23114,6 +23144,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -25504,6 +25535,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -25581,18 +25613,21 @@ mod tests {
                         owner: PlayerId(0),
                         mana_value: 2,
                         incarnation: state.objects[&exiled_a].incarnation,
+                        supplier: None,
                     },
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_b,
                         owner: PlayerId(0),
                         mana_value: 3,
                         incarnation: state.objects[&exiled_b].incarnation,
+                        supplier: None,
                     },
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_c,
                         owner: PlayerId(1),
                         mana_value: 4,
                         incarnation: state.objects[&exiled_c].incarnation,
+                        supplier: None,
                     },
                 ],
                 ..ZoneChangeRecord::test_minimal(source, Some(Zone::Battlefield), Zone::Graveyard)
@@ -25660,6 +25695,7 @@ mod tests {
                     owner: PlayerId(1),
                     mana_value: 0,
                     incarnation: state.objects[&exiled].incarnation,
+                    supplier: None,
                 }],
             }],
         );
@@ -26273,6 +26309,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26342,6 +26379,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26496,6 +26534,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26581,6 +26620,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26698,6 +26738,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26767,6 +26808,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26833,6 +26875,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26892,6 +26935,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26974,6 +27018,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -27688,6 +27733,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -28519,6 +28565,7 @@ mod tests {
                     tapped: false,
                     is_suspected: false,
                     was_prepared: false,
+                    ring_bearer_of: None,
                     attachments: Vec::new(),
                     produceable_mana_types: Vec::new(),
                     intensity: 0,
@@ -28528,6 +28575,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -30945,7 +30993,7 @@ mod player_count_list_tests {
             .trigger_source_context
             .expect("the source snapshot carries a trigger context");
         trigger_source.linked_exile_snapshot =
-            vec![exiled_card_snapshot(&state, card).expect("the card is in exile")];
+            vec![exiled_card_snapshot(&state, card, None).expect("the card is in exile")];
         let mut ability = draw_ability(P0, source);
         ability.trigger_source = Some(trigger_source);
 

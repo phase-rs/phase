@@ -11391,6 +11391,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
                 fingerprint as u32
             )
         }
+        MatchedProtectionQuality::RingBearers => "protection from Ring-bearers".to_string(),
     }
 }
 
@@ -11547,6 +11548,7 @@ fn find_applicable_replacements_for_batch(
                                 *source_incarnation,
                             );
                             crate::game::keywords::all_preventing_protection_qualities(
+                                state,
                                 target_obj,
                                 source_ref,
                                 source_name.as_deref(),
@@ -14624,8 +14626,20 @@ fn apply_single_replacement(
                             to,
                             cause,
                             library_placement,
+                            enter_with_counters,
                             ..
                         } => {
+                            // CR 614.6 + CR 614.1c + CR 122.6a: an event replaced by
+                            // a move to another zone never happens, so a "enters with
+                            // ... counters" entry modifier is never applied — the
+                            // object never enters the battlefield. A battlefield-bound
+                            // event's counters are entry counters by definition;
+                            // counters an instruction puts on a non-battlefield
+                            // destination ("exile it with three time counters") have
+                            // `to` outside the battlefield already and are untouched.
+                            if *to == Zone::Battlefield && zone != Zone::Battlefield {
+                                enter_with_counters.clear();
+                            }
                             *to = zone;
                             // CR 614.6: the replacement destination supersedes the
                             // original placement, even when both name Library.
@@ -14726,10 +14740,24 @@ fn apply_single_replacement(
                 // CR 614.1c: Applied branch carries ETB counter data; add to the zone change.
                 if !modifiers.etb_counters.is_empty() {
                     match &mut new_event {
+                        // CR 614.6 + CR 122.6a: an event this replacement redirected
+                        // away from the battlefield never enters, so the entry
+                        // counters another replacement supplied for that abandoned
+                        // entry are never placed. CR 122.1 + CR 614.1c: counters a
+                        // redirecting replacement itself puts on the new
+                        // destination (Dauthi Voidwalker: "instead exile it with a
+                        // void counter on it") are not entry counters of the
+                        // abandoned battlefield entry; they ride the event this
+                        // replacement substituted.
                         ProposedEvent::ZoneChange {
+                            to,
                             enter_with_counters,
                             ..
-                        } => enter_with_counters.extend(modifiers.etb_counters.iter().cloned()),
+                        } => {
+                            if *to == Zone::Battlefield || modifiers.redirect_zone.is_some() {
+                                enter_with_counters.extend(modifiers.etb_counters.iter().cloned());
+                            }
+                        }
                         ProposedEvent::TokenEntry {
                             enter_with_counters,
                             ..
@@ -28111,6 +28139,7 @@ mod tests {
             MatchedProtectionQuality::ChosenName(u64::MAX),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let rid = protection_replacement_id(quality);
             assert_eq!(
@@ -28143,6 +28172,17 @@ mod tests {
             }),
             None,
             "sentinel source with an out-of-range Color minor is foreign"
+        );
+        assert_eq!(
+            protection_quality_from_rid(ReplacementId {
+                source: ObjectId(
+                    crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_BASE
+                        + crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_COUNT,
+                ),
+                index: 0,
+            }),
+            None,
+            "the first source past the sentinel range is foreign"
         );
     }
 
