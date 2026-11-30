@@ -16127,6 +16127,15 @@ pub struct PlayerDeckPool {
     /// [`Self::effective_bracket_tier`].
     #[serde(default)]
     pub estimated_bracket_tier: Option<CommanderBracketTier>,
+    /// CR 903.4a + CR 903.4b: the colors this seat's commanders chose before the game began,
+    /// as the starting deck fixed them, with the companion when one choice covers both
+    /// (`deck_validation::pregame_chosen_colors`). Latched by `load_decks` and read by
+    /// `commander::registered_commander_color_identity` for the whole game, even as the
+    /// commanders change zones. Public: the player reveals the choice as the commanders enter
+    /// the command zone, so viewer projections keep it. Empty when no commander chooses its
+    /// color, and when the deck leaves the choice open (asking for it is phase-rs/phase#5819).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commander_chosen_colors: Vec<ManaColor>,
     /// CR 203.1 + CR 206.1: the owner's printing record for this seat (display-only),
     /// filled at load and never written after it. Redacted with the lists it annotates
     /// (`visibility.rs`, CR 400.2 + CR 100.4).
@@ -16148,7 +16157,7 @@ impl PlayerDeckPool {
 
 impl PlayerDeckPool {
     /// True when `other` holds every deck list in the same allocation with the
-    /// same seat and brackets, i.e. neither pool has written a list since one
+    /// same seat, brackets and chosen colors, i.e. neither pool has written a list since one
     /// was cloned from the other. Identity, not equality: true implies both
     /// serialize identically; false says nothing about content.
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
@@ -16169,6 +16178,7 @@ impl PlayerDeckPool {
             current_scheme_deck,
             bracket_tier,
             estimated_bracket_tier,
+            commander_chosen_colors,
             printings,
         } = self;
         // Named rather than written inline: `clippy::type_complexity` rejects the
@@ -16201,6 +16211,7 @@ impl PlayerDeckPool {
         *player == other.player
             && *bracket_tier == other.bracket_tier
             && *estimated_bracket_tier == other.estimated_bracket_tier
+            && *commander_chosen_colors == other.commander_chosen_colors
             && printings_shared
             && lists
                 .into_iter()
@@ -51070,6 +51081,12 @@ mod tests {
             ..pool.clone()
         };
         assert!(!other_estimate.shares_storage_with(&pool));
+
+        let other_choice = PlayerDeckPool {
+            commander_chosen_colors: vec![ManaColor::Green],
+            ..pool.clone()
+        };
+        assert!(!other_choice.shares_storage_with(&pool));
     }
 
     /// The retained printing record is part of storage identity: a clone shares it, an
@@ -71450,6 +71467,32 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             crate::game::bracket_estimate::CommanderBracketTier::Core,
             "a legacy pool with neither a declaration nor an estimate plays at Core"
         );
+    }
+
+    /// CR 903.4b: the latched pre-game color choice crosses the full-game and P2P wire and a
+    /// save. A pool without one serializes exactly as before, and a pool or save from before
+    /// the field reads back with no chosen colors.
+    #[test]
+    fn deck_pool_chosen_colors_round_trip_and_default_to_empty() {
+        let unchosen_json = serde_json::to_value(PlayerDeckPool::default()).unwrap();
+        assert!(
+            unchosen_json.get("commander_chosen_colors").is_none(),
+            "a pool without a chosen color serializes as before: {unchosen_json}"
+        );
+        let unchosen: PlayerDeckPool = serde_json::from_value(unchosen_json).unwrap();
+        assert!(unchosen.commander_chosen_colors.is_empty());
+
+        let chosen = PlayerDeckPool {
+            commander_chosen_colors: vec![ManaColor::Green],
+            ..Default::default()
+        };
+        let chosen_json = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(
+            chosen_json["commander_chosen_colors"],
+            serde_json::json!(["Green"])
+        );
+        let restored: PlayerDeckPool = serde_json::from_value(chosen_json).unwrap();
+        assert_eq!(restored.commander_chosen_colors, vec![ManaColor::Green]);
     }
 
     /// An undeclared pool goes out on the full-game and P2P wire as an explicit

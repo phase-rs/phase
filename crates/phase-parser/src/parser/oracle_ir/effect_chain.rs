@@ -1098,6 +1098,13 @@ impl ClauseIr {
     /// classified here before this compiles.
     pub(crate) fn replace_with_gap(&mut self, name: &str) {
         let fragment = self.source.fragment().unwrap_or_default().to_string();
+        self.reset_with_effect(Effect::unimplemented(name, fragment));
+    }
+
+    /// Reset this clause, in place, to `effect` alone: the same draft defaults
+    /// [`Self::replace_with_gap`] restores, for a pass that re-reads a clause's
+    /// printed text and installs the effect it means.
+    pub(crate) fn reset_with_effect(&mut self, effect: Effect) {
         let ClauseIr {
             id: _,
             declares_chosen_clause,
@@ -1146,8 +1153,7 @@ impl ClauseIr {
             followup: None,
             intrinsic: None,
         };
-        *parsed =
-            crate::parser::oracle_ir::ast::parsed_clause(Effect::unimplemented(name, fragment));
+        *parsed = crate::parser::oracle_ir::ast::parsed_clause(effect);
         *condition = None;
         *is_optional = false;
         *opponent_may_scope = None;

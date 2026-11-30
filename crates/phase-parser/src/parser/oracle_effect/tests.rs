@@ -24340,13 +24340,9 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::DealDamage` is one segment of a damage compound; a declined
-    // segment would inherit the PREVIOUS segment's player target through
-    // `inherited_parent_occurrences` (which gates only object targets on an
-    // independent slot), so the "creature or planeswalker" recipient would
-    // silently become the parent's "target opponent" (Rakdos Firewheeler,
-    // Burning Sun's Avatar, Ravager of the Fells, Dragonspark Reactor, Chandra,
-    // Pyromaster, Soul of Shandalar, Trick Shot, Conduct Electricity).
+    // CR 115.6 + CR 601.2c: a damage segment keeps its own "up to one" count;
+    // a declined segment inherits nothing from the previous segment
+    // (`inherited_parent_occurrences`).
     let damage_text = "2 damage to up to one target creature or planeswalker";
     let damage = Effect::DealDamage {
         amount: QuantityExpr::Fixed { value: 2 },
@@ -24356,10 +24352,6 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
     };
     assert_eq!(
         extract_optional_target_multi_target(damage_text, &damage),
-        None
-    );
-    assert_eq!(
-        extract_optional_target_multi_target(damage_text, &destroy_stand_in()),
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
@@ -24935,55 +24927,112 @@ fn reasonable_doubt_suspect_recovers_up_to_one() {
     );
 }
 
+/// CR 115.6: a trigger's later "up to one" governs only its own target
+/// phrase; Blue Dragon's first target stays mandatory.
 #[test]
-fn excluded_damage_continuations_keep_base_behavior() {
-    // Residual (labelled, not a spec claim): a declined DAMAGE continuation
-    // inherits the previous segment's PLAYER target — `inherited_parent_occurrences`
-    // gates only object targets on `has_independent_target_slot` — so the second
-    // segment would deal its damage to the first segment's opponent. The
-    // detector excludes `Effect::DealDamage`; every row parses both segments
-    // with no "up to N" spec on either. Follow-up: gate the player arm on
-    // `!has_independent_target_slot`, then lift the exclusion.
-    for (name, text, types) in [
+fn later_up_to_one_leaves_the_trigger_root_target_mandatory() {
+    let parsed = parse_card(
+        "Flying\nLightning Breath \u{2014} When this creature enters, until your next turn, target creature an opponent controls gets -3/-0, up to one other target creature gets -2/-0, and up to one other target creature gets -1/-0.",
+        "Blue Dragon",
+        &["Flying"],
+        &["Creature"],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("one trigger: {parsed:?}");
+    };
+    let root = trigger.execute.as_deref().expect("trigger body");
+    assert!(!root.optional_targeting, "{root:#?}");
+    assert_eq!(root.multi_target, None, "{root:#?}");
+}
+
+/// CR 115.3 + CR 601.2c: Drakuseth's "each of up to two other targets" is a
+/// targeted damage segment of zero to two targets other than the first.
+#[test]
+fn drakuseth_other_targets_segment_is_targeted() {
+    let parsed = parse_card(
+        "Flying\nWhenever Drakuseth attacks, Drakuseth deals 4 damage to any target and 3 damage to each of up to two other targets.",
+        "Drakuseth, Maw of Flames",
+        &["Flying"],
+        &["Creature"],
+    );
+    let defs = all_ability_defs(&parsed);
+    assert!(
+        defs.iter().all(|def| !matches!(
+            def.effect.as_ref(),
+            Effect::DamageAll { .. } | Effect::Unimplemented { .. }
+        )),
+        "{defs:#?}"
+    );
+    let second = defs
+        .iter()
+        .find_map(|def| {
+            let sub = def.sub_ability.as_deref()?;
+            matches!(def.effect.as_ref(), Effect::DealDamage { .. })
+                .then_some(sub)
+                .filter(|sub| matches!(sub.effect.as_ref(), Effect::DealDamage { .. }))
+        })
+        .expect("a second damage segment");
+    assert_eq!(second.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+    assert_eq!(
+        second.effect.target_filter(),
+        Some(&TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::OtherThanEarlierTargets])
+        ))
+    );
+}
+
+/// CR 115.6 + CR 601.2c: in "N damage to <target> and M damage to up to one
+/// target <Y>", only the second segment carries the optional count.
+#[test]
+fn damage_compound_second_segment_takes_up_to_one() {
+    for (name, text, types, stamped) in [
         (
             "Rakdos Firewheeler",
             "When this creature enters, it deals 2 damage to target opponent and 2 damage to up to one target creature or planeswalker.",
             &["Creature"][..],
+            true,
         ),
         (
             "Burning Sun's Avatar",
             "When this creature enters, it deals 3 damage to target opponent or planeswalker and 3 damage to up to one target creature.",
             &["Creature"][..],
+            true,
         ),
         (
             "Conduct Electricity",
             "Conduct Electricity deals 6 damage to target creature and 2 damage to up to one target creature token.",
             &["Instant"][..],
+            true,
         ),
         (
             "Trick Shot",
             "Trick Shot deals 6 damage to target creature and 2 damage to up to one other target creature token.",
             &["Instant"][..],
+            true,
         ),
         (
             "Soul of Shandalar",
             "First strike\n{3}{R}{R}: This creature deals 3 damage to target player or planeswalker and 3 damage to up to one target creature that player or that planeswalker's controller controls.\n{3}{R}{R}, Exile this card from your graveyard: It deals 3 damage to target player or planeswalker and 3 damage to up to one target creature that player or that planeswalker's controller controls.",
             &["Creature"][..],
+            false,
         ),
         (
             "Dragonspark Reactor",
             "Whenever this artifact or another artifact you control enters, put a charge counter on this artifact.\n{4}, Sacrifice this artifact: It deals damage equal to the number of charge counters on it to target player and that much damage to up to one target creature.",
             &["Artifact"][..],
+            true,
         ),
         (
             "Chandra, Pyromaster",
             "[+1]: Chandra deals 1 damage to target player or planeswalker and 1 damage to up to one target creature that player or that planeswalker's controller controls. That creature can't block this turn.\n[0]: Exile the top card of your library. You may play it this turn.\n[\u{2212}7]: Exile the top ten cards of your library. Choose an instant or sorcery card exiled this way and copy it three times. You may cast the copies without paying their mana costs.",
             &["Planeswalker"][..],
+            false,
         ),
         (
             "Ravager of the Fells",
             "Trample\nWhenever this creature transforms into Ravager of the Fells, it deals 2 damage to target opponent or planeswalker and 2 damage to up to one target creature that player or that planeswalker's controller controls.\nAt the beginning of each upkeep, if a player cast two or more spells last turn, transform this creature.",
             &["Creature"][..],
+            false,
         ),
     ] {
         let parsed = parse_card(text, name, &[], types);
@@ -24994,8 +25043,24 @@ fn excluded_damage_continuations_keep_base_behavior() {
             .filter(|def| matches!(def.effect.as_ref(), Effect::DealDamage { .. }))
             .collect();
         assert!(damages.len() >= 2, "{name}: both segments: {defs:#?}");
+        let compounds: Vec<_> = damages
+            .iter()
+            .filter_map(|first| {
+                let second = first.sub_ability.as_deref()?;
+                matches!(second.effect.as_ref(), Effect::DealDamage { .. }).then_some((first, second))
+            })
+            .collect();
+        assert!(!compounds.is_empty(), "{name}: {defs:#?}");
+        // The "that player or that planeswalker's controller controls"
+        // recipients (Soul of Shandalar, Chandra, Pyromaster, Ravager of the
+        // Fells) are parsed by a route that drops that qualifier; they keep a
+        // mandatory target until that route is fixed.
+        let expected = stamped.then(|| MultiTargetSpec::fixed(0, 1));
+        for (first, second) in compounds {
+            assert_eq!(first.multi_target, None, "{name}: {first:#?}");
+            assert_eq!(second.multi_target, expected, "{name}: {second:#?}");
+        }
         for damage in damages {
-            assert_eq!(damage.multi_target, None, "{name}: {damage:#?}");
             assert!(
                 chain_defs(damage)
                     .iter()
@@ -76666,6 +76731,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
