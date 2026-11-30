@@ -16,6 +16,13 @@
 //! copies, ties going to the earlier WUBRG color list. Every row that pins that policy says so.
 //! A choice the deck leaves open adds no color; asking the player for it is phase-rs/phase#5819.
 //!
+//! The starting deck fixes the choice first, since every card in it must fit (CR 903.5c). A
+//! companion is a card outside the game (CR 702.139a), so it joins the choice only when one
+//! choice covers it and the starting deck together; otherwise it is neither offered nor
+//! accepted (CR 903.11a). Deck construction, the deck-load latch and the pre-game companion
+//! offer all apply that rule. A starting deck no choice makes legal leaves no choice open: the
+//! choice its report assumes admits no companion that needs a chosen color.
+//!
 //! Every card is built here through the card-data build (`build_oracle_face`) from its verbatim
 //! MTGJSON `AtomicCards.json` 5.3.0+20261129 record, with that record's legalities. The shared
 //! integration fixture is neither read nor written: its rows for the three choosers predate the
@@ -913,69 +920,86 @@ fn two_choosers_break_a_tie_by_the_earlier_wubrg_color_list() {
     );
 }
 
-/// CR 903.11a + CR 702.139a: a companion must fit its commanders' color identity, which
-/// includes a color a commander chose, and the companion itself helps fix that choice.
-#[test]
-fn a_companion_fixes_the_choice_at_deck_construction() {
-    // Gyruda is blue and black, and the only card outside the Doctor's white-blue identity. It
-    // fixes Clara Oswald's choice as black, and so fits it.
-    let fits = Deck {
-        companion: vec![GYRUDA],
-        ..Deck::new(&DOCTOR_AND_CLARA, &[], 98)
-    };
-    let request = fits.request(GameFormat::Commander);
-    Verdicts::of(&request).assert_compatible("Gyruda fixes the choice");
-    assert_eq!(companion_candidates(card_db(), &request), [GYRUDA]);
+/// `deck`'s Commander request with `card` in the maybeboard, the request's sideboard slot,
+/// from which the deck builder offers companions before one is registered. A Commander game
+/// uses no sideboard (CR 903.5e), so the maybeboard never joins the starting deck.
+fn maybeboard_request(deck: &Deck, card: &str) -> DeckCompatibilityRequest {
+    DeckCompatibilityRequest {
+        sideboard: vec![card.to_string()],
+        ..deck.request(GameFormat::Commander)
+    }
+}
 
-    // Three green copies outweigh one black companion, so the choice is green and Gyruda's
-    // black falls outside it. The main deck fits that choice, so the companion is the only
-    // reason.
-    let gyruda_reason = format!("{GYRUDA}: not a legal companion for this starting deck");
-    let outweighed = Deck {
-        companion: vec![GYRUDA],
-        ..Deck::new(&DOCTOR_AND_CLARA, &GREEN_CARDS, 98)
-    };
-    let request = outweighed.request(GameFormat::Commander);
-    Verdicts::of(&request).assert_refused(
-        "green outweighs Gyruda",
-        &[gyruda_reason.as_str()],
-        &gyruda_reason,
-    );
-    assert!(companion_candidates(card_db(), &request).is_empty());
-    // Reach guard: every card in that starting deck has an even mana value, so Gyruda's own
-    // condition holds and color is what refuses it.
-    let payload = resolve_player_deck_list(card_db(), &ComboTable::default(), &outweighed.list());
+/// Reach guard for the Gyruda rows: every card in `deck`'s starting deck has an even mana
+/// value, so Gyruda's own condition holds and color is what decides it.
+fn assert_starting_deck_has_even_mana_values(deck: &Deck) {
+    let payload = resolve_player_deck_list(card_db(), &ComboTable::default(), &deck.list());
     let starting =
         companion_starting_deck_from_decklist(&payload.main_deck, &payload.commander, true);
     assert!(validate_companion_condition(
         &CompanionCondition::EvenManaValues,
         &starting
     ));
+}
 
-    // Policy: the main-deck check reads the companion too. One green copy ties black Gyruda, so
-    // the choice is black and Wall of Blossoms is reported. A main-deck check that ignored the
-    // companion would choose green while the companion check chose black, and admit two colors
-    // for one choice.
-    let wall_reason = format!("{IDENTITY_REASON}: {WALL_OF_BLOSSOMS}");
-    let tied = Deck {
+/// CR 903.11a + CR 702.139a + CR 903.5c: a companion must fit its commanders' color identity,
+/// which includes a color a commander chose. The starting deck fixes the choice first, so a
+/// companion that needs a chosen color fits only when one choice covers it and the starting
+/// deck together.
+#[test]
+fn a_companion_takes_only_a_choice_the_starting_deck_leaves_open() {
+    // Gyruda is blue and black. Nothing in the starting deck is outside the Doctor's white and
+    // blue, so Clara Oswald's choice is open and Gyruda fixes it as black, whether it is
+    // registered or still in the maybeboard.
+    let open_choice = Deck::new(&DOCTOR_AND_CLARA, &[], 98);
+    let registered = Deck {
+        companion: vec![GYRUDA],
+        ..Deck::new(&DOCTOR_AND_CLARA, &[], 98)
+    };
+    let request = registered.request(GameFormat::Commander);
+    Verdicts::of(&request).assert_compatible("Gyruda fixes the choice");
+    assert_eq!(companion_candidates(card_db(), &request), [GYRUDA]);
+    assert_eq!(
+        companion_candidates(card_db(), &maybeboard_request(&open_choice, GYRUDA)),
+        [GYRUDA]
+    );
+
+    // Wall of Blossoms needs green, so the starting deck fixes Clara Oswald's one choice as
+    // green, and the deck is legal. Gyruda's black would need a second choice, so it is neither
+    // offered nor accepted. The choice the validators would report against for the starting
+    // deck and Gyruda together is black (one copy each, ties to the earlier WUBRG color), and
+    // a check that read that choice would offer Gyruda.
+    let wall = Deck::new(&DOCTOR_AND_CLARA, &[WALL_OF_BLOSSOMS], 98);
+    Verdicts::of(&wall.request(GameFormat::Commander))
+        .assert_compatible("the starting deck fixes green");
+    assert!(companion_candidates(card_db(), &maybeboard_request(&wall, GYRUDA)).is_empty());
+    assert_starting_deck_has_even_mana_values(&wall);
+
+    // Registered, Gyruda is the only reason: Wall of Blossoms fits the green the starting deck
+    // fixes, so it is not reported.
+    let gyruda_reason = format!("{GYRUDA}: not a legal companion for this starting deck");
+    let wall_with_gyruda = Deck {
         companion: vec![GYRUDA],
         ..Deck::new(&DOCTOR_AND_CLARA, &[WALL_OF_BLOSSOMS], 98)
     };
-    Verdicts::of(&tied.request(GameFormat::Commander)).assert_refused(
-        "the companion breaks the tie",
-        &[wall_reason.as_str()],
-        &wall_reason,
+    let request = wall_with_gyruda.request(GameFormat::Commander);
+    Verdicts::of(&request).assert_refused(
+        "one choice cannot cover Wall of Blossoms and Gyruda",
+        &[gyruda_reason.as_str()],
+        &gyruda_reason,
     );
+    assert!(companion_candidates(card_db(), &request).is_empty());
 
-    // Policy: the companion check counts copies. Three Dimir Charm and Gyruda are four black
-    // copies against three green, so the choice is black. The companion check groups the three
-    // Dimir Charm into one entry, and one that scored that entry once would choose green and
-    // refuse Gyruda.
-    let counted = Deck {
+    // A starting deck that needs both black and green is illegal whatever Clara Oswald chooses,
+    // so it leaves no choice open. Policy: four black copies outweigh three green, so the report
+    // assumes black and names the green cards. Gyruda's colors fit that assumed choice, and it
+    // is still refused: no single choice covers the starting deck and Gyruda.
+    let overfilled = Deck {
         companion: vec![GYRUDA],
         ..Deck::new(
             &DOCTOR_AND_CLARA,
             &[
+                DIMIR_CHARM,
                 DIMIR_CHARM,
                 DIMIR_CHARM,
                 DIMIR_CHARM,
@@ -987,11 +1011,14 @@ fn a_companion_fixes_the_choice_at_deck_construction() {
         )
     };
     let green_reason = format!("{IDENTITY_REASON}: {ARCADES}, {GRIZZLY_BEARS}, {WALL_OF_BLOSSOMS}");
-    Verdicts::of(&counted.request(GameFormat::CommanderDraft)).assert_refused(
-        "copies outweigh entries",
-        &[green_reason.as_str()],
+    let wall_reason = format!("{IDENTITY_REASON}: {WALL_OF_BLOSSOMS}");
+    let request = overfilled.request(GameFormat::CommanderDraft);
+    Verdicts::of(&request).assert_refused(
+        "no choice is left open",
+        &[green_reason.as_str(), gyruda_reason.as_str()],
         &wall_reason,
     );
+    assert!(companion_candidates(card_db(), &request).is_empty());
 }
 
 /// CR 903.13e: two The Prismatic Piper are two commanders, so they make two choices.
@@ -1089,6 +1116,44 @@ fn no_class_face_is_an_oathbreaker() {
     }
 }
 
+/// CR 903.4 + CR 903.4b: the deck-compatibility result reports the commanders' color identity
+/// the validators check against, the chosen color included, so the deck builder shows it as the
+/// engine computed it. It is not the deck-wide identity, which a card outside the commanders'
+/// identity widens.
+#[test]
+fn the_compatibility_result_reports_the_commanders_identity() {
+    // The Prismatic Piper prints no color. Grizzly Bears fixes its choice as green.
+    let mut piper_main = vec![GRIZZLY_BEARS.to_string()];
+    piper_main.resize(99, FOREST.to_string());
+    let piper = Deck {
+        main: piper_main,
+        ..Deck::new(&[PIPER], &[], 0)
+    };
+    let verdicts = Verdicts::of(&piper.request(GameFormat::Commander));
+    verdicts.assert_compatible("The Prismatic Piper chooses green");
+    for result in [&verdicts.full, &verdicts.summary] {
+        assert_eq!(result.commander_color_identity, [Green]);
+    }
+
+    // Clara Oswald chooses green for Wall of Blossoms. Sarah Jane Smith chooses nothing, so Wall
+    // of Blossoms widens the deck's colors to green and leaves the commanders' white and blue.
+    let rows = [
+        (DOCTOR_AND_CLARA, vec![White, Blue, Green]),
+        (DOCTOR_AND_SARAH_JANE, vec![White, Blue]),
+    ];
+    for (commanders, expected_identity) in rows {
+        let deck = Deck::new(&commanders, &[WALL_OF_BLOSSOMS], 98);
+        let verdicts = Verdicts::of(&deck.request(GameFormat::Commander));
+        for result in [&verdicts.full, &verdicts.summary] {
+            assert_eq!(
+                result.commander_color_identity, expected_identity,
+                "{commanders:?}"
+            );
+            assert_eq!(result.color_identity, ["W", "U", "G"], "{commanders:?}");
+        }
+    }
+}
+
 /// CR 903.4a + CR 903.4b: when the decks load, each seat's deck fixes its commanders' choice,
 /// and the in-game identity includes it for the whole game, even as a commander changes zones.
 #[test]
@@ -1162,8 +1227,8 @@ fn the_loaded_game_identity_includes_the_fixed_color() {
         .is_empty());
     assert_eq!(identity(&state, seat_three), BTreeSet::from([White, Blue]));
 
-    // CR 702.139a: each seat's companion helps fix its own choice. Gyruda is the only card in
-    // its deck outside the Doctor's white and blue.
+    // CR 702.139a: each seat's companion joins its own choice. Gyruda is the only card in its
+    // deck outside the Doctor's white and blue, so the starting deck leaves the choice open.
     let gyruda_deck = Deck {
         companion: vec![GYRUDA],
         ..Deck::new(&DOCTOR_AND_CLARA, &[], 98)
@@ -1238,14 +1303,17 @@ fn an_over_constrained_deck_latches_the_validators_choice() {
     assert_eq!(pool_of(&state, P0).commander_chosen_colors, [Green]);
     assert_eq!(identity(&state, P0), BTreeSet::from([White, Blue, Green]));
 
-    // The loader groups the three Dimir Charm into one entry of three copies. With Gyruda they
-    // are four black copies against three green, so the latch is black and the pre-game offer
-    // admits Gyruda (CR 702.139a).
+    // The loader groups the four Dimir Charm into one entry of four copies, which outweigh the
+    // three green copies, so the latch is black; a latch that scored the entry once would be
+    // green. No choice makes this starting deck legal, so it leaves no choice open: the black
+    // the report assumes admits no companion that needs a chosen color, and Gyruda is not
+    // offered although its colors are inside the latched identity.
     let counted = Deck {
         companion: vec![GYRUDA],
         ..Deck::new(
             &DOCTOR_AND_CLARA,
             &[
+                DIMIR_CHARM,
                 DIMIR_CHARM,
                 DIMIR_CHARM,
                 DIMIR_CHARM,
@@ -1259,16 +1327,15 @@ fn an_over_constrained_deck_latches_the_validators_choice() {
     let state = loaded(FormatConfig::commander_draft(), &counted, &empty_seat, &[]);
     assert_eq!(pool_of(&state, P0).commander_chosen_colors, [Black]);
     assert_eq!(identity(&state, P0), BTreeSet::from([White, Blue, Black]));
-    assert_eq!(
-        check_companion_reveal(&state, P0),
-        Some(WaitingFor::CompanionReveal {
-            player: P0,
-            eligible_companions: vec![CompanionRevealChoice {
-                name: GYRUDA.to_string(),
-                source: CompanionChoiceSource::Dedicated,
-            }],
-        })
-    );
+    // Reach guard: the offer's own starting deck meets Gyruda's condition, so color is what
+    // withholds the offer.
+    let pool = pool_of(&state, P0);
+    let starting = companion_starting_deck(&pool.current_main, &pool.current_commander, true);
+    assert!(validate_companion_condition(
+        &CompanionCondition::EvenManaValues,
+        &starting
+    ));
+    assert_eq!(check_companion_reveal(&state, P0), None);
 }
 
 /// CR 903.13e: two The Prismatic Piper in a game are two choices.
@@ -1343,13 +1410,22 @@ fn the_companion_offer_and_reveal_keep_the_choice() {
         revealed.waiting_for
     );
 
-    // Three green copies outweigh Gyruda, so the latched choice is green and nothing is
-    // offered.
-    let outweighed = Deck {
+    // Wall of Blossoms needs green, so the starting deck fixes Clara Oswald's choice as green
+    // and the latch is green. Gyruda's black would need a second choice, so it joins neither the
+    // latch nor the offer. A latch that let one Gyruda tie one Wall of Blossoms would choose
+    // black, and offer Gyruda.
+    let wall_with_gyruda = Deck {
         companion: vec![GYRUDA],
-        ..Deck::new(&DOCTOR_AND_CLARA, &GREEN_CARDS, 98)
+        ..Deck::new(&DOCTOR_AND_CLARA, &[WALL_OF_BLOSSOMS], 98)
     };
-    let state = loaded(FormatConfig::commander(), &outweighed, &sarah_jane, &[]);
+    let state = loaded(
+        FormatConfig::commander(),
+        &wall_with_gyruda,
+        &sarah_jane,
+        &[],
+    );
+    assert_eq!(pool_of(&state, P0).commander_chosen_colors, [Green]);
+    assert_eq!(identity(&state, P0), BTreeSet::from([White, Blue, Green]));
     // Reach guard: the offer's own starting deck meets Gyruda's condition, so color is what
     // withholds the offer.
     let pool = pool_of(&state, P0);

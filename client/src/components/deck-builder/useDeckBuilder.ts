@@ -929,6 +929,7 @@ export function useDeckBuilder({
     }
   }
   const colorDistribution = compatibility?.color_distribution ?? [];
+  const commanderColorIdentity = compatibility?.commander_color_identity ?? [];
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -984,6 +985,7 @@ export function useDeckBuilder({
     signalsEmptyReason,
     cmcValues,
     colorDistribution,
+    commanderColorIdentity,
     cardCounts,
     warnings,
     // Handlers

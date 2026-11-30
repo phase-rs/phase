@@ -16116,12 +16116,12 @@ pub struct PlayerDeckPool {
     #[serde(default)]
     pub estimated_bracket_tier: Option<CommanderBracketTier>,
     /// CR 903.4a + CR 903.4b: the colors this seat's commanders chose before the game began,
-    /// as the starting deck and companion fixed them (`deck_validation::pregame_chosen_colors`).
-    /// Latched by `load_decks` and read by `commander::registered_commander_color_identity` for
-    /// the whole game, even as the commanders change zones. Public: the player reveals the
-    /// choice as the commanders enter the command zone, so viewer projections keep it. Empty
-    /// when no commander chooses its color, and when the deck leaves the choice open (asking
-    /// for it is phase-rs/phase#5819).
+    /// as the starting deck fixed them, with the companion when one choice covers both
+    /// (`deck_validation::pregame_chosen_colors`). Latched by `load_decks` and read by
+    /// `commander::registered_commander_color_identity` for the whole game, even as the
+    /// commanders change zones. Public: the player reveals the choice as the commanders enter
+    /// the command zone, so viewer projections keep it. Empty when no commander chooses its
+    /// color, and when the deck leaves the choice open (asking for it is phase-rs/phase#5819).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commander_chosen_colors: Vec<ManaColor>,
     /// CR 203.1 + CR 206.1: the owner's printing record for this seat (display-only),

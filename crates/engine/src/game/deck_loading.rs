@@ -24,6 +24,7 @@ use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
+use super::deck_validation::pregame_chosen_colors;
 use super::printed_cards::apply_card_face_to_object;
 use super::zones::create_object;
 
@@ -2157,10 +2158,12 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
         }
     };
     // CR 903.4a + CR 903.4b: a commander whose player chooses its color before the game
-    // begins has the choice its starting deck and companion fix latched now, for the whole
-    // game. Each entry counts once per copy, so two commanders of one name (CR 903.13e) make
-    // two choices. Gated on `place_commanders`: a format whose command zone holds no
-    // decklist commander has no commander to choose for.
+    // begins has the choice its starting deck fixes latched now, for the whole game. The
+    // companion joins the choice only when one choice covers it and the starting deck
+    // together (`deck_validation::pregame_chosen_colors`), the rule the pre-game companion
+    // offer applies (CR 903.11a). Each entry counts once per copy, so two commanders of one
+    // name (CR 903.13e) make two choices. Gated on `place_commanders`: a format whose command
+    // zone holds no decklist commander has no commander to choose for.
     let commander_chosen_colors_for =
         |commanders: &[DeckEntry], main: &[DeckEntry], companion: &[DeckEntry]| -> Vec<ManaColor> {
             if !place_commanders {
@@ -2172,11 +2175,10 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
                 .iter()
                 .map(|entry| (&entry.card, entry.count))
                 .collect();
-            let deck = main
-                .iter()
-                .chain(companion)
-                .map(|entry| (&entry.card, entry.count));
-            super::deck_validation::pregame_chosen_colors(&commander_faces, deck)
+            let starting_deck = main.iter().map(|entry| (&entry.card, entry.count));
+            // The pre-game offer reads only the slot's first entry (`companion_offers`).
+            let companion = companion.first().map(|entry| &entry.card);
+            pregame_chosen_colors(&commander_faces, starting_deck, companion)
         };
 
     // Build each Arc<Vec<_>> once and share between registered_X and current_X —

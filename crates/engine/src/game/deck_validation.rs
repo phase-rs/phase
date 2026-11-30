@@ -408,6 +408,13 @@ pub struct DeckCompatibilityResult {
     /// Each entry is a single-letter color code: "W", "U", "B", "R", or "G".
     #[serde(default)]
     pub color_identity: Vec<String>,
+    /// CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order: their printed
+    /// identities plus the colors the deck fixes for a pre-game color choice, the identity
+    /// the commander validators check every card against. Empty when the deck names no
+    /// commander. Unlike `color_identity`, a card outside the commanders' identity never
+    /// widens it.
+    #[serde(default)]
+    pub commander_color_identity: Vec<ManaColor>,
     /// Per-color distribution of known main-deck cards, in WUBRG order.
     #[serde(default)]
     pub color_distribution: Vec<DeckColorDistributionEntry>,
@@ -491,6 +498,7 @@ pub fn evaluate_deck_compatibility(
     // time, so they are never BO3-ready regardless of slot occupancy.
     let bo3_ready = !request.sideboard.is_empty() && request.commander.is_empty();
     let color_identity = collect_color_identity(db, request);
+    let commander_color_identity = collect_commander_color_identity(db, request);
     let color_distribution = collect_main_deck_color_distribution(db, request);
 
     let (mut selected_format_compatible, mut selected_format_reasons) =
@@ -543,6 +551,7 @@ pub fn evaluate_deck_compatibility(
         selected_format_compatible,
         selected_format_reasons,
         color_identity,
+        commander_color_identity,
         color_distribution,
         coverage: Some(coverage),
         format_legality,
@@ -593,6 +602,7 @@ fn evaluate_deck_compatibility_summary(
         selected_format_compatible,
         selected_format_reasons,
         color_identity: collect_color_identity(db, request),
+        commander_color_identity: collect_commander_color_identity(db, request),
         color_distribution: collect_main_deck_color_distribution(db, request),
         coverage: None,
         format_legality: BTreeMap::new(),
@@ -4164,37 +4174,42 @@ pub fn card_color_identity(face: &CardFace) -> HashSet<ManaColor> {
     colors
 }
 
-/// CR 903.4b: the colors a deck fixes for its commanders' pre-game color choices.
+/// CR 903.4b: how a group of counted cards fixes its commanders' pre-game color choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PregameChoiceFit {
+    /// No commander chooses its color before the game begins.
+    NoChoice,
+    /// The colors the cards need beyond the commanders' printed identity fit the number of
+    /// choices, so they are the choice. A choice the cards leave open adds no color.
+    Covers(Vec<ManaColor>),
+    /// The cards need more colors than the commanders choose, so no choice makes every card
+    /// legal (CR 903.5c). The colors are the choice the validators report against.
+    Exceeds(Vec<ManaColor>),
+}
+
+/// CR 903.4b: fits `cards` to the pre-game color choices of `commanders`.
 ///
-/// CR 903.4b: "If a commander has a static ability that causes a player to choose its color
-/// before the game begins, that choice applies during deck construction and throughout the
-/// game, even as the commander changes zones. That choice affects the commander's color
-/// identity. The player reveals that choice as they put their commander into the command zone
-/// before the game begins. See rules 103.2c and 607.2p."
-///
-/// Both arguments are counted faces: each `(face, copies)` pair stands for `copies` cards of
-/// one face. The validators pass one copy per listed name, and the deck loader and the
-/// companion check pass `DeckEntry::count`, so two commanders of one name make two choices
-/// (CR 903.13e) wherever the choice is computed.
+/// Both arguments are counted faces, as [`pregame_chosen_colors`] documents.
 ///
 /// 1. The choice count is, over the commanders that choose a color before the game begins,
-///    the sum of copies times the colors each chooses. Without one the result is empty and
-///    the deck is never read, which is the branch nearly every deck takes.
+///    the sum of copies times the colors each chooses. Without one the result is
+///    [`PregameChoiceFit::NoChoice`] and the cards are never read, which is the branch nearly
+///    every deck takes.
 /// 2. The printed identity is the commanders' own identities combined (CR 903.4 +
 ///    CR 702.124c).
-/// 3. A deck card needs the choice to supply its colors outside the printed identity. A card
-///    with none, such as a commander listed in its own deck, changes nothing.
-/// 4. When the needed colors fit the choice count, they are the choice. A choice the deck
-///    leaves open adds no color: asking the player for it is a current limitation, pending
+/// 3. A card needs the choice to supply its colors outside the printed identity. A card with
+///    none, such as a commander listed in its own deck, changes nothing.
+/// 4. When the needed colors fit the choice count, they are the choice. A choice the cards
+///    leave open adds no color: asking the player for it is a current limitation, pending
 ///    phase-rs/phase#5819.
-/// 5. When the needed colors exceed the choice count, no choice makes the deck legal
-///    (CR 903.5c). The result is then the choice the validators report against.
+/// 5. When the needed colors exceed the choice count, no choice makes every card legal
+///    (CR 903.5c), and the result names the choice the validators report against.
 ///
-/// Returns the chosen colors in WUBRG order, without duplicates.
-pub fn pregame_chosen_colors<'a>(
+/// Colors are in WUBRG order, without duplicates.
+fn fit_pregame_choice<'a>(
     commanders: &[(&'a CardFace, u32)],
-    deck: impl IntoIterator<Item = (&'a CardFace, u32)>,
-) -> Vec<ManaColor> {
+    cards: impl IntoIterator<Item = (&'a CardFace, u32)>,
+) -> PregameChoiceFit {
     let mut choice_count: usize = 0;
     let mut printed_identity: HashSet<ManaColor> = HashSet::new();
     for (face, copies) in commanders {
@@ -4208,12 +4223,12 @@ pub fn pregame_chosen_colors<'a>(
         }
     }
     if choice_count == 0 {
-        return Vec::new();
+        return PregameChoiceFit::NoChoice;
     }
 
     let mut needed_colors: HashSet<ManaColor> = HashSet::new();
     let mut copies_needing_colors: Vec<(HashSet<ManaColor>, u32)> = Vec::new();
-    for (face, copies) in deck {
+    for (face, copies) in cards {
         let extra_colors: HashSet<ManaColor> = card_color_identity(face)
             .difference(&printed_identity)
             .copied()
@@ -4230,17 +4245,17 @@ pub fn pregame_chosen_colors<'a>(
         .filter(|color| needed_colors.contains(color))
         .collect();
     if needed_in_wubrg.len() <= choice_count {
-        return needed_in_wubrg;
+        return PregameChoiceFit::Covers(needed_in_wubrg);
     }
 
     // Which choice the report assumes is this engine's reporting policy, not a rule: no
-    // choice makes the deck legal, so the choice that admits the most copies (ties to the
+    // choice makes the cards legal, so the choice that admits the most copies (ties to the
     // earlier WUBRG color list) leaves the fewest cards to remove. Mask order is not that
     // order once two colors are chosen, so the comparison is explicit.
     //
     // At most five colors are needed, so there are at most 32 masks to try.
     let mask_count = 1_u32 << needed_in_wubrg.len();
-    (0..mask_count)
+    let best_fit = (0..mask_count)
         .filter(|mask| mask.count_ones() as usize == choice_count)
         .map(|mask| {
             let candidate: Vec<ManaColor> = needed_in_wubrg
@@ -4264,33 +4279,89 @@ pub fn pregame_chosen_colors<'a>(
                 .then_with(|| right_colors.cmp(left_colors))
         })
         .map(|(_, candidate)| candidate)
-        .expect("a choice count below the needed colors always leaves a candidate subset")
+        .expect("a choice count below the needed colors always leaves a candidate subset");
+    PregameChoiceFit::Exceeds(best_fit)
 }
 
-/// CR 903.4 + CR 903.4b: a deck's commanders' color identity during deck construction.
+/// CR 903.4b: the colors a deck fixes for its commanders' pre-game color choices.
 ///
-/// The commanders' printed identities combined (CR 702.124c), plus the colors the deck fixes
-/// for their pre-game color choices. Both arguments are counted faces, as
-/// [`pregame_chosen_colors`] documents.
-pub fn commander_deck_color_identity<'a>(
+/// CR 903.4b: "If a commander has a static ability that causes a player to choose its color
+/// before the game begins, that choice applies during deck construction and throughout the
+/// game, even as the commander changes zones. That choice affects the commander's color
+/// identity. The player reveals that choice as they put their commander into the command zone
+/// before the game begins. See rules 103.2c and 607.2p."
+///
+/// `commanders` and `starting_deck` are counted faces: each `(face, copies)` pair stands for
+/// `copies` cards of one face. The validators pass one copy per listed name, and the deck
+/// loader passes `DeckEntry::count`, so two commanders of one name make two choices
+/// (CR 903.13e) wherever the choice is computed.
+///
+/// The starting deck fixes the choice first, because every card in it must fit the commanders'
+/// color identity (CR 903.5c). The companion is a card outside the game (CR 702.139a), so it
+/// joins the choice only when one choice covers it and the starting deck together. Otherwise
+/// the starting deck alone fixes the choice, and [`companion_fits_commander_identity`] refuses
+/// the companion. `fit_pregame_choice` says how cards fix a choice, including the choice the
+/// validators report against when the starting deck needs more colors than the commanders
+/// choose.
+///
+/// Returns the chosen colors in WUBRG order, without duplicates.
+pub fn pregame_chosen_colors<'a>(
     commanders: &[(&'a CardFace, u32)],
-    deck: impl IntoIterator<Item = (&'a CardFace, u32)>,
-) -> HashSet<ManaColor> {
-    let mut identity: HashSet<ManaColor> = commanders
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)> + Clone,
+    companion: Option<&'a CardFace>,
+) -> Vec<ManaColor> {
+    if let Some(companion) = companion {
+        let with_companion = starting_deck.clone().chain(std::iter::once((companion, 1)));
+        if let PregameChoiceFit::Covers(colors) = fit_pregame_choice(commanders, with_companion) {
+            return colors;
+        }
+    }
+    match fit_pregame_choice(commanders, starting_deck) {
+        PregameChoiceFit::NoChoice => Vec::new(),
+        PregameChoiceFit::Covers(colors) | PregameChoiceFit::Exceeds(colors) => colors,
+    }
+}
+
+/// CR 903.11a + CR 903.4b: whether a companion fits its commanders' color identity during deck
+/// construction.
+///
+/// A companion inside the commanders' printed identity fits whatever they choose. One that
+/// needs a chosen color fits only when one choice covers the colors the starting deck and the
+/// companion need together: the starting deck must fit the choice (CR 903.5c), so the
+/// companion can take only a choice the starting deck leaves open. The choice the validators
+/// report against, for a starting deck no choice makes legal, never admits one. The arguments
+/// are counted faces, as [`pregame_chosen_colors`] documents.
+pub fn companion_fits_commander_identity<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)>,
+    companion: &'a CardFace,
+) -> bool {
+    let printed_identity: HashSet<ManaColor> = commanders
         .iter()
         .flat_map(|(face, _)| card_color_identity(face))
         .collect();
-    identity.extend(pregame_chosen_colors(commanders, deck));
-    identity
+    if card_color_identity(companion).is_subset(&printed_identity) {
+        return true;
+    }
+    let with_companion = starting_deck.chain(std::iter::once((companion, 1)));
+    matches!(
+        fit_pregame_choice(commanders, with_companion),
+        PregameChoiceFit::Covers(_)
+    )
 }
 
 /// CR 903.4 + CR 903.4b: this request's commanders' color identity during deck construction.
 ///
-/// The one place a validator derives a request's commander identity. Its callers are
+/// The commanders' printed identities combined (CR 702.124c), plus the colors the deck fixes
+/// for their pre-game color choices ([`pregame_chosen_colors`]). The one place deck
+/// construction derives a request's commander identity: the validators
 /// `evaluate_commander_with_format`, `quick_commander_check`, `evaluate_brawl` and
-/// `evaluate_tiny_leaders`. Each listed commander that resolves counts as one copy, so two
-/// commanders of one name make two choices (CR 903.13e). The main deck and the companion fix
-/// the choice. The sideboard never does: it is set aside before the starting deck is fixed
+/// `evaluate_tiny_leaders` check against it, and `DeckCompatibilityResult` reports it as
+/// `commander_color_identity`. Each listed commander that resolves counts as one copy, so two
+/// commanders of one name make two choices (CR 903.13e). The main deck fixes the choice, and
+/// the registered companion joins it when one choice covers both. A deck registers at most one
+/// companion (`validate_commander_companion` refuses more), so only the first is read. The
+/// sideboard never fixes the choice: it is set aside before the starting deck is fixed
 /// (CR 103.2a), and Commander games use none (CR 903.5e). An unknown name resolves to no face
 /// and is skipped, as the legality checks already report it.
 fn request_commander_color_identity(
@@ -4303,13 +4374,21 @@ fn request_commander_color_identity(
         .filter_map(|name| db.get_face_by_name(name))
         .map(|face| (face, 1))
         .collect();
-    let deck = request
+    let main_deck = request
         .main_deck
         .iter()
-        .chain(&request.companion)
         .filter_map(|name| db.get_face_by_name(name))
         .map(|face| (face, 1));
-    commander_deck_color_identity(&commanders, deck)
+    let companion = request
+        .companion
+        .first()
+        .and_then(|name| db.get_face_by_name(name));
+    let mut identity: HashSet<ManaColor> = commanders
+        .iter()
+        .flat_map(|(face, _)| card_color_identity(face))
+        .collect();
+    identity.extend(pregame_chosen_colors(&commanders, main_deck, companion));
+    identity
 }
 
 /// Collects the combined color identity of all cards in the deck from their mana costs
@@ -4331,6 +4410,19 @@ fn collect_color_identity(db: &CardDatabase, request: &DeckCompatibilityRequest)
         .iter()
         .filter(|c| colors.contains(c))
         .map(mana_color_letter)
+        .collect()
+}
+
+/// The request's commanders' color identity ([`request_commander_color_identity`]) in WUBRG
+/// order, for the deck builder to show as the engine computed it.
+fn collect_commander_color_identity(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> Vec<ManaColor> {
+    let identity = request_commander_color_identity(db, request);
+    ManaColor::ALL
+        .into_iter()
+        .filter(|color| identity.contains(color))
         .collect()
 }
 

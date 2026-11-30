@@ -242,6 +242,7 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
           commanderCandidates={builder.commanderCandidateNames}
           onSetCommander={builder.handleSetCommander}
           onRemoveCommander={builder.handleRemoveCommander}
+          commanderColorIdentity={builder.commanderColorIdentity}
         />
         <output>{builder.deck.main.length}</output>
       </>;
@@ -483,6 +484,40 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
 
     await waitFor(() => {
       expect(result.current.colorDistribution).toEqual(distribution);
+    });
+  });
+
+  it("uses the engine commander identity even when cached card data says otherwise", async () => {
+    // CR 903.4b: The Prismatic Piper prints no color, and Grizzly Bears fixes its choice as
+    // green. The cached printed identity is colorless; only the engine knows the choice.
+    const piper = "The Prismatic Piper";
+    cardDataCache.set(piper, { name: piper, cmc: 1, color_identity: [] });
+    vi.mocked(evaluateDeckCompatibility).mockResolvedValue({
+      standard: { compatible: false, reasons: [] },
+      commander: { compatible: true, reasons: [] },
+      bo3_ready: false,
+      unknown_cards: [],
+      selected_format_reasons: [],
+      color_identity: ["G"],
+      commander_color_identity: ["Green"],
+      color_distribution: [],
+    } satisfies DeckCompatibilityResult);
+    const { result } = setup();
+    expect(result.current.commanderColorIdentity).toEqual([]);
+
+    act(() => {
+      result.current.handleImport({
+        main: [
+          { name: "Grizzly Bears", count: 1 },
+          { name: "Forest", count: 98 },
+        ],
+        sideboard: [],
+        commander: [piper],
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.commanderColorIdentity).toEqual(["Green"]);
     });
   });
 });

@@ -1,4 +1,4 @@
-import type { ChallengeDeck, GameFormat, MatchType } from "../adapter/types";
+import type { ChallengeDeck, GameFormat, ManaColor, MatchType } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { expandParsedDeck, type ParsedDeck } from "./deckParser";
 
@@ -66,6 +66,12 @@ export interface DeckCompatibilityResult {
   selected_format_reasons: string[];
   /** Combined color identity of all cards in the deck, in WUBRG order (e.g. ["W", "U", "R"]). */
   color_identity: string[];
+  /**
+   * CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order, as the engine's
+   * commander validators check it: their printed identities plus a color the deck fixes for a
+   * pre-game choice (The Prismatic Piper, Clara Oswald). Empty for a deck with no commander.
+   */
+  commander_color_identity?: ManaColor[];
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */
