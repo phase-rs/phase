@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { StackPanelExitingContext } from "./stackPanelExit.ts";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
@@ -472,164 +473,166 @@ export function StackDisplay({
     // in with `pointer-events-auto`. Vertical position comes entirely from the
     // clamped pixel `top` in `panelAnchorStyle` — no `top-1/2`/`-translate-y-1/2`
     // centering, which would let a tall panel's header slide above the viewport.
-    <DraggableWidget
-      target={{ kind: "widget", key: "stackPanel" }}
-      flexZone={STACK_PANEL_ZONE}
-      className="pointer-events-none fixed z-[35]"
-      style={panelPositionStyle}
-      scaleKey="stack"
-      resizeCorner={dockedLeft ? "br" : "bl"}
-    >
-      {/* `AnimatePresence` keeps the departing panel with the props it last had,
-          so inertness has to sit outside it: an exiting panel takes no clicks or
-          focus, and cannot leave the next stack's panel collapsed. */}
-      <div className="contents" inert={!hasStack}>
-      <AnimatePresence onExitComplete={() => setPanelExited(stack.length === 0)}>
-        {hasStack && (
-        <motion.div
-          key="stack-container"
-          ref={attachPanel}
-          initial={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={shouldReduceMotion
-            ? { opacity: 0, transition: { duration: 0 } }
-            : { opacity: 0, x: dockedLeft ? -60 : 60 }}
-          transition={{ type: "spring", stiffness: 300, damping: 30 }}
-          className="pointer-events-none"
-        >
-          <motion.div
-          animate={{ x: isCollapsed ? collapsedX : 0 }}
-          transition={{ type: "spring", stiffness: 340, damping: 34 }}
-          data-testid="stack-panel"
-          className="relative"
-          style={{ width: panelWidth, height: panelHeight }}
-        >
-          {isCollapsed && (
-            <button
-              type="button"
-              onClick={() => setIsCollapsed(false)}
-              className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-7 -translate-y-1/2 items-center justify-center rounded-[6px] border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2"}`}
-              aria-label={t("stack.expandPanel")}
+    // An exiting panel takes no clicks, focus, drag or resize, so it cannot
+    // leave the next stack's panel changed. This sits around the whole widget:
+    // presence keeps the departing panel with the props it last had.
+    <div className="contents" inert={!hasStack}>
+      <DraggableWidget
+        target={{ kind: "widget", key: "stackPanel" }}
+        flexZone={STACK_PANEL_ZONE}
+        className="pointer-events-none fixed z-[35]"
+        style={panelPositionStyle}
+        scaleKey="stack"
+        resizeCorner={dockedLeft ? "br" : "bl"}
+      >
+        <StackPanelExitingContext.Provider value={!hasStack}>
+          <AnimatePresence onExitComplete={() => setPanelExited(stack.length === 0)}>
+            {hasStack && (
+            <motion.div
+              key="stack-container"
+              ref={attachPanel}
+              initial={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={shouldReduceMotion
+                ? { opacity: 0, transition: { duration: 0 } }
+                : { opacity: 0, x: dockedLeft ? -60 : 60 }}
+              transition={{ type: "spring", stiffness: 300, damping: 30 }}
+              className="pointer-events-none"
             >
-              {/* Chevron points back toward the board (the direction the panel
-                  expands): ◀ for a right dock, ▶ (rotated) for a left dock. */}
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={`h-5 w-5 ${dockedLeft ? "rotate-180" : ""}`}>
-                <path
-                  fillRule="evenodd"
-                  d="M12.78 4.22a.75.75 0 0 1 0 1.06L8.06 10l4.72 4.72a.75.75 0 1 1-1.06 1.06l-5.25-5.25a.75.75 0 0 1 0-1.06l5.25-5.25a.75.75 0 0 1 1.06 0Z"
-                  clipRule="evenodd"
-                />
-              </svg>
-            </button>
-          )}
-
-          <div className="pointer-events-auto relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-gray-950/40 shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm">
-            <div
-              className="flex shrink-0 items-center justify-between border-b border-white/10 px-3"
-              style={{ height: PANEL_HEADER_HEIGHT }}
+              <motion.div
+              animate={{ x: isCollapsed ? collapsedX : 0 }}
+              transition={{ type: "spring", stiffness: 340, damping: 34 }}
+              data-testid="stack-panel"
+              className="relative"
+              style={{ width: panelWidth, height: panelHeight }}
             >
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.24em] text-gray-400">
-                  {t("stack.title")}
-                </span>
-                <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
-                  {stack.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-0.5">
+              {isCollapsed && (
                 <button
                   type="button"
-                  onClick={() => setStackDockSide(dockedLeft ? "right" : "left")}
-                  className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
-                  aria-label={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
-                  title={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
+                  onClick={() => setIsCollapsed(false)}
+                  className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-7 -translate-y-1/2 items-center justify-center rounded-[6px] border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2"}`}
+                  aria-label={t("stack.expandPanel")}
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-9L21 3m0 0-4.5 4.5M21 3H7.5" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCollapsed(true)}
-                  className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
-                  aria-label={t("stack.collapsePanel")}
-                >
-                  {/* Points toward the docked edge — the direction it collapses. */}
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={`h-4 w-4 ${dockedLeft ? "rotate-180" : ""}`}>
+                  {/* Chevron points back toward the board (the direction the panel
+                      expands): ◀ for a right dock, ▶ (rotated) for a left dock. */}
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={`h-5 w-5 ${dockedLeft ? "rotate-180" : ""}`}>
                     <path
                       fillRule="evenodd"
-                      d="M7.22 4.22a.75.75 0 0 1 1.06 0l5.25 5.25a.75.75 0 0 1 0 1.06l-5.25 5.25a.75.75 0 1 1-1.06-1.06L11.94 10 7.22 5.28a.75.75 0 0 1 0-1.06Z"
+                      d="M12.78 4.22a.75.75 0 0 1 0 1.06L8.06 10l4.72 4.72a.75.75 0 1 1-1.06 1.06l-5.25-5.25a.75.75 0 0 1 0-1.06l5.25-5.25a.75.75 0 0 1 1.06 0Z"
                       clipRule="evenodd"
                     />
                   </svg>
                 </button>
-              </div>
-            </div>
+              )}
 
-            <StackPileScroller
-              nextToResolveId={displayStack[displayStack.length - 1]?.id}
-              pileHeight={pileHeight}
-              scrollEnd={fullPanelHeight - panelHeight}
-            >
-              {/* The pile's box runs on below its last card by the bottom
-                  padding, less the 2px the panel's border takes from its
-                  height, so its scroll range is exactly `scrollEnd`: none for
-                  a pile that fits, and for a capped pile an end that shows the
-                  same space under the entry that resolves next. The space
-                  belongs to the box rather than to a bottom margin, which not
-                  every browser counts in a scroll range. */}
-              <div
-                className="relative"
-                style={{
-                  width: pileWidth,
-                  height: pileHeight + panelPaddingY - PANEL_BORDER_HEIGHT,
-                  marginLeft: panelPaddingX,
-                  marginTop: panelPaddingY,
-                }}
-              >
-                <AnimatePresence mode="popLayout">
-                  {(() => {
-                    // Mass-trigger pacing: collapse per-entry animation under stack
-                    // pressure — depth (engine thresholds 10/30/100) OR recent
-                    // resolution churn (rate axis, for low-depth-high-throughput
-                    // loops depth can't see). See utils/stackThroughput.ts.
-                    const pacing = pressureMultiplier(
-                      effectiveStackPressure(displayStack.length),
-                    );
-                    return groupedStack.map(({ entry, choiceObjectId, groupedObjectIds, groupCount }, index) => (
-                      <StackEntry
-                        key={entry.id}
-                        entry={entry}
-                        choiceObjectId={choiceObjectId}
-                        groupedObjectIds={groupedObjectIds}
-                        index={index}
-                        isTop={index === displayStack.length - 1}
-                        isPending={stackEntryDetails[String(entry.id)]?.is_pending}
-                        cardSize={cardSize}
-                        onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}
-                        style={entryStyles[index]}
-                        pacingMultiplier={pacing}
-                        groupCount={groupCount}
-                        details={stackEntryDetails[String(entry.id)]}
-                      />
-                    ));
-                  })()}
-                </AnimatePresence>
+              <div className="pointer-events-auto relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-gray-950/40 shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm">
+                <div
+                  className="flex shrink-0 items-center justify-between border-b border-white/10 px-3"
+                  style={{ height: PANEL_HEADER_HEIGHT }}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.24em] text-gray-400">
+                      {t("stack.title")}
+                    </span>
+                    <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                      {stack.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setStackDockSide(dockedLeft ? "right" : "left")}
+                      className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
+                      aria-label={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
+                      title={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-9L21 3m0 0-4.5 4.5M21 3H7.5" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCollapsed(true)}
+                      className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
+                      aria-label={t("stack.collapsePanel")}
+                    >
+                      {/* Points toward the docked edge — the direction it collapses. */}
+                      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={`h-4 w-4 ${dockedLeft ? "rotate-180" : ""}`}>
+                        <path
+                          fillRule="evenodd"
+                          d="M7.22 4.22a.75.75 0 0 1 1.06 0l5.25 5.25a.75.75 0 0 1 0 1.06l-5.25 5.25a.75.75 0 1 1-1.06-1.06L11.94 10 7.22 5.28a.75.75 0 0 1 0-1.06Z"
+                          clipRule="evenodd"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <StackPileScroller
+                  nextToResolveId={displayStack[displayStack.length - 1]?.id}
+                  pileHeight={pileHeight}
+                  scrollEnd={fullPanelHeight - panelHeight}
+                >
+                  {/* The pile's box runs on below its last card by the bottom
+                      padding, less the 2px the panel's border takes from its
+                      height, so its scroll range is exactly `scrollEnd`: none for
+                      a pile that fits, and for a capped pile an end that shows the
+                      same space under the entry that resolves next. The space
+                      belongs to the box rather than to a bottom margin, which not
+                      every browser counts in a scroll range. */}
+                  <div
+                    className="relative"
+                    style={{
+                      width: pileWidth,
+                      height: pileHeight + panelPaddingY - PANEL_BORDER_HEIGHT,
+                      marginLeft: panelPaddingX,
+                      marginTop: panelPaddingY,
+                    }}
+                  >
+                    <AnimatePresence mode="popLayout">
+                      {(() => {
+                        // Mass-trigger pacing: collapse per-entry animation under stack
+                        // pressure — depth (engine thresholds 10/30/100) OR recent
+                        // resolution churn (rate axis, for low-depth-high-throughput
+                        // loops depth can't see). See utils/stackThroughput.ts.
+                        const pacing = pressureMultiplier(
+                          effectiveStackPressure(displayStack.length),
+                        );
+                        return groupedStack.map(({ entry, choiceObjectId, groupedObjectIds, groupCount }, index) => (
+                          <StackEntry
+                            key={entry.id}
+                            entry={entry}
+                            choiceObjectId={choiceObjectId}
+                            groupedObjectIds={groupedObjectIds}
+                            index={index}
+                            isTop={index === displayStack.length - 1}
+                            isPending={stackEntryDetails[String(entry.id)]?.is_pending}
+                            cardSize={cardSize}
+                            onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}
+                            style={entryStyles[index]}
+                            pacingMultiplier={pacing}
+                            groupCount={groupCount}
+                            details={stackEntryDetails[String(entry.id)]}
+                          />
+                        ));
+                      })()}
+                    </AnimatePresence>
+                  </div>
+                </StackPileScroller>
               </div>
-            </StackPileScroller>
-          </div>
-        </motion.div>
-        <StackTargetArcs
-          stack={displayStack}
-          activeEntryId={activeStackEntryId}
-          isCollapsed={isCollapsed}
-          detailsByEntry={stackEntryDetails}
-          stackEntryRepresentatives={stackEntryRepresentatives}
-        />
-      </motion.div>
-        )}
-    </AnimatePresence>
-      </div>
-    </DraggableWidget>
+            </motion.div>
+            <StackTargetArcs
+              stack={displayStack}
+              activeEntryId={activeStackEntryId}
+              isCollapsed={isCollapsed}
+              detailsByEntry={stackEntryDetails}
+              stackEntryRepresentatives={stackEntryRepresentatives}
+            />
+          </motion.div>
+            )}
+        </AnimatePresence>
+        </StackPanelExitingContext.Provider>
+      </DraggableWidget>
+    </div>
   );
 }

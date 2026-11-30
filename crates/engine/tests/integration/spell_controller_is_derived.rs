@@ -2553,14 +2553,23 @@ fn soul_warden_triggers_form_one_display_group_per_controller() {
     assert_eq!(views.stack_display_groups.len(), 2);
     // CR 603.3a + CR 603.3b: each Warden's controller puts its trigger on the
     // stack in APNAP order. Each displayed representative must show that seat.
-    for (i, (warden, seat)) in [(active_warden, P0), (other_warden, P1)].into_iter().enumerate() {
+    for (i, (warden, seat)) in [(active_warden, P0), (other_warden, P1)]
+        .into_iter()
+        .enumerate()
+    {
         let entry = &state.stack[i];
-        assert!(matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }));
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
         assert_eq!(entry.source_id, warden);
         let group = &views.stack_display_groups[i];
         assert_eq!(group.count, 1);
         assert_eq!(group.representative, entry.id);
-        assert_eq!(views.stack_entry_details[&group.representative].controller, seat);
+        assert_eq!(
+            views.stack_entry_details[&group.representative].controller,
+            seat
+        );
     }
 }
 

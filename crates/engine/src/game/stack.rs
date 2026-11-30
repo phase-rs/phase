@@ -6439,9 +6439,8 @@ pub fn stack_display_groups_revealing(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackGroupKey {
-    /// CR 112.2 + CR 613.1b: the seat the group is drawn under. Two players'
-    /// text-identical triggers are distinct stack objects; coalescing them
-    /// would draw one player's card and hide the other player's.
+    /// The seat returned by `stack_display_controller`. Entries drawn under
+    /// different seats must not coalesce.
     controller: PlayerId,
     source_name: String,
     tag: &'static str,
