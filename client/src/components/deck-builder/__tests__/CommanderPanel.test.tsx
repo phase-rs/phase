@@ -28,6 +28,7 @@ describe("CommanderPanel", () => {
       deckSizeRule: { type: "Minimum" as const, data: 60 },
       onSetCommander,
       onRemoveCommander: vi.fn(),
+      commanderColorIdentity: [],
     };
     const names = ["Sheoldred // The True Scriptures", "Isamaru, Hound of Konda"];
     const { rerender } = render(<CommanderPanel {...props} commanderCandidates={null} />);
@@ -57,6 +58,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={onRemoveCommander}
+        commanderColorIdentity={[]}
       />,
     );
 
@@ -66,6 +68,39 @@ describe("CommanderPanel", () => {
     expect(onRemoveCommander).toHaveBeenCalledWith(name);
     expect(consoleError.mock.calls.flat().join(" ")).not.toMatch(/same key|unique.*key/i);
     consoleError.mockRestore();
+  });
+
+  /**
+   * CR 903.4b: The Prismatic Piper prints no color, and the color its deck fixes is part of its
+   * color identity. The pips render the engine's `commander_color_identity` and never the cached
+   * printed identity, which here claims black: before the engine answers no pip is lit, and
+   * then only green is.
+   */
+  it("lights the engine's commander identity, not the cached printed one", () => {
+    const name = "The Prismatic Piper";
+    const props = {
+      commanders: [name],
+      deck: [{ name: "Grizzly Bears", count: 1 }, { name: "Forest", count: 98 }],
+      deckComposition: "commanders-outside" as const,
+      cardDataCache: new Map([[name, makeLegendaryCreature(name)]]),
+      deckSizeRule: { type: "Exactly" as const, data: 100 },
+      commanderCandidates: [],
+      onSetCommander: vi.fn(),
+      onRemoveCommander: vi.fn(),
+      commanderColorIdentity: [],
+    };
+    const unlit = ["bg-gray-800", "text-gray-600"];
+
+    const { rerender } = render(<CommanderPanel {...props} />);
+    for (const symbol of ["W", "U", "B", "R", "G"]) {
+      expect(screen.getByText(symbol)).toHaveClass(...unlit);
+    }
+
+    rerender(<CommanderPanel {...props} commanderColorIdentity={["Green"]} />);
+    expect(screen.getByText("G")).toHaveClass("bg-green-600");
+    for (const symbol of ["W", "U", "B", "R"]) {
+      expect(screen.getByText(symbol)).toHaveClass(...unlit);
+    }
   });
 
   it("shows all eligible commanders instead of truncating to five", () => {
@@ -90,6 +125,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={names}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
       />,
     );
 
@@ -118,6 +154,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
       />,
     );
     expect(screen.getByText("61/60 cards")).toHaveClass("text-green-400");
@@ -134,6 +171,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
       />,
     );
     expect(screen.getByText("99/100 cards")).toHaveClass("text-yellow-400");
@@ -150,6 +188,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
         companionCandidates={[]}
       />,
     );
@@ -168,6 +207,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
         companionCandidates={["Lurrus of the Dream-Den"]}
         onSetCompanion={onSetCompanion}
       />,
@@ -191,6 +231,7 @@ describe("CommanderPanel", () => {
         commanderCandidates={[]}
         onSetCommander={vi.fn()}
         onRemoveCommander={vi.fn()}
+        commanderColorIdentity={[]}
         companion="Lurrus of the Dream-Den"
         companionCandidates={["Lurrus of the Dream-Den"]}
         onRemoveCompanion={onRemoveCompanion}
