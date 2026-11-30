@@ -735,30 +735,66 @@ fn a_sacrificed_source_still_copies_and_counts_in_the_run() {
     assert_eq!(predicted_run_for_tests(&start, end), Some((2, 1)));
 }
 
-/// The take of `count` on board G from its offer of two Scutes: Scutes and objects gained, the
-/// take's record as `(count, delivered, cycles, applied)`, and its per-repetition TokenCreated
-/// events.
-fn take_on_g(count: u32) -> (usize, usize, (u32, u32, usize, u32), Vec<usize>) {
-    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+/// The take of `count` from `board`'s offer: the offer, the end state, the take's record as
+/// `(count, delivered, cycles, applied)`, and its per-repetition TokenCreated events.
+fn take_from(
+    mut board: Board,
+    count: u32,
+) -> (GameState, GameState, (u32, u32, usize, u32), Vec<usize>) {
     assert_eq!(board.repetition(Order::Printed), Stop::Offer);
     let offer = board.state().clone();
-    assert_eq!(named(&offer, SCUTE), 2);
     reset_take_cost();
     let mut taken = offer.clone();
     let created = created_per_repetition(&take_recorded(&mut taken, count).events);
     let records = take_cost_records();
     let record = records.last().expect("the take is recorded");
+    let record = (
+        record.count,
+        record.delivered,
+        record.cycles.len(),
+        record.applied,
+    );
+    (offer, taken, record, created)
+}
+
+/// The take of `count` on board G from its offer of two Scutes: Scutes and objects gained, the
+/// take's record, and its per-repetition TokenCreated events.
+fn take_on_g(count: u32) -> (usize, usize, (u32, u32, usize, u32), Vec<usize>) {
+    let (offer, taken, record, created) =
+        take_from(board(1, 6, &[], LoopDetectionMode::Interactive), count);
+    assert_eq!(named(&offer, SCUTE), 2);
     (
         named(&taken, SCUTE),
         taken.objects.len() - offer.objects.len(),
-        (
-            record.count,
-            record.delivered,
-            record.cycles.len(),
-            record.applied,
-        ),
+        record,
         created,
     )
+}
+
+/// D6a: three Scutes on four Forests never see six lands, Azorius Chancery being the fifth, so
+/// each Scute trigger makes one Insect (CR 111.1) and the leaf is not self-multiplying: the
+/// applied take's last repetition resolves its whole run, recording all three TokenCreated.
+#[test]
+fn a_take_of_insect_making_triggers_tallies_nothing() {
+    let (offer, taken, record, created) =
+        take_from(board(3, 4, &[], LoopDetectionMode::Interactive), 6);
+    assert_eq!(
+        (named(&offer, SCUTE), offered_count(&offer)),
+        (3, Some(IterationCount::Fixed(1000)))
+    );
+    assert_eq!(record, (6, 6, 3, 3));
+    assert_eq!(created, vec![3, 3]);
+    let gained: Vec<_> = (taken.objects.values())
+        .filter(|object| !offer.objects.contains_key(&object.id))
+        .collect();
+    assert_eq!(gained.len(), 6 * 3);
+    assert!(
+        gained
+            .iter()
+            .all(|object| object.is_token && object.name == "Insect"),
+        "{:?}",
+        gained.iter().map(|object| &object.name).collect::<Vec<_>>()
+    );
 }
 
 /// K2: a take of nine on board G delivers every repetition, though its last one's run is
