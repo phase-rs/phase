@@ -9485,7 +9485,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `DealDamage`, `MoveCounters` and `Transform` decline. These effects
+/// `MoveCounters` and `Transform` decline. These effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9501,17 +9501,6 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   of the stack instead (Display of Power).
 /// - `BecomeCopy` errors `MissingParam` on a declined copy source (Fleeting
 ///   Reflection).
-/// - `DealDamage` is one segment of a damage COMPOUND ("2 damage to target
-///   opponent and 2 damage to up to one target creature or planeswalker" —
-///   Rakdos Firewheeler, Burning Sun's Avatar, Ravager of the Fells, Dragonspark
-///   Reactor, Chandra, Pyromaster, Soul of Shandalar, Trick Shot, Conduct
-///   Electricity). CR 115.6 + CR 601.2c: zero chosen targets is legal for the
-///   segment, but the chain walker then INHERITS the parent's player target:
-///   `inherited_parent_occurrences` gates only object targets on
-///   `has_independent_target_slot`, so the declined "creature or planeswalker"
-///   segment becomes the first segment's "target opponent" and the spell deals
-///   damage to that player. Follow-up: gate the `TargetRef::Player(_)` arm on
-///   `!has_independent_target_slot` too, then lift the exclusion.
 /// - `MoveCounters` reads only `ability.optional_targeting` in its engine arms,
 ///   so the stamped spec would be dropped and a declined target still demanded
 ///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
@@ -9530,7 +9519,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
 /// `copy_spell.rs` needs an explicit zero-target decline; and the
-/// `DealDamage` / `Transform` follow-ups named above.
+/// `Transform` follow-up named above.
 ///
 /// The write-side guards (no existing authority, announced non-context target)
 /// live in [`apply_optional_target_fixup`], the single clause-level caller. The
@@ -9547,12 +9536,20 @@ pub(crate) fn extract_optional_target_multi_target(
             | Effect::Attach { .. }
             | Effect::CopySpell { .. }
             | Effect::BecomeCopy { .. }
-            | Effect::DealDamage { .. }
             | Effect::MoveCounters { .. }
             | Effect::Transform { .. }
     ) {
         return None;
     }
+    first_target_optional_count(text)
+}
+
+/// CR 115.6 + CR 601.2c: the optional count ("up to N", "any number of") that
+/// governs the FIRST target phrase in `text`, whatever the effect. A quantifier
+/// on a later target phrase ("2 damage to target opponent and 2 damage to up to
+/// one target creature") declines. The effect-kind gate lives in
+/// [`extract_optional_target_multi_target`].
+pub(crate) fn first_target_optional_count(text: &str) -> Option<MultiTargetSpec> {
     let masked = nom_primitives::mask_double_quoted_spans_preserving_len(text);
     let lower = masked.to_ascii_lowercase();
     let (before, (), _) = nom_primitives::scan_preceded(lower.as_str(), |input| {
@@ -9627,7 +9624,7 @@ pub(crate) fn text_declares_optional_target_count(text: &str) -> bool {
 ///   is the printed one ("any target", CR 115.4), so it keeps the spec.
 /// - `extract_optional_target_multi_target` declines the effects that cannot
 ///   yet represent a declined optional target (`Counter`, `Attach`,
-///   `CopySpell`, `BecomeCopy`, `DealDamage`, `MoveCounters`, `Transform`),
+///   `CopySpell`, `BecomeCopy`, `MoveCounters`, `Transform`),
 ///   keeping their base behavior.
 ///
 /// This function never writes `optional_targeting`; that flag belongs to the
@@ -9843,6 +9840,9 @@ enum EachOfTargetNoun {
     /// Bare plural `targets` — CONSUMED by the combinator; the caller supplies
     /// `TargetFilter::Any` itself.
     AnyTargets,
+    /// Bare plural `other targets` — CONSUMED; any target other than the ones
+    /// already announced for this spell or ability (CR 115.3).
+    AnyOtherTargets,
     /// `[other |another ]target ⟨type⟩` — NOT consumed; `parse_target_with_ctx`
     /// needs the full phrase including the `target ` article.
     Typed,
@@ -9890,14 +9890,19 @@ fn parse_exact_target_cardinality(input: &str) -> OracleResult<'_, MultiTargetSp
 /// `target `/`other target `/`another target ` article. `other`/`another` is a
 /// lexical modifier here, and `FilterProp::Another` is applied downstream by
 /// `parse_target_with_ctx` — the same grandfathered handling as
-/// `strip_optional_target_prefix`. Note the asymmetry: the bare-plural arm does
-/// NOT accept "other targets" (Drakuseth's "up to two other targets"), matching
-/// the pre-existing behaviour exactly rather than adding new leniency.
+/// `strip_optional_target_prefix`. The bare-plural `other targets` arm
+/// (Drakuseth's "up to two other targets") consumes the noun too; its caller
+/// supplies `FilterProp::OtherThanEarlierTargets` (other than the earlier
+/// targets; the source stays legal).
 fn parse_each_of_target_noun(input: &str) -> OracleResult<'_, EachOfTargetNoun> {
     alt((
         value(
             EachOfTargetNoun::AnyTargets,
             terminated(tag("targets"), not(satisfy(char::is_alphanumeric))),
+        ),
+        value(
+            EachOfTargetNoun::AnyOtherTargets,
+            terminated(tag("other targets"), not(satisfy(char::is_alphanumeric))),
         ),
         value(
             EachOfTargetNoun::Typed,
@@ -9916,14 +9921,10 @@ fn parse_each_of_target_noun(input: &str) -> OracleResult<'_, EachOfTargetNoun> 
 /// optional / exact × bare-plural / typed) that two single-leaf strippers
 /// previously covered one cell each.
 ///
-/// One printed cell is deliberately excluded: `other`/`another` on the
-/// BARE-PLURAL arm ("each of up to two other targets", Drakuseth, Maw of
-/// Flames). On the typed arm the modifier survives into `parse_target_with_ctx`
-/// as `FilterProp::Another`, but the bare-plural arm consumes the noun and
-/// synthesizes `TargetFilter::Any`, so there is nowhere for the CR 115.3
-/// cross-slot distinctness to land — accepting it would silently drop the
-/// constraint. Drakuseth's clause is dropped upstream today anyway, so this
-/// changes nothing for it; the cell is left to whoever threads that constraint.
+/// `other` on the BARE-PLURAL arm ("each of up to two other targets",
+/// Drakuseth, Maw of Flames) keeps its CR 115.3 cross-slot distinctness through
+/// `FilterProp::OtherThanEarlierTargets` on an untyped filter,
+/// which target selection already enforces against earlier announced targets.
 ///
 /// Each `alt` arm is a COMPLETE `(cardinality, multispace1, noun)` tuple so a
 /// noun failure backtracks the whole arm: `"one or two targets"` would
@@ -9989,6 +9990,14 @@ pub(super) fn parse_each_of_up_to_damage_target<'a>(
     ctx.pending_damage_multi_target = Some(spec);
     Some(match noun {
         EachOfTargetNoun::AnyTargets => (TargetFilter::Any, remainder),
+        // CR 115.3 + CR 601.2c: "other" excludes the targets announced
+        // before this one, and nothing else: the source stays a legal target.
+        EachOfTargetNoun::AnyOtherTargets => (
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::OtherThanEarlierTargets]),
+            ),
+            remainder,
+        ),
         EachOfTargetNoun::Typed => {
             // Only this arm trims: `parse_target_with_ctx` must see a phrase
             // starting at `target `/`other target `/`another target `.
@@ -20639,14 +20648,15 @@ mod dq_d_player_set_lift_tests {
         // A bare count with no noun at all.
         assert_eq!(parse_each_of_target_distribution("two"), None);
 
-        // ASYMMETRY (deliberate, matches pre-existing behaviour): the
-        // bare-plural arm does NOT accept "other targets". Drakuseth's
-        // "up to two other targets" clause is dropped upstream by the
-        // compound-damage splitter, so this returns None exactly as before.
+        // CR 115.3: Drakuseth's "up to two other targets" is the bare plural
+        // with "other"; the noun is consumed like plain "targets".
         assert_eq!(
             parse_each_of_target_distribution("up to two other targets"),
-            None,
-            "bare-plural `other targets` is intentionally NOT accepted"
+            Some((
+                MultiTargetSpec::fixed(0, 2),
+                EachOfTargetNoun::AnyOtherTargets,
+                ""
+            )),
         );
     }
 
