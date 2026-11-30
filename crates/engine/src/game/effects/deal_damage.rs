@@ -13371,7 +13371,10 @@ mod attacked_referent_recipient_tests {
     ///     controller +4 lifelink life per opponent.
     #[test]
     fn damage_each_player_target_source_illegal_subject_and_anaphoric_power() {
-        use crate::types::ability::{DamageSource, PlayerFilter};
+        use crate::types::ability::{
+            ControllerRef, DamageSource, ObjectScope, PlayerFilter, QuantityRef, TypedFilter,
+        };
+        use crate::types::format::FormatConfig;
         use crate::types::keywords::Keyword;
 
         let make_creature = |state: &mut GameState,
