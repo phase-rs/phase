@@ -128,6 +128,7 @@
 }
 
 :root {
+  --screen-scale: 1;
   --card-size-scale: 1;
   --card-viewport-scale: 1;
   --art-crop-viewport-scale: 1;
@@ -513,9 +514,10 @@ select.select-dark option {
 
 @media (min-width: 1200px) {
   :root {
-    --card-base: clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem);
+    /* Above 1080p, keep the shipped face's share of the tighter viewport axis. */
+    --card-base: max(clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem), min(10.74vh, 6.04vw));
     --card-radius: 8px;
-    --art-crop-base: clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem);
+    --art-crop-base: max(clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem), min(14.82vh, 8.33vw));
   }
 }
 

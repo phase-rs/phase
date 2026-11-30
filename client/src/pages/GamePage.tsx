@@ -43,6 +43,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
@@ -1347,6 +1348,17 @@ function GamePageContent({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  useEffect(() => {
+    const style = document.documentElement.style;
+    const stop = observeViewportSize(() => {
+      style.setProperty("--screen-scale", String(screenScale()));
+    });
+    return () => {
+      stop();
+      style.removeProperty("--screen-scale");
+    };
   }, []);
 
   // Sync card size preference to CSS custom properties

@@ -19,6 +19,7 @@ import type { ObjectId, StackDisplayGroup, StackEntry as StackEntryType, StackEn
 import { getStackCardSize } from "../board/boardSizing.ts";
 import { printingComparison } from "../../services/cardImageLookup.ts";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
+import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 
 const EMPTY_STACK: StackEntryType[] = [];
 const EMPTY_GROUPS: StackDisplayGroup[] = [];
@@ -255,14 +256,7 @@ export function StackDisplay({
   }, []);
   const actionRailTopPx = useActionRailTopUnderPanel(panelAnchor);
 
-  useEffect(() => {
-    function handleResize() {
-      setViewport(getViewportSize());
-    }
-
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  useEffect(() => observeViewportSize(() => setViewport(getViewportSize())), []);
 
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
     setHoveredStackEntryId(hovered ? entryId : null);
@@ -317,16 +311,16 @@ export function StackDisplay({
   const activeStackEntryId = activeEntry === undefined
     ? null
     : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
-  const rawCardSize = getStackCardSize(displayStack.length);
   const widthScale =
     viewport.width < 640 ? 0.58 :
       viewport.width < 1024 ? 0.72 :
         viewport.width < 1440 ? 0.86 : 1;
   const heightScale = viewport.height < 820 ? 0.9 : 1;
-  const responsiveScale = widthScale * heightScale * userStackScale;
+  const responsiveScale = widthScale * heightScale * userStackScale * screenScale();
+  const rawCardSize = getStackCardSize(displayStack.length, responsiveScale);
   const cardSize = {
-    width: Math.max(112, Math.round(rawCardSize.width * responsiveScale)),
-    height: Math.max(156, Math.round(rawCardSize.height * responsiveScale)),
+    width: Math.max(112, rawCardSize.width),
+    height: Math.max(156, rawCardSize.height),
   };
   const staggerX = viewport.width < 768 ? 5 : STAGGER_X;
   const staggerY = viewport.width < 768 ? 20 : viewport.width < 1024 ? 24 : STAGGER_Y;

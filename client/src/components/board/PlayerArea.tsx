@@ -45,6 +45,16 @@ function zoneScale(baseScale: number, groupCount: number): number {
   return Math.max(MIN_ZONE_SCALE, baseScale / Math.sqrt(1 + excess * 0.2));
 }
 
+// A larger preference must not grow the opponent's middle band at the expense
+// of its creature lane. Split panes retain their existing miniature scale.
+const FOCUSED_OPPONENT_SCALE_STYLE: CSSProperties & Record<`--${string}`, string> = {
+  "--card-size-scale": "1",
+  "--card-w": "calc(var(--card-base) * var(--card-viewport-scale))",
+  "--card-h": "calc(var(--card-w) * 1.4)",
+  "--art-crop-w": "calc(var(--art-crop-base) * var(--art-crop-viewport-scale))",
+  "--art-crop-h": "calc(var(--art-crop-w) * 0.75)",
+};
+
 function zoneStyle(scale: number): React.CSSProperties {
   return {
     "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale})`,
@@ -439,6 +449,7 @@ export function PlayerArea({
         isEliminated ? "opacity-40 grayscale" : isPhasedOut ? "opacity-70" : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      style={isMirrored && !splitOverview ? FOCUSED_OPPONENT_SCALE_STYLE : undefined}
       data-phased-out={isPhasedOut ? "true" : undefined}
     >
       <div
