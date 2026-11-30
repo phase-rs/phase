@@ -4,7 +4,7 @@ use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
 use crate::parser::oracle::{
     compute_deck_copy_limit_from_text, compute_no_maximum_deck_size_from_text,
-    oracle_text_allows_commander, parse_oracle_text,
+    compute_pregame_color_choice_from_text, oracle_text_allows_commander, parse_oracle_text,
 };
 use crate::parser::oracle_keyword::{keyword_display_name, parse_granted_keyword_fragment};
 use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, BracketMode};
@@ -1834,6 +1834,403 @@ mod no_maximum_deck_size_tests {
             ..CardFace::default()
         };
         assert_eq!(compute_no_maximum_deck_size(&textless), None);
+    }
+}
+
+#[cfg(test)]
+mod pregame_color_choice_tests {
+    use super::*;
+    use crate::database::CardDatabase;
+    use crate::types::format::PregameColorChoice;
+    use std::num::NonZeroU8;
+
+    /// "Choose a color": the ability has its player choose exactly one color.
+    const ONE_COLOR: PregameColorChoice = PregameColorChoice::Colors(NonZeroU8::MIN);
+
+    // Oracle text verbatim from MTGJSON `AtomicCards.json` 5.3.0+20261129.
+    const CLARA_ORACLE: &str = "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins. Clara Oswald is the chosen color.\nIf a triggered ability of a Doctor you control triggers, that ability triggers an additional time.\nDoctor's companion (You can have two commanders if the other is the Doctor.)";
+    const PIPER_ORACLE: &str = "If The Prismatic Piper is your commander, choose a color before the game begins. The Prismatic Piper is the chosen color.\nPartner (You can have two commanders if both have partner.)";
+    const FACELESS_ORACLE: &str = "If Faceless One is your commander, choose a color before the game begins. Faceless One is the chosen color.\nChoose a Background (You can have a Background as a second commander.)";
+    const COVERT_ORACLE: &str = "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\nWhen The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.";
+    const WHTZ_ORACLE: &str = "Rulebreaker — A deck with this commander has no maximum deck size.\n{3}, {T}: You draw a card and gain 1 life. This ability costs {3} less to activate if you had 200 or more cards in your starting deck.";
+    const TOLABOW_ORACLE: &str = "Rulebreaker — If Tolabow, Loch Rascal is your commander, the color identity of instant and sorcery cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards.\nWhenever you cast an instant or sorcery spell, create a 1/1 blue and red Otter creature token with prowess. (Whenever you cast a noncreature spell, it gets +1/+1 until end of turn.)";
+    const TOMIK_ORACLE: &str = "Law and Ardor — If Tomik, Devoted to Chaos is your commander, a Ral card can also be your commander.\nFlying, lifelink\nRal planeswalkers' loyalty abilities you activate cost an additional +1 to activate.";
+    const FACTION_DRAGON_ORACLE: &str = "Flying\nIf The Faction Dragon is your commander, choose a faction during deck building. This card's mana cost is that faction's mana symbols. (For example, if you choose Abzan, it costs {W}{B}{G}.)\nSpells you cast with the chosen faction's watermark cost {1} less to cast.\nOther creatures you control with the chosen faction's watermark get +1/+1.";
+    const PAINTERS_SERVANT_ORACLE: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
+
+    /// Builds a face through the card-data build from an MTGJSON `AtomicCards.json` record.
+    fn build_mtgjson_face(card: serde_json::Value) -> CardFace {
+        let atomic: AtomicCard =
+            serde_json::from_value(card).expect("an MTGJSON-shaped record deserializes");
+        build_oracle_face(&atomic, None)
+    }
+
+    /// Clara Oswald's verbatim MTGJSON record, with `text` as its Oracle text. The synthetic
+    /// rows reuse the record so only the paragraph under test differs from the printed card.
+    fn clara_oswald_face(text: &str) -> CardFace {
+        build_mtgjson_face(serde_json::json!({
+            "name": "Clara Oswald",
+            "manaCost": "{6}",
+            "manaValue": 6.0,
+            "colors": [],
+            "colorIdentity": [],
+            "type": "Legendary Creature — Human Advisor",
+            "supertypes": ["Legendary"],
+            "types": ["Creature"],
+            "subtypes": ["Human", "Advisor"],
+            "keywords": ["Doctor's companion", "Impossible Girl"],
+            "power": "2",
+            "toughness": "6",
+            "layout": "normal",
+            "text": text,
+            "identifiers": {}
+        }))
+    }
+
+    /// The three faces that print the CR 903.4b paragraph, from their verbatim MTGJSON records.
+    fn class_faces() -> [CardFace; 3] {
+        [
+            clara_oswald_face(CLARA_ORACLE),
+            build_mtgjson_face(serde_json::json!({
+                "name": "The Prismatic Piper",
+                "manaCost": "{5}",
+                "manaValue": 5.0,
+                "colors": [],
+                "colorIdentity": [],
+                "type": "Legendary Creature — Shapeshifter",
+                "supertypes": ["Legendary"],
+                "types": ["Creature"],
+                "subtypes": ["Shapeshifter"],
+                "keywords": ["Partner"],
+                "power": "3",
+                "toughness": "3",
+                "layout": "normal",
+                "text": PIPER_ORACLE,
+                "identifiers": {}
+            })),
+            build_mtgjson_face(serde_json::json!({
+                "name": "Faceless One",
+                "manaCost": "{5}",
+                "manaValue": 5.0,
+                "colors": [],
+                "colorIdentity": [],
+                "type": "Legendary Enchantment Creature — Background",
+                "supertypes": ["Legendary"],
+                "types": ["Enchantment", "Creature"],
+                "subtypes": ["Background"],
+                "keywords": ["Choose a background"],
+                "power": "3",
+                "toughness": "3",
+                "layout": "normal",
+                "text": FACELESS_ORACLE,
+                "identifiers": {}
+            })),
+        ]
+    }
+
+    /// Grizzly Bears' verbatim MTGJSON record: a real face with no rules text.
+    fn grizzly_bears_face() -> CardFace {
+        build_mtgjson_face(serde_json::json!({
+            "name": "Grizzly Bears",
+            "manaCost": "{1}{G}",
+            "manaValue": 2.0,
+            "colors": ["G"],
+            "colorIdentity": ["G"],
+            "type": "Creature — Bear",
+            "supertypes": [],
+            "types": ["Creature"],
+            "subtypes": ["Bear"],
+            "power": "2",
+            "toughness": "2",
+            "layout": "normal",
+            "identifiers": {}
+        }))
+    }
+
+    /// CR 903.4b + CR 607.2p: the card-data build stamps a one-color pre-game choice on every
+    /// face that prints the paragraph. Clara Oswald's two-word flavor word "Impossible Girl"
+    /// also drives the shared label grammar.
+    ///
+    /// Revert-red: removing the stamp in `build_oracle_face_inner` fails all three faces, and
+    /// narrowing the label back to one word fails Clara Oswald.
+    #[test]
+    fn class_faces_carry_the_pregame_color_choice() {
+        for face in class_faces() {
+            assert_eq!(
+                face.pregame_color_choice,
+                Some(ONE_COLOR),
+                "CR 903.4b: {} has its player choose one color before the game begins",
+                face.name
+            );
+        }
+    }
+
+    /// CR 903.4b + CR 903.5a: real near-misses carry no pre-game color choice, and the grammar
+    /// shared with the deck-size recognizer leaves each deck-size marker at its derived value.
+    ///
+    /// Revert-red: an over-accepting pre-game grammar fails the first assertion; a shared label
+    /// or prefix that breaks Class A or Class B, or over-accepts, fails the second.
+    #[test]
+    fn near_misses_stay_unmarked_and_keep_their_deck_size_marker() {
+        // Reach guard: the same build stamps a class face, so each `None` below is the
+        // grammar refusing the line, not a stamp that never ran.
+        assert_eq!(
+            clara_oswald_face(CLARA_ORACLE).pregame_color_choice,
+            Some(ONE_COLOR),
+            "reach guard: the build stamps Clara Oswald"
+        );
+
+        let rows = [
+            // Refused at `tag("choose a color")`, after the shared prefix accepts its own name.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "The Covert Blue Mage",
+                    "manaCost": "{2}{U}",
+                    "manaValue": 3.0,
+                    "colors": ["U"],
+                    "colorIdentity": ["U", "W"],
+                    "type": "Legendary Creature — Human Rogue",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Human", "Rogue"],
+                    "power": "1",
+                    "toughness": "1",
+                    "layout": "normal",
+                    "text": COVERT_ORACLE,
+                    "identifiers": {}
+                })),
+                Some(DeckSizeOverride::NoMaximum),
+            ),
+            // Refused at the prefix's `tag("if ")`, after the one-word label.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Whtz, the Bibliophile",
+                    "manaCost": "{1}{W}{U}",
+                    "manaValue": 3.0,
+                    "colors": ["U", "W"],
+                    "colorIdentity": ["U", "W"],
+                    "type": "Legendary Creature — Homunculus",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Homunculus"],
+                    "keywords": ["Rulebreaker"],
+                    "power": "1",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": WHTZ_ORACLE,
+                    "identifiers": {}
+                })),
+                Some(DeckSizeOverride::NoMaximum),
+            ),
+            // Refused at `tag("choose a color")`: "one color of your choice" is a
+            // deck-construction permission, not a pre-game choice of the commander's color.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Tolabow, Loch Rascal",
+                    "manaCost": "{2}{U}{U}",
+                    "manaValue": 4.0,
+                    "colors": ["U"],
+                    "colorIdentity": ["U"],
+                    "type": "Legendary Creature — Otter",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Otter"],
+                    "keywords": ["Rulebreaker"],
+                    "power": "3",
+                    "toughness": "2",
+                    "layout": "normal",
+                    "text": TOLABOW_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // The multi-word-label hostile on both recognizers: "Law and Ardor" now reaches
+            // the prefix, and both recognizers refuse what follows it.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Tomik, Devoted to Chaos",
+                    "manaCost": "{2}{W}",
+                    "manaValue": 3.0,
+                    "colors": ["W"],
+                    "colorIdentity": ["W"],
+                    "type": "Legendary Creature — Human Advisor",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Human", "Advisor"],
+                    "keywords": ["Flying", "Law and Ardor", "Lifelink"],
+                    "power": "3",
+                    "toughness": "1",
+                    "layout": "normal",
+                    "text": TOMIK_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // Refused at `tag("choose a color")` on "choose a faction during deck building".
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "The Faction Dragon",
+                    "manaCost": null,
+                    "manaValue": 3.0,
+                    "colors": [],
+                    "colorIdentity": [],
+                    "type": "Legendary Creature — Dragon",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Dragon"],
+                    "keywords": ["Flying"],
+                    "power": "4",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": FACTION_DRAGON_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // Refused at the prefix's `tag("if ")`: an as-enters color choice, not a pre-game one.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Painter's Servant",
+                    "manaCost": "{2}",
+                    "manaValue": 2.0,
+                    "colors": [],
+                    "colorIdentity": [],
+                    "type": "Artifact Creature — Scarecrow",
+                    "supertypes": [],
+                    "types": ["Artifact", "Creature"],
+                    "subtypes": ["Scarecrow"],
+                    "power": "1",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": PAINTERS_SERVANT_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // No Oracle text: the stamp's textless branch.
+            (grizzly_bears_face(), None),
+        ];
+
+        for (face, deck_size_override) in rows {
+            assert_eq!(
+                face.pregame_color_choice, None,
+                "CR 903.4b: {} has no pre-game color choice",
+                face.name
+            );
+            assert_eq!(
+                face.deck_size_override, deck_size_override,
+                "CR 903.5a: {}'s deck-size marker must keep its derived value",
+                face.name
+            );
+        }
+    }
+
+    /// CR 607.2p: the pre-game choice and the characteristic-defining ability printed with it
+    /// are linked, so the recognizer needs both sentences, and both must name this face.
+    ///
+    /// Synthetic: no printed face has this shape; nearest printed card Clara Oswald. Each row
+    /// is Clara Oswald's record with one sentence of the paragraph altered.
+    ///
+    /// Revert-red: loosening the prefix subject fails S1, making the linked sentence optional
+    /// fails S2, and loosening its subject fails S3.
+    #[test]
+    fn the_paragraph_binds_this_face_and_needs_its_linked_sentence() {
+        // Reach guard: the printed paragraph on the same record is accepted.
+        assert_eq!(
+            clara_oswald_face(CLARA_ORACLE).pregame_color_choice,
+            Some(ONE_COLOR),
+            "reach guard: the build stamps Clara Oswald"
+        );
+
+        let rows = [
+            (
+                "S1, where the pre-game choice names another face",
+                "Impossible Girl — If The Prismatic Piper is your commander, choose a color before the game begins. Clara Oswald is the chosen color.",
+            ),
+            (
+                "S2, where the linked sentence is missing",
+                "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins.",
+            ),
+            (
+                "S3, where the linked sentence names another face",
+                "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins. The Prismatic Piper is the chosen color.",
+            ),
+        ];
+
+        for (row, text) in rows {
+            assert_eq!(
+                clara_oswald_face(text).pregame_color_choice,
+                None,
+                "CR 607.2p: Clara Oswald must stay unmarked in {row}"
+            );
+        }
+    }
+
+    /// CR 604.3a: the marker records only the linked choice. The paragraph's "~ is the chosen
+    /// color" characteristic-defining ability stays unimplemented, so each class card stays red
+    /// in coverage until phase-rs/phase#5819 models it.
+    ///
+    /// Preservation: the unimplemented assertions hold before the marker exists, and fail if
+    /// the recognizer is wired into line dispatch.
+    #[test]
+    fn the_chosen_color_sentence_stays_unimplemented() {
+        for face in class_faces() {
+            // Paired positive on the same face: the paragraph reached the recognizer.
+            assert_eq!(
+                face.pregame_color_choice,
+                Some(ONE_COLOR),
+                "reach guard: the build stamps {}",
+                face.name
+            );
+            assert!(
+                crate::game::coverage::card_face_has_unimplemented_parts(&face),
+                "{} must stay red in coverage",
+                face.name
+            );
+            let chosen_color_sentence_is_unimplemented = face.abilities.iter().any(|ability| {
+                matches!(&*ability.effect, Effect::Unimplemented { .. })
+                    && ability
+                        .description
+                        .as_deref()
+                        .is_some_and(|description| description.contains("is the chosen color"))
+            });
+            assert!(
+                chosen_color_sentence_is_unimplemented,
+                "CR 604.3a: {}'s \"is the chosen color\" sentence must stay unimplemented",
+                face.name
+            );
+        }
+    }
+
+    /// CR 903.4b: the marker survives the card-data export that the WASM bridge, the server and
+    /// the coverage report load. Each face is serialized, then read back through
+    /// `CardDatabase::from_json_str`, whose `CardExportEntry` flattens the face.
+    ///
+    /// Revert-red: skipping the field on serialize, or losing it through the flatten, fails
+    /// Clara Oswald; Grizzly Bears is the paired unmarked round trip.
+    #[test]
+    fn the_marker_survives_the_card_data_export() {
+        for (face, expected) in [
+            (clara_oswald_face(CLARA_ORACLE), Some(ONE_COLOR)),
+            (grizzly_bears_face(), None),
+        ] {
+            let mut export = serde_json::Map::new();
+            export.insert(
+                face.name.to_lowercase(),
+                serde_json::to_value(&face).expect("CardFace serializes"),
+            );
+            let database =
+                CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+                    .expect("a one-face export parses");
+            let loaded = database
+                .get_face_by_name(&face.name)
+                .expect("the exported face loads by name");
+            assert_eq!(
+                loaded.pregame_color_choice, expected,
+                "CR 903.4b: {}'s marker must survive the card-data export",
+                face.name
+            );
+        }
     }
 }
 
@@ -10828,6 +11225,7 @@ fn build_oracle_face_inner(
         is_oathbreaker: false,
         deck_copy_limit: None,
         deck_size_override: None,
+        pregame_color_choice: None,
         metadata: Default::default(),
         rarities: Default::default(),
         attraction_lights: vec![],
@@ -10843,6 +11241,14 @@ fn build_oracle_face_inner(
     // CR 903.5a: deck-construction maximum-size override (Whtz / Covert
     // Blue Mage class). Read at deck-validation time, never at runtime.
     face.deck_size_override = compute_no_maximum_deck_size(&face);
+    // CR 903.4b: a commander whose player chooses its color before the game begins. Only the
+    // pre-game choice is recorded. Deck validation and the companion check read it, and the deck
+    // load latches the colors the deck fixes for the whole game; the paragraph's "~ is the chosen
+    // color" sentence still parses as unimplemented.
+    face.pregame_color_choice = face
+        .oracle_text
+        .as_deref()
+        .and_then(|text| compute_pregame_color_choice_from_text(text, &face.name));
     synthesize_all(&mut face);
     face
 }

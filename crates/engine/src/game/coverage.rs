@@ -1109,6 +1109,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::AttachedTo {
                 to: AttachmentReferent::Host { filter },
             } => parts.push(format!("attached to {}", fmt_target(filter))),
+            FilterProp::OtherThanEarlierTargets => parts.push("other than earlier targets".into()),
             FilterProp::Unpaired => parts.push("unpaired".into()),
             FilterProp::HasAttachment {
                 kind,
@@ -21577,6 +21578,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
