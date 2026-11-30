@@ -336,6 +336,52 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
         "REACH: the original spell and the free cast are both on the stack: {:?}",
         runner.state().stack
     );
+
+    // The terminal settlement must have PLACED this cast's triggers, not left
+    // them queued. The paused occurrence is a stackless triggered mana ability
+    // (CR 605.4a), so the only trigger this board owns is the Ripple hit's own
+    // cast trigger (CR 702.60a), and P1 is its controller.
+    assert!(
+        runner.state().deferred_triggers.is_empty(),
+        "CR 603.3b: the settlement placed the cast's triggers instead of leaving them queued: {:?}",
+        runner.state().deferred_triggers
+    );
+    assert!(
+        runner.state().pending_trigger.is_none(),
+        "CR 603.3b: no trigger construction is still in flight"
+    );
+    assert!(
+        runner.state().pending_trigger_order.is_none(),
+        "CR 603.3b: no trigger ordering pass is still outstanding"
+    );
+    assert_eq!(
+        triggered_controllers(&runner),
+        vec![P1],
+        "CR 603.3b: the Ripple hit's own cast trigger is P1's: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        3,
+        "two spells plus the hit's cast trigger: {:?}",
+        runner.state().stack
+    );
+    let first_trigger = runner
+        .state()
+        .stack
+        .iter()
+        .position(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .expect("the hit's cast trigger is on the stack");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .skip(first_trigger)
+            .all(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
+        "every trigger sits above both spells: {:?}",
+        runner.state().stack
+    );
 }
 
 /// CR 608.2g + CR 117.3b: declining the opponent-may mana body produces no
@@ -369,6 +415,68 @@ fn nonactive_ripple_cast_declined_mana_body_returns_active_priority() {
         ),
         "CR 608.2g + CR 117.3b: the active player keeps priority after a declined mana body, got {:?}",
         state.waiting_for
+    );
+
+    // "Declined" must not pass vacuously: the Ripple hit's announcement has to
+    // be committed (ability Some), exactly as R1 asserts for the original
+    // spell, not a reversed cast whose object merely stayed in place.
+    assert!(
+        state.stack.iter().any(|entry| {
+            entry.id == hit
+                && entry.controller == P1
+                && matches!(
+                    &entry.kind,
+                    StackEntryKind::Spell {
+                        ability: Some(_),
+                        ..
+                    }
+                )
+        }),
+        "CR 601.2i + CR 608.2g: the declined row still committed the Ripple hit's announcement: {:?}",
+        state.stack
+    );
+
+    // The terminal settlement must have PLACED the Ripple hit's own cast
+    // trigger (CR 702.60a), not left it queued; the declined mana occurrence
+    // produces no stack entry of its own.
+    assert!(
+        state.deferred_triggers.is_empty(),
+        "CR 603.3b: the settlement placed the cast's triggers instead of leaving them queued: {:?}",
+        state.deferred_triggers
+    );
+    assert!(
+        state.pending_trigger.is_none(),
+        "CR 603.3b: no trigger construction is still in flight"
+    );
+    assert!(
+        state.pending_trigger_order.is_none(),
+        "CR 603.3b: no trigger ordering pass is still outstanding"
+    );
+    assert_eq!(
+        triggered_controllers(&runner),
+        vec![P1],
+        "CR 603.3b: the Ripple hit's own cast trigger is P1's: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        state.stack.len(),
+        3,
+        "two spells plus the hit's cast trigger: {:?}",
+        state.stack
+    );
+    let first_trigger = state
+        .stack
+        .iter()
+        .position(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .expect("the hit's cast trigger is on the stack");
+    assert!(
+        state
+            .stack
+            .iter()
+            .skip(first_trigger)
+            .all(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
+        "every trigger sits above both spells: {:?}",
+        state.stack
     );
 }
 
