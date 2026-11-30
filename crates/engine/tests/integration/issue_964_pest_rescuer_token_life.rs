@@ -101,17 +101,19 @@ fn a_pest_rescuer_pest_blocking_and_dying_in_combat_gains_two_life() {
     runner
         .declare_attackers(&[(bears, AttackTarget::Player(P0))])
         .expect("declare attackers");
+    let declaring_blockers = |runner: &GameRunner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        )
+    };
     for _ in 0..8 {
-        if runner.waiting_for_kind() == "DeclareBlockers" {
+        if declaring_blockers(&runner) {
             break;
         }
         runner.pass_holding_team().expect("pass");
     }
-    assert_eq!(
-        runner.waiting_for_kind(),
-        "DeclareBlockers",
-        "reach: blocks are declared"
-    );
+    assert!(declaring_blockers(&runner), "reach: blocks are declared");
     runner
         .declare_blockers(&[(pest, bears)])
         .expect("the Pest blocks");
