@@ -1238,6 +1238,7 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("next_delayed_trigger_instance");
     root.remove("next_resolution_cast_offer_id");
     root.remove("next_damage_delivery_owner_id");
+    root.remove("next_attach_operation_id");
     root.remove("pending_trigger_firing");
     root.remove("stack_trigger_firings");
     root.remove("resolving_trigger_firing");

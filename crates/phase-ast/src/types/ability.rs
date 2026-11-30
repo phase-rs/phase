@@ -22846,6 +22846,12 @@ pub enum DamageSource {
     /// CR 120.3 + CR 603.7c: The triggering event's source object is the
     /// damage source.
     TriggeringSource,
+    /// CR 120.1 + CR 608.2h: An earlier instruction's object refers to the
+    /// same incarnation at resolution. The parsed clause receives its pin
+    /// when the instruction's reflexive trigger is created.
+    Referent {
+        object: Option<ObjectIncarnationRef>,
+    },
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is

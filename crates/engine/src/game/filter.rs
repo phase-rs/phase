@@ -7330,6 +7330,24 @@ pub(crate) fn exit_lki_for_incarnation(
         .and_then(|history| history.get(&incarnation))
 }
 
+/// CR 400.7 + CR 608.2h: A pinned permanent reads its own battlefield
+/// characteristics or the exit snapshot of that exact incarnation.
+pub(crate) fn read_pinned_permanent<T>(
+    state: &GameState,
+    pin: crate::types::identifiers::ObjectIncarnationRef,
+    live: impl FnOnce(&GameObject) -> Option<T>,
+    departed: impl FnOnce(&LKISnapshot) -> Option<T>,
+) -> Option<T> {
+    if let Some(object) = state
+        .objects
+        .get(&pin.object_id)
+        .filter(|object| object.zone == Zone::Battlefield && object.incarnation == pin.incarnation)
+    {
+        return live(object);
+    }
+    exit_lki_for_incarnation(state, pin.object_id, pin.incarnation).and_then(departed)
+}
+
 /// CR 113.7a + CR 608.2h + CR 400.7: The activation-epoch sibling of
 /// [`source_subject_matches_filter`] — the live-or-exit read for a resolving
 /// stack ability that carries no trigger projection, only the source
