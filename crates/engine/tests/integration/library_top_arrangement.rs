@@ -249,14 +249,15 @@ fn inzerva_arranges_every_other_seat_including_teammate_then_scries_once() {
         3,
         "If you would scry a number of cards, scry that many cards plus one instead.",
     );
-    let observer = scenario
+    let adept = scenario
         .add_creature_from_oracle(
             P1,
-            "Scry Observer",
-            1,
-            1,
-            "Whenever you scry, put a +1/+1 counter on this creature.",
+            "Flamespeaker Adept",
+            2,
+            3,
+            "Whenever you scry, this creature gets +2/+0 and gains first strike until end of turn.",
         )
+        .with_subtypes(vec!["Human", "Shaman"])
         .id();
     let mut runner = scenario.build();
     assert_eq!(runner.state().active_player, P0);
@@ -301,6 +302,11 @@ fn inzerva_arranges_every_other_seat_including_teammate_then_scries_once() {
         .act(GameAction::ArrangeLibraryTop { arrangements })
         .unwrap();
     assert!(!arranged.events.iter().any(is_scry));
+    let state = runner.state();
+    assert!(!state.stack.iter().any(|entry| entry.source_id == adept));
+    assert!(state.pending_trigger.is_none());
+    assert!(state.deferred_triggers.is_empty());
+    assert!(state.pending_trigger_order.is_none());
     for (holder, cards) in original_libraries {
         assert_eq!(library(&runner, holder), [cards[2], cards[1], cards[0]]);
     }
@@ -319,9 +325,9 @@ fn inzerva_arranges_every_other_seat_including_teammate_then_scries_once() {
         result.events.iter().filter(|event| is_scry(event)).count(),
         1
     );
-    // The observer goes on the stack once on completion of the printed scry.
+    // CR 701.22d: The Adept triggers once after the printed scry is complete.
     assert_eq!(runner.state().stack.len(), 1);
-    assert_eq!(runner.state().stack[0].source_id, observer);
+    assert_eq!(runner.state().stack[0].source_id, adept);
 }
 
 #[test]
