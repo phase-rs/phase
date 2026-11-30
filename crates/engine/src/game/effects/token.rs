@@ -11,6 +11,8 @@ use crate::game::quantity::{
 };
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     quantity_expr_recipient_read, AbilityCost, AbilityDefinition, AbilityKind,
     ActivationRestriction, AttachCardinality, AttachSelection, CastingPermission, ChosenAttribute,
@@ -47,6 +49,7 @@ use crate::types::resolved_commands::{
     ResolvedTokenCreationReplayInvariantError,
 };
 use crate::types::statics::CastFrequency;
+use crate::types::token_spec::is_aura_subtype;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 
@@ -729,6 +732,37 @@ pub(crate) enum TokenBatchProposal {
     Parked,
 }
 
+/// CR 111.1 + CR 111.4: the token member's parsed attributes — script-name
+/// parsing first, typed `Effect::Token` fields second.
+///
+/// Single authority for the precedence the spec build and the CR 303.4i host
+/// filter both read, so neither can disagree about whether a member is an Aura.
+/// `None` means the member has no parsed subtypes, which is also "not an Aura".
+fn token_member_attrs(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    member: &Effect,
+) -> Option<TokenAttrs> {
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        colors,
+        keywords,
+        supertypes,
+        ..
+    } = member
+    else {
+        return None;
+    };
+    parse_token_script(name).or_else(|| {
+        build_token_attrs_from_effect(
+            name, power, toughness, types, colors, keywords, supertypes, state, ability,
+        )
+    })
+}
+
 fn propose_token_member(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -740,14 +774,10 @@ fn propose_token_member(
         script_name,
         fallback_power,
         fallback_toughness,
-        fallback_types,
-        fallback_colors,
-        fallback_keywords,
         tapped,
         count,
         enters_attacking,
         attack_destination,
-        fallback_supertypes,
         token_statics,
         etb_counters,
         enters_blocking_filter,
@@ -756,15 +786,11 @@ fn propose_token_member(
             name,
             power,
             toughness,
-            types,
-            colors,
-            keywords,
             tapped,
             count,
             enters_attacking,
             attack_destination,
             enters_blocking,
-            supertypes,
             static_abilities,
             enter_with_counters,
             ..
@@ -772,14 +798,10 @@ fn propose_token_member(
             name.clone(),
             power.clone(),
             toughness.clone(),
-            types.clone(),
-            colors.clone(),
-            keywords.clone(),
             *tapped,
             count,
             *enters_attacking,
             attack_destination.clone(),
-            supertypes.clone(),
             static_abilities.clone(),
             enter_with_counters.clone(),
             enters_blocking.as_ref(),
@@ -799,19 +821,7 @@ fn propose_token_member(
     // CR 111.1 + CR 111.4: Resolve the token's characteristics into a
     // self-describing `TokenSpec`. Script-name parsing takes precedence;
     // typed `Effect::Token` fields are the fallback path.
-    let parsed = parse_token_script(&script_name).or_else(|| {
-        build_token_attrs_from_effect(
-            &script_name,
-            &fallback_power,
-            &fallback_toughness,
-            &fallback_types,
-            &fallback_colors,
-            &fallback_keywords,
-            &fallback_supertypes,
-            state,
-            ability,
-        )
-    });
+    let parsed = token_member_attrs(state, ability, effect);
 
     // CR 122.6a: Resolve ETB counter quantities before proposing — the event
     // carries fully-resolved counts, not quantity expressions.
@@ -863,6 +873,7 @@ pub(crate) fn propose_token_instruction(
         return TokenBatchProposal::NoToken;
     };
 
+    let mut members = Vec::new();
     let mut requests = Vec::new();
     // A stamped boon has one shared pronoun referent even if several tokens read it.
     let mut boon_host = None;
@@ -896,7 +907,9 @@ pub(crate) fn propose_token_instruction(
         if boon_member {
             boon_host = Some(host.clone());
         }
-        // CR 303.4i: An unbound Aura host suppresses that token's creation.
+        // CR 303.4i: the request records whether the instruction named a host
+        // and whether anything bound it. Whether the member is created at all is
+        // settled below, before the batch reaches the replacement pipeline.
         let binding = if boon_member || resolution_member_host_filter(ability, index).is_some() {
             host.map(target_ref_to_attach_target)
         } else {
@@ -904,17 +917,35 @@ pub(crate) fn propose_token_instruction(
                 .as_ref()
                 .and_then(|filter| resolve_attach_host(state, ability, filter))
         };
-        requests.push(TokenHostRequest::from_binding(attach_to.is_some(), binding));
+        let request = TokenHostRequest::from_binding(attach_to.is_some(), binding);
+        // CR 303.4i + CR 614.7: an Aura token whose named host is undefined
+        // isn't created, so its creation event never happens and no replacement
+        // may act on it. Drop the pair before the batch is proposed: a
+        // replacement that appends to `CreateToken` (Peregrin Took's Food) would
+        // otherwise still create its addition for a creation the game never
+        // performs. The entrant gate (`aura_token_entry_denied`) keeps ownership
+        // of every entrant that reaches delivery.
+        if request == TokenHostRequest::Unbound
+            && token_member_attrs(state, ability, effect)
+                .is_some_and(|attrs| is_aura_subtype(&attrs.subtypes))
+        {
+            continue;
+        }
+        // Members and their requests stay zipped: both are filtered together.
+        members.push(effect);
+        requests.push(request);
     }
-    let views = ability
-        .effect
-        .token_creation_members()
+    let views: Vec<_> = members
+        .into_iter()
         .zip(requests)
         .map(|(member, request)| propose_token_member(state, ability, member, token_owner, request))
         .collect();
-    TokenBatchProposal::Ready(Box::new(
-        ProposedEvent::from_token_batch_views(views).expect("token members produce token views"),
-    ))
+    let Some(event) = ProposedEvent::from_token_batch_views(views) else {
+        // Nothing survives the CR 303.4i filter: no token is created, and the
+        // caller emits the shared `no_token` outcome.
+        return TokenBatchProposal::NoToken;
+    };
+    TokenBatchProposal::Ready(Box::new(event))
 }
 
 /// Resume before proposal with the saved choices in member order.
@@ -1315,6 +1346,14 @@ fn intrinsic_enchant_keywords_from_token_statics(
 /// something other than the Aura the instruction described, and CR 303.4i is a
 /// question about what is entering rather than about what was announced.
 ///
+/// The instruction-level shape — an Aura member whose named host bound nothing —
+/// is dropped from the batch before it is proposed
+/// ([`propose_token_instruction`]), so no replacement acts on that creation
+/// (CR 614.7). This gate therefore owns the entrants that still reach delivery:
+/// the one whose characteristics differ from the proposal (a replacement may
+/// add the Aura subtype) and a `CreateToken` event resumed from a park or
+/// restored from the journal.
+///
 /// Both halves are answered by the authority that already owns them —
 /// [`attach::authority_is_aura`] for Aura-ness (CR 205.1a: a copy exception can
 /// add or remove the subtype, so it reads characteristics, not the effect's
@@ -1348,7 +1387,10 @@ fn aura_token_entry_denied(state: &GameState, entrant: ObjectId, host: TokenHost
         // names a host, so no card reaches this arm today.
         TokenHostRequest::NotRequested => false,
         // CR 303.4i, "undefined": the instruction named a host and nothing bound
-        // it — the shape #7302 reported.
+        // it. `propose_token_instruction` drops Aura members with this request
+        // before proposing, so an entrant that reaches the gate in this state was
+        // not recognizably an Aura when the batch was proposed (a replacement
+        // may have changed its characteristics since).
         TokenHostRequest::Unbound => true,
         // CR 303.4i, "can't legally enchant": the host is defined, so the
         // question is legality, and legality is `attach`'s to answer.
@@ -4780,25 +4822,7 @@ fn token_member_host_passes_projected_legality(
     token_owner: PlayerId,
     host: &TargetRef,
 ) -> bool {
-    let Effect::Token {
-        name,
-        power,
-        toughness,
-        types,
-        colors,
-        keywords,
-        supertypes,
-        ..
-    } = member
-    else {
-        return true;
-    };
-    let attrs = parse_token_script(name).or_else(|| {
-        build_token_attrs_from_effect(
-            name, power, toughness, types, colors, keywords, supertypes, state, ability,
-        )
-    });
-    let Some(attrs) = attrs else {
+    let Some(attrs) = token_member_attrs(state, ability, member) else {
         return true;
     };
     let projection_id = ObjectId(state.next_object_id);
@@ -5211,7 +5235,7 @@ fn classify_attach_host_authority(filter: &TargetFilter) -> AttachHostAuthority 
         | TargetFilter::PostReplacementSourceController
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::Owner
         | TargetFilter::SpecificPlayer { .. }
@@ -6528,7 +6552,7 @@ mod tests {
     use crate::game::engine::apply_as_current;
     use crate::game::printed_cards::intrinsic_copiable_values;
     use crate::game::zones::create_object;
-    use crate::types::ability::{StaticCondition, TriggerDefinition};
+    use crate::types::ability::{StaticCondition, TokenCreationMember, TriggerDefinition};
     use crate::types::actions::GameAction;
     use crate::types::card_type::CardType;
     use crate::types::game_state::WaitingFor;
@@ -6539,6 +6563,133 @@ mod tests {
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
     use std::sync::Arc;
+
+    // ── CR 303.4i: the proposal drops an undefined-host Aura member ─────
+
+    fn host_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: Vec::new(),
+        })
+    }
+
+    fn token_member(name: &str, types: &[&str], attach_to: Option<TargetFilter>) -> Effect {
+        Effect::Token {
+            enters_blocking: None,
+            name: name.to_string(),
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            types: types
+                .iter()
+                .map(|token_type| token_type.to_string())
+                .collect(),
+            colors: vec![],
+            keywords: vec![],
+            tapped: false,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            attach_to,
+            enters_attacking: false,
+            attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
+            supertypes: vec![],
+            static_abilities: vec![],
+            enter_with_counters: vec![],
+            additional_members: Vec::new(),
+        }
+    }
+
+    /// CR 303.4i + CR 614.7: an Aura member whose named host is undefined is
+    /// dropped before the batch is proposed, while the instruction's other
+    /// member is still proposed — whichever order the two appear in.
+    ///
+    /// SYNTHETIC batch shape (defensive): no printed card creates an Aura token
+    /// and a non-Aura token under one optional host. The production route is
+    /// `cut_in_declined_host_with_peregrin_took_creates_no_role_and_no_food` in
+    /// `role_token_optional_host.rs`; this row exercises the filter itself.
+    #[test]
+    fn unbound_aura_member_is_dropped_from_a_mixed_batch_in_any_order() {
+        for aura_first in [true, false] {
+            let mut state = GameState::new_two_player(42);
+            let host = create_object(
+                &mut state,
+                CardId(7),
+                PlayerId(0),
+                "Host".to_string(),
+                Zone::Battlefield,
+            );
+            let soldier = token_member("Soldier", &["Creature", "Soldier"], Some(host_filter()));
+            // A player-valued host slot with no declared player target: the host
+            // is named, nothing binds it (Unbound).
+            let role = token_member(
+                "Cursed Role",
+                &["Enchantment", "Aura", "Role"],
+                Some(TargetFilter::Player),
+            );
+            let (mut effect, other) = if aura_first {
+                (role, soldier)
+            } else {
+                (soldier, role)
+            };
+            let Effect::Token {
+                additional_members, ..
+            } = &mut effect
+            else {
+                unreachable!()
+            };
+            additional_members.push(
+                TokenCreationMember::new(other).expect("a token member is a single-token effect"),
+            );
+            let ability = ResolvedAbility::new(
+                effect,
+                vec![TargetRef::Object(host)],
+                ObjectId(500),
+                PlayerId(0),
+            );
+
+            let proposed = propose_token_instruction(&mut state, &ability, vec![None, None]);
+            let TokenBatchProposal::Ready(event) = proposed else {
+                panic!("the bound member survives; aura_first={aura_first}");
+            };
+            let batches = event.into_token_batches().expect("a token creation event");
+            assert_eq!(
+                batches.len(),
+                1,
+                "only the bound member remains; aura_first={aura_first}"
+            );
+            let spec = &batches[0].spec;
+            assert_eq!(spec.characteristics.display_name, "Soldier");
+            assert_eq!(
+                spec.attach_to,
+                TokenHostRequest::Bound(AttachTarget::Object(host)),
+                "the surviving member keeps its host binding"
+            );
+        }
+    }
+
+    /// CR 303.4i + CR 614.7: with only an undefined-host Aura, nothing is
+    /// proposed at all, so the replacement pipeline never runs for a creation
+    /// the game cannot perform.
+    ///
+    /// SYNTHETIC shape (defensive), as in the mixed-batch row above.
+    #[test]
+    fn an_all_unbound_aura_batch_proposes_no_token() {
+        let mut state = GameState::new_two_player(42);
+        let role = token_member(
+            "Cursed Role",
+            &["Enchantment", "Aura", "Role"],
+            Some(host_filter()),
+        );
+        let ability = ResolvedAbility::new(role, vec![], ObjectId(500), PlayerId(0));
+
+        assert!(
+            matches!(
+                propose_token_instruction(&mut state, &ability, vec![None]),
+                TokenBatchProposal::NoToken
+            ),
+            "CR 303.4i: an Aura whose host bound nothing has no creation event to propose"
+        );
+    }
 
     // ── Parser unit tests ───────────────────────────────────────────────
 
@@ -6603,7 +6754,9 @@ mod tests {
         let mut events = Vec::new();
         let named = ResolvedAbility::new(
             goblin_token_effect(TokenAttackDestination::Player {
-                player: ControllerRef::DefendingPlayer,
+                player: ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 scope: NamedDefenderScope::Player,
             }),
             vec![],

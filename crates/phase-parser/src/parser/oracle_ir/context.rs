@@ -608,6 +608,11 @@ pub struct ParseContext {
     /// under-expresses the referent axis): a chain-set cause or the ability's
     /// own targets (CR 608.2c + CR 115.1).
     pub bare_card_aggregate_source: Option<BareCardAggregateBinding>,
+    /// CR 608.2c: the type of the chain-published chosen set that a
+    /// demonstrative population ("the total power of those creatures") in this
+    /// body restates. Set only by a pass that has proven the antecedent — the
+    /// per-opponent choice rule reading its supported copy continuation.
+    pub chosen_set_population: Option<crate::types::ability::TypeFilter>,
     /// CR 611.2a: the durational scope the clause currently being lowered stated
     /// at a printed position the clause BODY can no longer see, because the
     /// positional strip seams peel it before the body parser runs.
@@ -1583,6 +1588,7 @@ impl ParseContext {
 mod tests {
     use super::*;
     use crate::parser::oracle_nom::target::{ControllerForm, ControllerTense};
+    use crate::types::ability::AttackRelationReading;
     use crate::types::ability::TypedFilter;
 
     fn fallback(text: &str) -> OracleDiagnostic {
@@ -1906,10 +1912,14 @@ mod tests {
             assert_eq!(
                 bind(
                     ctx,
-                    ControllerSubject::Direct(ControllerRef::DefendingPlayer),
+                    ControllerSubject::Direct(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }),
                     ControllerTense::Past
                 ),
-                Some(ControllerRef::DefendingPlayer)
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })
             );
         }
 

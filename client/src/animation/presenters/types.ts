@@ -4,9 +4,10 @@
 // card VFX offer goes through here, so the same body runs above the Classic
 // DOM presentation and above the card VFX layer.
 
-import type { TargetRef } from "../../adapter/types.ts";
+import type { ObjectId, PlayerId, TargetRef } from "../../adapter/types.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
+import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
 import type { AnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type {
@@ -27,6 +28,15 @@ export interface CardRect extends Point {
 }
 
 export interface Size {
+  width: number;
+  height: number;
+}
+
+/** A viewport-space box the presenting layer is confined to: the board column
+ *  (or the gallery's stage), which a docked log or a narrow screen shrinks. */
+export interface LayerFrame {
+  left: number;
+  top: number;
   width: number;
   height: number;
 }
@@ -73,7 +83,7 @@ export interface ActiveCastArc {
 export interface ActiveMillReveal {
   id: number;
   cards: MillCard[];
-  startIndex: number;
+  timing: BatchTiming;
   from: Point;
   to: Point;
   timeScale: number;
@@ -83,6 +93,9 @@ export interface ActiveRippleReveal {
   id: number;
   cards: MillCard[];
   from: Point;
+  /** The board box the fan must stay inside; null reads the window, as the
+   *  fan did before a presenting layer supplied a frame. */
+  frame: LayerFrame | null;
   /** Fixed when the reveal spawns, so a later pace change cannot retime it. */
   timeScale: number;
 }
@@ -164,7 +177,7 @@ export interface ClassicPresenter {
   ): void;
   spawnMillReveal(
     cards: MillCard[],
-    startIndex: number,
+    timing: BatchTiming,
     from: Point,
     to: Point,
     timeScale: number,
@@ -187,7 +200,10 @@ export interface ClassicPresenter {
   registryRect(objectId: number): DOMRect | undefined;
   objectPosition(objectId: number): Point | null;
   /** Query the actual DOM position of a player's HUD element. */
-  playerHudPosition(playerId: number): Point;
+  playerHudPosition(playerId: PlayerId): Point;
+  /** The rendered stack's position: `objectId`'s own stack entry when it is on
+   *  the stack, else the stack panel, else the pre-rendered fallback point. */
+  stackPosition(objectId?: ObjectId): Point;
   /** Where a damage event's target is on screen. */
   damageTargetPosition(target: TargetRef): Point;
   center(rect: DOMRect): Point;
@@ -213,6 +229,9 @@ export interface CardVfxPresenter {
 export interface ChoreographyContext {
   readonly stepEffects: readonly StepEffect[];
   readonly owningStepMs: number;
+  /** Time since the effect was offered, when a presenter declined it late and
+   *  Classic presents it afterwards. */
+  readonly elapsedMs?: number;
   readonly snapshotSeq: number;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;

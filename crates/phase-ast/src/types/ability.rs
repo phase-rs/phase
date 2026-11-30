@@ -25,7 +25,8 @@ use super::identifiers::{
 };
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
-    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, ZoneSpend,
+    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, SpellProperty,
+    ZoneSpend,
 };
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
@@ -2924,22 +2925,38 @@ impl std::str::FromStr for CardPlayMode {
     }
 }
 
+/// CR 608.2c + CR 611.2a: How a lingering grant counts casts over its objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LingeringCastBudget {
+    /// Each object has an independent permission; the grant has no shared cap.
+    #[default]
+    PerObject,
+    /// Casting one card spends the permissions that the same grant wrote. The
+    /// parser stamps this budget only on a NORMAL-COST grant: a grant that casts
+    /// without paying its mana cost keeps `PerObject`, unchanged from the base,
+    /// because the engine offers no player election between the free grant and a
+    /// pile card's own cast-from-exile permission, so its printed cap stays
+    /// unenforced.
+    SharedSingleCast,
+}
+
 /// CR 608.2g vs CR 118.9: Which casting *mechanism* an `Effect::CastFromZone`
 /// drives — i.e. *when* relative to the granting ability's resolution the card
 /// is cast. This is orthogonal to `duration` (CR 611.2a permission-expiry),
 /// `mode` (CR 601.2 cast vs CR 305.1 play), and `alt_ability_cost` (CR 118.9
 /// cost-substitution); none of those describe the casting mechanism, so the
 /// router must read this field rather than inferring the mechanism from them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CastFromZoneDriver {
     /// CR 118.9: Grant a lingering `CastingPermission` on the target card(s)
     /// and return — the controller casts the card later, during the granting
-    /// effect's own (or a future) priority window. The default for every
-    /// permission-granting cast-from-zone effect: Discover/Nashi/Jeleva-style
-    /// "you may cast those exiled cards", whose `duration` then governs how
-    /// long the unused permission survives.
-    #[default]
-    LingeringPermission,
+    /// effect's own (or a future) priority window. The default budget is per
+    /// object, as in Discover/Nashi/Jeleva-style grants. The `duration` governs
+    /// how long each unused permission survives.
+    LingeringPermission {
+        #[serde(default)]
+        budget: LingeringCastBudget,
+    },
     /// CR 608.2g: Cast the card *as the granting ability resolves* — the card
     /// goes onto the stack immediately via `initiate_cast_during_resolution`,
     /// and the CR 608.2g timing bypass (sorcery-speed / empty-stack /
@@ -2977,11 +2994,17 @@ pub enum CastFromZoneDriver {
     /// turn, you may cast spells from among them") is a DIFFERENT class: it
     /// really does grant a permission exercised at a later priority window, so
     /// `with_lingering_duration` degrades this variant back to
-    /// `LingeringPermission` when the parser stamps a duration on the grant —
-    /// but only when `bounds` are unbounded. A window that printed a cast cap or
-    /// a running-total budget has no faithful lingering form, so that degrade
-    /// REFUSES (`None`) and the clause becomes an honest gap instead.
+    /// `PER_OBJECT_LINGERING` when the parser stamps a duration on the grant —
+    /// but only when `bounds` are unbounded. This reconciliation does not
+    /// promote a bounded resolution batch to a shared lingering grant. It
+    /// refuses (`None`) instead, so the clause becomes an honest gap.
     ResolutionWindow { bounds: ResolutionCastWindow },
+}
+
+impl Default for CastFromZoneDriver {
+    fn default() -> Self {
+        Self::PER_OBJECT_LINGERING
+    }
 }
 
 /// CR 608.2c + CR 202.3: The two bounds a resolution-scoped free-cast window
@@ -3036,8 +3059,7 @@ impl ResolutionCastPool {
 impl ResolutionCastWindow {
     /// The batch-wide bounds of a clause that prints NO cast cap and no
     /// running-total budget ("you may cast any number of spells from among
-    /// them"). Every mechanism can represent this faithfully, because there is
-    /// nothing to represent.
+    /// them").
     pub const UNBOUNDED: Self = Self {
         pool: ResolutionCastPool::CurrentResolution,
         max_casts: None,
@@ -3059,8 +3081,8 @@ impl ResolutionCastWindow {
     }
 
     /// CR 608.2c: `true` when the clause printed a cap of exactly one cast and
-    /// no other bound — the ONLY bound a single-card during-resolution
-    /// mechanism can enforce, because that mechanism casts exactly one card.
+    /// no other bound — the only bound a one-card resolution mechanism or a
+    /// shared single-cast lingering grant can enforce.
     pub fn is_exactly_one_cast(&self) -> bool {
         let Self {
             max_casts,
@@ -3096,8 +3118,7 @@ impl ResolutionCastWindow {
 /// construct a `CastFromZoneDriver` for a `from among` batch by any other route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CastMechanism {
-    /// A per-object permission exercised at a LATER priority window. Chosen
-    /// for:
+    /// A permission exercised at a later priority window. Chosen for:
     /// - paid batch casts — CR 118.9: the free-cast window primitive models no
     ///   mana payment, so a cast paying a cost lingers;
     /// - batch land plays — CR 305.1: playing a land is a special action, and
@@ -3107,7 +3128,7 @@ pub enum CastMechanism {
     ///
     /// At runtime a land//land modal DFC bound outside the graveyard also keeps
     /// a lingering grant (CR 712.12 election — follow-up).
-    LingeringPermission,
+    LingeringPermission { budget: LingeringCastBudget },
     /// CR 608.2g: cast exactly ONE card as the granting ability resolves. The
     /// self-library-peek form ("look at the top four cards of your library. You
     /// may cast a spell from among them …"), whose private-library selection
@@ -3120,15 +3141,13 @@ pub enum CastMechanism {
     /// never leave that hand, so there is no exiled batch for a
     /// resolution-scoped window to offer.
     ///
-    /// Its `CastFromZoneDriver` value is the `LingeringPermission` default
-    /// because the router does not dispatch this form on the driver at all: it
-    /// reaches `open_private_zone_cast_selection` through the empty-target
+    /// Its driver value is `PER_OBJECT_LINGERING`: the router ignores the driver
+    /// and reaches `open_private_zone_cast_selection` through the empty-target
     /// private-zone tail in `game/effects/cast_from_zone.rs`, which opens
     /// `WaitingFor::EffectZoneChoice { count: 1, min_count: 0, up_to: true }`.
     /// THAT is what enforces the printed cap of one, which is why this is a
-    /// distinct mechanism from `LingeringPermission` and not an alias for it:
-    /// the two share a driver value but not a counting capability, and this enum
-    /// records the capability.
+    /// distinct mechanism from the per-object lingering grant: the two share
+    /// a driver value but not a counting capability.
     ResolutionTimePrivateZonePick,
     /// CR 608.2g: a resolution-scoped free-cast window over the batch, bounded
     /// by `ResolutionCastWindow`.
@@ -3136,6 +3155,10 @@ pub enum CastMechanism {
 }
 
 impl CastFromZoneDriver {
+    pub const PER_OBJECT_LINGERING: Self = Self::LingeringPermission {
+        budget: LingeringCastBudget::PerObject,
+    };
+
     /// CR 608.2c + CR 202.3 + CR 608.2g: **the single authority pairing a
     /// casting mechanism with the batch-wide bounds it must enforce.** Returns
     /// `None` when no driver of `mechanism` can enforce `bounds` — the caller
@@ -3151,7 +3174,8 @@ impl CastFromZoneDriver {
     ///
     /// | mechanism | bounds it can enforce | why |
     /// |---|---|---|
-    /// | [`CastMechanism::LingeringPermission`] | unbounded only | `record_lingering_permissions` writes an INDEPENDENT `CastingPermission` per object (`game/effects/cast_from_zone.rs`). There is no grant-scoped ledger, so `N` of a batch of `M > N` cannot be enforced — the controller may cast all `M`. |
+    /// | [`CastMechanism::LingeringPermission`] with `PerObject` | unbounded only | `record_lingering_permissions` writes an independent `CastingPermission` per object, with no grant-scoped cap. |
+    /// | [`CastMechanism::LingeringPermission`] with `SharedSingleCast` | exactly one cast, normal-cost grant only | the permissions one resolution writes share a `single_use_group` budget, so one cast under any of them voids the rest. The parser pairs a free cast with `PerObject` instead, unchanged from the base: a free grant is not capped, because the engine offers no election between it and a pile card's own cast-from-exile permission. |
     /// | [`CastMechanism::SingleCardDuringResolution`] | exactly one cast | `initiate_cast_during_resolution` puts exactly one card on the stack. It cannot reach `N > 1`, and it cannot honor an unbounded clause either. |
     /// | [`CastMechanism::ResolutionTimePrivateZonePick`] | exactly one cast | `open_private_zone_cast_selection` opens `EffectZoneChoice { count: 1, up_to: true }`. Same one-card ceiling, enforced by the private-zone tail rather than by the driver. |
     /// | [`CastMechanism::ResolutionWindow`] | any bounds | `Effect::FreeCastFromZones`' stop-early loop reads `ResolutionCastWindow` directly. |
@@ -3166,10 +3190,14 @@ impl CastFromZoneDriver {
         bounds: ResolutionCastWindow,
     ) -> Option<Self> {
         match mechanism {
-            // CR 118.9: per-object permissions with no shared budget. Only a
-            // clause that prints no bound at all is represented faithfully.
-            CastMechanism::LingeringPermission => {
-                bounds.is_unbounded().then_some(Self::LingeringPermission)
+            CastMechanism::LingeringPermission { budget } => {
+                // CR 608.2c + CR 611.2a: the printed bound must fit the
+                // counting capability of the lingering grant.
+                let supported = match budget {
+                    LingeringCastBudget::PerObject => bounds.is_unbounded(),
+                    LingeringCastBudget::SharedSingleCast => bounds.is_exactly_one_cast(),
+                };
+                supported.then_some(Self::LingeringPermission { budget })
             }
             // CR 608.2g: exactly one card reaches the stack, so this mechanism
             // is honest for an exact single-card cap and for nothing else — not
@@ -3178,25 +3206,36 @@ impl CastFromZoneDriver {
                 .is_exactly_one_cast()
                 .then_some(Self::DuringResolution),
             // CR 608.2g: the private-zone pick is likewise a one-card ceiling.
-            // Its DRIVER value is the `LingeringPermission` default (the router
-            // reaches this form through the empty-target private-zone tail, not
-            // through the driver), but its counting CAPABILITY is one — so it is
-            // matched separately here and must not be folded into the
-            // `LingeringPermission` arm above, which accepts only unbounded.
-            CastMechanism::ResolutionTimePrivateZonePick => bounds
-                .is_exactly_one_cast()
-                .then_some(Self::LingeringPermission),
+            // The router reaches this form through the empty-target private-zone
+            // tail, not through the driver. Its per-object driver value does not
+            // describe its counting capability.
+            CastMechanism::ResolutionTimePrivateZonePick => {
+                bounds
+                    .is_exactly_one_cast()
+                    .then_some(Self::LingeringPermission {
+                        budget: LingeringCastBudget::PerObject,
+                    })
+            }
             // CR 608.2c + CR 202.3: the window is the one mechanism with count
             // and running-total channels, so it carries every bound.
             CastMechanism::ResolutionWindow => Some(Self::ResolutionWindow { bounds }),
         }
     }
 
-    /// Serde skip predicate — the `LingeringPermission` default is the common
-    /// Serde skip predicate — the `LingeringPermission` default is the common
-    /// case and is elided from serialized `Effect::CastFromZone` bodies.
+    /// Serde skip predicate — elide only the default per-object budget.
     pub fn is_default(&self) -> bool {
-        matches!(self, CastFromZoneDriver::LingeringPermission)
+        matches!(
+            self,
+            Self::LingeringPermission {
+                budget: LingeringCastBudget::PerObject
+            }
+        )
+    }
+
+    /// True for any grant exercised at a later priority window, regardless
+    /// of how it counts casts. Used by the parser's optional and cost riders.
+    pub fn is_lingering(&self) -> bool {
+        matches!(self, Self::LingeringPermission { .. })
     }
 
     /// CR 608.2g: true iff this effect casts the SINGLE resolved target as the
@@ -3213,10 +3252,11 @@ impl CastFromZoneDriver {
     }
 
     /// CR 608.2g + CR 608.2c + CR 202.3: The bounds of the resolution-scoped
-    /// free-cast window this driver opens, or `None` for the two single-card
-    /// mechanisms. The single authority the `cast_from_zone` router reads to
+    /// free-cast window this driver opens, or `None` for other drivers.
+    /// The single authority the `cast_from_zone` router reads to
     /// decide whether to convert the grant into an `Effect::FreeCastFromZones`
-    /// window over the batch.
+    /// window over the batch. Lingering permissions never open that window,
+    /// even if they carry a shared cast budget.
     pub fn window_bounds(&self) -> Option<ResolutionCastWindow> {
         match self {
             CastFromZoneDriver::ResolutionWindow { bounds } => Some(*bounds),
@@ -3237,19 +3277,21 @@ impl CastFromZoneDriver {
     /// carries a bound; see the next paragraph.
     ///
     /// `None` is a REFUSAL, and the fallible return type is the point: the
-    /// degrade is expressed as `for_batch_bounds(LingeringPermission, …)`, so a
-    /// window that printed a cast cap or a CR 202.3 running-total budget cannot
-    /// be silently downgraded into a per-object permission that has nowhere to
-    /// put it. Callers must turn `None` into an honest gap
+    /// degrade passes `PerObject` to `for_batch_bounds`, so a window that
+    /// printed a cast cap or a running-total budget cannot silently lose it.
+    /// Callers must turn `None` into an honest gap
     /// (`CAST_BOUND_LOST_TO_DURATION_GAP`), never into a driver. This is the
     /// reconciliation half of the same choke point `for_batch_bounds` is the
     /// selection half of; making it `Option` is what forces every present and
     /// future downgrade site to face the question at compile time.
     pub fn with_lingering_duration(self) -> Option<Self> {
         match self {
-            CastFromZoneDriver::ResolutionWindow { bounds } => {
-                Self::for_batch_bounds(CastMechanism::LingeringPermission, bounds)
-            }
+            Self::ResolutionWindow { bounds } => Self::for_batch_bounds(
+                CastMechanism::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
+                bounds,
+            ),
             // CR 608.2g + CR 117.1a: a during-resolution cast happens AS the
             // ability resolves, with no priority window in between. A stated
             // lifetime says the opposite, so the two are mutually exclusive and
@@ -3262,12 +3304,9 @@ impl CastFromZoneDriver {
             // permission COSTS, not when it is exercised. The affected cards are
             // measured in the double parse cited by the change that moved this
             // arm, not listed here, where the list would go stale unnoticed.
-            CastFromZoneDriver::DuringResolution => Some(CastFromZoneDriver::LingeringPermission),
-            // Already the lingering mechanism; a stated duration only stamps its
-            // lifetime.
-            CastFromZoneDriver::LingeringPermission => {
-                Some(CastFromZoneDriver::LingeringPermission)
-            }
+            Self::DuringResolution => Some(Self::PER_OBJECT_LINGERING),
+            // Stamping a lifetime leaves an existing lingering budget intact.
+            driver @ Self::LingeringPermission { .. } => Some(driver),
         }
     }
 }
@@ -4507,6 +4546,14 @@ pub enum ManaSpendRestriction {
     /// colors" (also "N or more / N or fewer"; colorless = 0). Parameterized over
     /// [`Comparator`] — one variant per color-count reading. `count` is N.
     SpellWithColorCount { comparator: Comparator, count: u32 },
+    /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
+    /// "Spend this mana only to cast your commander" / "spells you don't own" /
+    /// "creature spells with no abilities" / "a spell that's one or more colors
+    /// without {X} in its mana cost". Lowered to
+    /// [`ManaRestriction::OnlyForSpellProperty`](super::mana::ManaRestriction::OnlyForSpellProperty)
+    /// and evaluated against the payment-time
+    /// [`SpellMeta`](super::mana::SpellMeta) snapshot.
+    SpellProperty(SpellProperty),
     /// CR 105.2 + CR 106.6: "Spend this mana only to cast spells of the
     /// source's chosen color." Resolved when the mana is produced; a missing
     /// choice lowers to `ManaRestriction::Impossible`, never to no restriction.
@@ -4620,6 +4667,9 @@ impl ManaSpendRestriction {
             | ManaSpendRestriction::SpellWithManaValue { .. }
             | ManaSpendRestriction::SpellMatchingCostCriteria { .. }
             | ManaSpendRestriction::SpellWithColorCount { .. }
+            // LIVE — the four leaves read facts `build_spell_meta` populates at
+            // every `PaymentContext::Spell` site.
+            | ManaSpendRestriction::SpellProperty(_)
             | ManaSpendRestriction::SpellOfSourceChosenColor
             | ManaSpendRestriction::SpellFromZone(_)
             | ManaSpendRestriction::CannotCastSpellFromZone(_)
@@ -4989,15 +5039,38 @@ pub enum RestrictionExpiry {
     UntilPlayerNextTurn {
         player: PlayerId,
     },
-    /// CR 514.2 + CR 500.7: Mirrors `Duration::UntilEndOfNextTurnOf`. Created
-    /// pre-armed; at `player`'s next untap step it is CONVERTED to
-    /// `RestrictionExpiry::EndOfTurn` (mirroring `prune_until_next_turn_effects`),
-    /// so the existing cleanup-step prune ends it at THAT turn's cleanup — it
-    /// persists through `player`'s entire next turn (Kang's extra turn). It
-    /// survives the creating turn's own cleanup because that turn's untap step
-    /// already passed before creation.
+    /// CR 514.2 + CR 500.7 + CR 805.4a: Mirrors `Duration::UntilEndOfNextTurnOf`.
+    /// Created pre-armed; at the start of `player`'s next turn (their team's turn
+    /// in a shared-team-turn format) `turns::begin_next_turn` CONVERTS it to
+    /// `RestrictionExpiry::EndOfTurn`, so the existing cleanup-step prune ends it
+    /// at THAT turn's cleanup — it persists through `player`'s entire next turn
+    /// and arms even when that turn's untap step is skipped (Sphinx's Decree /
+    /// Azor per-opponent bans, Willie Lumpkin). It survives the creating turn's
+    /// own cleanup because creation follows that turn's arming point.
     UntilEndOfNextTurnOf {
         player: PlayerId,
+    },
+    /// CR 611.2a + CR 500.7 + CR 614.10a: a prohibition whose stated window is
+    /// the extra turn named by the preceding instruction of the same resolution
+    /// ("During that turn, power-up abilities can't be activated" — Kang,
+    /// CR 608.2c). The window lasts exactly as stated — that granted turn — and
+    /// names it by turn identity, never by player.
+    ///
+    /// The stored expiry is always BOUND: the unbound anaphor lives on
+    /// `Duration::UntilEndOfGrantedTurn`, so an installed `RestrictionExpiry`
+    /// with no turn would be an illegal state. `#[serde(default)]` reads the
+    /// default id from an older save, and `ExtraTurnId(0)` names no minted turn
+    /// (`begin_next_turn` never binds it to `current_extra_turn`), so it is
+    /// fail-closed and never in force.
+    ///
+    /// Restriction-only: unlike `UntilEndOfNextTurnOf` it is never armed by
+    /// `turns::arm_next_turn_restrictions`, is never a replacement expiry
+    /// (`expiry_from_duration` keeps `Duration::UntilEndOfGrantedTurn`
+    /// `Unsupported`), and is pruned at the bound turn's cleanup (CR 514.2) or
+    /// when that turn is skipped (CR 614.10a).
+    UntilEndOfGrantedTurn {
+        #[serde(default)]
+        turn: ExtraTurnId,
     },
     /// CR 614.1a + CR 400.7: a runtime-installed replacement bound to the
     /// lifetime of the OBJECT hosting it (the "if it would leave the
@@ -5454,6 +5527,34 @@ pub enum CastingPermission {
         /// legitimate carrier. `None` for every grant with no printed rider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_cost_modifier: Option<CastCostModifier>,
+        /// CR 118.9 + CR 608.2g: a non-mana alternative cost paid in lieu of the
+        /// spell's mana cost by a cast made while the granting ability resolves
+        /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+        /// Mindrender's life). `cost` is then zero. Read through
+        /// `elected_cast_alternative_ability_cost`, like
+        /// `PlayFromExile.alt_ability_cost`. `None` for every other grant.
+        /// Boxed so the permission, and every `Effect` that carries one, does
+        /// not grow by a whole `AbilityCost`: parser frames hold `Effect`s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alt_ability_cost: Option<Box<AbilityCost>>,
+        /// CR 608.2c + CR 611.2a: Identity of the one cast budget this grant shares
+        /// with its sibling permissions. `Some` only for a normal-cost grant whose
+        /// printed cap is exactly one cast over a source-linked pile ("until end
+        /// of turn, you may cast a creature spell from among cards exiled with
+        /// this artifact" — Serpent's Soul-Jar): `record_lingering_permissions`
+        /// writes one permission per pile card, and the first cast made under any
+        /// of them spends the group (`casting::consume_single_use_play_from_exile`),
+        /// which strips the rest. The parser stamps this budget only on a
+        /// NORMAL-COST grant; a free grant ("without paying its mana cost")
+        /// keeps `PerObject`, unchanged from the base, so its cap is not
+        /// enforced at runtime: the engine offers no election between the free
+        /// grant and a pile card's own cast-from-exile permission. The id is a
+        /// fresh `TrackedSetId`
+        /// that names no
+        /// published set (a grant identity, not a membership list). `None` for
+        /// every other grant, which keeps its independent per-object permission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        single_use_group: Option<TrackedSetId>,
     },
     /// CR 400.7i: Play from exile until duration expires (impulse draw).
     /// Building block for "exile top N, choose one, you may play it this turn" patterns.
@@ -5597,9 +5698,6 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "PlayFromExileProvenance::is_impulse")]
         provenance: PlayFromExileProvenance,
     },
-    /// CR 122.3: Cast from exile by paying {E} equal to the card's mana value.
-    /// Building block for Amped Raptor and similar energy-based casting mechanics.
-    ExileWithEnergyCost,
     /// CR 118.9 + CR 119.4: Cast from exile by paying a non-mana alternative
     /// cost in lieu of the spell's mana cost. Building block for "play it ...
     /// pay [non-mana cost] rather than paying its mana cost" patterns
@@ -5746,10 +5844,9 @@ impl CastingPermission {
             },
             // CR 702.170d + CR 702.143a: Plot and Foretell are explicitly
             // castable on a LATER turn, so no turn/step window may end them.
-            // The remaining three are exile-resident standing grants ended by
+            // The remaining two are exile-resident standing grants ended by
             // `zones::apply_zone_exit_cleanup` when the card leaves exile.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => PermissionLifetime {
@@ -5805,7 +5902,6 @@ impl CastingPermission {
                 (duration.as_mut(), keyed)
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => (None, None),
@@ -5845,10 +5941,8 @@ impl CastingPermission {
             // CR 702.170a + CR 702.143a + CR 715.3d: the card-native exile
             // casting methods carry their own printed cost and no grant-scoped
             // rider slot — no printed card attaches a "cast this way costs
-            // {N} more/less" rider to Adventure, Energy, Warp, Plot, or
-            // Foretell.
+            // {N} more/less" rider to Adventure, Warp, Plot, or Foretell.
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => None,
@@ -5893,7 +5987,6 @@ impl CastingPermission {
                     && alt_ability_cost.is_none()
             }
             Self::AdventureCreature
-            | Self::ExileWithEnergyCost
             | Self::ExileWithAltAbilityCost { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
@@ -6346,6 +6439,41 @@ mod resolution_cast_face_policy_serde_tests {
         let round_tripped: ResolutionCastCleanup = serde_json::from_value(encoded).unwrap();
         assert_eq!(round_tripped, carried);
     }
+
+    #[test]
+    fn cast_from_zone_serde_preserves_only_the_nondefault_budget() {
+        let cast_from_zone = |driver| Effect::CastFromZone {
+            target: TargetFilter::ExiledBySource,
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: Some(Duration::UntilEndOfTurn),
+            driver,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        };
+
+        let shared = cast_from_zone(CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        });
+        let encoded = serde_json::to_value(&shared).unwrap();
+        assert_eq!(
+            encoded["driver"],
+            serde_json::json!({ "LingeringPermission": { "budget": "SharedSingleCast" } })
+        );
+        assert_eq!(serde_json::from_value::<Effect>(encoded).unwrap(), shared);
+
+        let per_object = cast_from_zone(CastFromZoneDriver::PER_OBJECT_LINGERING);
+        let encoded = serde_json::to_value(&per_object).unwrap();
+        assert!(encoded.get("driver").is_none());
+        assert_eq!(
+            serde_json::from_value::<Effect>(encoded).unwrap(),
+            per_object
+        );
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -6675,6 +6803,17 @@ impl MultiTargetSpec {
             QuantityExpr::Fixed { value } if value >= 0 => Some(value as usize),
             _ => None,
         }
+    }
+
+    /// CR 601.2c: whether both target-count bounds are printed constants.
+    /// The declined-gate audit admits only literal bounds; dynamic bounds are
+    /// outside this proof. Stack targets and their count are determined at
+    /// announcement. `None` max ("any number") is likewise not fixed.
+    /// Exhaustive over [`QuantityExpr`] via [`QuantityExpr::is_literal`] so a
+    /// new expression form is reconsidered rather than silently admitted as a
+    /// constant.
+    pub fn has_fixed_bounds(&self) -> bool {
+        self.min.is_literal() && self.max.as_ref().is_some_and(QuantityExpr::is_literal)
     }
 
     pub fn map_quantities<F>(&mut self, mut map: F)
@@ -7017,8 +7156,38 @@ where
     }
 }
 
+/// Which attack relation a player reference after an attack reads — the one
+/// parameter of the `DefendingPlayer` leaf on [`ControllerRef`],
+/// [`PlayerScope`] and [`TargetFilter`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AttackRelationReading {
+    /// CR 508.5: the defending player the creature IS attacking (live; a CR 508.7
+    /// reselection changes it), or had when it was removed from combat. The
+    /// printed "defending player".
+    #[default]
+    Current,
+    /// CR 508.7a: the player the creature was declared as attacking. A
+    /// reselection never changes it ("it's still considered to have attacked the
+    /// player or permanent chosen as it was declared as an attacker").
+    AsDeclared,
+}
+
+impl AttackRelationReading {
+    /// `skip_serializing_if` predicate — the default reading needs no JSON byte.
+    pub fn is_current(&self) -> bool {
+        matches!(self, Self::Current)
+    }
+}
+
 /// Controller reference for filter matching.
+///
+/// Serde goes through the derived implementation (`remote = "Self"`) except for
+/// `DefendingPlayer` with the default [`AttackRelationReading::Current`], which
+/// keeps its bare unit form `"DefendingPlayer"` both ways, so card data and
+/// saved states written before the leaf carried a reading still load and the
+/// default encodes byte-identically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub enum ControllerRef {
     You,
     Opponent,
@@ -7061,11 +7230,20 @@ pub enum ControllerRef {
     /// CR 608.2c + CR 108.3: Filter owner is the owner of the parent object
     /// target inherited by this chained effect ("its owner's graveyard").
     ParentTargetOwner,
-    /// CR 508.5 / CR 508.5a: Filter controller is the defending player for
-    /// the source attacking creature, resolved per attacker through
-    /// `combat::defending_player_for_attacker`. Used by intervening-if
-    /// quantity checks such as "defending player controls more lands than you."
-    DefendingPlayer,
+    /// CR 508.5 / CR 508.5a + CR 508.7a: Filter controller is the player the
+    /// source attacking creature's attack relates to, resolved per attacker
+    /// through `combat::attack_defender_cr508`. `reading` selects which
+    /// relation: [`AttackRelationReading::Current`] is the printed "defending
+    /// player" ("defending player controls more lands than you");
+    /// [`AttackRelationReading::AsDeclared`] is "that player"/"that opponent"
+    /// after an attack-declaration head (Gornog, the Red Reaper's "target
+    /// creature that player controls"; Soaring Lightbringer's token "attacking
+    /// that player"). Not `AttackedYouScope::AttackedPlayer`, a different enum
+    /// (turn-history scope).
+    DefendingPlayer {
+        #[serde(default)]
+        reading: AttackRelationReading,
+    },
     /// CR 608.2c + CR 109.4: Filter controller is the player chosen by the
     /// Nth `Effect::Choose { choice_type: ChoiceType::Player }` in this
     /// resolving ability chain (`index` is 0-based: 0 = the first choose).
@@ -7145,10 +7323,121 @@ pub enum ControllerRef {
     },
 }
 
+/// Unit-variant name of the default-reading `ControllerRef::DefendingPlayer`.
+const BARE_DEFENDING_PLAYER: &str = "DefendingPlayer";
+
+impl Serialize for ControllerRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            } => serializer.serialize_unit_variant("ControllerRef", 8, BARE_DEFENDING_PLAYER),
+            _ => ControllerRef::serialize(self, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ControllerRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        if raw.as_str() == Some(BARE_DEFENDING_PLAYER) {
+            return Ok(Self::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            });
+        }
+        ControllerRef::deserialize(raw).map_err(de::Error::custom)
+    }
+}
+
 impl ControllerRef {
     /// `skip_serializing_if` predicate — the controller default needs no JSON byte.
     pub fn is_you(&self) -> bool {
         matches!(self, Self::You)
+    }
+}
+
+#[cfg(test)]
+mod attack_relation_reading_wire_tests {
+    use super::*;
+
+    const CURRENT: AttackRelationReading = AttackRelationReading::Current;
+    const AS_DECLARED: AttackRelationReading = AttackRelationReading::AsDeclared;
+
+    /// The default reading keeps the pre-parameterization encoding on all three
+    /// leaves, both ways: the bare `ControllerRef` unit name and the bare
+    /// internally tagged `{"type":"DefendingPlayer"}`.
+    #[test]
+    fn current_reading_keeps_the_bare_encoding() {
+        let controller = ControllerRef::DefendingPlayer { reading: CURRENT };
+        assert_eq!(
+            serde_json::to_string(&controller).unwrap(),
+            r#""DefendingPlayer""#
+        );
+        assert_eq!(
+            serde_json::from_str::<ControllerRef>(r#""DefendingPlayer""#).unwrap(),
+            controller
+        );
+
+        let scope = PlayerScope::DefendingPlayer { reading: CURRENT };
+        assert_eq!(
+            serde_json::to_string(&scope).unwrap(),
+            r#"{"type":"DefendingPlayer"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<PlayerScope>(r#"{"type":"DefendingPlayer"}"#).unwrap(),
+            scope
+        );
+
+        let filter = TargetFilter::DefendingPlayer { reading: CURRENT };
+        assert_eq!(
+            serde_json::to_string(&filter).unwrap(),
+            r#"{"type":"DefendingPlayer"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<TargetFilter>(r#"{"type":"DefendingPlayer"}"#).unwrap(),
+            filter
+        );
+    }
+
+    /// The as-declared reading carries its parameter and round-trips; the other
+    /// `ControllerRef` variants still go through the derived encoding.
+    #[test]
+    fn as_declared_reading_round_trips_with_its_parameter() {
+        let controller = ControllerRef::DefendingPlayer {
+            reading: AS_DECLARED,
+        };
+        let json = serde_json::to_string(&controller).unwrap();
+        assert_eq!(json, r#"{"DefendingPlayer":{"reading":"AsDeclared"}}"#);
+        assert_eq!(
+            serde_json::from_str::<ControllerRef>(&json).unwrap(),
+            controller
+        );
+
+        let scope = PlayerScope::DefendingPlayer {
+            reading: AS_DECLARED,
+        };
+        let json = serde_json::to_string(&scope).unwrap();
+        assert_eq!(json, r#"{"type":"DefendingPlayer","reading":"AsDeclared"}"#);
+        assert_eq!(serde_json::from_str::<PlayerScope>(&json).unwrap(), scope);
+
+        let filter = TargetFilter::DefendingPlayer {
+            reading: AS_DECLARED,
+        };
+        let json = serde_json::to_string(&filter).unwrap();
+        assert_eq!(json, r#"{"type":"DefendingPlayer","reading":"AsDeclared"}"#);
+        assert_eq!(serde_json::from_str::<TargetFilter>(&json).unwrap(), filter);
+
+        for other in [
+            ControllerRef::You,
+            ControllerRef::SpecificPlayer { id: PlayerId(1) },
+        ] {
+            let json = serde_json::to_string(&other).unwrap();
+            assert_eq!(serde_json::from_str::<ControllerRef>(&json).unwrap(), other);
+        }
+        assert_eq!(
+            serde_json::to_string(&ControllerRef::You).unwrap(),
+            r#""You""#
+        );
     }
 }
 
@@ -7630,6 +7919,13 @@ pub enum FilterProp {
     /// source. Spell-cost matching excludes the spell that is the source; with no
     /// spell bound it fails closed and never matches.
     Another,
+    /// CR 115.3 + CR 115.4: "other targets" written after an earlier target in
+    /// the same ability ("4 damage to any target and 3 damage to each of up to
+    /// two other targets", Drakuseth, Maw of Flames). The target-slot authority
+    /// excludes the targets already chosen for the ability; unlike
+    /// [`FilterProp::Another`] it does not exclude the source, so it matches
+    /// every object and player.
+    OtherThanEarlierTargets,
     /// CR 702.95b: Matches objects that are not paired with another creature.
     Unpaired,
     /// CR 603.4 + CR 109.3: Matches any object that is NOT the object that caused
@@ -8213,6 +8509,7 @@ impl FilterProp {
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -9319,10 +9616,19 @@ pub enum TargetFilter {
     /// is the rule this variant is deliberately DISTINCT from; the same
     /// owner-vs-controller split the sibling `ParentTargetOwner` cites.
     PostReplacementDamageTargetOwner,
-    /// CR 508.5 / CR 508.5a: Resolves to the defending player for the source
-    /// attacking creature, looked up per attacker through
-    /// `combat::defending_player_for_attacker`.
-    DefendingPlayer,
+    /// CR 508.5 / CR 508.5a + CR 508.7a: Resolves to the player the source
+    /// attacking creature's attack relates to, looked up per attacker through
+    /// `combat::attack_defender_cr508`; a context reference, never a declared
+    /// target. `reading` selects which relation:
+    /// [`AttackRelationReading::Current`] is the printed "defending player";
+    /// [`AttackRelationReading::AsDeclared`] is "that player" after an
+    /// attack-declaration head (Archnemesis's "Whenever you attack enchanted
+    /// player, that player loses 2 life"). Not `AttackedYouScope::AttackedPlayer`,
+    /// a different enum (turn-history scope).
+    DefendingPlayer {
+        #[serde(default, skip_serializing_if = "AttackRelationReading::is_current")]
+        reading: AttackRelationReading,
+    },
     /// Matches objects whose name equals the source's ChosenAttribute::CardName.
     /// Used for "card with the chosen name" patterns.
     HasChosenName,
@@ -9469,6 +9775,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -9633,7 +9940,7 @@ pub fn filter_contains(filter: &TargetFilter, leaf: &dyn Fn(&TargetFilter) -> bo
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -9732,6 +10039,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
@@ -9941,7 +10249,7 @@ pub fn filter_grammar_any(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -10033,6 +10341,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -10510,7 +10819,7 @@ pub fn rewrite_filter_props<C>(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -10700,6 +11009,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -11409,7 +11719,7 @@ pub(crate) fn filter_binds_player(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -12042,6 +12352,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -12530,12 +12841,21 @@ pub enum PlayerScope {
     /// "enchanted creature gets +1/+1 for each card in its controller's
     /// hand", where "its" refers to the enchanted creature, not the Aura.
     RecipientController,
-    /// CR 508.5 / CR 508.5a: The defending player for the source attacking
-    /// creature, resolved per attacker through
-    /// `combat::defending_player_for_attacker`. Used by attack-trigger
-    /// intervening-if quantities such as "no opponent has more life than that
-    /// player."
-    DefendingPlayer,
+    /// CR 508.5 / CR 508.5a + CR 508.7a: The player the source attacking
+    /// creature's attack relates to, resolved per attacker through
+    /// `combat::attack_defender_cr508`. `reading` selects which relation:
+    /// [`AttackRelationReading::Current`] (live: a CR 508.7 reselection changes
+    /// it) is the printed literal "defending player": Septic Rats ("if defending
+    /// player is poisoned") and Scourge of the Throne ("if it's attacking the
+    /// player with the most life or tied for most life").
+    /// [`AttackRelationReading::AsDeclared`] is "that player"/"that opponent"
+    /// after an attack-declaration head: M'Baku, Jabari Chieftain's "if that
+    /// player is the monarch"; Dethrone. Not `AttackedYouScope::AttackedPlayer`,
+    /// a different enum (turn-history scope).
+    DefendingPlayer {
+        #[serde(default, skip_serializing_if = "AttackRelationReading::is_current")]
+        reading: AttackRelationReading,
+    },
     /// CR 109.4 + CR 108.3 + CR 608.2c: The controller or owner (per
     /// `possession`) of the first object target of the resolving ability —
     /// "that opponent" anaphoring the controller of a bounced creature, or
@@ -13105,7 +13425,7 @@ fn target_filter_has_unsupported_selected_ref(filter: &TargetFilter, nested: boo
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -13224,6 +13544,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::EquippedBy
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -13356,7 +13677,7 @@ fn controller_ref_is_selected_dependent(reference: &ControllerRef, direct_member
         ControllerRef::You
         | ControllerRef::Opponent
         | ControllerRef::ScopedPlayer
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
         | ControllerRef::EnchantedPlayer
@@ -13377,7 +13698,7 @@ fn player_scope_is_selected_dependent(scope: &PlayerScope) -> bool {
         | PlayerScope::ScopedPlayer
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
         | PlayerScope::SpecificPlayer { .. } => false,
@@ -13411,7 +13732,8 @@ fn object_scope_is_selected_dependent(scope: &ObjectScope) -> bool {
 
 fn cast_mana_object_scope_is_selected_dependent(scope: &CastManaObjectScope) -> bool {
     match scope {
-        CastManaObjectScope::AbilityTarget => true,
+        // CR 602.2b: the activation's payment rides on the ability itself.
+        CastManaObjectScope::AbilityTarget | CastManaObjectScope::ResolvingActivation => true,
         CastManaObjectScope::SelfObject | CastManaObjectScope::TriggeringSpell => false,
     }
 }
@@ -14013,7 +14335,8 @@ pub enum SubtypeExclusion {
     CreatureTypes,
 }
 
-/// CR 601.2h: Which cast object a mana-spent quantity reads.
+/// CR 601.2h: Which cast object (or, CR 602.2b, which activation) a mana-spent
+/// quantity reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CastManaObjectScope {
     /// The ability's source object, or the entering object in ETB replacement context.
@@ -14024,6 +14347,12 @@ pub enum CastManaObjectScope {
     /// "it"/"that spell" when the condition gates on the targeted spell
     /// (Nix: "Counter target spell if no mana was spent to cast it").
     AbilityTarget,
+    /// CR 602.2b + CR 601.2h: the resolving activated ability's own payment —
+    /// "this ability" in "mana from a Treasure was spent to activate this
+    /// ability" (Jetmir's Fixer, Mr. House). Activation pays its costs exactly as
+    /// casting does, so the same metrics apply; the record travels with that
+    /// activation, not with its source.
+    ResolvingActivation,
 }
 
 /// CR 106.3 + CR 601.2h: What to measure about mana spent to cast a spell.
@@ -16064,6 +16393,10 @@ pub enum CopyChooseScope {
     /// Each chooser draws from the objects controlled by their seat-neighbor in
     /// `direction` (CR 102.1 + CR 103.1).
     Neighbor { direction: SeatDirection },
+    /// CR 608.2c: `choose_filter` alone names the pool, whoever controls its
+    /// objects — "a copy of one of those creatures" picks from the set an
+    /// earlier instruction chose, across every controller (Benthic Anomaly).
+    Any,
 }
 
 /// CR 102.1 / CR 102.2 / CR 109.5: Relative player set for player filters that
@@ -17063,6 +17396,7 @@ impl Effect {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -17374,6 +17708,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -17511,6 +17846,25 @@ impl<'de> serde::Deserialize<'de> for QuantityExpr {
 }
 
 impl QuantityExpr {
+    /// Whether this expression is a printed literal rather than a game-state
+    /// read. Exhaustive over [`QuantityExpr`] so a new expression form is
+    /// reconsidered rather than silently admitted as a constant.
+    pub fn is_literal(&self) -> bool {
+        match self {
+            QuantityExpr::Fixed { .. } => true,
+            QuantityExpr::Ref { .. }
+            | QuantityExpr::DivideRounded { .. }
+            | QuantityExpr::Offset { .. }
+            | QuantityExpr::ClampMin { .. }
+            | QuantityExpr::Multiply { .. }
+            | QuantityExpr::Sum { .. }
+            | QuantityExpr::UpTo { .. }
+            | QuantityExpr::Power { .. }
+            | QuantityExpr::Difference { .. }
+            | QuantityExpr::Max { .. } => false,
+        }
+    }
+
     /// CR 608.2c: whether a `repeat_for` iterates a population an earlier
     /// instruction published — the chain's tracked set as a whole
     /// (`TrackedSetSize`), or an object count whose universe is that set ("for
@@ -18051,7 +18405,7 @@ impl StaticMode {
         match scope {
             PlayerScope::Controller => true,
             PlayerScope::RecipientController => matches!(self, StaticMode::CantUntap),
-            PlayerScope::DefendingPlayer => false,
+            PlayerScope::DefendingPlayer { .. } => false,
             // Engine limitation, not CR-mandated: these scopes have no binding
             // authority in this static enforcement context.
             PlayerScope::ScopedPlayer
@@ -18258,9 +18612,10 @@ pub enum StaticCondition {
     ///   anaphor to the player named by the triggering event)
     /// - [`PlayerScope::RecipientController`] ← the enchanted creature's
     ///   controller in an untap-step clause (CR 303.4m + CR 502.3)
-    /// - [`PlayerScope::DefendingPlayer`] ← the same anaphor once an attack
-    ///   trigger's clause has bound it (CR 508.5; see
-    ///   `parser::oracle_trigger::rebind_attack_anaphor_to_defending_player`)
+    /// - [`PlayerScope::DefendingPlayer`] (`AsDeclared` reading) ← the same anaphor once an attack
+    ///   trigger's clause has bound it to the player the attack declared
+    ///   (CR 508.7a; see
+    ///   `parser::oracle_trigger::rebind_attack_anaphor_to_attacked_player`)
     ///
     /// A scope the evaluation context cannot bind, or a designation no player
     /// currently holds (CR 725.5), makes the static condition UNANSWERABLE.
@@ -26467,7 +26822,7 @@ pub enum Effect {
         /// Suspend's last-counter cast per CR 702.62a, Rebound's upkeep
         /// recast per CR 702.88a) versus grant a lingering permission the
         /// controller acts on at a later priority window
-        /// (`LingeringPermission`, the default for Discover/Nashi). The
+        /// (`LingeringPermission`, with a per-object budget by default). The
         /// router in `cast_from_zone::resolve` reads THIS field, not `duration`
         /// (which is CR 611.2a permission-expiry and means nothing about the
         /// casting mechanism). See issue #1520.
@@ -27161,8 +27516,11 @@ pub enum Effect {
     /// power, `choose_scope: Chooser`) and Caught in a Parallel Universe
     /// (`min:1, max:1`, `[AddKeyword(Menace)]`, `scale: None`,
     /// `choose_scope: Neighbor { Left }` — each player chooses from "the player to
-    /// their left"'s battlefield). The chooser-relative eligibility scope is the
-    /// [`CopyChooseScope`] `choose_scope` field.
+    /// their left"'s battlefield), and Benthic Anomaly (`player_scope:
+    /// Controller`, `choose_filter: TrackedSet(0)`, `choose_scope: Any` — its
+    /// controller copies one of the creatures it chose for each opponent). The
+    /// chooser-relative eligibility scope is the [`CopyChooseScope`]
+    /// `choose_scope` field.
     EachPlayerCopyChosen {
         /// Objects eligible to be chosen, drawn from each chooser's own or their
         /// seat-neighbor's battlefield per `choose_scope`.
@@ -27975,6 +28333,13 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
+    /// CR 508.7 + CR 508.7a: reselect which player, planeswalker, or battle the
+    /// target attacking creature is attacking. It stays attacking and is still
+    /// considered to have attacked what it was declared attacking.
+    ReselectAttackTarget {
+        #[serde(default = "default_target_filter_any")]
+        target: TargetFilter,
+    },
     /// Digital-only keyword action (no CR entry): Conjure creates a card from outside
     /// the game and places it into a specified zone. Unlike tokens, conjured cards are
     /// "real" cards with full characteristics (mana value, types, abilities, etc.).
@@ -28506,7 +28871,7 @@ pub fn phase_out_filter_is_context_union(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
@@ -28856,7 +29221,10 @@ pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
             TargetFilter::Typed(tf)
                 if tf.type_filters.is_empty()
                     && tf.controller.is_none()
-                    && tf.properties.as_slice() == [FilterProp::Another]
+                    && matches!(
+                        tf.properties.as_slice(),
+                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
+                    )
         )
 }
 
@@ -30201,7 +30569,7 @@ fn player_scope_recipient_read(scope: &PlayerScope) -> RecipientRead {
         | PlayerScope::ScopedPlayer
         | PlayerScope::Target
         | PlayerScope::Opponent { .. }
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
@@ -30218,7 +30586,7 @@ fn single_player_scope_recipient_read(scope: &PlayerScope) -> RecipientRead {
         | PlayerScope::Controller
         | PlayerScope::ScopedPlayer
         | PlayerScope::Target
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer
         | PlayerScope::AnyTurn
@@ -30293,7 +30661,7 @@ pub fn filter_recipient_read(filter: &TargetFilter) -> RecipientRead {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -30397,6 +30765,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -31307,7 +31676,7 @@ impl TargetFilter {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }
@@ -31441,7 +31810,7 @@ impl TargetFilter {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::Named { .. }
             | TargetFilter::Owner
@@ -31523,7 +31892,7 @@ impl TargetFilter {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::Named { .. }
             | TargetFilter::Owner
@@ -31589,7 +31958,7 @@ impl TargetFilter {
     /// a player attacks you") or an attacking OBJECT (`valid_source_matches`).
     ///
     /// Single authority: the parser's intervening-if anaphor gate
-    /// (`oracle_trigger::attack_intervening_if_anaphor_is_defending_player`)
+    /// (`oracle_trigger::attack_intervening_if_anaphor_is_attacked_player`)
     /// asks the same question and MUST ask it with this method, not with a
     /// `valid_source.is_none()` proxy — that proxy silently excludes every
     /// attack trigger whose attacker filter is an OBJECT filter in
@@ -31958,7 +32327,7 @@ impl TargetFilter {
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTarget
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::AttackedPlayerOrPlaneswalker
             | TargetFilter::HasChosenName
             | TargetFilter::Named { .. }
@@ -32126,7 +32495,7 @@ impl TargetFilter {
                 | TargetFilter::TriggeringPlayer
                 | TargetFilter::TriggeringSource
                 | TargetFilter::EventTarget
-                | TargetFilter::DefendingPlayer
+                | TargetFilter::DefendingPlayer { .. }
                 // CR 506.3 + CR 115.10a: read from combat at resolution, never declared.
                 | TargetFilter::AttackedPlayerOrPlaneswalker
                 // CR 608.2c + CR 115.1: "that token" / "those tokens"
@@ -33043,6 +33412,7 @@ impl Effect {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -33298,6 +33668,7 @@ impl Effect {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -33418,6 +33789,7 @@ impl Effect {
             | Effect::GiveControl { target, .. }
             | Effect::RemoveFromCombat { target, .. }
             | Effect::BecomeBlocked { target, .. }
+            | Effect::ReselectAttackTarget { target, .. }
             | Effect::PutSticker { target, .. }
             | Effect::ApplySticker { target, .. }
             | Effect::ProliferateTarget { target, .. }
@@ -34079,6 +34451,7 @@ impl Effect {
             | Effect::GiveControl { target, .. }
             | Effect::RemoveFromCombat { target, .. }
             | Effect::BecomeBlocked { target, .. }
+            | Effect::ReselectAttackTarget { target, .. }
             | Effect::PutSticker { target, .. }
             | Effect::ApplySticker { target, .. }
             | Effect::ProliferateTarget { target, .. }
@@ -34979,6 +35352,7 @@ impl Effect {
             | Effect::AssembleContraptionOnSprocket { .. }
             | Effect::Attach { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::BecomeCopy { .. }
             | Effect::BecomeMonarch { .. }
             | Effect::BecomePrepared { .. }
@@ -35209,6 +35583,7 @@ impl Effect {
             | Effect::AssembleContraptionsFromRollDifference
             | Effect::Attach { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::BecomeCopy { .. }
             | Effect::BecomeMonarch { .. }
             | Effect::BecomePrepared { .. }
@@ -36128,6 +36503,7 @@ macro_rules! define_effect_quantity_walk {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::ApplyPerpetual { .. }
             | Effect::DraftFromSpellbook { .. }
             | Effect::ChooseOneOf { .. }
@@ -36498,6 +36874,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -36702,6 +37079,7 @@ impl Effect {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::ChangeTargets { .. }
             | Effect::AddRestriction { .. }
             | Effect::AddTargetReplacement { .. }
@@ -36978,6 +37356,7 @@ impl Effect {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::ChangeTargets { .. }
             | Effect::AddRestriction { .. }
             | Effect::AddTargetReplacement { .. }
@@ -37334,6 +37713,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::GiveControl { .. } => "GiveControl",
         Effect::RemoveFromCombat { .. } => "RemoveFromCombat",
         Effect::BecomeBlocked { .. } => "BecomeBlocked",
+        Effect::ReselectAttackTarget { .. } => "ReselectAttackTarget",
         Effect::Conjure { .. } => "Conjure",
         Effect::CreateCardCopyByName { .. } => "CreateCardCopyByName",
         Effect::Intensify { .. } => "Intensify",
@@ -37595,6 +37975,7 @@ pub enum EffectKind {
     GiveControl,
     RemoveFromCombat,
     BecomeBlocked,
+    ReselectAttackTarget,
     Conjure,
     CreateCardCopyByName,
     Intensify,
@@ -37894,6 +38275,7 @@ impl From<&Effect> for EffectKind {
             Effect::GiveControl { .. } => EffectKind::GiveControl,
             Effect::RemoveFromCombat { .. } => EffectKind::RemoveFromCombat,
             Effect::BecomeBlocked { .. } => EffectKind::BecomeBlocked,
+            Effect::ReselectAttackTarget { .. } => EffectKind::ReselectAttackTarget,
             Effect::Conjure { .. } => EffectKind::Conjure,
             Effect::CreateCardCopyByName { .. } => EffectKind::CreateCardCopyByName,
             Effect::Intensify { .. } => EffectKind::Intensify,
@@ -39473,12 +39855,15 @@ impl SiblingCondition {
 }
 
 /// CR 608.2c: whether a chained node is its own instruction or one slot of the
-/// target list its previous sibling opened. "Destroy target artifact, target
+/// list its previous sibling opened. "Destroy target artifact, target
 /// creature, target enchantment, and target land" (Decimate) is one instruction
 /// lowered as four chained `Destroy` nodes; every node after the first is a
-/// `ListSlot`. Minted only by the parser's list splitters
-/// (`multi_target_list::try_split_multi_target_list` and the verbless conjunct
-/// of `try_split_targeted_compound`), never by a "then" chain, which is a
+/// `ListSlot`. So is every later kind of a counter list ("Put a +1/+1 counter
+/// and a lifelink counter on target creature", Unexpected Fangs). Minted only
+/// by the parser's list splitters (`multi_target_list::try_split_multi_target_list`,
+/// the verbless conjunct of `try_split_targeted_compound`, the counter-kind list
+/// `imperative::lower_put_counter_list`, and the fixed conjunct of
+/// `try_parse_put_counter_choice`), never by a "then" chain, which is a
 /// sequence of separate instructions. Orthogonal to `SubAbilityLink`, whose
 /// `ContinuationStep` covers both "," and "then" joins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -39486,8 +39871,9 @@ pub enum InstructionJoin {
     /// The node is an instruction of its own.
     #[default]
     Own,
-    /// The node is a further target slot of the instruction its immediately
-    /// preceding sibling began (same verb, same sentence).
+    /// The node is a further slot of the instruction its immediately
+    /// preceding sibling began (same verb, same sentence): a further target of
+    /// a target list, or a further kind of a counter list.
     ListSlot,
 }
 
@@ -41902,8 +42288,9 @@ pub enum TriggerCondition {
     /// `player` is the CR 109.5 subject axis; see
     /// [`StaticCondition::IsMonarch`] for the full axis rationale. "if you're
     /// the monarch" is [`PlayerScope::Controller`]; "if that player is the
-    /// monarch" on an attack trigger is [`PlayerScope::DefendingPlayer`]
-    /// (CR 508.5 — the player the triggering creature is attacking).
+    /// monarch" on an attack trigger is [`PlayerScope::DefendingPlayer`] (`AsDeclared` reading)
+    /// (CR 508.7a — the player the triggering creature was declared as
+    /// attacking; a reselection does not change it).
     ///
     /// An unresolvable scope makes the condition UNANSWERABLE, not false:
     /// `triggers::check_trigger_condition_with_source` rejects the whole
@@ -42261,7 +42648,9 @@ pub enum TriggerCondition {
 /// (`TriggerCondition::IsDefendingPlayer`) compares its subject scope
 /// against. A `const` so `evaluation_anchor` can borrow it for the anchor's
 /// lifetime without a field.
-pub const DEFENDING_PLAYER_SCOPE: PlayerScope = PlayerScope::DefendingPlayer;
+pub const DEFENDING_PLAYER_SCOPE: PlayerScope = PlayerScope::DefendingPlayer {
+    reading: AttackRelationReading::Current,
+};
 
 /// CR 603.4: what must resolve before a leaf is answerable at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42281,6 +42670,139 @@ pub enum TriggerConditionAnchor<'a> {
 }
 
 impl TriggerCondition {
+    /// THE `TriggerCondition` tree traversal: visits every LEAF in Oracle order,
+    /// descending through the combinators (`And`, `Or`, `Not`, `EventTime`), and
+    /// stops early when `visit` returns `ControlFlow::Break`. Mirrors
+    /// `StaticCondition::walk_leaves`.
+    ///
+    /// Exhaustive by design — no wildcard arm. A future variant that nests a
+    /// `TriggerCondition` is a COMPILE ERROR here, forcing an explicit
+    /// descend-or-leaf decision instead of a silent "no such leaf".
+    ///
+    /// `EventTime` is structure, not a leaf: it changes WHEN the wrapped
+    /// condition is read (CR 603.4), not what it reads.
+    ///
+    /// Unmigrated ad-hoc recursions remain (`trigger_condition_reads_filter_population`,
+    /// `extract_trigger_condition_features`, `ability_visit::trigger_condition`);
+    /// they are candidate future consumers.
+    ///
+    /// Takes `&mut dyn FnMut`: the recursive call would otherwise monomorphize
+    /// infinitely.
+    fn walk_leaves<'a>(
+        &'a self,
+        visit: &mut dyn FnMut(&'a TriggerCondition) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        match self {
+            // Boolean combinators and the evaluation-time wrapper are STRUCTURE,
+            // not leaves: descend, never visit.
+            TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
+                for condition in conditions {
+                    condition.walk_leaves(visit)?;
+                }
+                ControlFlow::Continue(())
+            }
+            TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
+                condition.walk_leaves(visit)
+            }
+            // Every non-combinator variant is a leaf, listed one by one.
+            TriggerCondition::GainedLife { .. }
+            | TriggerCondition::LostLife
+            | TriggerCondition::Descended
+            | TriggerCondition::ControlsType { .. }
+            | TriggerCondition::NoSpellsCastLastTurn
+            | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+            | TriggerCondition::DuringPlayersTurn { .. }
+            | TriggerCondition::SourceEnteredThisTurn
+            | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::ChoseOtherRingBearer
+            | TriggerCondition::ChoseRingBearer
+            | TriggerCondition::EchoDue
+            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::SolveConditionMet
+            | TriggerCondition::ClassLevelGE { .. }
+            | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::AttractionVisitRoll { .. }
+            | TriggerCondition::WasCast { .. }
+            | TriggerCondition::WasPlayed
+            | TriggerCondition::AdditionalCostPaid { .. }
+            | TriggerCondition::SourceIsAttacking { .. }
+            | TriggerCondition::CastVariantPaid { .. }
+            | TriggerCondition::CastVariantPaidPersistent { .. }
+            | TriggerCondition::ActivatedAbilityIsNonMana
+            | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+            | TriggerCondition::DealtDamageBySourceThisTurn
+            | TriggerCondition::DealtDamageThisTurnBySource { .. }
+            | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+            | TriggerCondition::WasType { .. }
+            | TriggerCondition::LifeTotalGE { .. }
+            | TriggerCondition::ControlCount { .. }
+            | TriggerCondition::ControlsNone { .. }
+            | TriggerCondition::AttackedThisTurn
+            | TriggerCondition::FirstCombatPhaseOfTurn
+            | TriggerCondition::CastSpellThisTurn { .. }
+            | TriggerCondition::QuantityComparison { .. }
+            | TriggerCondition::QuantityQuality { .. }
+            | TriggerCondition::HasMaxSpeed
+            | TriggerCondition::IsMonarch { .. }
+            | TriggerCondition::IsPoisoned { .. }
+            | TriggerCondition::IsDefendingPlayer { .. }
+            | TriggerCondition::HasBoon { .. }
+            | TriggerCondition::IsInitiative
+            | TriggerCondition::NoMonarch
+            | TriggerCondition::WasStartingPlayer { .. }
+            | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+            | TriggerCondition::HasCityBlessing
+            | TriggerCondition::HasEnduringStory
+            | TriggerCondition::CompletedDungeon { .. }
+            | TriggerCondition::SourceIsTapped
+            | TriggerCondition::SourceIsTransformed
+            | TriggerCondition::SourceIsFaceUp
+            | TriggerCondition::SourceIsFaceDown
+            | TriggerCondition::SourceInZone { .. }
+            | TriggerCondition::CounterAddedThisTurn
+            | TriggerCondition::LostLifeLastTurn
+            | TriggerCondition::DefendingPlayerControlsNone { .. }
+            | TriggerCondition::TributeNotPaid
+            | TriggerCondition::CastDuringPhase { .. }
+            | TriggerCondition::CurrentPhaseIs { .. }
+            | TriggerCondition::CastTimingPermission { .. }
+            | TriggerCondition::ManaColorSpent { .. }
+            | TriggerCondition::ManaSpentCondition { .. }
+            | TriggerCondition::HadCounters { .. }
+            | TriggerCondition::ControlsCommander { .. }
+            | TriggerCondition::IsRenowned { .. }
+            | TriggerCondition::HasCounters { .. }
+            | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+            | TriggerCondition::ZoneChangeObjectIsTapped
+            | TriggerCondition::SourceMatchesFilter { .. }
+            | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+            | TriggerCondition::EventObjectMatchesFilter { .. }
+            | TriggerCondition::DamagedPlayerIsEventSourceOwner
+            | TriggerCondition::ChosenLabelIs { .. }
+            | TriggerCondition::AttackersDeclaredCount { .. }
+            | TriggerCondition::ExceptFirstDrawInDrawStep
+            | TriggerCondition::PlacedByAbilitySource
+            | TriggerCondition::AddedManaWithThisAbilityThisTurn
+            | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+            | TriggerCondition::TriggeringSpellMatchesFilter { .. } => visit(self),
+        }
+    }
+
+    /// True when some LEAF of this condition satisfies `predicate`.
+    /// Short-circuiting projection of `walk_leaves`; combinator nodes are never
+    /// passed to `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&TriggerCondition) -> bool) -> bool {
+        self.walk_leaves(&mut |leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
@@ -47062,7 +47584,9 @@ mod tests {
     #[test]
     fn token_attack_destination_wire_shape_is_additive() {
         let named = TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::PlayerOrPlaneswalker,
         };
         for build in [goblin_token, copy_token] {
@@ -49952,6 +50476,11 @@ mod tests {
             count: 2,
         }
         .is_coverage_supported());
+        // CR 106.6: the four spell-property leaves are all production-live —
+        // `build_spell_meta` populates the facts at every spell payment site.
+        assert!(
+            ManaSpendRestriction::SpellProperty(SpellProperty::NoAbilities).is_coverage_supported()
+        );
         assert!(ManaSpendRestriction::SpellFromZone(ZoneSpend {
             zone: Zone::Graveyard,
             polarity: ZoneSpendPolarity::From,
@@ -52580,6 +53109,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         };
         let json = serde_json::to_string(&with_host).unwrap();
         assert!(
@@ -52881,6 +53412,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern).unwrap()).unwrap();
@@ -54754,7 +55287,9 @@ mod monarch_subject_axis_tests {
     #[test]
     fn is_monarch_serializes_a_non_default_subject() {
         let trigger = TriggerCondition::IsMonarch {
-            player: PlayerScope::DefendingPlayer,
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
         };
         let json = serde_json::to_string(&trigger).unwrap();
         assert_eq!(
@@ -54785,7 +55320,12 @@ mod monarch_subject_axis_tests {
         for ok in [
             PlayerScope::Controller,
             PlayerScope::ScopedPlayer,
-            PlayerScope::DefendingPlayer,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
         ] {
             assert!(!ok.duration_timing_only(), "{ok:?} must resolve normally");
         }
@@ -54797,11 +55337,15 @@ mod monarch_subject_axis_tests {
     fn evaluation_anchor_reports_each_anchor_kind_and_nothing_else() {
         assert_eq!(
             TriggerCondition::IsMonarch {
-                player: PlayerScope::DefendingPlayer
+                player: PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }
             }
             .evaluation_anchor(),
             Some(TriggerConditionAnchor::Player(
-                &PlayerScope::DefendingPlayer
+                &PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }
             ))
         );
         // CR 607.1c + CR 113.2c: the self-linked leaf needs its own trigger
@@ -54832,7 +55376,9 @@ mod monarch_subject_axis_tests {
             TriggerCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::LifeTotal {
-                        player: PlayerScope::DefendingPlayer
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current
+                        }
                     }
                 },
                 comparator: Comparator::GT,
@@ -54928,11 +55474,15 @@ mod monarch_subject_axis_tests {
         let mut life = QuantityRef::LifeTotal {
             player: PlayerScope::ScopedPlayer,
         };
-        *life.player_scope_mut().unwrap() = PlayerScope::DefendingPlayer;
+        *life.player_scope_mut().unwrap() = PlayerScope::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        };
         assert_eq!(
             life,
             QuantityRef::LifeTotal {
-                player: PlayerScope::DefendingPlayer
+                player: PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }
             }
         );
 
@@ -55533,6 +56083,8 @@ mod cast_cost_modifier_serde_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: Some(modifier.clone()),
+            single_use_group: None,
+            alt_ability_cost: None,
         };
         assert_eq!(alt_cost.cast_cost_modifier(), Some(&modifier));
         assert_eq!(
@@ -56074,6 +56626,110 @@ mod cycling_quantity_serde_tests {
                 scope: CountScope::Controller,
                 filter: None
             },
+        );
+    }
+}
+
+/// CR 603.4: `TriggerCondition::walk_leaves` / `any_leaf` find a leaf under
+/// every combinator (`And`, `Or`, `Not`, `EventTime`), visit siblings in
+/// Oracle order, and stop early.
+#[cfg(test)]
+mod trigger_condition_traversal_tests {
+    use super::*;
+
+    /// `And[ Or[ Not(EventTime(probe)), <filler> ], <filler> ]`: the probe sits
+    /// under all four structural variants, with sibling leaves on both sides.
+    fn nested_under_every_combinator(probe: TriggerCondition) -> TriggerCondition {
+        TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::Or {
+                    conditions: vec![
+                        TriggerCondition::Not {
+                            condition: Box::new(TriggerCondition::EventTime {
+                                condition: Box::new(probe),
+                            }),
+                        },
+                        TriggerCondition::LostLife,
+                    ],
+                },
+                TriggerCondition::Descended,
+            ],
+        }
+    }
+
+    fn is_first_time_counters(leaf: &TriggerCondition) -> bool {
+        matches!(leaf, TriggerCondition::FirstTimeObjectCountersAddedThisTurn)
+    }
+
+    #[test]
+    fn any_leaf_finds_a_leaf_under_every_combinator() {
+        let tree =
+            nested_under_every_combinator(TriggerCondition::FirstTimeObjectCountersAddedThisTurn);
+        assert!(
+            tree.any_leaf(is_first_time_counters),
+            "the leaf under And(Or(Not(EventTime(..)))) must be found, got {tree:?}"
+        );
+    }
+
+    #[test]
+    fn any_leaf_is_false_when_no_leaf_matches() {
+        let tree = nested_under_every_combinator(TriggerCondition::SourceIsTapped);
+        assert!(
+            !tree.any_leaf(is_first_time_counters),
+            "no leaf of {tree:?} is the probe"
+        );
+    }
+
+    #[test]
+    fn any_leaf_visits_a_root_leaf() {
+        assert!(
+            TriggerCondition::FirstTimeObjectCountersAddedThisTurn.any_leaf(is_first_time_counters)
+        );
+    }
+
+    #[test]
+    fn walk_leaves_visits_in_oracle_order_and_stops_early() {
+        let tree = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Not {
+                    condition: Box::new(TriggerCondition::Or {
+                        conditions: vec![TriggerCondition::Descended, TriggerCondition::EchoDue],
+                    }),
+                },
+            ],
+        };
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert!(flow.is_continue());
+        assert_eq!(
+            seen,
+            vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Descended,
+                TriggerCondition::EchoDue,
+            ],
+            "every leaf, in Oracle order, and no combinator"
+        );
+
+        let mut seen = Vec::new();
+        let flow = tree.walk_leaves(&mut |leaf| {
+            seen.push(leaf.clone());
+            if *leaf == TriggerCondition::Descended {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert!(flow.is_break());
+        assert_eq!(
+            seen,
+            vec![TriggerCondition::LostLife, TriggerCondition::Descended],
+            "the walk stops at the breaking leaf and never visits the later sibling"
         );
     }
 }

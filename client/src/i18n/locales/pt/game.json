@@ -658,6 +658,7 @@
     "onlyForXCosts": "Gaste apenas em custos que incluam {X}",
     "onlyForAny": "Gaste apenas em um dos usos listados",
     "onlyForSpecialAction": "Gaste apenas em uma ação especial específica",
+    "onlyForSpellProperty": "Gaste apenas para conjurar mágicas com uma propriedade específica",
     "impossible": "Este mana não pode ser gasto",
     "convokePayment": "Pagamento de convocação",
     "grantsProperty": "Concede uma propriedade à mágica",
@@ -1294,6 +1295,13 @@
       "onlyForFaceDownSpell": "Apenas para mágicas viradas para baixo.",
       "onlyForAny": "Apenas para um destes usos: {{restrictions}}",
       "onlyForSpecialAction": "Apenas para a ação especial {{action}}.",
+      "onlyForSpellProperty": "Apenas para {{property}}.",
+      "spellProperty": {
+        "commander": "seu comandante",
+        "notOwnedByCaster": "mágicas que você não possui",
+        "noAbilities": "mágicas sem habilidades",
+        "withoutXInManaCost": "mágicas sem {X} no custo de mana"
+      },
       "impossible": "Este mana não pode ser gasto.",
       "convokePayment": "Apenas para este pagamento de convocar.",
       "anySpell": "qualquer"
@@ -1470,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Escolha uma criatura para copiar",
+      "singlePrompt": "A criatura que você escolher será copiada.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmar",
@@ -2258,7 +2268,17 @@
     "decline": "Recusar",
     "discoverDeclineSuffix": "(colocar o restante no fundo)",
     "cascadeDeclineSuffix": "(embaralhar todas as cartas exiladas no fundo)",
-    "graveyardPaidDeclineSuffix": "(deixá-la no cemitério)"
+    "graveyardPaidDeclineSuffix": "(deixá-la no cemitério)",
+    "alternativePaidEyebrow": "Custo alternativo",
+    "subtitleAlternativePaid": "Conjure {{name}} {{cost}} em vez de pagar seu custo de mana. Ou recuse e deixe-a onde está.",
+    "castAlternativeSuffix": "({{cost}} em vez de seu custo de mana)",
+    "alternativePaidDeclineSuffix": "(deixá-la onde está)",
+    "altCostEnergyAmount": "pagando {{amount}} de energia",
+    "altCostEnergyManaValue": "pagando energia igual ao seu valor de mana",
+    "altCostLifeAmount": "pagando {{amount}} pontos de vida",
+    "altCostLifeManaValue": "pagando pontos de vida iguais ao seu valor de mana",
+    "altCostDiscard": "descartando um card",
+    "altCostGeneric": "pagando um custo alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Conjuração grátis",

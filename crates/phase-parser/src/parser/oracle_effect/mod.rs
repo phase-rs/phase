@@ -75,7 +75,9 @@ use crate::parser::oracle_nom::enters_under::{
     bind_control_clause, fold_control_clauses, name_entry_control_antecedent,
 };
 use crate::parser::oracle_nom::error::{oracle_err, OracleError};
-use crate::parser::oracle_static::parse_passive_cant_be_cast_spell_filter;
+use crate::parser::oracle_static::{
+    parse_legend_rule_exemption, parse_passive_cant_be_cast_spell_filter,
+};
 #[cfg(test)]
 use crate::parser::oracle_trigger::parse_trigger_line;
 use crate::parser::oracle_trigger::{split_spell_or_activation_disjunction, SubjectPerson};
@@ -122,6 +124,7 @@ use super::oracle_util::{
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
@@ -138,21 +141,21 @@ use crate::types::ability::{
     DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration, EachDamageRecipient,
     Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp, GameRestriction,
     GuardReading, GuessSubject, InstructionJoin, IntensityScope, IterationKindBinding,
-    KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, ManaProduction,
-    ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet, NumberDistinctness,
-    ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint, PerPlayerScope,
-    PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter,
-    PlayerRelation, PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity,
-    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
-    RepeatForTiming, ReplacementCondition, ReplacementDefinition, ResolutionCastWindow,
-    RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition, RoundingMode, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SkipScope, SpellStackToGraveyardReplacement,
-    SpellbookSelection, StaticCondition, StaticDefinition, StepSkipTarget, SubAbilityLink,
-    TapStateChange, TargetFilter, TargetReadOrigin, TargetSelectionMode, ThisWayCause,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate,
-    TypeFilter, TypedFilter, UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject,
-    WheneverEventExpiry, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole,
-    ZoneOwner,
+    KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, LingeringCastBudget,
+    ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet,
+    NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint,
+    PerPlayerScope, PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness,
+    PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount, PreventionScope,
+    ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
+    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
+    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
+    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
+    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
+    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
+    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
+    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 // Imported on its own line rather than folded into the block above: that block
 // is the busiest merge point in this file, and a one-name addition inside it
@@ -1175,6 +1178,13 @@ fn if_you_do_look_anchor(clauses: &[ClauseIr], condition: &AbilityCondition) -> 
 /// `effect_success_is_zone_ledger_invisible`, is not re-expressed here; it
 /// strict-fails through
 /// `cant_rider_reads_only_zone_ledger_invisible_antecedents` below.
+///
+/// CR 118.12: a linked-exile assimilate whose entry is replaced (Containment
+/// Priest) was still started, so its "if you can't" rider keeps the generic
+/// zone-change guard and the fallback does not run. The rule: "The 'If [a
+/// player] [does, doesn't, or can't]' clause checks whether the player chose to
+/// pay an optional cost or started to pay a mandatory cost, regardless of what
+/// events actually occurred."
 fn rewrite_cant_rider_for_non_zone_change_parent(
     condition: Option<AbilityCondition>,
     clauses: &[ClauseIr],
@@ -6219,11 +6229,11 @@ fn entry_counter_rider_clause(
     // the permission (`lower::fold_cast_rider_into_graveyard_grant`).
     let prior_grants_a_lingering_cast = match prior {
         Some(Effect::CastFromZone {
-            driver: CastFromZoneDriver::LingeringPermission,
+            driver,
             duration: Some(_),
             alt_ability_cost: None,
             ..
-        }) => true,
+        }) if driver.is_lingering() => true,
         Some(effect) => crate::parser::oracle_ir::ast::is_graveyard_permission_grant(effect),
         None => false,
     };
@@ -8328,13 +8338,15 @@ fn try_parse_cant_activate_non_mana_abilities_effect(
     })
 }
 
-/// CR 500.7 + CR 514.2 + CR 602.5: "During that turn, power-up abilities can't
+/// CR 608.2c + CR 611.2a + CR 602.5: "During that turn, power-up abilities can't
 /// be activated" — Kang's clause appended after "Take an extra turn after this
-/// one." Prohibits the controller's power-up activations throughout the granted
-/// extra turn. The restriction is pre-armed (`Duration::UntilEndOfNextTurnOf`,
-/// lowered to `RestrictionExpiry::UntilEndOfNextTurnOf` and converted to
-/// `EndOfTurn` at the extra turn's untap step), so it persists through that whole
-/// turn and expires at its cleanup.
+/// one." CR 608.2c: "that turn" names the extra turn the preceding instruction
+/// of this same resolution granted, so the window is carried as the singular
+/// anaphor `Duration::UntilEndOfGrantedTurn { turn: None }` and bound to that
+/// turn's minted identity at resolution (CR 611.2a: the effect lasts as
+/// stated). The restriction's own `expiry` stays the `EndOfTurn` placeholder —
+/// `add_restriction::fill_runtime_fields` is its single authority and rewrites
+/// it to `RestrictionExpiry::UntilEndOfGrantedTurn`.
 fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     nom_on_lower(tp.original, tp.lower, |input| {
         value(
@@ -8369,11 +8381,9 @@ fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<Pa
                 },
             },
         },
-        // Pre-armed end-of-next-turn anchor — `fill_runtime_fields` lowers this
-        // to `RestrictionExpiry::UntilEndOfNextTurnOf { player: controller }`.
-        duration: Some(Duration::UntilEndOfNextTurnOf {
-            player: PlayerScope::Controller,
-        }),
+        // CR 608.2c: the singular "that turn" anaphor — `fill_runtime_fields`
+        // binds it to the extra turn this same resolution granted.
+        duration: Some(Duration::UntilEndOfGrantedTurn { turn: None }),
         sub_ability: None,
         distribute: None,
         multi_target: None,
@@ -8877,6 +8887,8 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -9283,7 +9295,9 @@ fn token_source_pt_followup_can_apply_to_chunk(text: &str) -> bool {
 // (", " + "a legendary" peek passes) → "Boo" is not an `Effect::Token` → the
 // caller emits `unimplemented`. Zero such cards in the corpus today; teach the
 // item unit a leading named-token preamble only if one ever appears.
-fn split_create_token_sequence<'a>(after_create: TextPair<'a>) -> Option<Vec<(&'a str, &'a str)>> {
+pub(super) fn split_create_token_sequence<'a>(
+    after_create: TextPair<'a>,
+) -> Option<Vec<(&'a str, &'a str)>> {
     // Disjunctive rejector — require a conjunctive "and <noun>" coordinator.
     nom_primitives::scan_preceded(after_create.lower, parse_token_sequence_conjunction)?;
 
@@ -10172,7 +10186,7 @@ fn try_parse_put_counter_choice(
                 "counter-choice branch already carries a chained sub-ability"
             );
             // Same recipient as the chosen half — see `names_optional_slot`.
-            let fixed = AbilityDefinition::new(
+            let mut fixed = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::PutCounter {
                     counter_type,
@@ -10180,6 +10194,10 @@ fn try_parse_put_counter_choice(
                     target: TargetFilter::ParentTargetSlot { index: 0 },
                 },
             );
+            // CR 608.2c: the fixed counter is a further kind of the one
+            // placement instruction the chosen kind began ("placed on the
+            // target creature at the same time"), not an instruction of its own.
+            fixed.instruction_join = InstructionJoin::ListSlot;
             def.sub_ability = Some(Box::new(fixed));
         }
         branches.push(def);
@@ -13430,7 +13448,7 @@ fn rebind_controller_scope(filter: &mut TargetFilter, from: ControllerRef, to: C
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -14187,8 +14205,13 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
-    // CR 701.54: "the ring tempts you" — Ring Tempts You effect.
-    if scan_contains_phrase(tp.lower, "the ring tempts you") {
+    // CR 701.54: "the ring tempts you" — Ring Tempts You effect. A quoted
+    // ability the clause grants (CR 113.10) is not this clause's instruction:
+    // Frodo, Sauron's Bane becomes a Rogue with a trigger that tempts.
+    if scan_contains_phrase(
+        &nom_primitives::mask_double_quoted_spans_preserving_len(tp.lower),
+        "the ring tempts you",
+    ) {
         return parsed_clause(Effect::RingTemptsYou);
     }
 
@@ -14388,6 +14411,25 @@ fn parse_effect_clause_inner_with_damage_context(
     // CR 614.16: "Damage can't be prevented [this turn]" → Effect::AddRestriction
     if let Some(clause) = try_parse_damage_prevention_disabled(tp) {
         return clause;
+    }
+
+    // CR 611.2a + CR 704.5j: a resolved legend-rule exemption lasts for
+    // the stated duration, or for the rest of the game if none is stated.
+    if let Some(mut definition) = parse_legend_rule_exemption(&tp, text) {
+        definition
+            .affected
+            .get_or_insert_with(|| TargetFilter::Typed(TypedFilter::permanent()));
+        definition
+            .modifications
+            .push(ContinuousModification::AddStaticMode {
+                mode: definition.mode.clone(),
+            });
+        return parsed_clause(Effect::GenericEffect {
+            static_abilities: vec![definition],
+            duration: Some(Duration::Permanent),
+            target: None,
+            end_cost: None,
+        });
     }
 
     // CR 611.2a + CR 614.1d: "[<type>] cards can't enter [the battlefield] from
@@ -14708,18 +14750,6 @@ fn parse_effect_clause_inner_with_damage_context(
                 count: 1,
             });
         }
-    }
-
-    // CR 122.3: "cast that card by paying an amount of {E} equal to its mana value"
-    // → GrantCastingPermission with ExileWithEnergyCost
-    if scan_contains_phrase(tp.lower, "by paying an amount of {e}")
-        && scan_contains_phrase(tp.lower, "equal to its mana value")
-    {
-        return parsed_clause(Effect::GrantCastingPermission {
-            permission: CastingPermission::ExileWithEnergyCost,
-            target: TargetFilter::ParentTarget,
-            grantee: Default::default(),
-        });
     }
 
     // CR 707.10c: A standalone "You may choose new targets for the copy/copies."
@@ -17812,7 +17842,9 @@ fn try_parse_skip_next_step(tp: TextPair, ctx: &ParseContext) -> Option<ParsedEf
     if let Some((target, after_verb_orig)) = nom_on_lower(tp.original, tp.lower, |input| {
         alt((
             value(
-                TargetFilter::DefendingPlayer,
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 tag("defending player skips "),
             ),
             value(TargetFilter::TriggeringPlayer, tag("that player skips ")),
@@ -21705,7 +21737,7 @@ fn that_player_keeper_scope(ctx: &ParseContext) -> Option<PlayerFilter> {
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::SourceChosenPlayer
@@ -29173,7 +29205,9 @@ fn parse_static_compound_second_subject(lower: &str) -> OracleResult<'_, TargetF
         // CR 508.5: the defending player of the source's attack (Cait, Cage
         // Brawler; The River Warlock). Resolved from combat state.
         value(
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             (opt(tag("the ")), tag("defending player each ")),
         ),
         // CR 508.6: "those players" of an attack head — the players the event's
@@ -29393,7 +29427,7 @@ fn try_parse_physical_contest(text: &str, ctx: &mut ParseContext) -> Option<Pars
         TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner
         | TargetFilter::ScopedPlayer
-        | TargetFilter::DefendingPlayer => true,
+        | TargetFilter::DefendingPlayer { .. } => true,
         other => other.denotes_player_target() && application.target.is_some(),
     };
     if !names_one_bound_player || application.multi_target.is_some() {
@@ -31373,8 +31407,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
             static_abilities,
             ..
         } => {
-            *target = Some(TargetFilter::ParentTarget);
-            for static_def in static_abilities {
+            for static_def in static_abilities.iter_mut() {
                 if let Some(affected) = static_def.affected.as_mut() {
                     if matches!(
                         affected,
@@ -31383,6 +31416,24 @@ fn replace_target_with_parent(effect: &mut Effect) {
                         *affected = TargetFilter::ParentTarget;
                     }
                 }
+            }
+            // CR 608.2c: a clause whose every static names its own population
+            // ("Legendary creatures you control gain protection from each of
+            // that creature's colors" — Éowyn, Fearless Knight; "Creatures you
+            // control with counters on them gain vigilance and trample" —
+            // Synchronized Charge) applies to that population. Its anaphor sits
+            // inside a modification, not in the subject, and an outer
+            // `ParentTarget` would win `generic_effect_application_filter` and
+            // narrow the grant to the parent's object.
+            let names_own_population = !static_abilities.is_empty()
+                && static_abilities.iter().all(|static_def| {
+                    static_def.affected.as_ref().is_some_and(|affected| {
+                        !crate::types::ability::generic_effect_affected_uses_inherited_targets(affected)
+                            && !crate::types::ability::filter_refs_parent_target(affected)
+                    })
+                });
+            if !names_own_population {
+                *target = Some(TargetFilter::ParentTarget);
             }
         }
         Effect::CreateDelayedTrigger { effect, .. } => {
@@ -32401,6 +32452,15 @@ fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
 /// targets recorded — there is no "gate false, chain still descends" case to
 /// guard against. Extending this carve-out to `OptionalEffectPerformed` needs
 /// its own hostile-fixture proof and is deliberately left out of this fix.
+///
+/// CR 701.23a + CR 701.24a closing-shuffle step: a library search's own closing
+/// shuffle does not stop the walk ([`search_closed_by_shuffle`]). The shuffle
+/// names no card, so the walk steps to the search, whose found card is the
+/// referent. Savage Order — "Search your library for a Dinosaur creature card,
+/// put it onto the battlefield, then shuffle. It gains indestructible until
+/// your next turn." — and Nahiri, the Harbinger's −8 ("… then shuffle. It
+/// gains haste.") grant to the found card, not to the spell or the planeswalker.
+/// A shuffle that closes no search still stops the walk.
 fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: bool) -> bool {
     // CR 608.2c: An `Otherwise` else-branch anaphor ("... and it's a 3/3 Robot ...")
     // binds to the referent that was in scope BEFORE the paired conditional it is the
@@ -32423,7 +32483,7 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
     // clause additionally never bail on its own account, matching every other
     // caller's unconditional carve-out.
     let mut skipped_conditional = false;
-    for prev in clauses.iter().rev() {
+    for (index, prev) in clauses.iter().enumerate().rev() {
         if let Some(cond) = prev.condition.as_ref() {
             if skip_first_conditional && !skipped_conditional {
                 skipped_conditional = true;
@@ -32456,9 +32516,71 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
         ) {
             continue;
         }
+        // CR 701.23a + CR 701.24a: the search's closing shuffle names no card;
+        // the walk steps to the search, whose found card is the referent.
+        if search_closed_by_shuffle(clauses, index).is_some() {
+            continue;
+        }
         return false;
     }
     false
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.24a: the index of the library search that
+/// the unguarded shuffle at `index` closes ("search …, put it onto the
+/// battlefield, then shuffle"). A shuffle randomizes a library and singles out
+/// no card (CR 701.24a), so the search's found card stays the nearest object
+/// antecedent of a later instruction. Only the search's own closing shuffle
+/// qualifies: the clause immediately before it must be that search.
+///
+/// The shuffle's own guards are the population walk's single classification
+/// of an unguarded, unpatched library shuffle ([`classify_population_walk_step`]),
+/// fed the `Continue` continuations that immediately follow the shuffle (latest
+/// first). A shuffle carrying its own `followup` is refused. Unlike
+/// [`admitted_population_producer`], this does not carry a later clause's
+/// `followup` back to the shuffle.
+/// A search under a `FoldSearchIntoElse` disposition stays opaque, as it is in
+/// [`admitted_population_producer`].
+fn search_closed_by_shuffle(clauses: &[ClauseIr], index: usize) -> Option<usize> {
+    let shuffle = clauses.get(index)?;
+    let ClauseDisposition::Emit {
+        followup: None,
+        intrinsic,
+    } = &shuffle.disposition
+    else {
+        return None;
+    };
+    if !matches!(shuffle.parsed.effect, Effect::Shuffle { .. }) {
+        return None;
+    }
+    let mut patches: Vec<&ContinuationAst> = clauses[index + 1..]
+        .iter()
+        .map_while(|clause| match &clause.disposition {
+            ClauseDisposition::Continue { continuation } => Some(continuation.as_ref()),
+            ClauseDisposition::Emit { .. }
+            | ClauseDisposition::Absorb { .. }
+            | ClauseDisposition::BranchOtherwise { .. }
+            | ClauseDisposition::ReplicatePerKeyword { .. }
+            | ClauseDisposition::ModifyPrior { .. }
+            | ClauseDisposition::ReplaceMeaning { .. }
+            | ClauseDisposition::FoldSearchIntoElse { .. }
+            | ClauseDisposition::DrawnThisTurnFollowup { .. } => None,
+        })
+        .flatten()
+        .collect();
+    patches.reverse();
+    if !matches!(
+        classify_population_walk_step(shuffle, &patches, intrinsic.as_ref()),
+        PopulationWalkStep::Transparent
+    ) {
+        return None;
+    }
+    let search = index.checked_sub(1)?;
+    matches!(
+        (&clauses[search].parsed.effect, &clauses[search].disposition),
+        (Effect::SearchLibrary { .. }, ClauseDisposition::Emit { .. })
+    )
+    .then_some(search)
 }
 
 fn effect_is_parent_target_carrier(effect: &Effect) -> bool {
@@ -33533,7 +33655,7 @@ fn filter_names_only_players(filter: &TargetFilter) -> bool {
                         | TargetFilter::SourceChosenPlayer
                         | TargetFilter::PostReplacementSourceController
                         | TargetFilter::PostReplacementDamageTargetOwner
-                        | TargetFilter::DefendingPlayer
+                        | TargetFilter::DefendingPlayer { .. }
                         | TargetFilter::Neighbor { .. }
                         | TargetFilter::PlayerWhoChoseLabel { .. }
                 )
@@ -34849,16 +34971,16 @@ fn chain_prior_player_reference(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     }
 }
 
-/// CR 506.2 + CR 608.2c: the one defending-player or scoped-player reference
-/// among the clause's own slots, the player it acts through when it announces
-/// none.
+/// CR 506.2 + CR 608.2c: the one defending-player, attacked-player
+/// (CR 508.7a) or scoped-player reference among the clause's own slots, the
+/// player it acts through when it announces none.
 fn clause_player_reference(effect: &Effect) -> Option<TargetFilter> {
     let mut found: Option<TargetFilter> = None;
     let mut ambiguous = false;
     each_target_filter_mut(&mut effect.clone(), &mut |filter| {
         if matches!(
             filter,
-            TargetFilter::DefendingPlayer | TargetFilter::ScopedPlayer
+            TargetFilter::DefendingPlayer { .. } | TargetFilter::ScopedPlayer
         ) {
             match &found {
                 Some(seen) if seen != filter => ambiguous = true,
@@ -36178,7 +36300,7 @@ fn lower_subject_predicate_ast_body(
                         | TargetFilter::TriggeringPlayer
                         | TargetFilter::TriggeringSpellController
                         | TargetFilter::TriggeringSpellOwner
-                        | TargetFilter::DefendingPlayer
+                        | TargetFilter::DefendingPlayer { .. }
                         | TargetFilter::PostReplacementSourceController
                         | TargetFilter::PostReplacementDamageTarget
                         | TargetFilter::PostReplacementDamageTargetOwner
@@ -36553,7 +36675,14 @@ fn coordinated_player_member(second: &TargetFilter, ctx: &ParseContext) -> Optio
                 ControllerRef::ChosenPlayer { index } => {
                     Some(PlayerFilter::ChosenPlayer { index: *index })
                 }
-                ControllerRef::DefendingPlayer => Some(PlayerFilter::DefendingPlayer),
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                } => Some(PlayerFilter::DefendingPlayer),
+                // No `PlayerFilter` as-declared (CR 508.7a) leaf exists, and no
+                // attack-trigger card reaches this mapping, so decline.
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                } => None,
                 ControllerRef::TargetPlayer => Some(PlayerFilter::TargetPlayer),
                 ControllerRef::ParentTargetController => {
                     Some(PlayerFilter::ParentObjectTargetController)
@@ -36572,12 +36701,20 @@ fn coordinated_player_member(second: &TargetFilter, ctx: &ParseContext) -> Optio
             }
         }
         TargetFilter::TriggeringPlayer => Some(PlayerFilter::TriggeringPlayer),
-        TargetFilter::DefendingPlayer => Some(PlayerFilter::DefendingPlayer),
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => Some(PlayerFilter::DefendingPlayer),
+        // No `PlayerFilter` as-declared (CR 508.7a) leaf exists, and no
+        // attack-trigger card reaches this mapping, so decline.
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => None,
         // CR 508.6: "those players" names the attacked players only inside an
-        // attack trigger — the head's `DefendingPlayer` antecedent.
+        // attack trigger — the head's `DefendingPlayer { .. }` (either reading)
+        // antecedent.
         TargetFilter::PlayerMatching { player } => matches!(
             ctx.relative_player_scope,
-            Some(ControllerRef::DefendingPlayer)
+            Some(ControllerRef::DefendingPlayer { .. })
         )
         .then(|| player.as_ref().clone()),
         possessive => player_scope_from_parent_target_subject(possessive),
@@ -36987,7 +37124,10 @@ fn player_filter_as_controller_ref(filter: &TargetFilter) -> Option<ControllerRe
         // Sacrifice injection arm stamp the filter's `controller` and
         // `resolve_sacrifice_scope` route the sacrifice to the defending player
         // (resolved from combat state, no target slot) at resolution time.
-        TargetFilter::DefendingPlayer => Some(ControllerRef::DefendingPlayer),
+        // CR 508.5 / CR 508.7a: the attack-relation reading carries over unchanged.
+        TargetFilter::DefendingPlayer { reading } => {
+            Some(ControllerRef::DefendingPlayer { reading: *reading })
+        }
         _ => None,
     }
 }
@@ -37432,7 +37572,7 @@ fn target_filter_can_target_player(filter: &TargetFilter) -> bool {
         | TargetFilter::TriggeringSpellController
         | TargetFilter::TriggeringSpellOwner
         | TargetFilter::TriggeringPlayer
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner
         | TargetFilter::DeclaredPlayer { .. } => true,
@@ -39384,12 +39524,10 @@ fn batch_cast_target_with_type_gate(rest: &str, cause: ThisWayCause) -> TargetFi
 enum FromAmongBatchLowering {
     /// The mechanism can carry the printed bound. Lower to `Effect::CastFromZone`.
     Driver(CastFromZoneDriver),
-    /// CR 611.2a + CR 601.2a: a PAID batch grant that prints a cap of exactly one
-    /// AND states a durational scope. No `CastFromZoneDriver` represents this —
-    /// `LingeringPermission` records an independent per-object permission with no
-    /// shared budget, so it would grant the whole batch — but
-    /// `CastingPermission::PlayFromExile { single_use: true }` does: it is a
-    /// grant-scoped budget of ONE shared across every object carrying the same
+    /// CR 611.2a + CR 601.2a: a paid, durational batch grant over cards from
+    /// this resolution. The per-object driver cannot enforce an exactly-one
+    /// cap, so this path uses `CastingPermission::PlayFromExile { single_use: true }`.
+    /// The resulting budget allows one cast across all objects carrying the same
     /// `single_use_group`. Chandra, Hope's Beacon +1 already lowers to that shape
     /// through `try_parse_cast_from_tracked_exile_grant`; this is the same shape
     /// reached from the batch-anaphor surfaces (Locke, Treasure Hunter;
@@ -39444,12 +39582,9 @@ impl FromAmongBatchLowering {
 /// ONE place, `CastFromZoneDriver::for_batch_bounds`: either the clause prints a
 /// cast cap this engine cannot express at all (`CastCapReading::Unrepresentable`
 /// — Wand of Wonder's "up to X", a literal outside `u8`), or it prints a bound
-/// that IS expressible but the mechanism this grammar selects has no channel for
-/// it. Only `ResolutionWindow` has count and running-total channels —
-/// `LingeringPermission` records a per-object permission with no shared cast
-/// budget (`game/effects/cast_from_zone.rs`) and `DuringResolution` casts
-/// exactly one card — so *every* other mechanism would silently DROP the printed
-/// bound and grant an uncapped permission where the card prints a hard cap.
+/// that is expressible but the selected mechanism cannot enforce. For this
+/// grammar, `ResolutionWindow` carries the count and running-total channels;
+/// `PerObject` carries neither.
 /// Callers must turn `None` into the honest gap node via
 /// `from_among_batch_cast_effect`, never into a driver.
 fn from_among_batch_cast_driver(
@@ -39463,7 +39598,7 @@ fn from_among_batch_cast_driver(
     // pairing authority. Deciding the mechanism first and reading the bound
     // afterwards was the defect this whole family kept reproducing: "cast up to
     // two sorcery spells from among them" for a PAID or duration-bearing clause
-    // landed on `LingeringPermission`, i.e. an uncapped later-priority
+    // landed on a `PerObject` lingering grant, i.e. an uncapped later-priority
     // permission — strictly more permissive than the printed instruction.
     let Some(bounds) = from_among_batch_bounds(rest) else {
         return FromAmongBatchLowering::Refused;
@@ -39489,7 +39624,9 @@ fn from_among_batch_cast_driver(
     // one decision it is needed for.
     let mechanism =
         if mode != CardPlayMode::Cast || !without_paying || clause_states_a_duration(rest) {
-            CastMechanism::LingeringPermission
+            CastMechanism::LingeringPermission {
+                budget: LingeringCastBudget::PerObject,
+            }
         } else {
             CastMechanism::ResolutionWindow
         };
@@ -39805,14 +39942,10 @@ fn single_use_tracked_set_cast_grant(
 ///
 /// CR 608.2c makes the printed "up to N" part of the instruction the controller
 /// follows, so a lowering that DROPS the bound permits more casts than the card
-/// does. Every shape `try_parse_cast_effect` can build either carries the bound
-/// in `ResolutionCastWindow.max_casts` or carries no count at all:
-/// `CastFromZoneDriver::LingeringPermission` records per-object permissions with
-/// no shared cast budget (`game/effects/cast_from_zone.rs`), `DuringResolution`
-/// casts one card, and the Branch-2 / Branch-3 filter forms have no count
-/// channel either. So once `parse_representable_cast_count` refuses the printed
-/// literal, there is no remaining lowering that keeps the bound and falling
-/// through would grant an UNCAPPED permission where a hard cap is printed.
+/// does. The shared lingering budget enforces only one cast, and only
+/// `ResolutionWindow` carries arbitrary representable counts. Once
+/// `parse_representable_cast_count` refuses the literal, falling through would
+/// grant an uncapped permission where a hard cap is printed.
 ///
 /// Refusing the whole clause is the project's honest-gap signal: the surface
 /// stays red in coverage instead of shipping a silent rules error. This is the
@@ -39838,7 +39971,7 @@ fn refuse_unrepresentable_cast_cap(rest: &str) -> Option<Effect> {
 /// cap that has simply run out of arms with a count channel. Every remaining
 /// arm (the persistent exile-link anaphor, the Triple Triad owned-plus-lesser
 /// grant, the Branch-2 filter form and the Branch-3 bare fallback) builds a
-/// `CastFromZone` whose driver is either a per-object `LingeringPermission` or a
+/// `CastFromZone` whose driver is either a `PerObject` lingering permission or a
 /// single-card `DuringResolution`, so a printed `"up to N"` reaching one of them
 /// is dropped outright. Two real cards still do exactly that, and both landed
 /// on `TargetFilter::Any` — the most permissive grant the engine can express:
@@ -41143,16 +41276,17 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // grant delivers to exile; a spell//land MDFC takes the resolution-owned
         // face election at runtime (`ResolutionPlayRoute::ElectFace`: cast the
         // spell face or play the land face, CR 712.11b + CR 712.12), so this
-        // classification is unchanged for it. An `alt_ability_cost` or an explicit
-        // `duration` likewise keeps the lingering grant (Cruelclaw's discard
-        // alt cost; Rebound-style durational recasts). A `constraint` (a
-        // conditional free-cast such as Beseech the Mirror's "you may cast the
-        // exiled card without paying its mana cost if that spell's mana value
-        // is 4 or less", with a "put into your hand if it wasn't cast this way"
-        // fallback) also keeps the lingering grant: the constraint is evaluated
-        // when the permission is exercised, and the not-cast fallback relies on
-        // the standing permission, neither of which the one-shot
-        // during-resolution path models.
+        // classification is unchanged for it. An explicit `duration` likewise keeps the
+        // lingering grant (Rebound-style durational recasts; Nashi's and Xander's
+        // Pact's "until end of turn" life-paid casts). A `constraint` on a FREE
+        // cast (Beseech the Mirror's "you may cast the exiled card without
+        // paying its mana cost if that spell's mana value is 4 or less", Ryan
+        // Sinclair's "if it's a spell with mana value less than or equal to
+        // Ryan's power") does not: the cast still happens as the ability
+        // resolves (CR 608.2g), and the during-resolution path carries the
+        // constraint into the cast-legality check (CR 601.3), so a declined or
+        // ineligible card falls to the "if it wasn't cast this way" instruction
+        // that follows. A paid cast with a constraint keeps the lingering grant.
         // CR 608.2g: a paid, single-target, no-duration "cast that card" bound
         // to a CHOSEN target is also a during-resolution cast (Conduit of Worlds:
         // "Choose target nonland permanent card in your graveyard. … you may cast
@@ -41186,11 +41320,24 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 CastAnaphor::PluralCardsExiled | CastAnaphor::OneOfBatch => false,
             },
         };
+        // CR 608.2g + CR 118.9: "you may cast that card by <non-mana cost> rather
+        // than paying its mana cost" with no duration (Amped Raptor, The Infamous
+        // Cruelclaw, Bismuth Mindrender) is cast as the ability resolves too:
+        // "You can't wait to cast it later in the turn."
         let resolves_now = mode_resolves_now
-            && alt_ability_cost.is_none()
             && duration.is_none()
-            && constraint.is_none()
-            && (without_paying || ctx.parent_target_is_chosen);
+            && match &alt_ability_cost {
+                None => {
+                    (constraint.is_none() || without_paying)
+                        && (without_paying || ctx.parent_target_is_chosen)
+                }
+                Some(_) => {
+                    constraint.is_none()
+                        && !without_paying
+                        && mode == CardPlayMode::Cast
+                        && matches!(matched_anaphor, CastAnaphor::Other)
+                }
+            };
         let one_cast_window = resolves_now && without_paying;
         // CR 608.2g: only the one-cast window carries "one of those N cards"'s
         // one-card bound. A paid or Play form (or a duration that reaches this
@@ -41259,7 +41406,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         } else if resolves_now {
             crate::types::ability::CastFromZoneDriver::DuringResolution
         } else {
-            crate::types::ability::CastFromZoneDriver::LingeringPermission
+            crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING
         };
         // CR 406.6 + CR 607.2a + CR 608.2c: a singular "the exiled card"
         // anaphor binds durably to `ExiledBySource` when no earlier clause in
@@ -41483,7 +41630,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 // private-zone tail in `game/effects/cast_from_zone.rs`
                 // (`EffectZoneChoice { count: 1, up_to: true }`) rather than by
                 // the driver — which is exactly why the mechanism is named
-                // `ResolutionTimePrivateZonePick` and not `LingeringPermission`
+                // `ResolutionTimePrivateZonePick` and not a `PerObject` lingering grant
                 // even though the two share a driver value. Stating it here
                 // makes a future "up to two … from among those cards" hand form
                 // refuse instead of silently reaching a one-card pick.
@@ -41596,30 +41743,28 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // AND it with `ExiledBySource` so the cast is restricted both by card
     // type and by the source-exile-link.
     //
-    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here). This surface
-    // has never read a printed cast cap at all, so it does not go through
-    // `from_among_batch_bounds` / `CastFromZoneDriver::for_batch_bounds` the way
-    // the four batch arms above now do. Its singular members — Idol of
-    // Endurance, Court of Locthwain, Jeleva, Kaho, Kylox's Voltstrider, Tasha,
-    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch and ~15 more — print
-    // "cast A <filter> spell from among cards exiled with ~" and receive a
-    // per-object permission over the whole accumulated exile link.
+    // CR 608.2c + CR 611.2a: the pool here is a PERSISTENT per-source exile link that
+    // grows across resolutions, and the printed "a spell" bounds each ACTIVATION
+    // rather than the set. A NORMAL-COST grant with a cap of exactly one cast under
+    // a STATED duration (Serpent's Soul-Jar) is read below and lowers to a lingering
+    // permission with `SharedSingleCast`: the per-object permissions that one
+    // resolution writes share one budget (`ExileWithAltCost::single_use_group`).
     //
-    // It is a DIFFERENT question from the one the pairing authority answers, and
-    // that is why it is left open rather than folded in. The batch arms produce
-    // their pool inside the resolving instruction, so "one of them" is a bound on
-    // a set that exists exactly once. Here the pool is a PERSISTENT per-source
-    // exile link that grows across resolutions, and the printed "a spell" bounds
-    // each ACTIVATION rather than the set — a per-grant budget the permission
-    // ledger has no concept of (`CastingPermission::ExileWithAltCost` is written
-    // per object, with no grant identity to hang a budget on). Modelling it means
-    // adding a grant-scoped ledger with its own decrement, expiry and zone-change
-    // invalidation, which is a mechanism, not a bound reader — and refusing all
-    // ~20 cards in the meantime would trade one silent rules error for a large
-    // coverage loss on a class this change never touched.
+    // A FREE grant ("without paying its mana cost" — Idol of Endurance, Court of
+    // Locthwain) deliberately does NOT take that budget: it stays the per-object
+    // permission it was on the base commit, unchanged. The engine offers no player
+    // election between the free grant and a pile card's own cast-from-exile
+    // permission, so charging a shared group would strip the rest of the pile;
+    // the printed cap therefore stays unenforced, a known rules deviation
+    // from CR 608.2c's "a spell" = one cast, exactly as on the base.
     //
-    // Recorded here, in the PR body, and in the review reply so the next reader
-    // finds it documented rather than discovers it.
+    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here): the singular
+    // members that state NO duration (Jeleva, Kylox's Voltstrider, Kaho, Tasha,
+    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch) and any cap other than
+    // one still receive a per-object permission over the whole accumulated exile
+    // link with no shared budget. Their permission has no lifetime either, which is
+    // a separate defect from the cap; refusing them here would trade one silent rules
+    // error for a large coverage loss on a class this change does not touch.
     if has_from_among_cards_exiled_with_self(rest) {
         // First try the composed type-list form ("an instant or sorcery
         // spell ...") since `parse_type_phrase_folding` doesn't handle connectors
@@ -41647,6 +41792,33 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             }
             _ => TargetFilter::ExiledBySource,
         };
+        // CR 608.2c + CR 611.2a: a NORMAL-COST grant whose printed cap is exactly
+        // one cast ("you may cast A spell from among cards exiled with ~") under a
+        // STATED duration ("until end of turn" — Serpent's Soul-Jar) bounds the
+        // whole grant, so the permissions it writes share one budget
+        // (`SharedSingleCast`, chosen through the pairing authority). A FREE grant
+        // ("without paying its mana cost" — Idol of Endurance, Court of Locthwain)
+        // stays per-object, unchanged from the base: the engine cannot elect
+        // between it and a pile card's own cast-from-exile permission,
+        // and a shared group would strip the rest of the pile. Every other shape
+        // keeps the per-object permission; see the residual above.
+        let driver = if mode == CardPlayMode::Cast
+            && !without_paying
+            && (ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest))
+        {
+            from_among_batch_bounds(rest)
+                .and_then(|bounds| {
+                    CastFromZoneDriver::for_batch_bounds(
+                        CastMechanism::LingeringPermission {
+                            budget: LingeringCastBudget::SharedSingleCast,
+                        },
+                        bounds,
+                    )
+                })
+                .unwrap_or(CastFromZoneDriver::PER_OBJECT_LINGERING)
+        } else {
+            CastFromZoneDriver::PER_OBJECT_LINGERING
+        };
         return Some(Effect::CastFromZone {
             target,
             without_paying_mana_cost: without_paying,
@@ -41655,7 +41827,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             alt_ability_cost: None,
             constraint,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver,
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
@@ -41758,7 +41930,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             alt_ability_cost: None,
             constraint,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
@@ -41877,7 +42049,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         alt_ability_cost: None,
         constraint,
         duration: None,
-        driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+        driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: None,
@@ -41951,7 +42123,7 @@ fn during_resolution_for_filter_cast_clause(
 ) -> crate::types::ability::CastFromZoneDriver {
     use crate::types::ability::CastFromZoneDriver;
     if mode != CardPlayMode::Cast {
-        return CastFromZoneDriver::LingeringPermission;
+        return CastFromZoneDriver::PER_OBJECT_LINGERING;
     }
     if hand_origin && (without_paying || alt_is_some) {
         return CastFromZoneDriver::DuringResolution;
@@ -41959,7 +42131,7 @@ fn during_resolution_for_filter_cast_clause(
     if chosen_graveyard_card && !without_paying && !alt_is_some {
         return CastFromZoneDriver::DuringResolution;
     }
-    CastFromZoneDriver::LingeringPermission
+    CastFromZoneDriver::PER_OBJECT_LINGERING
 }
 
 /// CR 601.2b: The parser gap name for a cast clause whose "in addition to its
@@ -42205,6 +42377,15 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
             },
         });
     }
+    // CR 107.14 + CR 202.3: pay energy equal to the spell's mana value (Amped
+    // Raptor).
+    if has_pay_energy_equal_to_spell_mana_value_rider(lower) {
+        return Some(crate::types::ability::AbilityCost::PayEnergy {
+            amount: crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::SelfManaValue,
+            },
+        });
+    }
     // CR 702.62a + CR 118.9: "pay its suspend cost rather than its mana cost"
     // (The Face of Boe). Ordered AFTER discard/pay-life so Cruelclaw and Nashi
     // keep their existing costs; the suspend body fires only when neither
@@ -42215,6 +42396,26 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
         });
     }
     None
+}
+
+/// CR 107.14 + CR 202.3: "[by] paying an amount of {E} equal to its mana value"
+/// — the energy counterpart of the pay-life rider above.
+fn has_pay_energy_equal_to_spell_mana_value_rider(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |input| {
+        value(
+            (),
+            (
+                tag::<_, _, OracleError<'_>>("paying an amount of {e} equal to "),
+                alt((
+                    tag("its mana value"),
+                    tag("that spell's mana value"),
+                    tag("the spell's mana value"),
+                )),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
 }
 
 fn has_pay_life_equal_to_spell_mana_value_rider(lower: &str) -> bool {
@@ -43666,7 +43867,9 @@ fn try_parse_guess_clause(text: &str, ctx: &ParseContext) -> Option<ParsedEffect
             tag::<_, _, OracleError<'_>>("an opponent guesses "),
         ),
         value(
-            ControllerRef::DefendingPlayer,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             tag("defending player guesses "),
         ),
     ))
@@ -45139,7 +45342,10 @@ pub(super) fn hand_reveal_target_to_controller_ref(target: &TargetFilter) -> Opt
         TargetFilter::Controller => Some(ControllerRef::You),
         TargetFilter::Player => Some(ControllerRef::TargetPlayer),
         TargetFilter::TriggeringPlayer => Some(ControllerRef::TriggeringPlayer),
-        TargetFilter::DefendingPlayer => Some(ControllerRef::DefendingPlayer),
+        // CR 508.5 / CR 508.7a: the attack-relation reading carries over unchanged.
+        TargetFilter::DefendingPlayer { reading } => {
+            Some(ControllerRef::DefendingPlayer { reading: *reading })
+        }
         TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::Opponent) => {
             Some(ControllerRef::Opponent)
         }
@@ -47282,6 +47488,88 @@ pub(crate) fn rewrite_event_player_quantity_refs_to_scoped(def: &mut AbilityDefi
     }
 }
 
+/// CR 508.7a + CR 603.2: rebind the context-free "that player" placeholders an
+/// attack-declaration trigger body carries to the player the attack was
+/// declared against.
+///
+/// Two producers have no `ParseContext` and emit `ControllerRef::DefendingPlayer`
+/// as the "that player" placeholder: the token attack destination ("tapped and
+/// attacking that player", `token.rs::parse_token_attack_destination`) and the
+/// attacking-defender filter ("creatures … attacking that player",
+/// `oracle_target.rs::parse_attacking_defender_anaphor`). No literal "defending
+/// player" text produces either position, so in both `DefendingPlayer` is always
+/// the placeholder. The trigger layer calls this only when the head introduces
+/// the attacked player (`relative_player_scope_for_condition` returned
+/// `DefendingPlayer { reading: AsDeclared }`/`EnchantedPlayer`): a creature whose attack is reselected
+/// (CR 508.7) is still considered to have attacked the player as declared, so
+/// "that player" keeps naming that player.
+///
+/// Runs on the fully lowered trigger body, after the for-each iteration matchers
+/// (`rebind_iteration_destination`, `release_iteration_destination`) have already
+/// consumed any placeholder an iteration owns.
+pub(crate) fn rebind_attack_anaphor_placeholders_to_attacked_player(def: &mut AbilityDefinition) {
+    fn rebind_filter(filter: &mut TargetFilter) {
+        match filter {
+            TargetFilter::Typed(tf) => {
+                for prop in &mut tf.properties {
+                    if let FilterProp::Attacking {
+                        defender:
+                            Some(
+                                defender @ ControllerRef::DefendingPlayer {
+                                    reading: AttackRelationReading::Current,
+                                },
+                            ),
+                        ..
+                    } = prop
+                    {
+                        *defender = ControllerRef::DefendingPlayer {
+                            reading: AttackRelationReading::AsDeclared,
+                        };
+                    }
+                }
+            }
+            TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+                filters.iter_mut().for_each(rebind_filter);
+            }
+            _ => {}
+        }
+    }
+
+    if let Effect::Token {
+        attack_destination, ..
+    }
+    | Effect::CopyTokenOf {
+        attack_destination, ..
+    } = &mut *def.effect
+    {
+        if let TokenAttackDestination::Player {
+            player:
+                player @ ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+            ..
+        } = attack_destination
+        {
+            *player = ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            };
+        }
+    }
+    each_target_filter_mut(&mut def.effect, &mut rebind_filter);
+    // The mass-population authority reaches the `*All` populations
+    // `each_target_filter_mut` does not visit ("other creatures you control
+    // attacking that player get +2/+0", Namor, Atlantean King).
+    if let Some(population) = mass_population_filter_mut(&mut def.effect) {
+        rebind_filter(population);
+    }
+    if let Some(sub) = def.sub_ability.as_mut() {
+        rebind_attack_anaphor_placeholders_to_attacked_player(sub);
+    }
+    if let Some(else_branch) = def.else_ability.as_mut() {
+        rebind_attack_anaphor_placeholders_to_attacked_player(else_branch);
+    }
+}
+
 /// CR 603.2 + CR 608.2c + CR 115.1: Lower an event-anchored anaphoric zone
 /// count to a scoped-player read. In a damage-done trigger whose recipient is
 /// the event player ("... deals damage to that player equal to the number of
@@ -47805,6 +48093,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::BecomeUnprepared { .. }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::AddRestriction { .. }
         | Effect::ReduceNextSpellCost { .. }
@@ -51908,6 +52197,9 @@ fn unsupported_search_result_guard(
     ctx: &ParseContext,
 ) -> Option<(String, ParsedEffectClause)> {
     adjacent_search_result_owners(clauses, ctx, None)?;
+    if search_result_reveal_guard(text, clauses, ctx).is_some() {
+        return None;
+    }
     let mut trial = ctx.clone_throwaway();
     let ClauseAst::Conditional {
         guard: ConditionalGuard::Unlowered(GuardReading::State),
@@ -51918,19 +52210,79 @@ fn unsupported_search_result_guard(
         return None;
     };
     let body = lower_clause_ast(*clause, &mut trial, &clause_text);
-    if !matches!(
+    if !is_search_result_delivery(&body) {
+        return None;
+    }
+    Some((clause_text, body))
+}
+
+// CR 608.2c: a guarded body that moves exactly the adjacent search's found
+// card (forwarded as the parent target) and nothing else.
+fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
+    matches!(
         body.effect,
         Effect::ChangeZone {
             target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
             ..
         }
-    ) || body.multi_target.is_some()
-        || body.sub_ability.is_some()
-        || is_ownership_candidate(GuardReading::State, &body)
-    {
+    ) && body.multi_target.is_none()
+        && body.sub_ability.is_none()
+        && !is_ownership_candidate(GuardReading::State, body)
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
+/// <deliver the found card>" directly after a search that reveals the card it finds.
+/// "This way" names that search's reveal, so the revealed card is the found card and
+/// the guard reads the delivery's own found-card target (Nazahn, Revered Bladesmith).
+///
+/// This recognizer declines unrecognized descriptions, non-revealing searches,
+/// multi-owner folds, non-delivery bodies, non-adjacent searches, and searches
+/// with intrinsic delivery. The existing `search_result_condition` refusal
+/// still applies when its own adjacency, guard, and delivery checks pass.
+fn search_result_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let owners = adjacent_search_result_owners(clauses, ctx, None)?;
+    let [owner] = owners.as_slice() else {
+        return None;
+    };
+    // CR 608.2c: `has_conditional_search_result_destination` has suppressed the
+    // search's intrinsic delivery, so the guarded put and its Otherwise are the
+    // search's only deliveries. An owner that still carries an intrinsic
+    // `SearchDestination` (the default Hand move, or a move read from a later
+    // sentence) keeps the refusal.
+    let owner_clause = clauses.iter().rev().find(|clause| clause.id == *owner)?;
+    if !matches!(
+        owner_clause.disposition,
+        ClauseDisposition::Emit {
+            intrinsic: None,
+            followup: None
+        }
+    ) {
         return None;
     }
-    Some((clause_text, body))
+    // CR 701.20a: the search itself reveals what it finds, either fused into the
+    // search or as the adjacent reveal continuation `adjacent_search_result_owners`
+    // already proved belongs to `owner`.
+    let reveals = matches!(
+        owner_clause.parsed.effect,
+        Effect::SearchLibrary { reveal: true, .. }
+    ) || matches!(
+        clauses.last().map(|clause| &clause.disposition),
+        Some(ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::SearchRevealResult)
+        })
+    );
+    if !reveals {
+        return None;
+    }
+    let (guard, body) = conditions::split_leading_conditional(text)?;
+    let condition = conditions::parse_you_reveal_this_way_condition(&guard)?;
+    let mut trial = ctx.clone_throwaway();
+    let delivery = lower_clause_ast(parse_clause_ast(&body, &mut trial), &mut trial, &body);
+    is_search_result_delivery(&delivery).then_some((condition, body))
 }
 
 /// Parse an effect chain into its IR. A thin wrapper around
@@ -53870,6 +54222,15 @@ fn parse_effect_chain_ir_body(
         // declare the target as slot 0.
         let (condition, text) = if condition.is_none() {
             match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+                Some((cond, body)) => (Some(cond), body),
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
+        let (condition, text) = if condition.is_none() {
+            match search_result_reveal_guard(&text, builder.clauses(), ctx) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
@@ -59153,7 +59514,7 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
             source_filter: None,
             attack_destination:
                 TokenAttackDestination::Player {
-                    player: ControllerRef::DefendingPlayer,
+                    player: ControllerRef::DefendingPlayer { .. },
                     ..
                 },
             count,
@@ -59180,6 +59541,10 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
 /// CR 608.2c: a "for each <players>" iteration folded into one token batch
 /// makes "that player" each counted player in turn, so the token names one
 /// destination for each counted player.
+///
+/// Runs during effect parsing, strictly before the trigger layer's
+/// `rebind_attack_anaphor_placeholders_to_attacked_player`, so it only ever
+/// sees the context-free `DefendingPlayer` placeholder.
 fn rebind_iteration_destination(effect: &mut Effect, qty: &QuantityExpr) {
     let QuantityExpr::Ref {
         qty: QuantityRef::PlayerCount { filter },
@@ -59195,7 +59560,10 @@ fn rebind_iteration_destination(effect: &mut Effect, qty: &QuantityExpr) {
     } = effect
     {
         if let TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player:
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
             scope,
         } = attack_destination
         {
@@ -59210,6 +59578,10 @@ fn rebind_iteration_destination(effect: &mut Effect, qty: &QuantityExpr) {
 /// CR 608.2c: in a "for each <players>" iteration, "that player" is the
 /// iterated player rather than the defending player, so the
 /// defending-player reading is not kept.
+///
+/// Runs during effect parsing, strictly before the trigger layer's
+/// `rebind_attack_anaphor_placeholders_to_attacked_player`, so it only ever
+/// sees the context-free `DefendingPlayer` placeholder.
 pub(super) fn release_iteration_destination(effect: &mut Effect, qty: &QuantityExpr) {
     if !matches!(
         qty,
@@ -59229,7 +59601,9 @@ pub(super) fn release_iteration_destination(effect: &mut Effect, qty: &QuantityE
         if matches!(
             attack_destination,
             TokenAttackDestination::Player {
-                player: ControllerRef::DefendingPlayer,
+                player: ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                },
                 ..
             }
         ) {
@@ -64779,7 +65153,9 @@ mod exile_graveyard_origin_shape {
             panic!("class retained")
         };
         assert!(tf.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::DefendingPlayer
+            controller: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
         }));
         let base = "target creature card with lesser power from their graveyard";
         let rem = " with lesser power from their graveyard";
@@ -66279,7 +66655,9 @@ mod iteration_destination_rebinding_tests {
 
     fn defending_player() -> TokenAttackDestination {
         TokenAttackDestination::Player {
-            player: ControllerRef::DefendingPlayer,
+            player: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             scope: NamedDefenderScope::Player,
         }
     }
@@ -66344,6 +66722,216 @@ mod iteration_destination_rebinding_tests {
         assert_eq!(
             destination_of(&folded(TokenAttackDestination::ControllerChooses, &qty)),
             &TokenAttackDestination::ControllerChooses
+        );
+    }
+}
+
+/// P8 — CR 508.7a + CR 603.2: the attack-declaration rebind rewrites exactly the
+/// two context-free "that player" placeholder positions (a token's named
+/// destination and an `Attacking { defender }` property) and nothing else.
+#[cfg(test)]
+mod attack_anaphor_placeholder_rebind_tests {
+    use super::*;
+    use crate::types::ability::{AbilityKind, NamedDefenderScope, PtValue};
+
+    fn token_naming(attack_destination: TokenAttackDestination) -> Effect {
+        Effect::Token {
+            name: "Glimmer".to_string(),
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            types: vec!["Creature".to_string()],
+            colors: vec![],
+            keywords: vec![],
+            tapped: true,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            attach_to: None,
+            enters_attacking: true,
+            attack_destination,
+            supertypes: vec![],
+            static_abilities: vec![],
+            enter_with_counters: vec![],
+            enters_blocking: None,
+            additional_members: Vec::new(),
+        }
+    }
+
+    fn named(player: ControllerRef) -> TokenAttackDestination {
+        TokenAttackDestination::Player {
+            player,
+            scope: NamedDefenderScope::Player,
+        }
+    }
+
+    fn attacking(defender: Option<ControllerRef>) -> TargetFilter {
+        TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::Attacking {
+                scope: Default::default(),
+                defender,
+            }]),
+        )
+    }
+
+    fn rebound(effect: Effect) -> AbilityDefinition {
+        let mut def = AbilityDefinition::new(AbilityKind::Spell, effect);
+        rebind_attack_anaphor_placeholders_to_attacked_player(&mut def);
+        def
+    }
+
+    fn destination(def: &AbilityDefinition) -> &TokenAttackDestination {
+        let Effect::Token {
+            attack_destination, ..
+        } = &*def.effect
+        else {
+            panic!("expected a Token effect");
+        };
+        attack_destination
+    }
+
+    #[test]
+    fn a_placeholder_token_destination_becomes_the_attacked_player() {
+        let def = rebound(token_naming(named(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        })));
+        assert_eq!(
+            destination(&def),
+            &named(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        );
+    }
+
+    #[test]
+    fn iteration_and_unnamed_token_destinations_are_left_alone() {
+        for unchanged in [
+            TokenAttackDestination::EachPlayer {
+                filter: PlayerFilter::Opponent,
+                scope: NamedDefenderScope::Player,
+            },
+            TokenAttackDestination::ControllerChooses,
+        ] {
+            let def = rebound(token_naming(unchanged.clone()));
+            assert_eq!(destination(&def), &unchanged);
+        }
+    }
+
+    #[test]
+    fn a_placeholder_attacking_defender_in_a_target_becomes_the_attacked_player() {
+        let def = rebound(Effect::TargetOnly {
+            target: attacking(Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            })),
+        });
+        assert_eq!(
+            *def.effect,
+            Effect::TargetOnly {
+                target: attacking(Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared
+                })),
+            }
+        );
+    }
+
+    #[test]
+    fn other_attacking_defenders_and_non_placeholder_defending_players_are_left_alone() {
+        for unchanged in [
+            Effect::TargetOnly {
+                target: attacking(Some(ControllerRef::You)),
+            },
+            Effect::TargetOnly {
+                target: attacking(Some(ControllerRef::Opponent)),
+            },
+            Effect::TargetOnly {
+                target: attacking(None),
+            },
+            // A target controller is not a placeholder position.
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    },
+                )),
+            },
+            // Nor is a player recipient.
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: Some(TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                }),
+            },
+        ] {
+            let def = rebound(unchanged.clone());
+            assert_eq!(*def.effect, unchanged);
+        }
+    }
+
+    #[test]
+    fn a_mass_population_placeholder_becomes_the_attacked_player() {
+        let population = |defender| {
+            TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![
+                        FilterProp::Attacking {
+                            scope: Default::default(),
+                            defender: Some(defender),
+                        },
+                        FilterProp::Another,
+                    ]),
+            )
+        };
+        let pump = |defender| Effect::PumpAll {
+            power: PtValue::Fixed(2),
+            toughness: PtValue::Fixed(0),
+            target: population(defender),
+        };
+        let def = rebound(pump(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        }));
+        assert_eq!(
+            *def.effect,
+            pump(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        );
+    }
+
+    #[test]
+    fn the_rebind_reaches_sub_and_else_abilities() {
+        let mut def = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::TargetOnly {
+                target: attacking(Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                })),
+            },
+        )
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            token_naming(named(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            })),
+        ))
+        .with_else_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            token_naming(named(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            })),
+        ));
+        rebind_attack_anaphor_placeholders_to_attacked_player(&mut def);
+        let sub = def.sub_ability.as_deref().expect("sub ability");
+        assert_eq!(
+            destination(sub),
+            &named(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        );
+        let else_branch = def.else_ability.as_deref().expect("else ability");
+        assert_eq!(
+            destination(else_branch),
+            &named(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
         );
     }
 }
@@ -67089,6 +67677,100 @@ mod population_walk_destination_tests {
         assert!(!contains_mass_population_anaphor(
             "that creature gains flying"
         ));
+    }
+}
+
+#[cfg(test)]
+mod search_closing_shuffle_tests {
+    use super::*;
+
+    fn chain_clauses(text: &str) -> Vec<ClauseIr> {
+        parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default()).clauses
+    }
+
+    fn shuffle_is_transparent(clause: &ClauseIr) -> bool {
+        matches!(
+            classify_population_walk_step(clause, &[], None),
+            PopulationWalkStep::Transparent
+        )
+    }
+
+    /// CR 608.2c + CR 701.23a + CR 701.24a: a search's own closing shuffle
+    /// names no card, so the found card stays the walk's nearest typed
+    /// referent. One hostile per refusal: an optional shuffle (refused by the
+    /// population walk's guard) and a non-search predecessor (refused by the
+    /// search check) each refuse, and a printed shuffle that closes no search
+    /// stays opaque.
+    #[test]
+    fn search_closing_shuffle_keeps_the_found_card_as_referent() {
+        let clauses = chain_clauses(
+            "Search your library for a Dinosaur creature card, put it onto the battlefield, \
+             then shuffle.",
+        );
+        // Pin: the traced IR shape. The delivery rides on the search clause as
+        // its `SearchDestination` intrinsic; the shuffle is its own clause.
+        assert_eq!(clauses.len(), 2, "{clauses:?}");
+        assert!(matches!(
+            clauses[0].parsed.effect,
+            Effect::SearchLibrary { .. }
+        ));
+        assert!(matches!(
+            clauses[0].disposition,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: Some(ContinuationAst::SearchDestination {
+                    destination: Zone::Battlefield,
+                    ..
+                }),
+            }
+        ));
+        assert!(matches!(
+            clauses[1].parsed.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        assert!(matches!(
+            clauses[1].disposition,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None
+            }
+        ));
+        assert!(shuffle_is_transparent(&clauses[1]));
+
+        assert_eq!(search_closed_by_shuffle(&clauses, 1), Some(0));
+        assert!(chain_has_prior_typed_referent(&clauses, false));
+
+        // Hostile (a): an optional shuffle is refused by the population walk's guard.
+        let mut optional = clauses.clone();
+        optional[1].is_optional = true;
+        assert_eq!(search_closed_by_shuffle(&optional, 1), None);
+        assert!(!chain_has_prior_typed_referent(&optional, false));
+
+        // Hostile (b): the shuffle is still transparent, but the clause before
+        // it is not a search.
+        let mut drawn = clauses.clone();
+        drawn[0].parsed.effect = Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        };
+        assert!(shuffle_is_transparent(&drawn[1]));
+        assert_eq!(search_closed_by_shuffle(&drawn, 1), None);
+        assert!(!chain_has_prior_typed_referent(&drawn, false));
+
+        // Hostile (c): Synthesis Pod's printed effect, a shuffle closing no search.
+        let pod = chain_clauses(
+            "Target opponent reveals cards from the top of their library until they reveal a \
+             card with mana value equal to 1 plus the exiled spell's mana value. Exile that \
+             card, then that player shuffles. You may cast that exiled card without paying its \
+             mana cost.",
+        );
+        let shuffle = pod
+            .iter()
+            .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
+            .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
+        assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
     }
 }
 

@@ -293,7 +293,7 @@ fn soul_immolation_locks_derived_cap_separately_from_recipient() {
             }
             assert_eq!(visited_mana_payment[path], manual);
             assert_eq!(events.iter().filter(|event| matches!(event,
-                GameEvent::CounterAdded { object_id, counter_type: CounterType::Minus1Minus1, count: 5, actor: P0 } if *object_id == recipient
+                GameEvent::CounterAdded { object_id, counter_type: CounterType::Minus1Minus1, count: 5, actor: P0, instruction_lead: _ } if *object_id == recipient
             )).count(), 1);
             assert!(matches!(
                 runner.state().waiting_for,

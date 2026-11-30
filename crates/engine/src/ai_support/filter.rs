@@ -1150,6 +1150,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         // CR 205.3m + CR 903.3: POISON, and deliberately NOT grouped with
         // `IsCommander` above. `IsCommander` reads `obj.is_commander` — a field ON
         // the candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool

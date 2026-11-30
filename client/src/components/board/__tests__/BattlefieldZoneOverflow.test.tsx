@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject } from "../../../adapter/types.ts";
+import type { GameAction, GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -11,6 +14,14 @@ import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
+vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock }));
+
+function KeyboardHarness() {
+  useKeyboardShortcuts();
+  return <button type="button">Outside shortcuts</button>;
+}
 
 vi.mock("../../card/CardImage.tsx", () => ({
   CardImage: ({ cardName }: { cardName: string }) => (
@@ -113,7 +124,32 @@ function renderOverflow(options: {
 }
 
 describe("BattlefieldZoneOverflow", () => {
+  let restoreEnvironment: () => void;
+
   beforeEach(() => {
+    const game = useGameStore.getState();
+    const multiplayer = useMultiplayerStore.getState();
+    const preferences = usePreferencesStore.getState();
+    const ui = useUiStore.getState();
+    const storage = ["phase-preferences", "phase-multiplayer"].map((key) => [key, localStorage.getItem(key)] as const);
+    const descriptors = ["innerWidth", "innerHeight", "matchMedia"].map((key) => [key, Object.getOwnPropertyDescriptor(window, key)] as const);
+    const observer = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    restoreEnvironment = () => {
+      useGameStore.setState(game, true);
+      useMultiplayerStore.setState(multiplayer, true);
+      usePreferencesStore.setState(preferences, true);
+      useUiStore.setState(ui, true);
+      for (const [key, descriptor] of descriptors) {
+        if (descriptor) Object.defineProperty(window, key, descriptor);
+        else Reflect.deleteProperty(window, key);
+      }
+      if (observer) Object.defineProperty(globalThis, "ResizeObserver", observer);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      for (const [key, value] of storage) {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+    };
     // BattlefieldRow instantiates a ResizeObserver for the creatures row; jsdom
     // has no implementation, so a no-op stub keeps inline creature renders alive.
     globalThis.ResizeObserver = class {
@@ -139,8 +175,8 @@ describe("BattlefieldZoneOverflow", () => {
   afterEach(() => {
     vi.useRealTimers();
     cleanup();
-    useGameStore.setState({ gameState: null, spellCosts: {} });
-    useUiStore.setState({ inspectedObjectId: null, inspectedFaceIndex: 0, previewSticky: false });
+    restoreEnvironment();
+    vi.clearAllMocks();
   });
 
   it("collapses crowded zones into a summary tile with animation anchor ids", () => {
@@ -195,6 +231,98 @@ describe("BattlefieldZoneOverflow", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[1]);
     expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+  });
+
+  describe("global activation boundary", () => {
+    const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
+
+    function mountPriorityKeyboard(autoPass = false) {
+      renderOverflow();
+      const gameState = useGameStore.getState().gameState;
+      if (!gameState) throw new Error("Overflow fixture must provide gameState");
+      const state: GameState = {
+        ...gameState,
+        auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
+      };
+      act(() => {
+        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai", dispatch: legacyDispatch });
+        useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
+        useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
+      });
+      render(<KeyboardHarness />);
+      return state;
+    }
+
+    function openAndFocusClose() {
+      fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+      const panel = screen.getByRole("dialog", { name: /lands/i });
+      const close = within(panel).getByRole("button", { name: "Close" });
+      close.focus();
+      expect(close).toHaveFocus();
+      return close;
+    }
+
+    beforeEach(() => {
+      dispatchActionMock.mockReset().mockResolvedValue(undefined);
+      legacyDispatch.mockReset().mockResolvedValue([]);
+      usePreferencesStore.setState({ collapseLands: "auto" });
+    });
+
+    it.each([
+      { key: " ", autoPass: false },
+      { key: "Enter", autoPass: false },
+      { key: "Enter", autoPass: true },
+      { key: "Spacebar", autoPass: false },
+    ])("leaves drawer $key defaults alone with auto-pass=$autoPass", ({ key, autoPass }) => {
+      mountPriorityKeyboard(autoPass);
+      // Same-state reach control: the mounted hook really can pass Priority.
+      const outside = screen.getByRole("button", { name: "Outside shortcuts" });
+      outside.focus();
+      fireEvent.keyDown(outside, { key: " " });
+      expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
+      expect(legacyDispatch).not.toHaveBeenCalled();
+      dispatchActionMock.mockClear();
+
+      const close = openAndFocusClose();
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      fireEvent(close, event);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(dispatchActionMock).not.toHaveBeenCalled();
+      expect(legacyDispatch).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
+    });
+
+    it.each([" ", "{Enter}"])("closes the real drawer with keyboard activation %s", async (key) => {
+      const user = userEvent.setup();
+      mountPriorityKeyboard();
+      openAndFocusClose();
+
+      await user.keyboard(key);
+
+      expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+      expect(dispatchActionMock).not.toHaveBeenCalled();
+      expect(legacyDispatch).not.toHaveBeenCalled();
+    });
+
+    it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", (target) => {
+      const gameState = mountPriorityKeyboard();
+      const outside = target === "body" ? document.body : screen.getByRole("button", { name: "Outside shortcuts" });
+      if (target === "button") outside.focus();
+      fireEvent.keyDown(outside, { key: " " });
+      fireEvent.keyDown(outside, { key: "Enter" });
+      act(() => {
+        useGameStore.setState({ gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } });
+      });
+      fireEvent.keyDown(outside, { key: "Enter" });
+
+      expect(dispatchActionMock.mock.calls).toEqual([
+        [{ type: "PassPriority" }],
+        [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
+        [{ type: "CancelAutoPass" }],
+      ]);
+      expect(legacyDispatch).not.toHaveBeenCalled();
+    });
   });
 
   it("surfaces action badges from board interaction state", () => {

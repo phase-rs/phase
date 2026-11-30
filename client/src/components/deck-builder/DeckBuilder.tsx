@@ -78,6 +78,7 @@ export function DeckBuilder({
     signalsEmptyReason,
     cmcValues,
     colorDistribution,
+    commanderColorIdentity,
     cardCounts,
     warnings,
     handleListContextMenu,
@@ -569,6 +570,7 @@ export function DeckBuilder({
                 onRemoveCompanion={handleRemoveCompanion}
                 onCardHover={onCardHover}
                 formatValidationReasons={compatibility?.selected_format_reasons}
+                commanderColorIdentity={commanderColorIdentity}
               />
             )}
             <StatsPanel

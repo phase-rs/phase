@@ -658,6 +658,7 @@
     "onlyForXCosts": "Nur für Kosten ausgeben, die {X} enthalten",
     "onlyForAny": "Nur für eine der aufgeführten Verwendungen ausgeben",
     "onlyForSpecialAction": "Nur für eine bestimmte Sonderaktion ausgeben",
+    "onlyForSpellProperty": "Nur zum Wirken von Zaubersprüchen mit einer bestimmten Eigenschaft ausgeben",
     "impossible": "Dieses Mana kann nicht ausgegeben werden",
     "convokePayment": "Beschwörbeitrag-Bezahlung",
     "grantsProperty": "Verleiht dem Zauberspruch eine Eigenschaft",
@@ -1294,6 +1295,13 @@
       "onlyForFaceDownSpell": "Nur für verdeckte Zaubersprüche.",
       "onlyForAny": "Nur für eine dieser Verwendungen: {{restrictions}}",
       "onlyForSpecialAction": "Nur für die Sonderaktion {{action}}.",
+      "onlyForSpellProperty": "Nur für {{property}}.",
+      "spellProperty": {
+        "commander": "deinen Kommandeur",
+        "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
+        "noAbilities": "Zaubersprüche ohne Fähigkeiten",
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+      },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
       "anySpell": "beliebige"
@@ -1470,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wähle eine Kreatur zum Kopieren",
+      "singlePrompt": "Die gewählte Kreatur wird kopiert.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Bestätigen",
@@ -2258,7 +2268,17 @@
     "decline": "Ablehnen",
     "discoverDeclineSuffix": "(den Rest unter die Bibliothek legen)",
     "cascadeDeclineSuffix": "(alle ins Exil geschickten Karten unter die Bibliothek mischen)",
-    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)"
+    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)",
+    "alternativePaidEyebrow": "Alternative Kosten",
+    "subtitleAlternativePaid": "Wirke {{name}}, indem du {{cost}}, statt seine Manakosten zu bezahlen. Oder lehne ab und lass es, wo es ist.",
+    "castAlternativeSuffix": "({{cost}} statt seiner Manakosten)",
+    "alternativePaidDeclineSuffix": "(lassen, wo es ist)",
+    "altCostEnergyAmount": "{{amount}} Energie bezahlst",
+    "altCostEnergyManaValue": "Energie in Höhe seines Manabetrags bezahlst",
+    "altCostLifeAmount": "{{amount}} Lebenspunkte bezahlst",
+    "altCostLifeManaValue": "Lebenspunkte in Höhe seines Manabetrags bezahlst",
+    "altCostDiscard": "eine Karte abwirfst",
+    "altCostGeneric": "alternative Kosten bezahlst"
   },
   "freeCastWindow": {
     "eyebrow": "Kostenlos wirken",

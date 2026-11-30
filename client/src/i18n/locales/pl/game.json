@@ -658,6 +658,7 @@
     "onlyForXCosts": "Wydaj tylko na koszty zawierające {X}",
     "onlyForAny": "Wydaj tylko na jedno z wymienionych zastosowań",
     "onlyForSpecialAction": "Wydaj tylko na określoną akcję specjalną",
+    "onlyForSpellProperty": "Wydaj tylko na rzucanie czarów o określonej właściwości",
     "impossible": "Ta mana nie może zostać wydana",
     "convokePayment": "Płatność Convoke",
     "grantsProperty": "Nadaje czarowi właściwość",
@@ -1294,6 +1295,13 @@
       "onlyForFaceDownSpell": "Tylko na czary zakryte.",
       "onlyForAny": "Tylko do jednego z tych zastosowań: {{restrictions}}",
       "onlyForSpecialAction": "Tylko do specjalnej akcji {{action}}.",
+      "onlyForSpellProperty": "Tylko dla {{property}}.",
+      "spellProperty": {
+        "commander": "twojego dowódcy",
+        "notOwnedByCaster": "czarów, których nie posiadasz",
+        "noAbilities": "czarów bez zdolności",
+        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+      },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
       "anySpell": "dowolny"
@@ -1470,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wybierz stworzenie do skopiowania",
+      "singlePrompt": "Wybrane stworzenie zostanie skopiowane.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Potwierdź",
@@ -2258,7 +2268,17 @@
     "decline": "Odmów",
     "discoverDeclineSuffix": "(połóż resztę na spód)",
     "cascadeDeclineSuffix": "(przetasuj wszystkie wygnane karty na spód)",
-    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)"
+    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)",
+    "alternativePaidEyebrow": "Koszt alternatywny",
+    "subtitleAlternativePaid": "Rzuć {{name}}, {{cost}} zamiast płacić jej koszt many. Albo odmów i zostaw ją tam, gdzie jest.",
+    "castAlternativeSuffix": "({{cost}} zamiast jej kosztu many)",
+    "alternativePaidDeclineSuffix": "(zostaw ją tam, gdzie jest)",
+    "altCostEnergyAmount": "płacąc {{amount}} energii",
+    "altCostEnergyManaValue": "płacąc energię równą jej wartości many",
+    "altCostLifeAmount": "płacąc {{amount}} życia",
+    "altCostLifeManaValue": "płacąc życie równe jej wartości many",
+    "altCostDiscard": "odrzucając kartę",
+    "altCostGeneric": "płacąc koszt alternatywny"
   },
   "freeCastWindow": {
     "eyebrow": "Darmowe rzucenie",

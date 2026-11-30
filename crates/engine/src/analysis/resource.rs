@@ -4445,10 +4445,10 @@ pub(crate) fn tapped_fodder_members(
 fn board_covers_modulo_fodder(
     prior: &GameState,
     current: &GameState,
-    fodder_class: &GameObject,
+    fodder_classes: &[GameObject],
     growing: &HashSet<ObjectId>,
 ) -> bool {
-    // STABLE-ENGINE partition: strip the whole GROWING set — the fodder class plus every id
+    // STABLE-ENGINE partition: strip the whole GROWING set — the fodder classes plus every id
     // the caller's certificate accounts — from BOTH frames, require id-keyed content equality
     // on the remainder (all zones). Sole authority for stable content drift.
     //
@@ -4460,7 +4460,9 @@ fn board_covers_modulo_fodder(
         state
             .objects
             .iter()
-            .filter(|(id, o)| !growing.contains(id) && !fodder_content_eq(o, fodder_class))
+            .filter(|(id, o)| {
+                !growing.contains(id) && !fodder_classes.iter().any(|c| fodder_content_eq(o, c))
+            })
             .map(|(id, o)| (*id, o.clone()))
             .collect()
     };
@@ -4468,30 +4470,35 @@ fn board_covers_modulo_fodder(
         return false;
     }
 
-    // FODDER partition: tapped-split multiset cover.
-    let fodder_split = |state: &GameState| -> (usize, usize) {
-        let mut untapped = 0usize;
-        let mut total = 0usize;
-        for id in &state.battlefield {
-            if let Some(o) = state.objects.get(id) {
-                if fodder_content_eq(o, fodder_class) {
-                    total += 1;
-                    if !o.tapped {
-                        untapped += 1;
+    // FODDER partition: tapped-split multiset cover for each fodder class.
+    for fodder_class in fodder_classes {
+        let fodder_split = |state: &GameState| -> (usize, usize) {
+            let mut untapped = 0usize;
+            let mut total = 0usize;
+            for id in &state.battlefield {
+                if let Some(o) = state.objects.get(id) {
+                    if fodder_content_eq(o, fodder_class) {
+                        total += 1;
+                        if !o.tapped {
+                            untapped += 1;
+                        }
                     }
                 }
             }
+            (untapped, total)
+        };
+        let (prior_untapped, prior_total) = fodder_split(prior);
+        let (current_untapped, current_total) = fodder_split(current);
+        // Untapped reproduction preserved.
+        if current_untapped < prior_untapped {
+            return false;
         }
-        (untapped, total)
-    };
-    let (prior_untapped, prior_total) = fodder_split(prior);
-    let (current_untapped, current_total) = fodder_split(current);
-    // Untapped reproduction preserved.
-    if current_untapped < prior_untapped {
-        return false;
+        // STRICT growth only for each class reproduced by the period.
+        if current_total <= prior_total {
+            return false;
+        }
     }
-    // STRICT growth only (mirror of the object-growth `grown_ids.is_empty()` reject).
-    current_total > prior_total
+    true
 }
 
 /// CR 701.17a + CR 400.1: what one period's INSTRUCTED, choiceless
@@ -5036,6 +5043,15 @@ pub(crate) fn fodder_growth_cover_refusals(
     fodder_class: &GameObject,
     caster: PlayerId,
 ) -> (Vec<FodderCoverRefusal>, CoveredGrowth) {
+    fodder_classes_growth_cover_refusals(prior, current, std::slice::from_ref(fodder_class), caster)
+}
+
+pub(crate) fn fodder_classes_growth_cover_refusals(
+    prior: &GameState,
+    current: &GameState,
+    fodder_classes: &[GameObject],
+    caster: PlayerId,
+) -> (Vec<FodderCoverRefusal>, CoveredGrowth) {
     use crate::types::events::GameEvent;
 
     bump_loop_detect_cost(|cost| cost.compares_cover_modulo_fodder_growth += 1);
@@ -5060,14 +5076,15 @@ pub(crate) fn fodder_growth_cover_refusals(
     // must belong to the battlefield class on BOTH feeds.
     let mut growing = HashSet::new();
     let mut recipient_cohort = HashSet::new();
+    let is_fodder_member = |o: &GameObject| fodder_classes.iter().any(|c| fodder_content_eq(o, c));
     for id in pa.battlefield.iter().chain(pb.battlefield.iter()).copied() {
         if growing.contains(&id) {
             continue;
         }
         let prior_object = pa.objects.get(&id);
         let current_object = pb.objects.get(&id);
-        let prior_member = prior_object.is_some_and(|o| fodder_content_eq(o, fodder_class));
-        let current_member = current_object.is_some_and(|o| fodder_content_eq(o, fodder_class));
+        let prior_member = prior_object.is_some_and(is_fodder_member);
+        let current_member = current_object.is_some_and(is_fodder_member);
         if prior_member || current_member {
             growing.insert(id);
             if prior_object.is_none_or(|o| prior_member && o.zone == Zone::Battlefield)
@@ -5122,7 +5139,7 @@ pub(crate) fn fodder_growth_cover_refusals(
 
     // Tapped-split multiset cover on the fodder partition (B1 + strict growth), with the
     // growing set out of the stable partition on both sides.
-    if !board_covers_modulo_fodder(&pa, &pb, fodder_class, &growing) {
+    if !board_covers_modulo_fodder(&pa, &pb, fodder_classes, &growing) {
         refusals.push(FodderCoverRefusal::BoardCover);
     }
 
@@ -6362,7 +6379,6 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
         CastingPermission::AdventureCreature
         | CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. } => None,
     };
     let relation = |state: &GameState, object: &GameObject| {
@@ -6991,10 +7007,50 @@ fn grown_objects_are_inert(current: &GameState, grown: &HashSet<ObjectId>) -> bo
         .all(|id| current.objects.get(id).is_some_and(grown_object_is_inert))
 }
 
+fn ability_definition_only_creates_tokens(
+    ability: &crate::types::ability::AbilityDefinition,
+) -> bool {
+    use crate::types::ability::{Effect, TargetFilter};
+    if ability.target_prompt.is_some() {
+        return false;
+    }
+    match &*ability.effect {
+        Effect::Token { .. } => {}
+        Effect::CopyTokenOf {
+            target: TargetFilter::SelfRef,
+            ..
+        } => {}
+        Effect::CreateTokenCopyFromPool { .. } => {}
+        _ => return false,
+    }
+    if let Some(sub) = &ability.sub_ability {
+        ability_definition_only_creates_tokens(sub)
+    } else {
+        true
+    }
+}
+
+/// CR 603.2 + CR 732.2a: a token on the battlefield whose only triggers create tokens or copy itself
+/// (e.g. Scute Swarm tokens in a self-copying loop) and cannot fire as it leaves the battlefield.
+fn grown_token_triggers_only_reproduce_self(o: &GameObject) -> bool {
+    o.is_token
+        && o.zone == Zone::Battlefield
+        && object_is_inert_except_triggers(o)
+        && o.trigger_definitions.iter_all().all(|entry| {
+            let def = &entry.definition;
+            !crate::game::trigger_matchers::trigger_can_fire_as_its_object_leaves(def)
+                && def
+                    .execute
+                    .as_deref()
+                    .is_some_and(ability_definition_only_creates_tokens)
+        })
+}
+
 fn grown_object_is_inert(o: &GameObject) -> bool {
     object_is_inert(o)
         || grown_token_is_inert_after_its_entry(o)
         || grown_token_triggers_only_on_itself(o)
+        || grown_token_triggers_only_reproduce_self(o)
 }
 
 /// CR 602.2: [`grown_objects_are_inert`], except that a grown token untapped in `current`, and in
@@ -24677,6 +24733,7 @@ mod tests {
             exiled_id: oid,
             source_id: link_host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         oid
     }
@@ -26716,6 +26773,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26807,6 +26865,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -27400,6 +27459,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,

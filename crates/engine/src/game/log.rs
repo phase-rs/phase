@@ -3144,6 +3144,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -4304,6 +4305,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: u32::MAX,
             actor: PlayerId(0),
+            instruction_lead: None,
         };
         let segments = format_segments(&added, &state);
         assert_eq!(segments[0], LogSegment::Text("4294967295".into()));
