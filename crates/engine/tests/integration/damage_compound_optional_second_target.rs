@@ -13,6 +13,7 @@ use engine::types::{ObjectId, TargetRef};
 
 const TRICK_SHOT: &str =
     "Trick Shot deals 6 damage to target creature and 2 damage to up to one other target creature token.";
+const QUASIDUPLICATE: &str = "Create a token that's a copy of target creature you control.\nJump-start (You may cast this card from your graveyard by discarding a card in addition to paying its other costs. Then exile this card.)";
 const FIREWHEELER: &str = "When this creature enters, it deals 2 damage to target opponent and 2 damage to up to one target creature or planeswalker.";
 
 fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
@@ -66,16 +67,40 @@ fn trick_shot_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
             ManaType::Colorless,
         ]),
     );
+    scenario.with_mana_pool(P1, mana(&[ManaType::Blue; 3]));
     let brontodon = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
-    // CR 111.1: a token copy of a printed creature; no printed card puts a
-    // creature token onto the battlefield without other effects here.
-    let token = scenario.add_creature(P1, "Craw Wurm", 6, 4).id();
+    let wurm = scenario.add_creature(P1, "Craw Wurm", 6, 4).id();
+    let quasiduplicate = scenario
+        .add_spell_to_hand_from_oracle(P1, "Quasiduplicate", false, QUASIDUPLICATE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}{U}"))
+        .id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Trick Shot", true, TRICK_SHOT)
         .with_mana_cost(parse_mtgjson_mana_cost("{4}{R}"))
         .id();
     let mut runner = scenario.build();
-    runner.state_mut().objects.get_mut(&token).unwrap().is_token = true;
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(quasiduplicate).target_object(wurm).resolve();
+    assert_resolved(&runner);
+    let state = runner.state();
+    // CR 111.1: Quasiduplicate puts the creature token onto the battlefield.
+    let token = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.is_token && object.controller == P1 && object.name == "Craw Wurm"
+        })
+        .expect("Quasiduplicate created a Craw Wurm token");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.act(GameAction::PassPriority).unwrap();
     (runner, brontodon, token, spell)
 }
 
@@ -155,6 +180,7 @@ fn firewheeler_with_no_second_target_damages_only_the_opponent() {
 }
 
 const DRAKUSETH: &str = "Flying\nWhenever Drakuseth attacks, Drakuseth deals 4 damage to any target and 3 damage to each of up to two other targets.";
+const STRIONIC_RESONATOR: &str = "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words \"when,\" \"whenever,\" or \"at.\")";
 
 fn drakuseth_attacks(
     answers: impl Fn(ObjectId, ObjectId) -> Vec<Option<TargetRef>>,
@@ -423,4 +449,101 @@ fn drakuseth_retarget_changes_only_the_second_damage_recipient() {
         unreachable!("the original second target was Ancient Brontodon");
     };
     assert_eq!(runner.state().objects[&brontodon].damage_marked, 0);
+}
+
+#[test]
+fn drakuseth_copy_retarget_offers_a_swap_of_distinct_targets() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakuseth = scenario
+        .add_creature(P0, "Drakuseth, Maw of Flames", 7, 7)
+        .as_legendary()
+        .with_subtypes(vec!["Dragon"])
+        .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
+        .id();
+    let resonator = scenario
+        .add_artifact_from_oracle(P0, "Strionic Resonator", STRIONIC_RESONATOR)
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
+        .unwrap();
+    let opponent = TargetRef::Player(P1);
+    let dragon = TargetRef::Object(drakuseth);
+    answer_targets(
+        &mut runner,
+        &[Some(opponent.clone()), Some(dragon.clone()), None],
+    );
+    let trigger = runner.state().stack.back().expect("Drakuseth trigger").id;
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    for unit in mana(&[ManaType::Colorless; 2]) {
+        runner.state_mut().players[0].mana_pool.add(unit);
+    }
+    runner
+        .activate(resonator, 0)
+        .target_object(trigger)
+        .accept_optional()
+        .resolve();
+
+    let WaitingFor::CopyRetarget {
+        player,
+        current_slot,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected first copy retarget prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*current_slot, 0);
+    assert_eq!(target_slots.len(), 2);
+    assert_eq!(target_slots[0].current.as_ref(), Some(&opponent));
+    assert_eq!(target_slots[1].current.as_ref(), Some(&dragon));
+    // CR 707.10c + CR 115.7d: the first change can be completed by moving
+    // the second target away from Drakuseth.
+    assert!(target_slots[0].legal_alternatives.contains(&dragon));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(dragon.clone()),
+        })
+        .unwrap();
+
+    let WaitingFor::CopyRetarget {
+        player,
+        current_slot,
+        target_slots,
+        can_keep_rest,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected second copy retarget prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*current_slot, 1);
+    assert!(!target_slots[1].can_keep);
+    assert!(!can_keep_rest);
+    assert!(!target_slots[1].legal_alternatives.contains(&dragon));
+    assert!(target_slots[1].legal_alternatives.contains(&opponent));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(opponent),
+        })
+        .unwrap();
+
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, trigger);
+    assert_eq!(runner.life(P1), 20 - 3);
+    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 4);
+
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+    assert_eq!(runner.life(P1), 20 - 3 - 4);
+    // CR 704.5g: the original trigger's 3 damage brings Drakuseth to 7.
+    assert!(!runner.state().battlefield.contains(&drakuseth));
 }
