@@ -15690,6 +15690,15 @@ fn commander_zone_return_redirect_pauses_and_reoffers_only_for_fresh_exile_arriv
     );
 }
 
+/// CR 117.3c: the durable trigger-construction recipient, read through the
+/// serialized authoritative state (the field is crate-private).
+fn construction_recipient_is_installed(runner: &GameRunner) -> bool {
+    serde_json::to_value(runner.state())
+        .expect("the authoritative state serializes")
+        .get("pending_trigger_construction_priority_recipient")
+        .is_some()
+}
+
 /// W-171-REG: the ordinary accept path remains synchronous, and declining keeps
 /// the commander in its zone with the existing same-stay ledger behavior.
 #[test]
@@ -15721,6 +15730,10 @@ fn commander_zone_return_stays_synchronous_and_decline_is_unchanged() {
         accepted.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+    // CR 117.3c: no announcement settlement owes a seat here, so the answer
+    // installs and leaves no construction recipient (no installed field means
+    // no settlement-answer branch).
+    assert!(!construction_recipient_is_installed(&accept_runner));
     assert_eq!(
         accept_runner.state().objects[&accepted_commander].zone,
         Zone::Command
@@ -15768,6 +15781,7 @@ fn commander_zone_return_stays_synchronous_and_decline_is_unchanged() {
         declined.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+    assert!(!construction_recipient_is_installed(&decline_runner));
     assert_eq!(
         decline_runner.state().objects[&declined_commander].zone,
         Zone::Graveyard

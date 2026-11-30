@@ -5814,11 +5814,16 @@ fn mana_spend_trigger_shares_creature_type_with_commander() {
 #[test]
 fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
     let mut state = setup_game_at_main_phase();
+    // Synthetic, deliberately fictional names: the Orb stands in for any source
+    // whose mana carries a spend trigger and the spell for any Dragon creature
+    // spell; neither is the printed card (the printed Orb taps for the mana
+    // itself, and the printed Whelp has flying and an activated ability). The
+    // unit seeds the spend-trigger mana directly.
     let orb = create_object(
         &mut state,
         CardId(300),
         PlayerId(0),
-        "Lapis Orb of Dragonkind".to_string(),
+        "Synthetic Spend-Trigger Source".to_string(),
         Zone::Battlefield,
     );
     state
@@ -5833,7 +5838,7 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
         &mut state,
         CardId(301),
         PlayerId(0),
-        "Dragon Whelp".to_string(),
+        "Synthetic Dragon Spell".to_string(),
         Zone::Hand,
     );
     {

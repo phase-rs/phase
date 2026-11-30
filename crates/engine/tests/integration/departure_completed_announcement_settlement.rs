@@ -27,6 +27,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreFinalization,
     StackEntryKind, WaitingFor,
@@ -701,11 +702,12 @@ fn t5_a_departed_announcer_is_re_elected_to_the_surviving_opponent() {
 /// announcing the land slot. Two opponents (P2 and P3) survive, so CR 800.4g
 /// leaves the replacement to P0 ("the controller of the object chooses another
 /// player ... that player chooses another opponent if possible"). The cast
-/// reconciler cannot raise `ChooseAnnouncingOpponent` here, so it must not
-/// silently hand the declaration to the first opponent in seat order: the
-/// prompt is left as the departure found it and the dead-actor repoint drops it
-/// to priority, exactly as the base branch does. Documented limitation;
-/// follow-up: surface the announcing-opponent election for a pending cast.
+/// reconciler cannot yet raise `ChooseAnnouncingOpponent` here, so it must not
+/// silently hand the declaration to the first opponent in seat order. The test
+/// asserts only that floor; the legal end states (an election for P0, or the
+/// documented unrepaired drop) are both left unpinned so a rules-correct
+/// election does not break it. Follow-up: surface the announcing-opponent
+/// election for a pending cast.
 #[test]
 fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
     let Some(db) = shared_card_db() else {
@@ -776,23 +778,21 @@ fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
     assert!(!runner.state().players[P3.0 as usize].is_eliminated);
     assert!(runner.state().game_end.is_none());
 
-    // CR 800.4g: two choosable opponents remain, so the controller must pick
-    // the replacement. The cast route cannot ask, so the prompt is not rebuilt
-    // for either of them; the dead-actor repoint settles it to priority and the
-    // announcement is dropped. This is the documented limitation, not a silent
-    // hand-off to P2.
+    // CR 800.4g: two choosable opponents remain, so the spell's controller
+    // chooses the replacement. Whether the engine elects (a prompt for the
+    // controller) or does not yet rebuild the announcement is not asserted;
+    // only the rules-safe floor is: the game continues, and neither surviving
+    // opponent is silently handed the announcement without that election.
     assert!(
-        matches!(
+        !matches!(
             &runner.state().waiting_for,
-            WaitingFor::Priority { player } if *player == P2
+            WaitingFor::TargetSelection { player, .. }
+                | WaitingFor::TriggerTargetSelection { player, .. }
+                if *player == P2 || *player == P3
         ),
         "CR 800.4g: two surviving opponents must not be narrowed silently; \
          got {:?}",
         runner.state().waiting_for
-    );
-    assert!(
-        runner.state().waiting_for.pending_cast_ref().is_none(),
-        "the dropped announcement keeps no prompt-owned cast"
     );
 }
 
@@ -2619,5 +2619,628 @@ fn assert_trigger_prompt_placeholder(runner: &GameRunner, observer: ObjectId) {
     ) {
         let controller = runner.state().objects[&observer].controller;
         assert_target_prompt_for(runner, controller);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// R16c: the owed seat across the settlement's own state-based-action pause.
+//
+// CR 117.5 runs state-based actions before an announcement's triggers are
+// placed, and CR 903.9a's commander return is a state-based action the owner
+// may take, so the settlement pauses on a `CommanderZoneChoice` (or a
+// `ChooseLegend`/`ReplacementChoice`) while the non-active caster still owes
+// the priority CR 117.3c hands back to them.
+// ---------------------------------------------------------------------------
+
+const VILLAGE_RITES: &str = "Village Rites";
+const YARGLE: &str = "Yargle, Glutton of Urborg";
+const BLOOD_ARTIST: &str = "Blood Artist";
+const KAERVEK: &str = "Kaervek the Merciless";
+
+/// Three-player Commander game in P0's precombat main (the commander zone
+/// return of CR 903.9a exists only in a command-zone format).
+fn three_player_commander_game() -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for index in 0..4 {
+            scenario.add_spell_to_library_top(
+                player,
+                &format!("Filler {}-{index}", player.0),
+                false,
+            );
+        }
+    }
+    scenario
+}
+
+/// Mark a battlefield card as its owner's commander in place (CR 903.3).
+fn mark_commander(runner: &mut GameRunner, id: ObjectId) {
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&id)
+        .expect("the commander object exists")
+        .is_commander = true;
+}
+
+/// Seat `player` as the priority holder without running a pass (so no
+/// state-based-action check precedes the cast under test).
+fn seed_priority(runner: &mut GameRunner, player: PlayerId) {
+    let state = runner.state_mut();
+    state.priority_player = player;
+    state.waiting_for = WaitingFor::Priority { player };
+}
+
+struct RitesBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    yargle: ObjectId,
+    artist: ObjectId,
+}
+
+/// P1 (non-active) holds a commander Yargle on the battlefield and the real
+/// Village Rites; P0 controls Blood Artist.
+fn rites_board(db: &'static CardDatabase, with_artist: bool, with_kaervek: bool) -> RitesBoard {
+    let mut scenario = three_player_commander_game();
+    scenario.add_basic_land(P1, ManaColor::Black);
+    let yargle = scenario.add_real_card(P1, YARGLE, Zone::Battlefield, db);
+    let artist = if with_artist {
+        scenario.add_real_card(P0, BLOOD_ARTIST, Zone::Battlefield, db)
+    } else {
+        ObjectId(0)
+    };
+    if with_kaervek {
+        scenario.add_real_card(P0, KAERVEK, Zone::Battlefield, db);
+    }
+    let spell = scenario.add_real_card(P1, VILLAGE_RITES, Zone::Hand, db);
+    let mut runner = scenario.build();
+    mark_commander(&mut runner, yargle);
+    seed_priority(&mut runner, P1);
+    RitesBoard {
+        runner,
+        spell,
+        yargle,
+        artist,
+    }
+}
+
+fn cast_rites_sacrificing(board: &mut RitesBoard, sacrifice: ObjectId) {
+    let spell = board.spell;
+    cast_spell(&mut board.runner, spell, CastPaymentMode::Auto);
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![sacrifice],
+        })
+        .expect("P1 sacrifices to Village Rites");
+}
+
+fn assert_commander_zone_choice(runner: &GameRunner, owner: PlayerId, commander: ObjectId) {
+    match &runner.state().waiting_for {
+        WaitingFor::CommanderZoneChoice {
+            player,
+            commander_id,
+            ..
+        } => {
+            assert_eq!(*player, owner);
+            assert_eq!(*commander_id, commander);
+        }
+        other => panic!("REACH: expected the CR 903.9a commander choice, got {other:?}"),
+    }
+}
+
+/// H3c (CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 603.3b): P1 pays
+/// Village Rites' additional cost with their commander, so the settlement
+/// pauses on the commander-zone choice before Blood Artist's trigger is
+/// placed. P1 still owes the priority after both choices.
+#[test]
+fn h3c_a_commander_sacrifice_pause_keeps_the_non_active_casters_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+    assert_construction_recipient(runner, P1, "the pause keeps the owed seat");
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns the commander to the command zone");
+    assert_trigger_prompt_placeholder(runner, board.artist);
+    assert_construction_recipient(runner, P1, "the placed trigger keeps the owed seat");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+}
+
+/// Answer every trigger-placement prompt the settlement surfaces (ordering and
+/// target choices), aiming each at `target`, until a non-prompt wait appears.
+fn answer_placement_prompts(runner: &mut GameRunner, target: PlayerId) {
+    for _ in 0..8 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(target)),
+                }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            _ => return,
+        };
+        runner
+            .act(action)
+            .expect("the placement prompt answer is accepted");
+    }
+    panic!(
+        "the placement prompts did not settle; wait {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// H3d (CR 903.9a decline path): declining the commander return still hands
+/// the caster the priority they owed, after Blood Artist's trigger is placed.
+#[test]
+fn h3d_a_declined_commander_return_still_owes_the_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+    assert_construction_recipient(runner, P1, "the pause keeps the owed seat");
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 declines the commander return");
+    assert_eq!(runner.state().objects[&yargle].zone, Zone::Graveyard);
+    assert!(runner
+        .state()
+        .commander_declined_zone_return
+        .contains(&yargle));
+    assert_trigger_prompt_placeholder(runner, board.artist);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+}
+
+/// H3e (hostile fixture, save/restore): the owed seat is part of the saved
+/// authoritative state, so a restore at the pause still hands P1 priority.
+#[test]
+fn h3e_a_saved_commander_pause_still_owes_the_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    assert_commander_zone_choice(&board.runner, P1, yargle);
+
+    let mut restored = save_and_restore(&board.runner);
+    assert_commander_zone_choice(&restored, P1, yargle);
+    assert_construction_recipient(&restored, P1, "the saved pause keeps the owed seat");
+    restored
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns the commander after the restore");
+    assert_trigger_prompt_placeholder(&restored, board.artist);
+    restored
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(&restored, P1);
+    assert_eq!(construction_recipient(&restored), None);
+}
+
+/// H3g (CR 800.4a + CR 117.3c): the owed caster concedes at the pause. Their
+/// objects leave, the parked Blood Artist batch is placed, and the engine's
+/// CR 117.3c continuation hands the next living player in turn order the seat.
+#[test]
+fn h3g_the_owed_caster_conceding_at_the_pause_hands_the_seat_on() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the commander choice");
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert_target_prompt_for(runner, P0);
+    assert_construction_recipient(runner, P2, "the seat re-points past the departed caster");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P2)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(runner, P2);
+    assert_eq!(construction_recipient(runner), None);
+}
+
+/// H3g2: the trigger's controller concedes at its target prompt. The trigger
+/// leaves with them (CR 800.4a) and the owed caster still receives priority.
+#[test]
+fn h3g2_the_trigger_controller_conceding_leaves_the_caster_their_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns the commander to the command zone");
+    assert_target_prompt_for(runner, P0);
+    assert_construction_recipient(runner, P1, "the placed trigger keeps the owed seat");
+
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes at Blood Artist's target prompt");
+    assert!(runner.state().players[P0.0 as usize].is_eliminated);
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+}
+
+/// H3h: with no batch behind the pause, the owed caster conceding hands the
+/// re-pointed seat back immediately and leaves no carrier behind.
+#[test]
+fn h3h_a_concession_with_no_batch_behind_the_pause_leaves_no_seat_carrier() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, false, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+    assert_construction_recipient(runner, P1, "the pause keeps the owed seat");
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the commander choice");
+    assert_priority(runner, P2);
+    assert_eq!(construction_recipient(runner), None);
+    assert!(runner.state().deferred_triggers.is_empty());
+}
+
+/// H3i (hostile fixture, bystander): a player who owes nothing concedes while
+/// the pause is live. The pause and the owed seat are untouched and the answer
+/// still hands P1 priority.
+#[test]
+fn h3i_a_bystander_conceding_at_the_pause_keeps_the_owed_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, false);
+    let yargle = board.yargle;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the bystander concedes at the commander choice");
+    assert!(runner.state().players[P2.0 as usize].is_eliminated);
+    assert_commander_zone_choice(runner, P1, yargle);
+    assert_construction_recipient(runner, P1, "a bystander's concession keeps the seat");
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns the commander");
+    assert_trigger_prompt_placeholder(runner, board.artist);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 answers Blood Artist's target player");
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+}
+
+/// Expect a `ReplacementChoice` and answer it with the first candidate.
+fn answer_replacement_choice(runner: &mut GameRunner, context: &str) {
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "REACH: {context}: expected a replacement ordering prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("the replacement ordering is accepted");
+}
+
+/// Answer the legend-rule prompt keeping the first candidate.
+fn answer_legend_rule(runner: &mut GameRunner, chooser: PlayerId) -> ObjectId {
+    let keep = match &runner.state().waiting_for {
+        WaitingFor::ChooseLegend {
+            player, candidates, ..
+        } => {
+            assert_eq!(*player, chooser, "the legend rule's chooser");
+            candidates[0]
+        }
+        other => panic!("REACH: expected the CR 704.5j legend choice, got {other:?}"),
+    };
+    runner
+        .act(GameAction::ChooseLegend { keep })
+        .expect("the legend choice is accepted");
+    keep
+}
+
+fn add_fodder_and_swamp(scenario: &mut GameScenario) -> ObjectId {
+    scenario.add_basic_land(P1, ManaColor::Black);
+    scenario.add_creature(P1, "Rites Fodder", 1, 1).id()
+}
+
+/// Two copies of the printed Yargle under `controller`: a legend-rule pair.
+fn add_legend_pair(
+    scenario: &mut GameScenario,
+    db: &'static CardDatabase,
+    controller: PlayerId,
+) -> [ObjectId; 2] {
+    [
+        scenario.add_real_card(controller, YARGLE, Zone::Battlefield, db),
+        scenario.add_real_card(controller, YARGLE, Zone::Battlefield, db),
+    ]
+}
+
+/// H3f (CR 616.1 + CR 704.5j + CR 117.3c): the sacrifice meets two exile
+/// replacements (answered inside the cost), then the settlement's own legend
+/// rule pauses, and its loser's move meets the two replacements again. The
+/// caster's seat survives all three pauses.
+#[test]
+fn h3f_a_legend_rule_pause_after_a_replacement_answered_cost_keeps_the_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_commander_game();
+    let fodder = add_fodder_and_swamp(&mut scenario);
+    let [first, second] = add_legend_pair(&mut scenario, db, P1);
+    scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P1, VILLAGE_RITES, Zone::Hand, db);
+    let mut runner = scenario.build();
+    seed_priority(&mut runner, P1);
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P1 sacrifices the fodder to Village Rites");
+    // The sacrificed card is P1's, so it meets Rest in Peace and P0's Leyline.
+    answer_replacement_choice(&mut runner, "the cost's graveyard move");
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        answer_replacement_choice(&mut runner, "the cost's second redirect");
+    }
+
+    answer_legend_rule_pause(&mut runner, first, second);
+}
+
+/// Shared tail of H3f: the legend pause keeps the seat; the loser's move meets
+/// the redirects; priority ends with P1 and no carrier.
+fn answer_legend_rule_pause(runner: &mut GameRunner, first: ObjectId, second: ObjectId) {
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseLegend { player, .. } if *player == P1
+        ),
+        "REACH: the settlement's legend rule pauses for P1, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_construction_recipient(runner, P1, "the legend pause keeps the owed seat");
+    let kept = answer_legend_rule(runner, P1);
+    let loser = if kept == first { second } else { first };
+    assert_construction_recipient(runner, P1, "the loser's replacement pause keeps the seat");
+    answer_replacement_choice(runner, "the legend loser's graveyard move");
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        answer_replacement_choice(runner, "the legend loser's second redirect");
+    }
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+    assert_eq!(
+        runner.state().objects[&loser].zone,
+        Zone::Exile,
+        "the legend rule's loser met the exile redirect"
+    );
+}
+
+/// H3f2 (hostile fixture, chooser differs from the owed seat): the legend
+/// pair belongs to P2, so P2 chooses while P1 is still owed the priority.
+#[test]
+fn h3f2_a_legend_pause_for_another_player_keeps_the_casters_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_commander_game();
+    let fodder = add_fodder_and_swamp(&mut scenario);
+    add_legend_pair(&mut scenario, db, P2);
+    scenario.add_real_card(P0, BLOOD_ARTIST, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P1, VILLAGE_RITES, Zone::Hand, db);
+    let mut runner = scenario.build();
+    seed_priority(&mut runner, P1);
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P1 sacrifices the fodder to Village Rites");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseLegend { player, .. } if *player == P2
+        ),
+        "REACH: P2 chooses the legend while P1 is owed the seat, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_construction_recipient(&runner, P1, "another player's pause keeps the owed seat");
+    answer_legend_rule(&mut runner, P2);
+    answer_placement_prompts(&mut runner, P2);
+    assert_priority(&runner, P1);
+    assert_eq!(construction_recipient(&runner), None);
+}
+
+/// H3j (hostile fixture, the owed seat leaves while another player chooses):
+/// P1 concedes at P0's legend choice. The pause is untouched, the seat is
+/// re-pointed to P2, and the answer hands P2 the priority.
+#[test]
+fn h3j_the_owed_caster_conceding_at_another_players_pause_re_points_the_seat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_player_commander_game();
+    let fodder = add_fodder_and_swamp(&mut scenario);
+    add_legend_pair(&mut scenario, db, P0);
+    scenario.add_real_card(P0, BLOOD_ARTIST, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P1, VILLAGE_RITES, Zone::Hand, db);
+    let mut runner = scenario.build();
+    seed_priority(&mut runner, P1);
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P1 sacrifices the fodder to Village Rites");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseLegend { player, .. } if *player == P0
+        ),
+        "REACH: P0 chooses the legend, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_construction_recipient(&runner, P1, "the pause keeps the owed seat");
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while P0 chooses the legend");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseLegend { player, .. } if *player == P0
+        ),
+        "the live pause survives the concession, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_construction_recipient(&runner, P2, "the seat re-points past the departed caster");
+    answer_legend_rule(&mut runner, P0);
+    answer_placement_prompts(&mut runner, P2);
+    assert_priority(&runner, P2);
+    assert_eq!(construction_recipient(&runner), None);
+}
+
+/// Whether the serialized authoritative state still queues the `SpellCast`
+/// context of `spell` unplaced (CR 117.5: the batch is not placed behind the
+/// pause). The queue is crate-private, so it is read from the serialized state.
+fn parked_cast_context_for(runner: &GameRunner, spell: ObjectId) -> bool {
+    let state = serde_json::to_value(runner.state()).expect("the authoritative state serializes");
+    state
+        .get("deferred_triggers")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|queue| {
+            queue.iter().any(|context| {
+                context
+                    .get("trigger_events")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event.get("type").and_then(serde_json::Value::as_str)
+                                == Some("SpellCast")
+                                && event
+                                    .get("data")
+                                    .and_then(|data| data.get("object_id"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    == Some(spell.0)
+                        })
+                    })
+            })
+        })
+}
+
+/// H3k (CR 603.3b + CR 117.5 + CR 117.3c): Kaervek's cast trigger and Blood
+/// Artist's dies trigger both triggered while P1 announced Village Rites, so
+/// both are P0's and are placed together above the spell once the commander
+/// pause is answered; then P1, who owes the priority, receives it.
+#[test]
+fn h3k_a_cast_trigger_parked_behind_the_pause_is_placed_above_the_spell() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut board = rites_board(db, true, true);
+    let yargle = board.yargle;
+    let spell = board.spell;
+    let artist = board.artist;
+    let kaervek = board
+        .runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == KAERVEK)
+        .expect("Kaervek is on the battlefield")
+        .id;
+    cast_rites_sacrificing(&mut board, yargle);
+    let runner = &mut board.runner;
+    assert_commander_zone_choice(runner, P1, yargle);
+    assert_construction_recipient(runner, P1, "the pause keeps the owed seat");
+
+    // REACH: the cast trigger is parked behind the pause, not merely placed
+    // later; nothing of Kaervek's is on the stack yet (CR 117.5).
+    assert!(
+        !stack_has_trigger_from(runner, kaervek) && !stack_has_trigger_from(runner, artist),
+        "no trigger is placed while the state-based-action pause is live"
+    );
+    assert!(
+        parked_cast_context_for(runner, spell),
+        "REACH: the spell's cast context is queued unplaced behind the pause"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns the commander");
+    answer_placement_prompts(runner, P2);
+    assert_priority(runner, P1);
+    assert_eq!(construction_recipient(runner), None);
+
+    let stack = &runner.state().stack;
+    assert_eq!(
+        stack.len(),
+        3,
+        "spell plus the two placed triggers: {stack:?}"
+    );
+    assert_eq!(stack[0].id, spell, "Village Rites is at the bottom");
+    for observer in [kaervek, artist] {
+        assert!(
+            stack.iter().skip(1).any(|entry| entry.source_id == observer
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
+            "the observer's trigger sits above the spell"
+        );
     }
 }

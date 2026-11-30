@@ -33,6 +33,7 @@ use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -161,24 +162,8 @@ fn resolution_cast_paused_on_opponent_may(db: &'static CardDatabase) -> GameRunn
     runner
 }
 
-/// F1b (CR 608.2g + CR 608.2d + CR 605.4a + CR 117.3c): the opponent's
-/// `OpponentMayChoice` answer resumes a payment owned by a cast made during a
-/// resolution. The `engine_payment_choices` arm keeps it on the old path, so
-/// the free cast's own triggers (the synthetic cast observer and the free
-/// copy's Ripple trigger) are NOT placed by a settlement pass that hands the
-/// announcer priority; only the two spells are on the stack.
-///
-/// Revert check: dropping the arm's `!resolution_live` guard makes the wait
-/// `Priority { P0 }` match `announcement_in_flight_recipient() == Some(P0)`
-/// (the resolution caster), so the settlement wrapper places both triggers
-/// before the pass and the no-triggered-ability assertion below fails (the
-/// stack then holds four entries).
-#[test]
-fn resolution_cast_paused_on_an_opponent_may_choice_keeps_the_old_path() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
-    let mut runner = resolution_cast_paused_on_opponent_may(db);
+/// Drive the opponent-may answer and return the runner after it.
+fn answer_opponent_may(runner: &mut GameRunner) {
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -190,6 +175,39 @@ fn resolution_cast_paused_on_an_opponent_may_choice_keeps_the_old_path() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("P1 accepts the opponent-may mana body");
+}
+
+/// F1b (CR 608.2g + CR 608.2d + CR 605.4a + CR 117.3c): the opponent's
+/// `OpponentMayChoice` answer resumes a payment owned by a cast made during a
+/// resolution. While that resolution is live the free cast's triggers are not
+/// placed (CR 608.2g: they wait for the enclosing resolution to end), and the
+/// answer is not an announcement completion, so it does not hand priority to
+/// an announcer: the active player keeps it (CR 117.3b) with both spells still
+/// on the stack.
+///
+/// Revert check: dropping the arm's `!resolution_live` guard routes the answer
+/// through the announcement settlement while the resolution is live, which
+/// places the free cast's triggers early, so the pre-answer/stack assertions
+/// fail.
+///
+/// Whether the cast triggers are placed *before* that priority is the rules
+/// question the ignored witness below carries; this row asserts only what the
+/// engine supports today.
+#[test]
+fn resolution_cast_paused_on_an_opponent_may_choice_keeps_the_old_path() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut runner = resolution_cast_paused_on_opponent_may(db);
+    // CR 608.2g: the resolution is live, so no trigger of the free cast has
+    // been placed yet.
+    assert_eq!(
+        triggered_controllers(&runner),
+        Vec::<PlayerId>::new(),
+        "no early placement while the resolution is live: {:?}",
+        runner.state().stack
+    );
+    answer_opponent_may(&mut runner);
 
     assert!(
         matches!(
@@ -211,13 +229,63 @@ fn resolution_cast_paused_on_an_opponent_may_choice_keeps_the_old_path() {
         "REACH: the original spell and the free cast are both on the stack: {:?}",
         runner.state().stack
     );
+}
+
+/// Rules witness for the same board, kept ignored because the engine does not
+/// meet it: CR 117.5 + CR 603.3b place every ability that triggered since the
+/// last priority (the active player's Ripple trigger, then the opponent's cast
+/// observer, in APNAP order) on the stack above both spells BEFORE the active
+/// player receives priority (CR 117.3b). The engine instead returns `Priority`
+/// to P0 with both trigger contexts still queued and places them on the next
+/// priority action. Remove the `ignore` when that boundary places them.
+#[test]
+#[ignore = "engine bug: Priority is returned with the free cast's triggers still queued (CR 117.5 + CR 603.3b)"]
+fn resolution_cast_triggers_are_placed_above_the_spells_before_priority() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut runner = resolution_cast_paused_on_opponent_may(db);
+    answer_opponent_may(&mut runner);
+
+    assert_eq!(
+        triggered_controllers(&runner),
+        vec![P0, P1],
+        "the cast triggers sit above the spells in APNAP order: {:?}",
+        runner.state().stack
+    );
+    let first_trigger = runner
+        .state()
+        .stack
+        .iter()
+        .position(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .expect("a trigger is on the stack");
     assert!(
-        !runner
+        runner
             .state()
             .stack
             .iter()
-            .any(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
-        "the old path leaves the free cast's triggers unplaced: {:?}",
+            .skip(first_trigger)
+            .all(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })),
+        "every trigger is above both spells: {:?}",
         runner.state().stack
     );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "CR 117.3b: the active player receives priority once the triggers are placed, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The controllers of the triggered abilities on the stack, bottom to top.
+fn triggered_controllers(runner: &GameRunner) -> Vec<PlayerId> {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .map(|entry| entry.controller)
+        .collect()
 }

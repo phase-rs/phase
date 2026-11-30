@@ -1241,11 +1241,14 @@ fn spell_cast_trigger_returns_priority_to_the_caster() {
             );
     }
 
+    // Synthetic, deliberately fictional: a targetless instant standing in for
+    // "any instant P1 casts". It is not the printed Searing Spear (which has a
+    // target), so the cast announces no target prompt.
     let searing_spear = create_object(
         &mut state,
         CardId(302),
         PlayerId(1),
-        "Searing Spear".to_string(),
+        "Synthetic Targetless Instant".to_string(),
         Zone::Hand,
     );
     state
@@ -1268,7 +1271,7 @@ fn spell_cast_trigger_returns_priority_to_the_caster() {
     )
     .unwrap();
 
-    // CR 117.3c + CR 601.2i: P1 had priority when casting Searing Spear, so the
+    // CR 117.3c + CR 601.2i: P1 had priority when casting the instant, so the
     // completion hands P1 priority even though P1's own targetless `SpellCast`
     // trigger grew the stack in the settlement pass.
     assert!(matches!(

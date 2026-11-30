@@ -16951,8 +16951,9 @@ pub(super) fn is_trigger_construction_prompt(
 /// Each is a priority window for the player it names, so the construction
 /// recipient must not outlive the action. Named narrowing (CR 117.3c): the
 /// owed seat is dropped at these prompts; the answer resumes the prompt's own
-/// player, which need not be the announcer (the same result as before the
-/// settlement wrapper existed).
+/// player, which need not be the announcer. This is the only class the finisher
+/// consumes: the window is the hand-out for a named player, and retaining the
+/// seat would collide with the differ-player invariant.
 ///
 /// `RespondToPrecastCopyShortcut` is deliberately absent: it is produced only by the offer's own answer, never by the pass's terminal
 /// flush, so it cannot reach a finisher seam.
@@ -16970,17 +16971,18 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 /// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
 /// replacement's ordering choice (`ReplacementChoice`).
 ///
-/// CR 117.5 runs state-based actions before triggers are placed, so at such a
-/// pause the announcement's batch is NOT yet placed: it is parked as a
-/// `StateBasedActionChoice` and is placed by the answering action's pass. The
-/// durable recipient is construction-batch scheduling state; leaving it
-/// installed across the answering action would leak it into an unrelated
-/// action, so it is consumed here. Named narrowing (CR 117.3c): the owed seat
-/// is dropped at these prompts, because the answering action has no announcer
-/// to re-derive it from, so a non-active announcer's priority falls to the
-/// active seat after the answer. This is the same result as before the
-/// settlement wrapper existed.
-fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
+/// CR 117.5 runs state-based actions before triggers are placed, so at a
+/// state-based-action pause the announcement's batch is NOT yet placed: it is
+/// parked as a `StateBasedActionChoice` and placed by the answering action's
+/// pass. A `ReplacementChoice` pause does not park under that origin (the
+/// batch classifier excludes it); its batch is owned by the pending
+/// replacement or parked under another origin. Either way the pause is the
+/// settlement continuing, not the priority it owes (CR 117.3c), so the owed
+/// seat is RETAINED across it and handed back by the answering action's
+/// settlement (`engine_priority::run_post_action_pipeline_after_settlement_answer`).
+pub(super) fn is_settlement_pass_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
     matches!(
         waiting_for,
         WaitingFor::CommanderZoneChoice { .. }
@@ -16988,6 +16990,42 @@ fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor)
             | WaitingFor::BattleProtectorChoice { .. }
             | WaitingFor::ReplacementChoice { .. }
     )
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: whether `waiting_for` is a pause of the
+/// settlement that owes a priority seat — its own state-based-action or
+/// replacement choice, or a trigger-construction prompt that continues the same
+/// batch. The answering action's settlement is where the seat is handed back.
+pub(super) fn is_settlement_continuation_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
+    is_trigger_construction_prompt(waiting_for) || is_settlement_pass_prompt(waiting_for)
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: settle the seat a departure left behind.
+/// The seat survives every live pause of the same settlement: a bystander's
+/// concession, or the owed player's departure while another player is the
+/// chooser, leaves the prompt (and the re-pointed seat) untouched, and the
+/// answering action's settlement hands it back. Only when the pause is gone
+/// does this act: a `Priority` hand-out receives the re-pointed seat; any other
+/// wait (the pause was replaced by something else) clears the carrier so it
+/// cannot outlive the hand-out. `GameOver` is left to
+/// `retire_finished_game_triggers`. The re-point itself is the engine's CR
+/// 117.3c continuation (`priority_recipient_after_departure`); CR 800.4a
+/// supplies only the removal of the leaver's objects.
+pub(crate) fn finish_departed_settlement_seat(state: &mut GameState) {
+    let Some(recipient) = state.pending_trigger_construction_priority_recipient else {
+        return;
+    };
+    if is_settlement_continuation_prompt(&state.waiting_for)
+        || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    {
+        return;
+    }
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.waiting_for = WaitingFor::Priority { player: recipient };
+    }
+    state.pending_trigger_construction_priority_recipient = None;
 }
 
 /// Close out one reducer action that may have been a trigger-construction step.
@@ -17014,19 +17052,20 @@ fn is_settlement_pass_prompt(waiting_for: &crate::types::game_state::WaitingFor)
 ///    recipient retained, and otherwise consume the recipient and return
 ///    `Priority { player }` — never leaving a durable recipient installed across
 ///    an action that returns ordinary priority.
-/// 4. With a recipient and a prompt that IS the boundary this pass was about to
-///    hand out — the settled `Priority` was replaced by a protocol prompt
-///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) or the pass
-///    itself paused on a state-based action or replacement choice
-///    (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`,
-///    `ReplacementChoice`) — consume the recipient and return the prompt. At a
-///    state-based-action pause the batch is not yet placed (CR 117.5: state-based
-///    actions run first; it is parked as `StateBasedActionChoice` and placed by
-///    the answering action's pass). A durable recipient left installed across
-///    the answer would leak into an unrelated action, so it is consumed; the
-///    owed seat is dropped (a named narrowing, CR 117.3c, same result as before
-///    the settlement wrapper existed).
-/// 5. With a recipient and any other wait shape, this is an invariant error: do
+/// 4. With a recipient and a prompt that IS the priority hand-out this pass was
+///    about to make — the settled `Priority` was replaced by a protocol prompt
+///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) — consume the
+///    recipient and return the prompt (the window is the hand-out for a named
+///    player).
+/// 5. With a recipient and a pause of the settlement itself — a state-based
+///    action or replacement choice (`CommanderZoneChoice`, `ChooseLegend`,
+///    `BattleProtectorChoice`, `ReplacementChoice`) — RETAIN the recipient and
+///    return the prompt unchanged (CR 117.3c + CR 117.5 + CR 704.3: the pause
+///    is the settlement continuing). At a state-based-action pause the batch
+///    is not yet placed (parked as `StateBasedActionChoice`); a
+///    `ReplacementChoice` pause does not park under that origin. The answering
+///    action's settlement consumes the seat.
+/// 6. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
 /// Applied exactly once per reducer action, at the outermost handler return of
@@ -17057,11 +17096,13 @@ pub(crate) fn finish_trigger_construction_action(
         return produced;
     }
 
-    // CR 704.3 + CR 903.9a + CR 616.1: the pass's own state-based-action or
-    // replacement pause is the same boundary continuing, not a construction
-    // step; consume the construction-only recipient and surface it unchanged.
+    // CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: a state-based-action
+    // or replacement pause is the settlement continuing, not the priority it
+    // owes. CR 117.5 runs state-based actions before the announcement's triggers
+    // are placed, so the seat is still owed; the answering action's settlement is
+    // the next finisher for it. Consuming here handed a non-active caster's seat
+    // to the active player.
     if is_settlement_pass_prompt(&produced) {
-        state.pending_trigger_construction_priority_recipient = None;
         return produced;
     }
 
@@ -54624,6 +54665,239 @@ pub mod tests {
                 "an intermediate prompt does not drain the tail"
             );
         }
+    }
+
+    /// One instance of every pause the settlement pass itself can open, in the
+    /// census order of `is_settlement_pass_prompt`.
+    fn settlement_pass_prompts() -> Vec<WaitingFor> {
+        vec![
+            WaitingFor::CommanderZoneChoice {
+                player: PlayerId(1),
+                commander_id: ObjectId(1),
+                current_zone: Zone::Graveyard,
+            },
+            WaitingFor::ChooseLegend {
+                player: PlayerId(1),
+                legend_name: "Legend".to_string(),
+                candidates: vec![ObjectId(1), ObjectId(2)],
+            },
+            WaitingFor::BattleProtectorChoice {
+                player: PlayerId(1),
+                battle_id: ObjectId(1),
+                candidates: vec![PlayerId(0), PlayerId(2)],
+            },
+            WaitingFor::ReplacementChoice {
+                player: PlayerId(1),
+                candidate_count: 2,
+                candidates: Vec::new(),
+                kind: Default::default(),
+                last_applied_decides: false,
+                remember_identity: None,
+            },
+        ]
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: the settlement's
+    /// own state-based-action or replacement pause is the settlement
+    /// continuing, so the finisher surfaces it unchanged and RETAINS the owed
+    /// seat for the answering action's settlement (it is not the priority the
+    /// seat is owed).
+    #[test]
+    fn construction_finisher_retains_the_owed_seat_across_every_settlement_pause() {
+        for produced in settlement_pass_prompts() {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(returned, produced, "the pause is surfaced unchanged");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(1)),
+                "the owed seat survives {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the parked batch is not drained behind a pause"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 800.4a: a departure settles the
+    /// seat it left behind only when the pause is gone. A `Priority` receives
+    /// the re-pointed seat; every live pause of the settlement (and the
+    /// `GameOver` wait) is left untouched; any other wait just loses the
+    /// carrier.
+    #[test]
+    fn finish_departed_settlement_seat_settles_only_a_lost_pause() {
+        let fixture = |waiting_for: WaitingFor| {
+            let mut state = GameState::new(
+                crate::types::format::FormatConfig::free_for_all(),
+                3,
+                0x5A20,
+            );
+            state.waiting_for = waiting_for;
+            state.pending_trigger_construction_priority_recipient = Some(PlayerId(2));
+            state
+        };
+
+        // (i) the pause is gone: the re-pointed seat receives priority.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) every live pause keeps its prompt and its seat.
+        for waiting_for in settlement_pass_prompts()
+            .into_iter()
+            .chain(approved_construction_prompts())
+        {
+            let mut state = fixture(waiting_for.clone());
+            finish_departed_settlement_seat(&mut state);
+            assert_eq!(state.waiting_for, waiting_for, "the live pause survives");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(2)),
+                "the owed seat survives {waiting_for:?}"
+            );
+        }
+
+        // (iii) a finished game is left to the terminal retire.
+        let mut state = fixture(WaitingFor::GameOver { winner: None });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(2))
+        );
+
+        // (iv) another wait loses the carrier but is never rewritten.
+        let other = WaitingFor::MiracleReveal {
+            player: PlayerId(1),
+            object_id: ObjectId(1),
+            cost: crate::types::mana::ManaCost::zero(),
+        };
+        let mut state = fixture(other.clone());
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(state.waiting_for, other);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // No carrier: nothing changes.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        state.pending_trigger_construction_priority_recipient = None;
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+    }
+
+    /// CR 117.3c + CR 117.5: the answer to a settlement pause hands the owed
+    /// seat back — with no batch behind the pause, and with a targetless
+    /// parked observer that the answer's pass places first.
+    #[test]
+    fn settlement_answer_hands_the_owed_seat_back() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        // (i) no batch, no growth.
+        let mut state = setup();
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) a targetless parked observer is placed, then the seat is handed back.
+        let mut state = setup();
+        let parked = make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0));
+        state.deferred_triggers = vec![parked];
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state.deferred_triggers.is_empty(), "the batch was placed");
+        assert_eq!(state.stack.len(), 1, "the observer was placed on the stack");
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+    }
+
+    /// CR 117.3c + CR 603.3b: when the answer's batch opens a construction
+    /// prompt, the seat is retained across it for that prompt's own finisher.
+    #[test]
+    fn settlement_answer_retains_the_seat_across_the_prompt_its_batch_opens() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        let mut state = drain_policy_fixture(false);
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert!(
+            matches!(returned, WaitingFor::OrderTriggers { .. }),
+            "the parked same-controller batch raises its ordering prompt: {returned:?}"
+        );
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
     }
 
     /// Clause 3: a `Priority` produced by a successful announcement, a dangling

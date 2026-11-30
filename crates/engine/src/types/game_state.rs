@@ -33095,7 +33095,11 @@ declare_game_state! {
     /// non-active player, and by an inline ordering return that preempted a
     /// completion's own `Priority` (CR 603.3b); in every case it is retained
     /// across each trigger-construction prompt and consumed by the construction
-    /// finisher once the whole construction/deferred tail is exhausted.
+    /// finisher once the whole construction/deferred tail is exhausted. It is
+    /// also retained across the settlement's own state-based-action or
+    /// replacement pause (CR 704.3 + CR 903.9a + CR 616.1) and consumed by the
+    /// answering action's settlement; a departure hands it back only when no
+    /// such pause is live (`triggers::finish_departed_settlement_seat`).
     ///
     /// Deliberately **not** part of `resolution_completion_can_settle`: that
     /// predicate gates `can_drain_deferred_triggers`, so a carrier inside it

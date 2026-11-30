@@ -260,6 +260,44 @@ pub(crate) fn run_post_action_pipeline_after_announcement(
     Ok(produced)
 }
 
+/// CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: settle the action that
+/// answered a pause the announcement settlement opened. The seat captured when
+/// the announcement completed is still owed; this pass runs state-based actions,
+/// places the parked batch, and only then hands the owed player priority.
+pub(super) fn run_post_action_pipeline_after_settlement_answer(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    default_wf: &WaitingFor,
+    skip_trigger_scan: bool,
+    skip_deferred_trigger_drain: bool,
+    owed: PlayerId,
+) -> Result<WaitingFor, EngineError> {
+    // The engine's CR 117.3c continuation of a departed recipient (the same
+    // authority every settlement uses; CR 800.4a removes the leaver's objects).
+    let owed = priority_recipient_after_departure(state, Some(owed));
+    triggers::preserve_trigger_construction_priority_recipient(state, owed);
+    let produced = run_post_action_pipeline_from_with_policy(
+        state,
+        events,
+        0,
+        default_wf,
+        skip_trigger_scan,
+        if skip_deferred_trigger_drain {
+            DeferredTriggerDrainPolicy::Skip
+        } else {
+            DeferredTriggerDrainPolicy::ExcludesAnnouncedCasts
+        },
+        Some(owed),
+        SpellFinalPartBoundary::AtPassTop,
+        None,
+        None,
+        None,
+    )?;
+    Ok(triggers::finish_trigger_construction_action(
+        state, events, produced,
+    ))
+}
+
 /// CR 608.2n + CR 117.5: the pass pipeline after `stack::resolve_top`'s net
 /// ran a resolution's final part in this pass. Identical to
 /// `run_post_action_pipeline` except that the final part ran before the pass

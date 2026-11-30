@@ -3374,7 +3374,12 @@ fn settle_owed_boundary_after_departure(
         )
     };
     match settled {
-        Ok(settled) => sync_waiting_for(state, &settled),
+        Ok(settled) => {
+            sync_waiting_for(state, &settled);
+            // CR 117.3c + CR 117.5: a pause of the caller's own pass keeps the
+            // seat for its answer; a `Priority` receives it.
+            super::triggers::finish_departed_settlement_seat(state);
+        }
         Err(error) => {
             tracing::error!(%error, "the owed boundary after a departure did not settle");
             debug_assert!(
@@ -13075,7 +13080,7 @@ pub(super) fn auto_advance_settling_deferral(
 /// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
 fn ordinary_priority_actor(
     action: &GameAction,
-    pre_action_waiting: &WaitingFor,
+    pre_action_play_window: PreActionPlayWindow,
     actor: PlayerId,
     produced: &WaitingFor,
     state: &GameState,
@@ -13085,10 +13090,7 @@ fn ordinary_priority_actor(
         return None;
     }
     // (b) CR 117.3c: the action answered that same player's priority window.
-    if !matches!(
-        pre_action_waiting,
-        WaitingFor::Priority { player } if *player == actor
-    ) {
+    if pre_action_play_window.priority_holder != Some(actor) {
         return None;
     }
     // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
@@ -13119,6 +13121,37 @@ fn ordinary_priority_actor(
     .then_some(actor)
 }
 
+/// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
+/// read through a borrow. Never clone the prompt: a `TargetSelection` owns a
+/// boxed `PendingCast` and its slot vector.
+#[derive(Clone, Copy)]
+struct PreActionPlayWindow {
+    /// The player whose priority window this action answers, if it answers one.
+    priority_holder: Option<PlayerId>,
+    /// Whether the wait chooses a play made before any announcement exists.
+    chooses_play_before_announcement: bool,
+    /// Whether the wait is a pause the announcement settlement itself opened
+    /// (state-based-action or replacement choice) and so still owes a seat.
+    continues_settlement: bool,
+}
+
+impl PreActionPlayWindow {
+    fn classify(waiting_for: &WaitingFor) -> Self {
+        Self {
+            priority_holder: match waiting_for {
+                WaitingFor::Priority { player } => Some(*player),
+                _ => None,
+            },
+            chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
+            continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
+        }
+    }
+
+    fn holds_priority(self) -> bool {
+        self.priority_holder.is_some()
+    }
+}
+
 /// CR 117.3c + CR 601.2i + CR 602.2b + CR 702.122a: the controller of the
 /// spell, activated ability, or activated keyword action this action just
 /// announced, read from the stack entry it appended — never from the produced
@@ -13128,11 +13161,11 @@ fn ordinary_priority_actor(
 fn announcement_started_now_controller(
     stack: &im::Vector<StackEntry>,
     stack_len_before: usize,
-    pre_action_waiting: &WaitingFor,
+    pre_action_play_window: PreActionPlayWindow,
     resolution_live: bool,
 ) -> Option<PlayerId> {
-    let started_here = matches!(pre_action_waiting, WaitingFor::Priority { .. })
-        || (pre_action_waiting.chooses_play_before_announcement() && !resolution_live);
+    let started_here = pre_action_play_window.holds_priority()
+        || (pre_action_play_window.chooses_play_before_announcement && !resolution_live);
     if !started_here {
         return None;
     }
@@ -13161,7 +13194,7 @@ fn apply_non_priority_pass_action(
     // CR 117.3c: the priority window this action answers, read before the match
     // consumes the action and before any arm mutates the pre-action state. Only
     // an action taken as the priority holder can hand that holder priority back.
-    let pre_action_waiting = state.waiting_for.clone();
+    let pre_action_play_window = PreActionPlayWindow::classify(&state.waiting_for);
     // CR 117.3c + CR 117.5 + CR 601.2i + CR 602.2b: the announcement this
     // action continues, captured before the match mutates any carrier, and
     // whether that announcement was granted by a resolving effect (CR 608.2g).
@@ -14992,7 +15025,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer.or(announcement_started_now_controller(
                         &state.stack,
                         stack_len_before,
-                        &pre_action_waiting,
+                        pre_action_play_window,
                         resolution_live,
                     )),
                     &wf,
@@ -15398,7 +15431,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer.or(announcement_started_now_controller(
                         &state.stack,
                         stack_len_before,
-                        &pre_action_waiting,
+                        pre_action_play_window,
                         resolution_live,
                     )),
                     &wf,
@@ -15985,7 +16018,7 @@ fn apply_non_priority_pass_action(
                         pre_announcer.or(announcement_started_now_controller(
                             &state.stack,
                             stack_len_before,
-                            &pre_action_waiting,
+                            pre_action_play_window,
                             resolution_live,
                         )),
                         &wf,
@@ -16030,7 +16063,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer.or(announcement_started_now_controller(
                         &state.stack,
                         stack_len_before,
-                        &pre_action_waiting,
+                        pre_action_play_window,
                         resolution_live,
                     )),
                     &waiting_for,
@@ -16101,7 +16134,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer.or(announcement_started_now_controller(
                         &state.stack,
                         stack_len_before,
-                        &pre_action_waiting,
+                        pre_action_play_window,
                         resolution_live,
                     )),
                     &wf,
@@ -18409,7 +18442,7 @@ fn apply_non_priority_pass_action(
         let started_now_controller = announcement_started_now_controller(
             &state.stack,
             stack_len_before,
-            &pre_action_waiting,
+            pre_action_play_window,
             resolution_live,
         );
         let announcer = pre_announcer.or(started_now_controller);
@@ -18421,6 +18454,17 @@ fn apply_non_priority_pass_action(
         } else {
             None
         };
+        // CR 117.3c + CR 117.5 + CR 704.3: this action answers a pause the
+        // settlement opened and the finisher has not already handed the seat
+        // back inside its own handler.
+        let settlement_recipient = (pre_action_play_window.continues_settlement
+            && !state.trigger_construction_finisher_ran_this_action)
+            .then_some(state.pending_trigger_construction_priority_recipient)
+            .flatten();
+        debug_assert!(
+            owed.is_none() || settlement_recipient.is_none(),
+            "one action cannot both complete an announcement and answer a settlement pause",
+        );
         let wf = if let Some(carrier) = completed_resolution {
             engine_priority::run_post_action_pipeline_after_resumed_resolution(
                 state,
@@ -18449,6 +18493,15 @@ fn apply_non_priority_pass_action(
                 skip_deferred_trigger_drain,
                 owed,
             )?
+        } else if let Some(owed) = settlement_recipient {
+            engine_priority::run_post_action_pipeline_after_settlement_answer(
+                state,
+                &mut events,
+                &waiting_for,
+                triggers_processed_inline,
+                skip_deferred_trigger_drain,
+                owed,
+            )?
         } else {
             // CR 117.3c + CR 117.5: an ordinary priority action taken by a
             // non-active player who is not the active seat hands that player
@@ -18457,7 +18510,7 @@ fn apply_non_priority_pass_action(
             // resolution branch above).
             let ordinary_action_actor = ordinary_priority_actor(
                 &action_for_divergence,
-                &pre_action_waiting,
+                pre_action_play_window,
                 actor,
                 &waiting_for,
                 state,
@@ -26485,7 +26538,7 @@ mod resolving_carrier_settle_tests {
     use super::{
         announcement_started_now_controller, apply, resolving_carrier_parity_is_coherent,
         resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
-        take_transition_deferred_probe_for_test,
+        take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
@@ -28581,19 +28634,34 @@ mod resolving_carrier_settle_tests {
         let mut stack: im::Vector<StackEntry> = im::Vector::new();
         stack.push_back(spell(P1));
         assert_eq!(
-            announcement_started_now_controller(&stack, 0, &priority, false),
+            announcement_started_now_controller(
+                &stack,
+                0,
+                PreActionPlayWindow::classify(&priority),
+                false
+            ),
             Some(P1)
         );
         // The same stack, but the action appended nothing.
         assert_eq!(
-            announcement_started_now_controller(&stack, 1, &priority, false),
+            announcement_started_now_controller(
+                &stack,
+                1,
+                PreActionPlayWindow::classify(&priority),
+                false
+            ),
             None
         );
 
         let mut triggers_only: im::Vector<StackEntry> = im::Vector::new();
         triggers_only.push_back(triggered(P0));
         assert_eq!(
-            announcement_started_now_controller(&triggers_only, 0, &priority, false),
+            announcement_started_now_controller(
+                &triggers_only,
+                0,
+                PreActionPlayWindow::classify(&priority),
+                false
+            ),
             None,
             "a land play's landfall trigger is not an announcement"
         );
@@ -28601,11 +28669,21 @@ mod resolving_carrier_settle_tests {
         let mut modal_stack: im::Vector<StackEntry> = im::Vector::new();
         modal_stack.push_back(spell(P1));
         assert_eq!(
-            announcement_started_now_controller(&modal_stack, 0, &modal_face, false),
+            announcement_started_now_controller(
+                &modal_stack,
+                0,
+                PreActionPlayWindow::classify(&modal_face),
+                false
+            ),
             Some(P1)
         );
         assert_eq!(
-            announcement_started_now_controller(&modal_stack, 0, &modal_face, true),
+            announcement_started_now_controller(
+                &modal_stack,
+                0,
+                PreActionPlayWindow::classify(&modal_face),
+                true
+            ),
             None,
             "CR 608.2g: a resolution-owned face choice owes no priority"
         );
@@ -28613,7 +28691,12 @@ mod resolving_carrier_settle_tests {
         let mut keyword_stack: im::Vector<StackEntry> = im::Vector::new();
         keyword_stack.push_back(keyword_action(P1));
         assert_eq!(
-            announcement_started_now_controller(&keyword_stack, 0, &equip, false),
+            announcement_started_now_controller(
+                &keyword_stack,
+                0,
+                PreActionPlayWindow::classify(&equip),
+                false
+            ),
             Some(P1),
             "CR 702.122a: an activated keyword action is an announcement entry"
         );
@@ -28621,11 +28704,21 @@ mod resolving_carrier_settle_tests {
         let mut activated_stack: im::Vector<StackEntry> = im::Vector::new();
         activated_stack.push_back(activated(P1));
         assert_eq!(
-            announcement_started_now_controller(&activated_stack, 0, &mode_choice(true), false),
+            announcement_started_now_controller(
+                &activated_stack,
+                0,
+                PreActionPlayWindow::classify(&mode_choice(true)),
+                false
+            ),
             Some(P1)
         );
         assert_eq!(
-            announcement_started_now_controller(&modal_stack, 0, &mode_choice(false), false),
+            announcement_started_now_controller(
+                &modal_stack,
+                0,
+                PreActionPlayWindow::classify(&mode_choice(false)),
+                false
+            ),
             None,
             "a triggered ability's mode choice is resolution-time"
         );

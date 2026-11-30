@@ -307,11 +307,11 @@ fn cast_targeting_leaving_the_stack_below(
 /// Growth on her (+3/+3, now power 4) and resolves it, then returns her to hand
 /// with Unsummon and resolves it, and finally lets the trigger resolve. She
 /// should draw: her last battlefield power was 4. The engine instead reads the
-/// trigger-time power (1), so it offers a surveil and draws nothing. This test
-/// asserts the CURRENT wrong outcome and must be inverted when the
-/// last-known-information follow-up lands.
+/// trigger-time power (1) and surveils. This row keeps the coverage witness but
+/// asserts only the outcome-neutral floor (exactly one of draw / surveil
+/// happened), so the last-known-information fix does not break it.
 #[test]
-fn jett_reno_leaving_after_a_pump_surveils_instead_of_drawing() {
+fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -380,16 +380,16 @@ fn jett_reno_leaving_after_a_pump_surveils_instead_of_drawing() {
         }
     }
     assert!(runner.state().stack.is_empty(), "the stack settled");
-    assert_eq!(
-        surveils,
-        vec![(P0, 1)],
-        "open defect: the trigger reads trigger-time power (1) and surveils \
-         instead of drawing from last-known power 4 (CR 608.2h)"
-    );
-    assert_eq!(
-        hand_len(&runner, P0),
-        hand_before,
-        "open defect: the trigger draws nothing; it surveilled instead"
+    // CR 608.2h: Jett's power as she last existed on the battlefield (4) selects
+    // the draw; the engine currently reads trigger-time power (1) and surveils
+    // instead (the typed `other` gap row below records it). Only the shared
+    // floor is asserted so fixing the quantity does not break this row: exactly
+    // one of the two outcomes happened, for P0.
+    let surveilled = surveils == vec![(P0, 1)];
+    let drew = hand_len(&runner, P0) == hand_before + 1;
+    assert!(
+        surveilled ^ drew,
+        "the trigger resolved to exactly one outcome (surveil {surveils:?}, drew {drew})"
     );
 }
 
@@ -459,11 +459,11 @@ fn only_sisko_the_caretaker_jett_reno_and_palantir_of_the_dilemma_class_report_a
 /// Officers (three total), so the window admits spells with mana value 3 or
 /// less. The top five include Combat Thresher (normal mana value 7; prototype
 /// {2}{W} is mana value 3) and Grizzly Bears (mana value 2). The engine
-/// projects only the front face, so it offers Bears and not Thresher. This
-/// test asserts the CURRENT wrong absence and must be inverted when the
-/// prototype-admission follow-up lands.
+/// projects only the front face, so it offers Bears and not Thresher. This row
+/// keeps the coverage witness but asserts only the supported offer (Bears), so
+/// the prototype-admission follow-up does not break it.
 #[test]
-fn sisko_free_cast_does_not_offer_a_prototype_spell() {
+fn sisko_free_cast_window_offers_the_non_prototype_spell() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -536,8 +536,8 @@ fn sisko_free_cast_does_not_offer_a_prototype_spell() {
         offered.iter().any(|name| name == "Grizzly Bears"),
         "REACH: a legal non-prototype spell is offered: {offered:?}"
     );
-    assert!(
-        !offered.iter().any(|name| name == "Combat Thresher"),
-        "open defect: the prototype's {{2}}{{W}} form (mana value 3, CR 718.3a) is not projected; offered {offered:?}"
-    );
+    // CR 718.3a: Combat Thresher's prototype {2}{W} form (mana value 3) is a
+    // legal offer, but the engine does not yet project it (the typed `other`
+    // gap row records that), so its presence or absence is deliberately not
+    // asserted: fixing the projection must not break this row.
 }

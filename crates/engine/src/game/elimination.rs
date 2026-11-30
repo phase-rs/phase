@@ -1431,7 +1431,9 @@ pub(crate) fn eliminate_players(
         // passes to the next player in turn order who is still in the game, so
         // the carried recipient is re-pointed rather than stranded — the same
         // authority and remedy the `waiting_for` re-point directly above uses
-        // for a dead acting player.
+        // for a dead acting player. The re-pointed seat has a second role: a
+        // concession's last settle hands it back
+        // (`triggers::finish_departed_settlement_seat`).
         if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
             if !players::is_alive(state, recipient) {
                 state.pending_trigger_construction_priority_recipient =
@@ -1524,6 +1526,12 @@ pub(crate) fn eliminate_players(
                         state, player,
                     );
                 }
+            }
+            // CR 117.3c + CR 117.5 + CR 704.3: this is the last settle a
+            // concession owns, so the seat the departure left behind is handed
+            // back here (a live pause keeps it for its answer).
+            if departure_triggers == DepartureTriggers::CollectedByDeparture {
+                super::triggers::finish_departed_settlement_seat(state);
             }
         }
     }

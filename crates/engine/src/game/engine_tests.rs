@@ -14176,3 +14176,34 @@ fn stale_list_slot_sibling_from_an_earlier_action_is_not_continued() {
         Vec::<(usize, usize)>::new()
     );
 }
+
+/// CR 117.3c + CR 608.2g: the pre-action wait is classified from a borrow into
+/// a `Copy` window, never a clone of the prompt.
+#[test]
+fn pre_action_play_window_classifies_without_the_prompt() {
+    let priority = PreActionPlayWindow::classify(&WaitingFor::Priority {
+        player: PlayerId(1),
+    });
+    assert_eq!(priority.priority_holder, Some(PlayerId(1)));
+    assert!(priority.holds_priority());
+    assert!(!priority.continues_settlement);
+
+    let settlement = PreActionPlayWindow::classify(&WaitingFor::CommanderZoneChoice {
+        player: PlayerId(1),
+        commander_id: ObjectId(1),
+        current_zone: Zone::Graveyard,
+    });
+    assert!(settlement.continues_settlement);
+    assert!(!settlement.holds_priority());
+
+    let variant = PreActionPlayWindow::classify(&WaitingFor::CastingVariantChoice {
+        player: PlayerId(1),
+        object_id: ObjectId(1),
+        card_id: CardId(1),
+        payment_mode: CastPaymentMode::Auto,
+        options: Vec::new(),
+    });
+    assert!(variant.chooses_play_before_announcement);
+    assert!(!variant.holds_priority());
+    assert!(!variant.continues_settlement);
+}
