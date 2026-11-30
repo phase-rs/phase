@@ -8,8 +8,8 @@ use crate::game::effects::change_zone;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ParentTargetMissingReason, ResolvedAbility, TargetFilter,
-    TargetRef,
+    Effect, EffectError, EffectKind, InstructionJoin, ParentTargetMissingReason, ResolvedAbility,
+    TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 /// CR 701.9a vs CR 118.12 / CR 601.2h: why a card is being discarded. Defined
@@ -17,7 +17,7 @@ use crate::types::events::GameEvent;
 /// (`SpellContext::discard_cause`, `PendingDiscardBatch::cause`) and
 /// re-exported for this layer's callers.
 pub(crate) use crate::types::game_state::DiscardCause;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent};
@@ -63,6 +63,28 @@ pub(crate) fn complete_discard_to_graveyard(
     applied: HashSet<AppliedReplacementKey>,
     events: &mut Vec<GameEvent>,
 ) -> DiscardOutcome {
+    deliver_discard_to_graveyard(
+        state,
+        object_id,
+        player_id,
+        source_id,
+        discard_frame,
+        applied,
+        events,
+    )
+    .0
+}
+
+/// Returns the position of this delivery's own unframed discard report.
+fn deliver_discard_to_graveyard(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player_id: PlayerId,
+    source_id: Option<ObjectId>,
+    discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+    applied: HashSet<AppliedReplacementKey>,
+    events: &mut Vec<GameEvent>,
+) -> (DiscardOutcome, Option<usize>) {
     // CR 614.6 + CR 701.9a: lower the accepted discard to an inner hand →
     // graveyard `ZoneChange` carrying the outer pass's `applied` set, then run
     // it through the pipeline so `Moved` redirects (Rest in Peace class) get
@@ -117,19 +139,19 @@ pub(crate) fn complete_discard_to_graveyard(
             if let Some(frame_id) = discard_frame {
                 retire_discard_frame(state, frame_id);
             }
-            return DiscardOutcome::Complete;
+            return (DiscardOutcome::Complete, None);
         }
         ReplacementResult::NeedsChoice(player) => {
             // CR 614.1: The replacement-effect pipeline retains `discard_frame` on the paused
             // ZoneChange. Generic replacement resume returns to terminal zone
             // delivery, which appends the exact result and emits bookkeeping.
-            return DiscardOutcome::NeedsReplacementChoice(player);
+            return (DiscardOutcome::NeedsReplacementChoice(player), None);
         }
     }
     if discard_frame.is_some() {
         // Provenance-backed delivery already emitted the single discard event
         // and recorded the normal bookkeeping at its terminal point.
-        return DiscardOutcome::Complete;
+        return (DiscardOutcome::Complete, None);
     }
     crate::game::restrictions::record_discard(state, player_id);
     // CR 701.9c + CR 702.187b: stamp the Mayhem discard marker only if the card
@@ -138,12 +160,13 @@ pub(crate) fn complete_discard_to_graveyard(
     if state.objects.get(&object_id).map(|o| o.zone) == Some(Zone::Graveyard) {
         crate::game::restrictions::record_card_discarded(state, object_id);
     }
+    let position = events.len();
     events.push(GameEvent::Discarded {
         player_id,
         object_id,
         source_id,
     });
-    DiscardOutcome::Complete
+    (DiscardOutcome::Complete, Some(position))
 }
 
 /// Hands the terminal result of a Recruit discard to its directly contingent
@@ -242,6 +265,41 @@ pub(crate) fn pin_paused_occurrence(
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .unwrap_or_else(|| ObjectIncarnationRef::of(object_id, LEGACY_INCARNATION))
+}
+
+/// CR 608.2c + CR 101.4: a standalone hand-pool discard in the active stack
+/// resolution owns one instruction. A list slot, seat leg or counted repeat
+/// still belongs to the instruction that is delivering the rest of its members.
+fn owns_hand_discard_instruction(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+) -> bool {
+    matches!(&ability.effect, Effect::Discard { .. })
+        && ability.instruction_join == Some(InstructionJoin::Own)
+        && ability
+            .sub_ability
+            .as_deref()
+            .is_none_or(|next| next.instruction_join == Some(InstructionJoin::Own))
+        && ability.context.discard_cause == DiscardCause::Effect
+        && discard_frame.is_none()
+        && ability.player_scope.is_none()
+        && ability.scoped_player.is_none()
+        && ability
+            .targets
+            .iter()
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .nth(1)
+            .is_none()
+        && state.resolving_player_scope_tail.is_none()
+        && state.repeat_iteration_depth == 0
+        && state.active_batch_delivery().is_none()
+        && state.pending_cost_move_resume.is_none()
+        && state
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(|entry| entry.ability())
+            .is_some_and(|root| root.source_id == ability.source_id)
 }
 
 /// CR 701.9a: To discard a card, move it from owner's hand to their graveyard.
@@ -535,6 +593,8 @@ pub fn resolve(
                 }
             };
         let num_cards = discard_count(state, ability, discard_player);
+        let mut member_positions =
+            owns_hand_discard_instruction(state, ability, discard_frame).then(Vec::new);
 
         // CR 701.9b: For "up to N" discards, present the full N to the player.
         // The available cards list naturally constrains actual selection.
@@ -568,7 +628,7 @@ pub fn resolve(
                 remaining_count,
                 paused_card,
                 ..
-            } = discard_at_random(
+            } = discard_at_random_recording_members(
                 state,
                 RandomDiscardRequest {
                     player: discard_player,
@@ -579,6 +639,7 @@ pub fn resolve(
                     discard_frame,
                 },
                 events,
+                member_positions.as_mut(),
             ) {
                 park_discard_batch(
                     state,
@@ -604,16 +665,16 @@ pub fn resolve(
             // Forced discard — no choice needed, discard all eligible cards.
             // When up_to=true, always present the choice (player may discard fewer).
             for (i, obj_id) in hand_cards.iter().enumerate() {
-                if let DiscardOutcome::NeedsReplacementChoice(player) =
-                    discard_caused_by_effect_with_source_and_frame(
-                        state,
-                        *obj_id,
-                        discard_player,
-                        Some(ability.source_id),
-                        discard_frame,
-                        events,
-                    )
-                {
+                let (outcome, position) = route_discard(
+                    state,
+                    *obj_id,
+                    discard_player,
+                    Some(ability.source_id),
+                    DiscardCause::Effect,
+                    discard_frame,
+                    events,
+                );
+                if let DiscardOutcome::NeedsReplacementChoice(player) = outcome {
                     state.waiting_for =
                         crate::game::replacement::replacement_choice_waiting_for(player, state);
                     // CR 614.1 + CR 701.9a: park the un-iterated tail instead of
@@ -640,6 +701,9 @@ pub fn resolve(
                     );
                     return Ok(());
                 }
+                if let Some(member_positions) = &mut member_positions {
+                    member_positions.extend(position);
+                }
             }
         } else if count > 0 || up_to {
             // CR 701.9b: Player chooses — present interactive selection.
@@ -655,6 +719,19 @@ pub fn resolve(
             };
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
+        }
+        if let Some(member_positions) = member_positions {
+            if matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && state.pending_replacement.is_none()
+                && owns_hand_discard_instruction(state, ability, discard_frame)
+            {
+                crate::game::triggers::collect_completed_hand_discard(
+                    state,
+                    events,
+                    events_before_self,
+                    &member_positions,
+                );
+            }
         }
     }
 
@@ -945,7 +1022,16 @@ pub(crate) fn discard_as_cost_with_source(
     source_id: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> DiscardOutcome {
-    route_discard(state, object_id, player, source_id, false, None, events)
+    route_discard(
+        state,
+        object_id,
+        player,
+        source_id,
+        DiscardCause::Cost,
+        None,
+        events,
+    )
+    .0
 }
 
 /// CR 701.9a + CR 614.1a: Discard caused by resolving a spell or ability effect
@@ -1087,6 +1173,15 @@ pub(crate) fn discard_at_random(
     request: RandomDiscardRequest,
     events: &mut Vec<GameEvent>,
 ) -> RandomDiscardOutcome {
+    discard_at_random_recording_members(state, request, events, None)
+}
+
+fn discard_at_random_recording_members(
+    state: &mut GameState,
+    request: RandomDiscardRequest,
+    events: &mut Vec<GameEvent>,
+    mut member_positions: Option<&mut Vec<usize>>,
+) -> RandomDiscardOutcome {
     let RandomDiscardRequest {
         player,
         source_id,
@@ -1121,7 +1216,7 @@ pub(crate) fn discard_at_random(
         // `route_discard` is the shared tail; only the `caused_by_effect` flag
         // differs, and it is exactly what Library-of-Leng-class replacements
         // gate on.
-        let outcome = discard_with_cause_and_frame(
+        let (outcome, position) = route_discard(
             state,
             obj_id,
             player,
@@ -1148,6 +1243,9 @@ pub(crate) fn discard_at_random(
                 chooser,
             };
         }
+        if let Some(member_positions) = &mut member_positions {
+            member_positions.extend(position);
+        }
         picks.push(selected);
     }
     RandomDiscardOutcome::Completed { picks }
@@ -1166,16 +1264,16 @@ pub(crate) fn discard_caused_by_effect_with_source_and_frame(
         object_id,
         player,
         source_id,
-        true,
+        DiscardCause::Effect,
         discard_frame,
         events,
     )
+    .0
 }
 
 /// CR 701.9a vs CR 118.12: discard `object_id` with the stated cause. The
-/// single dispatch from [`DiscardCause`] to `route_discard`'s
-/// `caused_by_effect` flag, so a caller that carries a cause (a parked batch, a
-/// resolving node) never re-derives it.
+/// shared discard route applies the cause carried by a parked batch or a
+/// resolving node.
 pub(crate) fn discard_with_cause_and_frame(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1185,19 +1283,16 @@ pub(crate) fn discard_with_cause_and_frame(
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
     events: &mut Vec<GameEvent>,
 ) -> DiscardOutcome {
-    let caused_by_effect = match cause {
-        DiscardCause::Effect => true,
-        DiscardCause::Cost => false,
-    };
     route_discard(
         state,
         object_id,
         player,
         source_id,
-        caused_by_effect,
+        cause,
         discard_frame,
         events,
     )
+    .0
 }
 
 fn route_discard(
@@ -1205,21 +1300,17 @@ fn route_discard(
     object_id: ObjectId,
     player: PlayerId,
     source_id: Option<ObjectId>,
-    caused_by_effect: bool,
+    cause: DiscardCause,
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
     events: &mut Vec<GameEvent>,
-) -> DiscardOutcome {
+) -> (DiscardOutcome, Option<usize>) {
     // CR 701.9a: "To discard a card, move it from its owner's hand to that
     // player's graveyard." A card that is not in a hand cannot be discarded, so
     // there is no event to propose.
     //
-    // Placed here because every *proposed* discard routes through this function
-    // — effect and cost layers, whole-hand and random cursors — so one guard
-    // covers them all. (Not the same as every discard: three callers reach
-    // `complete_discard_to_graveyard` directly, at `:397` here and in
-    // `engine_replacement.rs` / `engine_payment_choices.rs`. Those are RESUMES of
-    // an event this function already proposed and guarded, which is why they are
-    // not a hole — but the claim is "every proposal", not "every discard".)
+    // The shared hand-pool and cost routes use this guard. The explicit-card
+    // resolver checks the hand before proposing its discard. Replacement and
+    // payment resumes can complete a previously accepted proposal directly.
     //
     // It became load-bearing with the parked batch: a cursor is a hand snapshot
     // latched BEFORE an action boundary and drained after one, so anything that
@@ -1253,13 +1344,13 @@ fn route_discard(
         if let Some(frame_id) = discard_frame {
             retire_discard_frame(state, frame_id);
         }
-        return DiscardOutcome::Complete;
+        return (DiscardOutcome::Complete, None);
     }
     let proposed = ProposedEvent::Discard {
         player_id: player,
         object_id,
         source_id,
-        caused_by_effect,
+        caused_by_effect: cause == DiscardCause::Effect,
         discard_frame,
         applied: HashSet::new(),
     };
@@ -1272,30 +1363,25 @@ fn route_discard(
                 applied,
                 ..
             } => {
-                if let DiscardOutcome::NeedsReplacementChoice(choice_player) =
-                    complete_discard_to_graveyard(
-                        state,
-                        oid,
-                        pid,
-                        source_id,
-                        discard_frame,
-                        applied,
-                        events,
-                    )
-                {
-                    return DiscardOutcome::NeedsReplacementChoice(choice_player);
-                }
+                return deliver_discard_to_graveyard(
+                    state,
+                    oid,
+                    pid,
+                    source_id,
+                    discard_frame,
+                    applied,
+                    events,
+                );
             }
             zone_event @ ProposedEvent::ZoneChange {
                 object_id: oid,
                 discard_frame,
                 ..
             } => {
-                // CR 614.1c: Replacement redirected destination (e.g., Madness → exile).
+                // CR 614.1a + CR 702.35a: Madness redirects a discard to exile.
                 // The lowered ZoneChange already re-looped through the pipeline
                 // (CR 616.1f), so `Moved` redirects were consulted.
-                // CR 702.35: The card was still discarded — record and emit event
-                // so "whenever you discard" triggers fire.
+                // The card was still discarded. Publish the report for discard triggers.
                 change_zone::deliver_replaced_zone_change(
                     state,
                     zone_event,
@@ -1308,11 +1394,13 @@ fn route_discard(
                 );
                 if discard_frame.is_none() {
                     crate::game::restrictions::record_discard(state, player);
+                    let position = events.len();
                     events.push(GameEvent::Discarded {
                         player_id: player,
                         object_id: oid,
                         source_id,
                     });
+                    return (DiscardOutcome::Complete, Some(position));
                 }
             }
             _ => {}
@@ -1322,10 +1410,10 @@ fn route_discard(
             // This is extremely rare during cost payment. The card stays in hand.
         }
         ReplacementResult::NeedsChoice(choice_player) => {
-            return DiscardOutcome::NeedsReplacementChoice(choice_player);
+            return (DiscardOutcome::NeedsReplacementChoice(choice_player), None);
         }
     }
-    DiscardOutcome::Complete
+    (DiscardOutcome::Complete, None)
 }
 
 #[cfg(test)]
@@ -1667,7 +1755,15 @@ mod random_discard_authority_tests {
 
         let mut events = Vec::new();
         for card in [stays, moved] {
-            route_discard(&mut state, card, PlayerId(0), None, true, None, &mut events);
+            route_discard(
+                &mut state,
+                card,
+                PlayerId(0),
+                None,
+                DiscardCause::Effect,
+                None,
+                &mut events,
+            );
         }
 
         let discarded_ids: Vec<ObjectId> = events
@@ -1763,7 +1859,7 @@ mod random_discard_authority_tests {
             card,
             PlayerId(0),
             None,
-            true,
+            DiscardCause::Effect,
             Some(frame),
             &mut events,
         );
