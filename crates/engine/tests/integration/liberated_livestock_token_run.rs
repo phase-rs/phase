@@ -252,14 +252,18 @@ enum Seen {
 }
 
 type OrderPolicy = Box<dyn FnMut(&[String]) -> usize>;
+/// Picks the cards an `EffectZoneChoice` prompt moves, from those offered.
+type ZonePolicy = Box<dyn FnMut(&[ObjectId]) -> Vec<ObjectId>>;
+/// Picks the creature a copy offer copies, from the valid choices.
+type CopyPolicy = Box<dyn FnMut(&[ObjectId]) -> Option<ObjectId>>;
 
 /// How each kind of prompt is answered.
 struct Script {
     order: OrderPolicy,
     accept_replacement: Box<dyn FnMut(&str) -> bool>,
     consumer: Box<dyn FnMut(usize) -> bool>,
-    zone: Box<dyn FnMut(&[ObjectId]) -> Vec<ObjectId>>,
-    copy: Box<dyn FnMut(&[ObjectId]) -> Option<ObjectId>>,
+    zone: ZonePolicy,
+    copy: CopyPolicy,
     branch: Box<dyn FnMut(usize) -> usize>,
     /// Stop at the first consumer prompt, unanswered.
     stop_at_consumer: bool,
@@ -818,7 +822,7 @@ fn crossed_battlefield(events: &[GameEvent], id: ObjectId) -> bool {
 }
 
 /// A pick policy that takes the first of `preference` still offered.
-fn prefer(preference: Vec<ObjectId>) -> Box<dyn FnMut(&[ObjectId]) -> Vec<ObjectId>> {
+fn prefer(preference: Vec<ObjectId>) -> ZonePolicy {
     Box::new(move |cards| {
         let pick = preference
             .iter()
@@ -831,7 +835,7 @@ fn prefer(preference: Vec<ObjectId>) -> Box<dyn FnMut(&[ObjectId]) -> Vec<Object
 
 /// A pick policy for the `EffectZoneChoice` prompts in order: the n-th prompt
 /// picks `sequence[n]`, which must be offered.
-fn picks(sequence: Vec<ObjectId>) -> Box<dyn FnMut(&[ObjectId]) -> Vec<ObjectId>> {
+fn picks(sequence: Vec<ObjectId>) -> ZonePolicy {
     let mut next = 0;
     Box::new(move |cards| {
         let pick = sequence[next];
