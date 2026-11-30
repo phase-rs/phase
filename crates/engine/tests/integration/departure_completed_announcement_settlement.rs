@@ -3189,6 +3189,11 @@ fn parked_cast_context_for(runner: &GameRunner, spell: ObjectId) -> bool {
 /// Artist's dies trigger both triggered while P1 announced Village Rites, so
 /// both are P0's and are placed together above the spell once the commander
 /// pause is answered; then P1, who owes the priority, receives it.
+///
+/// Drain-policy measurement (Excludes vs Admits): both policies match this
+/// derived board; the executor's probe (c) ran all 12 h3 rows green under
+/// Admits, so the rows do not select between them. The reach guard reads only
+/// the queued `SpellCast` context.
 #[test]
 fn h3k_a_cast_trigger_parked_behind_the_pause_is_placed_above_the_spell() {
     let Some(db) = shared_card_db() else {

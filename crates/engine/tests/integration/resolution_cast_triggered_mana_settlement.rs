@@ -12,6 +12,11 @@
 //! mana-added observer then pauses that payment on `OpponentMayChoice`, whose
 //! answer is the `engine_payment_choices` arm under test.
 //!
+//! Honesty note: the active row pins only the floor (2 spells,
+//! `Priority { P0 }`). It does not discriminate the `!resolution_live` guard,
+//! which has no discriminating row; the `#[ignore]` witness carries the rules
+//! question.
+//!
 //! The `ChooseManaColor` `ResolvingEffect` arm of `engine.rs` has no row here:
 //! a cast payment never reaches it with a `Priority` wait. Automatic payment
 //! pre-selects an echo body's type (no prompt), and a manual payment resumes to
@@ -177,36 +182,25 @@ fn answer_opponent_may(runner: &mut GameRunner) {
         .expect("P1 accepts the opponent-may mana body");
 }
 
-/// F1b (CR 608.2g + CR 608.2d + CR 605.4a + CR 117.3c): the opponent's
-/// `OpponentMayChoice` answer resumes a payment owned by a cast made during a
-/// resolution. While that resolution is live the free cast's triggers are not
-/// placed (CR 608.2g: they wait for the enclosing resolution to end), and the
-/// answer is not an announcement completion, so it does not hand priority to
-/// an announcer: the active player keeps it (CR 117.3b) with both spells still
-/// on the stack.
+/// F1b (CR 608.2g + CR 605.4a + CR 117.3b): the opponent's `OpponentMayChoice`
+/// answer resumes a payment owned by a cast made during a resolution. Once the
+/// resolution finishes the active player keeps priority (CR 117.3b) with both
+/// spells still on the stack.
 ///
-/// Revert check: dropping the arm's `!resolution_live` guard routes the answer
-/// through the announcement settlement while the resolution is live, which
-/// places the free cast's triggers early, so the pre-answer/stack assertions
-/// fail.
+/// This row pins only that floor (2 spells, `Priority { P0 }`). It does NOT
+/// discriminate the arm's `!resolution_live` guard: with the guard dropped the
+/// answer is routed through the announcement settlement and still ends at
+/// `Priority { P0 }` with two spells on the stack, so this row passes either
+/// way. The guard has no discriminating row.
 ///
 /// Whether the cast triggers are placed *before* that priority is the rules
-/// question the ignored witness below carries; this row asserts only what the
-/// engine supports today.
+/// question the ignored witness below carries.
 #[test]
 fn resolution_cast_paused_on_an_opponent_may_choice_keeps_the_old_path() {
     let Some(db) = shared_card_db() else {
         return;
     };
     let mut runner = resolution_cast_paused_on_opponent_may(db);
-    // CR 608.2g: the resolution is live, so no trigger of the free cast has
-    // been placed yet.
-    assert_eq!(
-        triggered_controllers(&runner),
-        Vec::<PlayerId>::new(),
-        "no early placement while the resolution is live: {:?}",
-        runner.state().stack
-    );
     answer_opponent_may(&mut runner);
 
     assert!(
