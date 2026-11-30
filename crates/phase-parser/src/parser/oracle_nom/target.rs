@@ -440,18 +440,6 @@ impl ControllerPhrase {
         form: ControllerForm::Singular,
         tense: ControllerTense::Present,
     };
-    /// "an opponent controls".
-    pub(crate) const AN_OPPONENT_CONTROLS: Self = Self {
-        subject: ControllerSubject::Direct(ControllerRef::Opponent),
-        form: ControllerForm::Singular,
-        tense: ControllerTense::Present,
-    };
-    /// "your opponents control".
-    pub(crate) const YOUR_OPPONENTS_CONTROL: Self = Self {
-        subject: ControllerSubject::Direct(ControllerRef::Opponent),
-        form: ControllerForm::Plural,
-        tense: ControllerTense::Present,
-    };
 }
 
 /// Recognize-only projection of [`parse_controller_phrase`] for a structural-marker

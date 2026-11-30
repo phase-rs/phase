@@ -1247,7 +1247,6 @@ face = [
   { key = "laquatus's champion", class = "wrong_player", clauses = ["When this creature leaves the battlefield, that player gains 6 life."] },
   { key = "laquatus's disdain", class = "dropped_qualifier", clauses = ["Counter target spell cast from a graveyard."] },
   { key = "largepox", class = "wrong_count", clauses = ["then sacrifices an artifact, a creature, an enchantment, a land, a planeswalker, and a tribal permanent"] },
-  { key = "lashknife barrier", class = "dropped_qualifier", clauses = ["If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead."] },
   { key = "last chance", class = "trigger_wrong", clauses = ["At the beginning of that turn's end step, you lose the game."] },
   { key = "last light of durin's day", class = "condition_wrong", clauses = ["If you search your library this way, shuffle."] },
   { key = "last rites", class = "wrong_count", clauses = ["Target player reveals their hand, then you choose a nonland card from it for each card discarded this way.", "That player discards those cards."] },

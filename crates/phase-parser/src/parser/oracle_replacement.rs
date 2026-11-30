@@ -9798,6 +9798,68 @@ fn parse_fixed_damage_threshold_replacement(
     Some(definition.description(original_text.to_string()))
 }
 
+/// CR 614.1a: Extract the damage modification recipient from the antecedent clause:
+/// either a player or combined recipient (`Option<DamageTargetFilter>`) or an object
+/// recipient (`Option<TargetFilter>` attached to `valid_card`). An unscoped antecedent
+/// (e.g. Neriv) returns `(None, None)`.
+fn parse_damage_modification_recipient(
+    norm_lower: &str,
+) -> Option<(Option<DamageTargetFilter>, Option<TargetFilter>)> {
+    type E<'a> = OracleError<'a>;
+    let (after_verb, _) = (take_until::<_, _, E<'_>>("would deal "), tag("would deal "))
+        .parse(norm_lower)
+        .ok()?;
+    let (after_noun, _) = (
+        opt(alt((tag::<_, _, E<'_>>("noncombat "), tag("combat ")))),
+        tag("damage"),
+    )
+        .parse(after_verb)
+        .ok()?;
+    let after_noun_trimmed = after_noun.trim_start();
+    if !after_noun_trimmed.starts_with("to ") {
+        return Some((None, None));
+    }
+
+    let (_, recipient_text) = alt((
+        terminated(take_until::<_, _, E<'_>>(" while "), peek(tag(" while "))),
+        terminated(take_until::<_, _, E<'_>>(","), peek(tag(","))),
+    ))
+    .parse(after_noun_trimmed)
+    .ok()?;
+
+    let recipient_text = recipient_text.trim();
+
+    let player_or_combined = all_consuming(parse_damage_target_phrase)
+        .parse(recipient_text)
+        .ok()
+        .and_then(|(_, filter)| match filter {
+            DamageTargetFilter::Player { .. } => Some(Some(filter)),
+            DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: DamageTargetPlayerScope::Any,
+                permanent_type: None,
+                ..
+            } => {
+                // CR 615.1a: "to a permanent or player" is the universal domain -> None on def (unrestricted)
+                Some(None)
+            }
+            DamageTargetFilter::PlayerOrPermanentsControlledBy { .. } => Some(Some(filter)),
+            DamageTargetFilter::CreatureOnly => None,
+        });
+
+    if let Some(target_filter) = player_or_combined {
+        Some((target_filter, None))
+    } else {
+        // CR 614.1a: Object recipient ("a creature you control" on Lashknife Barrier)
+        // lowers to `TargetFilter` on `valid_card` via `parse_type_phrase_folding`.
+        let (type_phrase, _) = tag::<_, _, E<'_>>("to ").parse(recipient_text).ok()?;
+        let (recipient, rest) = parse_type_phrase_folding(type_phrase.trim());
+        if !rest.trim().is_empty() || matches!(recipient, TargetFilter::Any) {
+            return None;
+        }
+        Some((None, Some(recipient)))
+    }
+}
+
 /// CR 614.1a: Parse damage boost/reduction replacement effects.
 /// Extracts modification formula, source filter, target filter, and combat scope.
 fn parse_damage_modification_replacement(
@@ -9816,8 +9878,8 @@ fn parse_damage_modification_replacement(
     // "noncombat" is tried first since "combat damage" is a substring of "noncombat damage".
     let combat_scope = scan_combat_scope(norm_lower);
 
-    // --- 4. Extract target filter ---
-    let target_filter = parse_damage_target_filter(norm_lower);
+    // --- 4. Extract recipient ---
+    let (damage_target_filter, object_recipient) = parse_damage_modification_recipient(norm_lower)?;
 
     let mut def = ReplacementDefinition::new(ReplacementEvent::DamageDone)
         .damage_modification(modification)
@@ -9825,8 +9887,11 @@ fn parse_damage_modification_replacement(
     if let Some(sf) = source_filter {
         def = def.damage_source_filter(sf);
     }
-    if let Some(tf) = target_filter {
+    if let Some(tf) = damage_target_filter {
         def = def.damage_target_filter(tf);
+    }
+    if let Some(valid_card) = object_recipient {
+        def = def.valid_card(valid_card);
     }
     if let Some(cs) = combat_scope {
         def = def.combat_scope(cs);
@@ -10135,7 +10200,7 @@ fn damage_target_filter_to_prevent_target(
             | DamageTargetPlayerScope::SourceChosenPlayer
             | DamageTargetPlayerScope::Specific(_) => None,
         },
-        Some(DamageTargetFilter::CreatureOnly { .. }) => None,
+        Some(DamageTargetFilter::CreatureOnly) => None,
         Some(DamageTargetFilter::PlayerOrPermanentsControlledBy { .. }) => None,
     }
 }
@@ -12200,14 +12265,6 @@ fn parse_damage_target_filter(norm_lower: &str) -> Option<DamageTargetFilter> {
     None
 }
 
-fn damage_target_any_creature() -> DamageTargetFilter {
-    DamageTargetFilter::creature_any()
-}
-
-fn damage_target_creature(controller: DamageTargetPlayerScope) -> DamageTargetFilter {
-    DamageTargetFilter::creature_controlled_by(controller)
-}
-
 fn damage_target_any_player() -> DamageTargetFilter {
     DamageTargetFilter::Player {
         player: DamageTargetPlayerScope::Any,
@@ -12283,40 +12340,9 @@ fn parse_damage_target_phrase(
             },
             tag("to the chosen player"),
         ),
-        // CR 109.5 + CR 614.1a: "to a creature [you control / an opponent controls]" /
-        // "to that creature [you control / an opponent controls]".
-        // Consumes an optional trailing controller phrase so recipient control is
-        // not dropped (Lashknife Barrier: "damage to a creature you control").
-        map(
-            pair(
-                alt((tag("to a creature"), tag("to that creature"))),
-                opt(preceded(
-                    tag(" "),
-                    alt((
-                        value(
-                            DamageTargetPlayerScope::Controller,
-                            controller_phrase_among(&[ControllerPhrase::YOU_CONTROL]),
-                        ),
-                        value(
-                            DamageTargetPlayerScope::Opponent,
-                            controller_phrase_among(&[
-                                ControllerPhrase::AN_OPPONENT_CONTROLS,
-                                ControllerPhrase::YOUR_OPPONENTS_CONTROL,
-                            ]),
-                        ),
-                        value(
-                            DamageTargetPlayerScope::SourceChosenPlayer,
-                            controller_phrase_among(&[
-                                ControllerPhrase::THE_CHOSEN_PLAYER_CONTROLS,
-                                ControllerPhrase::THEY_CONTROL,
-                            ]),
-                        ),
-                    )),
-                )),
-            ),
-            |(_, controller)| {
-                damage_target_creature(controller.unwrap_or(DamageTargetPlayerScope::Any))
-            },
+        value(
+            DamageTargetFilter::CreatureOnly,
+            alt((tag("to a creature"), tag("to that creature"))),
         ),
         value(damage_target_opponent(), tag("to an opponent")),
         // CR 614.1a + CR 614.9: the CONJUNCT victim scope — "to you and [other]
@@ -16409,7 +16435,7 @@ fn parse_damage_prevention_replacement_with_provenance(
             // target slot, NOT an event anaphor. Must NOT mark event-driven so
             // a follow-up `ParentTarget` keeps inheriting the spell target
             // (Test of Faith).
-            (Some(damage_target_any_creature()), false)
+            (Some(DamageTargetFilter::CreatureOnly), false)
         } else {
             // CR 615.1a / CR 615.5: typed event recipient anchored at the
             // recipient clause ("would deal [combat] damage to a creature" /
@@ -19661,7 +19687,7 @@ mod tests {
         assert_eq!(def.combat_scope, Some(CombatDamageScope::CombatOnly));
         assert_eq!(
             def.damage_target_filter,
-            Some(DamageTargetFilter::creature_any())
+            Some(DamageTargetFilter::CreatureOnly)
         );
 
         let execute = def.execute.as_ref().expect("prevention follow-up");
@@ -19722,24 +19748,7 @@ mod tests {
             parse_damage_recipient_scope(
                 "if ~ would deal combat damage to a creature, prevent that damage."
             ),
-            Some(DamageTargetFilter::creature_any())
-        );
-        // CR 109.5 + CR 614.1a: controller-scoped creature recipients.
-        assert_eq!(
-            parse_damage_recipient_scope(
-                "if a source would deal damage to a creature you control, prevent that damage."
-            ),
-            Some(DamageTargetFilter::creature_controlled_by(
-                DamageTargetPlayerScope::Controller
-            ))
-        );
-        assert_eq!(
-            parse_damage_recipient_scope(
-                "if a source would deal damage to a creature an opponent controls, prevent that damage."
-            ),
-            Some(DamageTargetFilter::creature_controlled_by(
-                DamageTargetPlayerScope::Opponent
-            ))
+            Some(DamageTargetFilter::CreatureOnly)
         );
         assert_eq!(
             parse_damage_recipient_scope(
@@ -21965,7 +21974,7 @@ mod tests {
         ));
         assert_eq!(
             def.damage_target_filter,
-            Some(DamageTargetFilter::creature_any())
+            Some(DamageTargetFilter::CreatureOnly)
         );
     }
 
@@ -30955,63 +30964,6 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             assert!(rest.is_empty(), "{phrase} must be fully consumed");
             assert_eq!(filter, damage_target_any_permanent_or_player());
         }
-
-        // CR 109.5 + CR 614.1a: controller-qualified creature recipients.
-        for phrase in ["to a creature you control", "to that creature you control"] {
-            let (rest, filter) =
-                parse_damage_target_phrase(phrase).expect("creature you control phrase must parse");
-            assert!(rest.is_empty(), "{phrase} must be fully consumed");
-            assert_eq!(
-                filter,
-                damage_target_creature(DamageTargetPlayerScope::Controller),
-                "{phrase}"
-            );
-        }
-
-        for phrase in [
-            "to a creature an opponent controls",
-            "to that creature an opponent controls",
-            "to a creature your opponents control",
-            "to that creature your opponents control",
-        ] {
-            let (rest, filter) = parse_damage_target_phrase(phrase)
-                .expect("creature opponent controls phrase must parse");
-            assert!(rest.is_empty(), "{phrase} must be fully consumed");
-            assert_eq!(
-                filter,
-                damage_target_creature(DamageTargetPlayerScope::Opponent),
-                "{phrase}"
-            );
-        }
-
-        for phrase in ["to a creature", "to that creature"] {
-            let (rest, filter) =
-                parse_damage_target_phrase(phrase).expect("unqualified creature phrase must parse");
-            assert!(rest.is_empty(), "{phrase} must be fully consumed");
-            assert_eq!(filter, damage_target_any_creature(), "{phrase}");
-        }
-    }
-
-    /// CR 109.5 + CR 614.1a + CR 120.3e: Lashknife Barrier damage reduction replacement
-    /// "If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead."
-    #[test]
-    fn lashknife_barrier_damage_modification_replacement_parses() {
-        let text = "If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead.";
-        let norm_lower = text.to_lowercase();
-        let def = parse_damage_modification_replacement(&norm_lower, text)
-            .expect("Lashknife Barrier replacement must parse");
-        assert_eq!(
-            def.damage_modification,
-            Some(DamageModification::Minus { value: 1 })
-        );
-        assert_eq!(def.combat_scope, None);
-        assert_eq!(def.damage_source_filter, None);
-        assert_eq!(
-            def.damage_target_filter,
-            Some(DamageTargetFilter::creature_controlled_by(
-                DamageTargetPlayerScope::Controller
-            ))
-        );
     }
 
     #[test]
@@ -31106,6 +31058,26 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         assert_eq!(def.combat_scope, None);
         assert_eq!(def.damage_source_filter, None);
         assert_eq!(def.condition, None);
+    }
+
+    /// CR 109.5 + CR 614.1a + CR 120.3e: Lashknife Barrier damage reduction replacement
+    /// "If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead."
+    /// The object recipient ("a creature you control") is parsed as a typed `TargetFilter` on `valid_card`.
+    #[test]
+    fn lashknife_barrier_damage_modification_replacement_parses() {
+        let text = "If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead.";
+        let norm_lower = text.to_lowercase();
+        let def = parse_damage_modification_replacement(&norm_lower, text)
+            .expect("Lashknife Barrier replacement must parse");
+        assert_eq!(
+            def.damage_modification,
+            Some(DamageModification::Minus { value: 1 })
+        );
+        assert_eq!(def.combat_scope, None);
+        assert_eq!(def.damage_source_filter, None);
+        assert_eq!(def.damage_target_filter, None);
+        let (expected_filter, _) = parse_type_phrase_folding("a creature you control");
+        assert_eq!(def.valid_card, Some(expected_filter));
     }
 
     #[test]

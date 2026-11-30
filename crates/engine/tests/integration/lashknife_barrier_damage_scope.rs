@@ -8,18 +8,21 @@
 //! Tests verify that:
 //! 1. Verbatim Oracle text parses into both the ETB card-draw trigger and the
 //!    DamageDone replacement with `DamageModification::Minus { value: 1 }` and
-//!    `DamageTargetFilter::CreatureOnly { controller: DamageTargetPlayerScope::Controller }`.
-//! 2. Combat damage to a creature controlled by Lashknife Barrier's controller is
-//!    reduced by 1.
-//! 3. Combat damage to an opponent's creature is unaffected (full damage dealt).
-//! 4. Non-combat spell damage to a creature controlled by Lashknife Barrier's
+//!    `valid_card` scoping to creatures controlled by the replacement's controller
+//!    (`TargetFilter::Typed` with `Creature` and `ControllerRef::You`).
+//! 2. In combat, damage to a creature controlled by Lashknife Barrier's controller is
+//!    reduced by 1; damage to an opponent's creature is unaffected.
+//! 3. Non-combat spell damage (Lightning Bolt) to a creature controlled by Lashknife Barrier's
 //!    controller is reduced by 1, while spell damage to an opponent's creature is unaffected.
-//! 5. Combat damage to a player is unaffected (the filter is creature-only).
+//! 4. Non-combat spell damage to a player is unaffected (the filter is creature-only).
+//! 5. Committed repo fixtures carrying `DamageTargetFilter::CreatureOnly` (e.g. Weeping Angel)
+//!    continue to deserialize cleanly from the bare-string form.
 
+use engine::database::CardDatabase;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    DamageModification, DamageTargetFilter, DamageTargetPlayerScope, ReplacementDefinition,
+    ControllerRef, DamageModification, DamageTargetFilter, TargetFilter, TypeFilter,
 };
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -29,25 +32,7 @@ use super::rules::run_combat;
 const LASHKNIFE_BARRIER_ORACLE: &str = "When this enchantment enters, draw a card.\n\
     If a source would deal damage to a creature you control, it deals that much damage minus 1 to that creature instead.";
 
-fn parse_lashknife_barrier_replacement() -> ReplacementDefinition {
-    let parsed = parse_oracle_text(
-        LASHKNIFE_BARRIER_ORACLE,
-        "Lashknife Barrier",
-        &[],
-        &["Enchantment".to_string()],
-        &[],
-    );
-    parsed
-        .replacements
-        .into_iter()
-        .find(|r| {
-            matches!(
-                r.damage_modification,
-                Some(DamageModification::Minus { value: 1 })
-            )
-        })
-        .expect("expected Lashknife Barrier minus-1 damage replacement")
-}
+const LIGHTNING_BOLT_ORACLE: &str = "Lightning Bolt deals 3 damage to any target.";
 
 /// CR 109.5 + CR 614.1a: Verify verbatim Oracle parse of Lashknife Barrier.
 #[test]
@@ -84,11 +69,52 @@ fn lashknife_barrier_oracle_parses_controller_scoped_damage_target() {
         Some(DamageModification::Minus { value: 1 })
     );
     assert_eq!(
-        repl.damage_target_filter,
-        Some(DamageTargetFilter::CreatureOnly {
-            controller: DamageTargetPlayerScope::Controller,
-        }),
-        "CR 109.5: 'a creature you control' must carry Controller scope, not broad Any"
+        repl.damage_target_filter, None,
+        "object recipient goes to valid_card, not damage_target_filter"
+    );
+
+    let valid_card = repl
+        .valid_card
+        .as_ref()
+        .expect("expected valid_card filter on Lashknife Barrier");
+    match valid_card {
+        TargetFilter::Typed(tf) => {
+            assert!(
+                tf.type_filters.contains(&TypeFilter::Creature),
+                "recipient must require Creature type"
+            );
+            assert_eq!(
+                tf.controller,
+                Some(ControllerRef::You),
+                "CR 109.5: 'a creature you control' must carry ControllerRef::You"
+            );
+        }
+        other => panic!("expected Typed valid_card filter, got {other:?}"),
+    }
+}
+
+/// F1 check: repo-owned Weeping Angel fixture row in w.jsonl uses the bare-string
+/// form `"damage_target_filter":"CreatureOnly"`, and must decode cleanly into CardFace.
+#[test]
+fn weeping_angel_fixture_decodes_cleanly() {
+    let db = CardDatabase::from_integration_fixture()
+        .expect("committed integration fixture must decode cleanly");
+    let weeping_angel = db
+        .get_face_by_name("Weeping Angel")
+        .expect("weeping angel must exist in integration fixture");
+
+    assert_eq!(
+        weeping_angel.replacements[0].damage_target_filter,
+        Some(DamageTargetFilter::CreatureOnly),
+        "Weeping Angel must retain CreatureOnly damage target filter"
+    );
+
+    // Serde roundtrip for the unit variant
+    let json = serde_json::to_string(&DamageTargetFilter::CreatureOnly).unwrap();
+    assert_eq!(json, r#""CreatureOnly""#);
+    assert_eq!(
+        serde_json::from_str::<DamageTargetFilter>(&json).unwrap(),
+        DamageTargetFilter::CreatureOnly
     );
 }
 
@@ -96,15 +122,11 @@ fn lashknife_barrier_oracle_parses_controller_scoped_damage_target() {
 /// but P1's creature takes full damage.
 #[test]
 fn lashknife_barrier_combat_reduces_own_creature_damage_not_opponents() {
-    let repl = parse_lashknife_barrier_replacement();
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    // P0 controls Lashknife Barrier
-    scenario
-        .add_creature(P0, "Lashknife Barrier", 0, 1)
-        .with_replacement_definition(repl);
+    // P0 controls Lashknife Barrier (enchantment parsed from Oracle text)
+    scenario.add_enchantment_from_oracle(P0, "Lashknife Barrier", LASHKNIFE_BARRIER_ORACLE);
 
     // P0 controls a 2/2 creature; P1 controls a 2/2 creature
     let p0_creature = scenario.add_creature(P0, "Ally Creature", 2, 2).id();
@@ -143,39 +165,26 @@ fn lashknife_barrier_combat_reduces_own_creature_damage_not_opponents() {
 /// but unaffected for P1's creature.
 #[test]
 fn lashknife_barrier_spell_damage_reduces_own_not_opponents() {
-    let repl = parse_lashknife_barrier_replacement();
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    scenario
-        .add_creature(P0, "Lashknife Barrier", 0, 1)
-        .with_replacement_definition(repl);
+    // P0 controls Lashknife Barrier
+    scenario.add_enchantment_from_oracle(P0, "Lashknife Barrier", LASHKNIFE_BARRIER_ORACLE);
 
     let p0_creature = scenario.add_creature(P0, "Defender", 3, 5).id();
     let p1_creature = scenario.add_creature(P1, "Attacker", 3, 5).id();
 
-    let burn_p0 = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Burn P0 Creature",
-            true,
-            "Burn P0 Creature deals 3 damage to target creature.",
-        )
+    let bolt_p0 = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
         .id();
-    let burn_p1 = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Burn P1 Creature",
-            true,
-            "Burn P1 Creature deals 3 damage to target creature.",
-        )
+    let bolt_p1 = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
         .id();
 
     let mut runner = scenario.build();
 
     // Cast burn at P0's creature
-    runner.cast(burn_p0).target_object(p0_creature).resolve();
+    runner.cast(bolt_p0).target_object(p0_creature).resolve();
 
     let p0_marked = runner
         .state()
@@ -189,7 +198,7 @@ fn lashknife_barrier_spell_damage_reduces_own_not_opponents() {
     );
 
     // Cast burn at P1's creature
-    runner.cast(burn_p1).target_object(p1_creature).resolve();
+    runner.cast(bolt_p1).target_object(p1_creature).resolve();
 
     let p1_marked = runner
         .state()
@@ -207,27 +216,18 @@ fn lashknife_barrier_spell_damage_reduces_own_not_opponents() {
 /// so damage to players is not reduced.
 #[test]
 fn lashknife_barrier_does_not_reduce_player_damage() {
-    let repl = parse_lashknife_barrier_replacement();
-
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    scenario
-        .add_creature(P0, "Lashknife Barrier", 0, 1)
-        .with_replacement_definition(repl);
+    scenario.add_enchantment_from_oracle(P0, "Lashknife Barrier", LASHKNIFE_BARRIER_ORACLE);
 
-    let burn_player = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Burn Player",
-            true,
-            "Burn Player deals 3 damage to target player.",
-        )
+    let bolt_player = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
         .id();
 
     let mut runner = scenario.build();
 
-    runner.cast(burn_player).target_player(P0).resolve();
+    runner.cast(bolt_player).target_player(P0).resolve();
 
     assert_eq!(
         runner.life(P0),
