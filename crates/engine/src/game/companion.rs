@@ -17,6 +17,7 @@ use crate::types::player::{CompanionInfo, PlayerId};
 use crate::types::zones::Zone;
 
 use super::casting::{self, SpecialActionManaPayment};
+use super::deck_validation::{card_color_identity, commander_deck_color_identity};
 use super::engine::{EngineError, PriorityPrincipal};
 use super::zones;
 
@@ -260,15 +261,19 @@ fn commander_allows_companion(
     {
         return false;
     }
-    let commander_colors: HashSet<_> = commanders
+    // CR 903.11a + CR 903.4b: a companion must fit the commanders' color identity, which
+    // includes a color a commander chose before the game begins. The starting deck and this
+    // companion (one card, CR 702.139a) fix that choice, as they do at game load.
+    let commander_faces: Vec<(&CardFace, u32)> = commanders
         .iter()
-        .flat_map(|entry| entry.card.color_identity.iter().copied())
+        .map(|entry| (&entry.card, entry.count))
         .collect();
-    companion
-        .card
-        .color_identity
+    let deck = starting_deck
         .iter()
-        .all(|color| commander_colors.contains(color))
+        .map(|entry| (&entry.card, entry.count))
+        .chain(std::iter::once((&companion.card, 1)));
+    let commander_identity = commander_deck_color_identity(&commander_faces, deck);
+    card_color_identity(&companion.card).is_subset(&commander_identity)
 }
 
 /// Tests one candidate against a complete starting deck. This is the shared

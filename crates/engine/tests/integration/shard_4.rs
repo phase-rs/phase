@@ -135,6 +135,7 @@ mod issue_7470_hidden_strings_optional_frame_leak;
 mod issue_7539_debug_turn_face_up;
 mod issue_7552_role_token_image_ref;
 mod issue_7591_room_copy_doors;
+mod issue_7639_pregame_color_identity;
 mod issue_7651_vibranium_spend_restriction;
 mod issue_7724_copy_spell_except_clause;
 mod issue_7795_put_choice_from_among_trigger;

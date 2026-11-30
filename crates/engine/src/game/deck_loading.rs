@@ -20,7 +20,7 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
 use crate::types::identifiers::CardId;
-use crate::types::mana::ManaCost;
+use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
@@ -2156,6 +2156,28 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             Vec::new()
         }
     };
+    // CR 903.4a + CR 903.4b: a commander whose player chooses its color before the game
+    // begins has the choice its starting deck and companion fix latched now, for the whole
+    // game. Each entry counts once per copy, so two commanders of one name (CR 903.13e) make
+    // two choices. Gated on `place_commanders`: a format whose command zone holds no
+    // decklist commander has no commander to choose for.
+    let commander_chosen_colors_for =
+        |commanders: &[DeckEntry], main: &[DeckEntry], companion: &[DeckEntry]| -> Vec<ManaColor> {
+            if !place_commanders {
+                // The format rule, not missing data: a populated `commander` slot here is an
+                // ordinary main-deck copy, never a commander.
+                return Vec::new();
+            }
+            let commander_faces: Vec<(&CardFace, u32)> = commanders
+                .iter()
+                .map(|entry| (&entry.card, entry.count))
+                .collect();
+            let deck = main
+                .iter()
+                .chain(companion)
+                .map(|entry| (&entry.card, entry.count));
+            super::deck_validation::pregame_chosen_colors(&commander_faces, deck)
+        };
 
     // Build each Arc<Vec<_>> once and share between registered_X and current_X —
     // they start identical and diverge via Arc::make_mut on first mutation.
@@ -2168,6 +2190,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
     let p0_sig = std::sync::Arc::new(signature_spell_for(&payload.player.signature_spell));
     let p0_planar = std::sync::Arc::new(payload.player.planar_deck.clone());
     let p0_scheme = std::sync::Arc::new(payload.player.scheme_deck.clone());
+    let p0_chosen_colors = commander_chosen_colors_for(&p0_cmdr, &p0_main, &p0_companion);
     state
         .deck_pools
         .push(crate::types::game_state::PlayerDeckPool {
@@ -2187,6 +2210,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             current_scheme_deck: p0_scheme,
             bracket_tier: payload.player.bracket_tier,
             estimated_bracket_tier: payload.player.estimated_bracket_tier,
+            commander_chosen_colors: p0_chosen_colors,
             printings: records.record_for(PlayerId(0), &payload.player),
         });
     let (p1_side_entries, p1_comp_entries) =
@@ -2197,6 +2221,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
     let p1_companion = std::sync::Arc::new(p1_comp_entries);
     let p1_sig = std::sync::Arc::new(signature_spell_for(&payload.opponent.signature_spell));
     let p1_scheme = std::sync::Arc::new(payload.opponent.scheme_deck.clone());
+    let p1_chosen_colors = commander_chosen_colors_for(&p1_cmdr, &p1_main, &p1_companion);
     state
         .deck_pools
         .push(crate::types::game_state::PlayerDeckPool {
@@ -2216,6 +2241,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             current_scheme_deck: p1_scheme,
             bracket_tier: payload.opponent.bracket_tier,
             estimated_bracket_tier: payload.opponent.estimated_bracket_tier,
+            commander_chosen_colors: p1_chosen_colors,
             printings: records.record_for(PlayerId(1), &payload.opponent),
         });
     for (i, ai_deck) in payload.ai_decks.iter().enumerate() {
@@ -2228,6 +2254,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
         let companion = std::sync::Arc::new(ai_comp_entries);
         let sig = std::sync::Arc::new(signature_spell_for(&ai_deck.signature_spell));
         let scheme = std::sync::Arc::new(ai_deck.scheme_deck.clone());
+        let chosen_colors = commander_chosen_colors_for(&cmdr, &main, &companion);
         state
             .deck_pools
             .push(crate::types::game_state::PlayerDeckPool {
@@ -2247,6 +2274,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
                 current_scheme_deck: scheme,
                 bracket_tier: ai_deck.bracket_tier,
                 estimated_bracket_tier: ai_deck.estimated_bracket_tier,
+                commander_chosen_colors: chosen_colors,
                 printings: records.record_for(player_id, ai_deck),
             });
     }
