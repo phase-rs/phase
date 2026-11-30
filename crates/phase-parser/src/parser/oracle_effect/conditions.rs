@@ -14186,17 +14186,15 @@ mod tests {
         }
     }
 
-    /// CR 603.3d + CR 115.6: an "up to one" anywhere in a trigger body makes
-    /// trigger lowering stamp `optional_targeting` on the root, so the gated
-    /// root's own target becomes declinable and the single mandatory-role
-    /// proof no longer holds; the suffix is not bound. Skulking Killer's
-    /// printed trigger followed by a synthetic unconditional "Up to one target
-    /// creature you control gets +2/+2 until end of turn." (printed witness of
-    /// the stamp: Blue Dragon's later "up to one other target creature"). The
-    /// reach guards: the printed trigger alone binds with a mandatory target,
-    /// and the extended trigger's root target is stamped optional.
+    /// CR 603.3d + CR 115.6: a later "up to one" in a trigger body governs
+    /// only its own target phrase, so the gated root's target stays mandatory.
+    /// Skulking Killer's printed trigger followed by a synthetic unconditional
+    /// "Up to one target creature you control gets +2/+2 until end of turn."
+    /// (printed witness: Blue Dragon's later "up to one other target
+    /// creature"). The suffix stays an explicit gap because of the second
+    /// instruction.
     #[test]
-    fn target_controller_suffix_under_a_body_wide_optional_target_is_not_bound() {
+    fn target_controller_suffix_past_a_later_optional_target_keeps_the_root_mandatory() {
         let head = "When this creature enters, target creature an opponent controls gets -2/-2 \
                     until end of turn";
         let condition = "that opponent controls no other creatures";
@@ -14218,12 +14216,13 @@ mod tests {
             !plain.optional_targeting,
             "reach guard: its target is mandatory"
         );
-        let stamped = execute(&parse(&format!("{head}. {tail}")));
+        let extended = execute(&parse(&format!("{head}. {tail}")));
         assert!(
-            stamped.optional_targeting,
-            "reach guard: the later \"up to one\" makes the root target declinable"
+            !extended.optional_targeting,
+            "the later \"up to one\" leaves the root target mandatory"
         );
 
+        // The suffix still is not bound: the body has a second instruction.
         assert_suffix_is_explicit_gap(&parse(&format!("{head} if {condition}. {tail}")), condition);
     }
 

@@ -7919,6 +7919,13 @@ pub enum FilterProp {
     /// source. Spell-cost matching excludes the spell that is the source; with no
     /// spell bound it fails closed and never matches.
     Another,
+    /// CR 115.3 + CR 115.4: "other targets" written after an earlier target in
+    /// the same ability ("4 damage to any target and 3 damage to each of up to
+    /// two other targets", Drakuseth, Maw of Flames). The target-slot authority
+    /// excludes the targets already chosen for the ability; unlike
+    /// [`FilterProp::Another`] it does not exclude the source, so it matches
+    /// every object and player.
+    OtherThanEarlierTargets,
     /// CR 702.95b: Matches objects that are not paired with another creature.
     Unpaired,
     /// CR 603.4 + CR 109.3: Matches any object that is NOT the object that caused
@@ -8502,6 +8509,7 @@ impl FilterProp {
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -9767,6 +9775,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -10030,6 +10039,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
@@ -10331,6 +10341,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -10998,6 +11009,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -13532,6 +13544,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::EquippedBy
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -29208,7 +29221,10 @@ pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
             TargetFilter::Typed(tf)
                 if tf.type_filters.is_empty()
                     && tf.controller.is_none()
-                    && tf.properties.as_slice() == [FilterProp::Another]
+                    && matches!(
+                        tf.properties.as_slice(),
+                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
+                    )
         )
 }
 
@@ -30749,6 +30765,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
