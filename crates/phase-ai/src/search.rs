@@ -17833,11 +17833,14 @@ mod tests {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let creature = scenario
-            .add_creature_to_library_top(holder, "Low Mana Large Creature", 4, 4)
+            // Phyrexian Dreadnought: {1}, a 12/12 (its upkeep text is irrelevant in
+            // a library). Overrun: {2}{G}{G}{G}, mana value 5. The AI values the
+            // creature higher; mana value ranks the sorcery higher.
+            .add_creature_to_library_top(holder, "Phyrexian Dreadnought", 12, 12)
             .with_mana_cost(ManaCost::generic(1))
             .id();
         let expensive = scenario
-            .add_spell_to_library_top(holder, "High Mana Sorcery", false)
+            .add_spell_to_library_top(holder, "Overrun", false)
             .with_mana_cost(ManaCost::generic(5))
             .id();
         let spell = scenario.add_spell_to_hand_from_oracle(
