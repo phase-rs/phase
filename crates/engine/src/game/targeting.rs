@@ -382,9 +382,10 @@ pub fn player_is_legal_target(
 /// activated it the same way (its announcement epoch, taken before costs), so
 /// a source that left before the resolution recheck answers from its exit
 /// snapshot (Royal Assassin chosen as a Ring-bearer, then killed in response).
-/// Anything else (a spell, a delayed or sourceless ability such as a one-time
-/// boon) and a source that left a zone that records no last known
-/// information are read live.
+/// Anything else (a spell, or an ability that is source-less at gameplay such
+/// as a one-time boon) and a source that left a zone that records no last
+/// known information are read live. Only the announcement epoch is read:
+/// delayed and boon abilities also carry `source_incarnation`.
 fn source_projection_characteristics<'a>(
     state: &'a GameState,
     target_ctx: &'a super::filter::FilterContext,
