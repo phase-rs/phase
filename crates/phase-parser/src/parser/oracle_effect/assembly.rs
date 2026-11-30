@@ -3546,10 +3546,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         let clause_effect = unabsorbed_rider_gap.unwrap_or_else(|| clause_ir.parsed.effect.clone());
         let is_target_only = matches!(clause_effect, Effect::TargetOnly { .. });
         let mut def = AbilityDefinition::new(kind, clause_effect);
-        def.declares_chosen_group = clause_ir
-            .declares_chosen_clause
-            .map(|id| ChosenGroupId(id.0))
-            .or(clause_ir.declared_player_group);
+        def.declares_chosen_group = clause_ir.declared_group();
         def.reads_chosen_group = clause_ir.reads_chosen_clause.map(|id| ChosenGroupId(id.0));
         def.target_reads = clause_ir.target_reads;
         if ir.clauses.iter().any(|reader| {

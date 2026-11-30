@@ -145,7 +145,12 @@ fn is_plain_parent_target_delivery(delivery: &ResolvedAbility) -> bool {
 /// Target, scope and ordering fields are the caller's own checks.
 pub(crate) fn has_no_resolution_riders(ability: &ResolvedAbility) -> bool {
     ability.sub_ability.is_none()
-        && ability.else_ability.is_none()
+        && ability.sub_link == SubAbilityLink::ContinuationStep
+        && has_no_resolution_riders_beyond_chain(ability)
+}
+
+pub(super) fn has_no_resolution_riders_beyond_chain(ability: &ResolvedAbility) -> bool {
+    ability.else_ability.is_none()
         && ability.duration.is_none()
         && ability.condition.is_none()
         && !ability.optional_targeting
@@ -165,7 +170,6 @@ pub(crate) fn has_no_resolution_riders(ability: &ResolvedAbility) -> bool {
         && ability.distribution.is_none()
         && ability.repeat_until.is_none()
         && ability.replacement_applied.is_empty()
-        && ability.sub_link == SubAbilityLink::ContinuationStep
         && ability.modal.is_none()
         && ability.mode_abilities.is_empty()
 }
@@ -173,10 +177,29 @@ pub(crate) fn has_no_resolution_riders(ability: &ResolvedAbility) -> bool {
 /// CR 101.4 + CR 701.23i: Start an APNAP series of private self-library search
 /// choices. No selected card changes zones until every scoped player has made
 /// their choice, including an optional-search decline/accept decision.
+#[cfg(test)]
 pub(crate) fn start(
     state: &mut GameState,
     ability: &ResolvedAbility,
     matching_players: &[PlayerId],
+    after_scope: Option<Box<ResolvedAbility>>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    start_with_completion(
+        state,
+        ability,
+        matching_players,
+        ScopedLibrarySearchCompletion::Deliver,
+        after_scope,
+        events,
+    )
+}
+
+pub(super) fn start_with_completion(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    matching_players: &[PlayerId],
+    completion: ScopedLibrarySearchCompletion,
     after_scope: Option<Box<ResolvedAbility>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
@@ -214,7 +237,7 @@ pub(crate) fn start(
         }
     };
     let pending = PendingScopedLibrarySearch {
-        completion: Default::default(),
+        completion,
         ability: Box::new(ability.clone()),
         phase,
         after_scope,

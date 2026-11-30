@@ -112379,3 +112379,169 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
         delayed.effect
     );
 }
+
+#[test]
+fn each_of_them_binds_the_player_group_for_the_printed_tutor_chains() {
+    let text = "Choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.";
+    let spell = parse_oracle_text(text, "Scheming Symmetry", &[], &["Sorcery".into()], &[]);
+    let plane = parse_oracle_text(
+        "Change the text of each sorcery spell and sorcery card not on the stack by replacing \"sorcery\" with \"instant.\"\nWhenever chaos ensues, choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.",
+        "Deceptive Divination", &[], &["Plane".into()], &[],
+    );
+    let chaos = plane.triggers[0]
+        .execute
+        .as_deref()
+        .expect("chaos trigger body");
+    for root in [&spell.abilities[0], chaos] {
+        assert!(matches!(
+            root.effect.as_ref(),
+            Effect::TargetOnly {
+                target: TargetFilter::Player
+            }
+        ));
+        let group = root.declares_chosen_group.expect("announced player group");
+        assert_eq!(root.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+        let search = root.sub_ability.as_deref().expect("search");
+        assert_eq!(
+            search.player_scope,
+            Some(PlayerFilter::DeclaredPlayers { group })
+        );
+        assert_eq!(search.sub_link, SubAbilityLink::SequentialSibling);
+        assert!(matches!(
+            search.effect.as_ref(),
+            Effect::SearchLibrary {
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: None,
+                ..
+            }
+        ));
+        let shuffle = search.sub_ability.as_deref().expect("shuffle");
+        assert_eq!(shuffle.player_scope, search.player_scope);
+        assert_eq!(shuffle.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            shuffle.effect.as_ref(),
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        let placement = shuffle.sub_ability.as_deref().expect("placement");
+        assert_eq!(placement.player_scope, search.player_scope);
+        assert_eq!(placement.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            placement.effect.as_ref(),
+            Effect::PutAtLibraryPosition {
+                target: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: LibraryPosition::Top,
+                arranger: None,
+            }
+        ));
+        assert!(placement.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn each_of_them_binding_preserves_adjacent_target_shapes() {
+    let parse =
+        |text, name, card_type: &str| parse_oracle_text(text, name, &[], &[card_type.into()], &[]);
+
+    let hope = parse(
+        "Untap two target creatures. Each of them gets +1/+1 until end of turn.",
+        "Hope and Glory",
+        "Instant",
+    );
+    let head = &hope.abilities[0];
+    assert_eq!(head.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    let pump = head
+        .sub_ability
+        .as_deref()
+        .expect("targeted creatures get +1/+1");
+    assert!(matches!(
+        pump.effect.as_ref(),
+        Effect::Pump {
+            target: TargetFilter::ParentTarget,
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+        }
+    ));
+
+    let huddle = parse_oracle_text(
+        "Assist (Another player can pay up to {2} of this spell's cost.)\nTwo target players each draw a card.",
+        "Huddle Up", &["Assist".into()], &["Sorcery".into()], &[],
+    );
+    let draw = &huddle.abilities[0];
+    assert_eq!(draw.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    assert!(matches!(
+        draw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Player,
+            count: QuantityExpr::Fixed { value: 1 },
+        }
+    ));
+
+    let wheel = parse(
+        "Any number of target opponents each discard their hands, then draw seven cards.\nDraw a card.",
+        "Wheel and Deal", "Instant",
+    );
+    let discard = &wheel.abilities[0];
+    assert_eq!(discard.multi_target, Some(MultiTargetSpec::unlimited(0)));
+    assert!(matches!(discard.effect.as_ref(), Effect::Discard { .. }));
+    let redraw = discard.sub_ability.as_deref().expect("opponents redraw");
+    assert!(matches!(
+        redraw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::ScopedPlayer,
+            count: QuantityExpr::Fixed { value: 7 },
+        }
+    ));
+    assert!(matches!(
+        redraw
+            .sub_ability
+            .as_deref()
+            .expect("controller draw")
+            .effect
+            .as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 1 }
+        }
+    ));
+
+    let varragoth = parse_oracle_text(
+        "Deathtouch\nBoast — {1}{B}: Target player searches their library for a card, then shuffles and puts that card on top. (Activate only if this creature attacked this turn and only once each turn.)",
+        "Varragoth, Bloodsky Sire", &["Boast".into(), "Deathtouch".into()], &["Creature".into()], &["Demon".into(), "Rogue".into()],
+    );
+    assert!(matches!(
+        varragoth.abilities[0].effect.as_ref(),
+        Effect::SearchLibrary {
+            target_player: Some(TargetFilter::Player),
+            ..
+        }
+    ));
+
+    let kaboom = parse(
+        "Choose any number of target players or planeswalkers. For each of them, reveal cards from the top of your library until you reveal a nonland card, Kaboom! deals damage equal to that card's mana value to that player or planeswalker, then you put the revealed cards on the bottom of your library in any order.",
+        "Kaboom!", "Sorcery",
+    );
+    // The printed repeat includes players and planeswalkers. The current
+    // parser has a separate gap in that reading, but must not bind it as a
+    // plural-player subject.
+    assert_eq!(
+        kaboom.abilities[0].multi_target,
+        Some(MultiTargetSpec::unlimited(0))
+    );
+
+    for card in [hope, huddle, wheel, varragoth, kaboom] {
+        for root in &card.abilities {
+            let mut node = Some(root);
+            while let Some(ability) = node {
+                assert!(!matches!(
+                    ability.player_scope,
+                    Some(PlayerFilter::DeclaredPlayers { .. })
+                ));
+                node = ability.sub_ability.as_deref();
+            }
+        }
+    }
+}

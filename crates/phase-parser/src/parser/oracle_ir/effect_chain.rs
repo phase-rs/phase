@@ -1065,6 +1065,12 @@ pub(crate) struct ClauseIr {
 }
 
 impl ClauseIr {
+    pub(crate) fn declared_group(&self) -> Option<ChosenGroupId> {
+        self.declares_chosen_clause
+            .map(|id| ChosenGroupId(id.0))
+            .or(self.declared_player_group)
+    }
+
     pub(crate) fn incoming_link(
         &self,
         previous: Option<ClauseBoundary>,

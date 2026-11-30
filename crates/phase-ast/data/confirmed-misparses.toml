@@ -1925,7 +1925,6 @@ face = [
   { key = "scent of ivy", class = "dropped_qualifier", clauses = ["Reveal any number of green cards in your hand."] },
   { key = "scent of jasmine", class = "dropped_qualifier", clauses = ["Reveal any number of white cards in your hand."] },
   { key = "scent of nightshade", class = "dropped_qualifier", clauses = ["Reveal any number of black cards in your hand."] },
-  { key = "scheming symmetry", class = "wrong_player", clauses = ["Each of them searches their library for a card, then shuffles and puts that card on top."] },
   { key = "scholar of new horizons", class = "extra_effect", clauses = ["If an opponent controls more lands than you, you may put that card onto the battlefield tapped.", "If you don't put the card onto the battlefield, put it into your hand."] },
   { key = "scholar of the lost trove", class = "condition_wrong", clauses = ["If an instant or sorcery spell cast this way would be put into your graveyard, exile it instead."] },
   { key = "scientist supreme of a.i.m.", class = "dropped_qualifier", clauses = ["Pay 2 life: Copy target activated or triggered ability you control from an artifact source."] },
