@@ -49993,8 +49993,8 @@ fn damage_each_player_non_self_negative_guards_with_reach_guards() {
     let pain_trig = pain
         .triggers
         .iter()
-        .find(|t| t.mode == TriggerMode::DamageDone)
-        .expect("Pain for All DamageDone trigger");
+        .find(|t| t.mode == TriggerMode::DamageReceived)
+        .expect("Pain for All DamageReceived trigger");
     let pain_body = pain_trig.execute.as_deref().expect("Pain for All body");
     assert_no_unimplemented(pain_body);
     assert!(
