@@ -1061,9 +1061,9 @@ fn formats_with_no_legal_chooser_still_read_the_choice() {
     );
 
     // The built face has no printings, so no uncommon one: The Prismatic Piper is no Pauper
-    // Commander commander, as it is not in print either. Llanowar Elves fits the green it
-    // chose. The summary twin refuses at eligibility before its identity check, so only the
-    // full validator discriminates here.
+    // Commander commander, and no printing of it is uncommon either. Llanowar Elves fits the
+    // green it chose. The summary twin refuses at eligibility before its identity check, so
+    // only the full validator discriminates here.
     let pauper_reason = format!(
         "Pauper Commander commander must be an uncommon creature, Vehicle, or Spacecraft: {PIPER}"
     );
