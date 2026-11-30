@@ -60,7 +60,7 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipRun,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
     ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
@@ -18897,7 +18897,10 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 }
 
 /// CR 705: Try to parse "if you win the flip, [effect]" / "if you lose the flip,
-/// [effect]" from Oracle text. Returns `(is_win, effect_text)`.
+/// [effect]" from Oracle text. Returns the typed outcome (`CoinFlipResult::Won`
+/// or `CoinFlipResult::Lost`) and the effect text in its original case. The head
+/// grammar is `conditions::parse_coin_flip_branch_head`, the single authority
+/// the chain splitter also reads.
 ///
 /// Only the "if you win/lose the flip" wording is matched here. This phrasing is
 /// part of the same one-shot resolution as the flip itself (Krark, the
@@ -18912,20 +18915,9 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 /// effect resolves — rather than running inline during the flip's resolution.
 /// `try_parse_reflexive_coin_flip_branch` owns that "when" wording and lowers it
 /// to a `CreateDelayedTrigger`; this function is strictly the inline-fold path.
-pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(bool, &str)> {
-    const WIN: &str = "if you win the flip, ";
-    const LOSE: &str = "if you lose the flip, ";
-    if let Some(prefix) = text.get(..WIN.len()) {
-        if prefix.eq_ignore_ascii_case(WIN) {
-            return Some((true, &text[WIN.len()..]));
-        }
-    }
-    if let Some(prefix) = text.get(..LOSE.len()) {
-        if prefix.eq_ignore_ascii_case(LOSE) {
-            return Some((false, &text[LOSE.len()..]));
-        }
-    }
-    None
+pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(CoinFlipResult, &str)> {
+    let lower = text.to_lowercase();
+    nom_on_lower(text, &lower, super::conditions::parse_coin_flip_branch_head)
 }
 
 /// CR 603.12: Parse the reflexive coin-flip-result trigger wording
