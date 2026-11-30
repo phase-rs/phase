@@ -23,12 +23,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TapStateChange, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::loop_period_remade_token_source::take_recorded;
+use crate::loop_period_remade_token_source::{repetitions, take_recorded};
 use crate::support::shared_card_db;
 
 const SCUTE: &str = "Scute Swarm";
@@ -560,38 +561,65 @@ fn a_doubled_self_copy_is_counted_from_the_copies_it_made() {
     assert_eq!(offered_count(board.state()), Some(IterationCount::Fixed(7)));
 }
 
+/// The TokenCreated events of each repetition a take's events record.
+fn created_per_repetition(events: &[GameEvent]) -> Vec<usize> {
+    repetitions(events)
+        .iter()
+        .map(|events| {
+            (events.iter())
+                .filter(|event| matches!(event, GameEvent::TokenCreated { .. }))
+                .count()
+        })
+        .collect()
+}
+
+/// Both legs of [`take_both_ways`]: the end state and the TokenCreated events per recorded
+/// repetition.
+type Legs = [(GameState, Vec<usize>); 2];
+
 /// A take of `count` from `offer`, batched with its performed repetitions captured, and the same
 /// take performed repetition by repetition.
-fn take_both_ways(
-    offer: &GameState,
-    count: u32,
-) -> (GameState, GameState, TakeCostRecord, Vec<RepetitionCapture>) {
+fn take_both_ways(offer: &GameState, count: u32) -> (Legs, TakeCostRecord, Vec<RepetitionCapture>) {
     reset_take_cost();
     take_repetition_captures();
     arm_repetition_capture();
     let mut batched = offer.clone();
-    take_recorded(&mut batched, count);
+    let batched_created = created_per_repetition(&take_recorded(&mut batched, count).events);
     let captures = take_repetition_captures();
     let [record]: [TakeCostRecord; 1] = take_cost_records()
         .try_into()
         .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
     let mut performed = offer.clone();
-    {
+    let performed_created = {
         let _every = PerformEveryRepetition::enter();
-        take_recorded(&mut performed, count);
-    }
-    (batched, performed, record, captures)
+        created_per_repetition(&take_recorded(&mut performed, count).events)
+    };
+    (
+        [(batched, batched_created), (performed, performed_created)],
+        record,
+        captures,
+    )
 }
 
-/// A1 (R2): from the offer of `board`, a take of `count` measures two repetitions, applies the
-/// middle `count − 3` in closed form and performs the last, and reaches what performing all of
-/// them reaches. Every Scute trigger makes `factor − 1` copies that carry the trigger (CR 707.2),
-/// each its own object (CR 111.1), so a repetition multiplies the Scutes by `factor`.
-fn assert_take_applies(mut board: Board, order: Order, count: u32, factor: usize) {
+/// A1 + A2 (R2): from the offer of `board`, a take of `count` measures two repetitions, applies
+/// the middle `count − 3` in closed form and performs the last, and reaches what performing all
+/// of them reaches. Every Scute trigger makes `factor − 1` copies that carry the trigger
+/// (CR 707.2), each its own object (CR 111.1), so a repetition multiplies the Scutes by `factor`.
+/// Each leg records its first and last repetition's TokenCreated events, `created`: the last
+/// batched one performs members 1 and 2 of its run and tallies the rest, which emit none (D6),
+/// and only it does (K3).
+fn assert_take_applies(
+    mut board: Board,
+    order: Order,
+    count: u32,
+    factor: usize,
+    created: [[usize; 2]; 2],
+) {
     assert_eq!(board.repetition(order), Stop::Offer);
     let offer = board.state().clone();
     let at_offer = named(&offer, SCUTE);
-    let (batched, performed, record, captures) = take_both_ways(&offer, count);
+    let ([(batched, batched_created), (performed, performed_created)], record, captures) =
+        take_both_ways(&offer, count);
     let applied = count - 3;
     assert_eq!((record.applied, captures.len()), (applied, 3));
     let measured = &captures[1].end;
@@ -610,9 +638,12 @@ fn assert_take_applies(mut board: Board, order: Order, count: u32, factor: usize
         (taken, taken)
     );
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+    assert_eq!([batched_created, performed_created], created.map(Vec::from));
 }
 
-/// A1-G: two Scutes at the offer, 128 after a take of six.
+/// A1-G + A2-G: two Scutes at the offer, 128 after a take of six. The last repetition's run is
+/// 2·2⁵ = 64 Scute triggers, each its own stack object (CR 117.4): 64 copies performed, 2 when
+/// tallied. Member 1 is the newest copy, so no tallied member shares its source.
 #[test]
 fn a_doubling_take_applies_its_middle_repetitions() {
     assert_take_applies(
@@ -620,11 +651,13 @@ fn a_doubling_take_applies_its_middle_repetitions() {
         Order::Printed,
         6,
         2,
+        [[2, 2], [2, 64]],
     );
 }
 
-/// A1-DS: Doubling Season makes each Scute trigger create two copies (CR 614.1a), so three Scutes
-/// at the offer are 729 after a take of five.
+/// A1-DS + A2-DS + K3: Doubling Season makes each Scute trigger create two copies (CR 614.1a), so
+/// three Scutes at the offer are 729 after a take of five. The first measured repetition's run of
+/// 3 makes 6 copies on both legs; the last's run of 3·3⁴ = 243 makes 486 performed, 4 tallied.
 #[test]
 fn a_tripling_take_applies_its_middle_repetitions() {
     assert_take_applies(
@@ -632,6 +665,7 @@ fn a_tripling_take_applies_its_middle_repetitions() {
         Order::Printed,
         5,
         3,
+        [[6, 4], [6, 486]],
     );
 }
 
@@ -645,6 +679,7 @@ fn a_take_whose_copies_need_the_returning_land_applies_its_middle_repetitions() 
         Order::ScuteFirst,
         6,
         2,
+        [[2, 2], [2, 64]],
     );
 }
 
@@ -698,4 +733,61 @@ fn a_sacrificed_source_still_copies_and_counts_in_the_run() {
     assert!(!end.objects.contains_key(&victim));
     assert_eq!(named(end, SCUTE), 2 - 1 + 2);
     assert_eq!(predicted_run_for_tests(&start, end), Some((2, 1)));
+}
+
+/// The take of `count` on board G from its offer of two Scutes: Scutes and objects gained, the
+/// take's record as `(count, delivered, cycles, applied)`, and its per-repetition TokenCreated
+/// events.
+fn take_on_g(count: u32) -> (usize, usize, (u32, u32, usize, u32), Vec<usize>) {
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let offer = board.state().clone();
+    assert_eq!(named(&offer, SCUTE), 2);
+    reset_take_cost();
+    let mut taken = offer.clone();
+    let created = created_per_repetition(&take_recorded(&mut taken, count).events);
+    let records = take_cost_records();
+    let record = records.last().expect("the take is recorded");
+    (
+        named(&taken, SCUTE),
+        taken.objects.len() - offer.objects.len(),
+        (
+            record.count,
+            record.delivered,
+            record.cycles.len(),
+            record.applied,
+        ),
+        created,
+    )
+}
+
+/// K2: a take of nine on board G delivers every repetition, though its last one's run is
+/// 2·2⁸ = 512 Scute triggers (CR 117.4): 2·2⁹ = 1 024 Scutes, each copy its own object
+/// (CR 707.2, CR 111.1). Two repetitions are measured, six applied and the last performed with
+/// members 3..512 tallied, so its record carries 2 TokenCreated. The offered `Fixed(12)` is not
+/// taken here for its debug cost; the derivation is the same.
+#[test]
+fn a_large_doubling_take_delivers_every_repetition() {
+    let (scutes, gained, record, created) = take_on_g(9);
+    assert_eq!(
+        (scutes, gained, record),
+        (1024, 2 * (2usize.pow(9) - 1), (9, 9, 3, 6))
+    );
+    assert_eq!(created, vec![2, 2]);
+}
+
+/// K2-P: the same board's take of eight with every repetition performed (no tally guard
+/// (`TallyingOccurrences`); the take guard holds) drains its last run of 2·2⁷ = 256 Scute triggers
+/// whole, each resolving when both seats pass (CR 117.4): 2·2⁸ = 512 Scutes.
+#[test]
+fn a_performed_doubling_take_drains_its_last_run() {
+    let (scutes, gained, record, created) = {
+        let _every = PerformEveryRepetition::enter();
+        take_on_g(8)
+    };
+    assert_eq!(
+        (scutes, gained, record),
+        (512, 2 * (2usize.pow(8) - 1), (8, 8, 8, 0))
+    );
+    assert_eq!(created, vec![2, 256]);
 }

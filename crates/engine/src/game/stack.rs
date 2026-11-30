@@ -1,5 +1,6 @@
-use crate::analysis::repetition_delta::position_eq;
+use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::period_batch::{apply_slice_settling, with_tally, Settles};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
@@ -4349,6 +4350,9 @@ pub fn resolve_next_with_limit(
         .pending_trigger_entry
         .is_some_and(|pending| state.stack.back().map(|e| e.id) == Some(pending));
     if !pending_top {
+        if let Some(consumed) = tally_occurrences(state, events) {
+            return consumed;
+        }
         if let Some(consumed) = inert_noop_run_len(state) {
             let consumed = consumed.min(max_consumed);
             if consumed >= 2 {
@@ -4694,11 +4698,7 @@ fn resolve_bulk_token_run(
     if state.pending_cast.is_some() || !bulk_checkpoint_carriers_are_empty(state) {
         return None;
     }
-    let StackEntryKind::TriggeredAbility { ability, .. } = &state.stack.back()?.kind else {
-        return None;
-    };
-    let run_members = run_member_abilities(state, run_len)?;
-    if !effects::admits_bulk_token_run(state, ability, &run_members) {
+    if !admits_token_run(state, run_len) {
         return None;
     }
     let mut members = capture_batch_members(state, run_len);
@@ -4739,6 +4739,94 @@ fn resolve_bulk_token_run(
     Some(consumed)
 }
 
+/// Whether Layer B admits the top `run_len` entries as one token run
+/// (`effects::admits_bulk_token_run`).
+fn admits_token_run(state: &GameState, run_len: u32) -> bool {
+    let Some(StackEntryKind::TriggeredAbility { ability, .. }) =
+        state.stack.back().map(|e| &e.kind)
+    else {
+        return false;
+    };
+    run_member_abilities(state, run_len)
+        .is_some_and(|members| effects::admits_bulk_token_run(state, ability, &members))
+}
+
+/// D6: how far a guarded repetition's self-multiplying run has been taken, across the
+/// resolver's calls (`period_batch::with_tally`).
+pub(crate) enum OccurrenceTally {
+    /// No run captured yet.
+    Idle,
+    /// Member 1's call captured the run, in resolution order.
+    Captured(Vec<CapturedBatchMember>),
+    /// Member 2 resolved from `start`, its resolution writing the journal to `resolved`.
+    Measured {
+        run: Vec<CapturedBatchMember>,
+        start: Box<GameState>,
+        resolved: JournalLengths,
+    },
+    /// The run was tallied or refused; the rest resolves one entry at a time.
+    Spent,
+}
+
+/// D6: under the take's tally guard, performs members 1 and 2 of an admitted run of three or
+/// more and applies members 3..m from member 2's live part; the consumed count, or `None` when
+/// the ordinary path resolves the top.
+fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<u32> {
+    let tally = with_tally(|tally| std::mem::replace(tally, OccurrenceTally::Spent))?;
+    let top_is = |run: &[CapturedBatchMember], at: usize| {
+        run.get(at)
+            .is_some_and(|member| top_matches_captured_member(state, member))
+    };
+    let (next, consumed) = match tally {
+        OccurrenceTally::Idle => {
+            match batch_run_len(state).filter(|&len| len >= 3 && admits_token_run(state, len)) {
+                Some(len) => (
+                    OccurrenceTally::Captured(capture_batch_members(state, len)),
+                    None,
+                ),
+                None => (OccurrenceTally::Idle, None),
+            }
+        }
+        OccurrenceTally::Captured(run) if top_is(&run, 1) => {
+            let start = Box::new(state.clone());
+            let consumed = resolve_top(state, events);
+            let resolved = JournalLengths::of(&state.resolved_rules_journal);
+            let measured = OccurrenceTally::Measured {
+                run,
+                start,
+                resolved,
+            };
+            (measured, Some(consumed))
+        }
+        // CR 732.2c + CR 111.1: the accepted shortcut takes these resolutions; each tallied token
+        // is still its own object.
+        OccurrenceTally::Measured {
+            run,
+            start,
+            resolved,
+        } if top_is(&run, 2) => {
+            let members: Vec<StackEntry> = run[2..].iter().map(|m| m.entry.clone()).collect();
+            let consumed = tally_members(&start, resolved, state, &run[1].entry, &members)
+                .and_then(|slice| {
+                    let mut tallied = state.clone();
+                    apply_slice_settling(&mut tallied, &slice, Settles::AtEachPoint, |_| {})
+                        .ok()
+                        .map(|()| tallied)
+                })
+                .and_then(|tallied| {
+                    *state = tallied;
+                    u32::try_from(members.len()).ok()
+                });
+            (OccurrenceTally::Spent, consumed)
+        }
+        OccurrenceTally::Captured(_)
+        | OccurrenceTally::Measured { .. }
+        | OccurrenceTally::Spent => (OccurrenceTally::Spent, None),
+    };
+    with_tally(|tally| *tally = next);
+    consumed
+}
+
 fn authorized_batch_limit(state: &GameState, requested: Option<u32>) -> u32 {
     let Some(requested) = requested.filter(|limit| *limit > 1) else {
         return 1;
@@ -4760,7 +4848,7 @@ enum InertTriggerBatchPipelineInvariant {
 /// proof cannot accidentally validate an entry after its paid or trigger-event
 /// facts have been replaced by another entry with the same object id.
 #[derive(Clone, PartialEq)]
-struct CapturedBatchMember {
+pub(crate) struct CapturedBatchMember {
     entry: StackEntry,
     paid_facts: Option<StackPaidSnapshot>,
     trigger_event_batch: Option<Vec<GameEvent>>,

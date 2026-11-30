@@ -27,7 +27,7 @@ use crate::game::engine::{
     clear_frame_bookkeeping, counted_offer, derived_fodder_class, has_no_loss_axis,
     minted_battlefield_ids, object_decision_source, period_sign_check, pinnable_mana_color,
     pinned_decisions_to_points, proliferate_pins, relieved_period_delta, replay_bounded_offer,
-    PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
+    PeriodSign, PublicFinalizeMode, SimulationProbeGuard, MAX_OBJECT_GROWTH,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
@@ -1866,7 +1866,23 @@ fn replay_cycle_ordered(
     // The stack entries no target credit may come from: those standing at the last priority
     // beat, and each entry whose targets a prompt asked for.
     let mut seen: Vec<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
-    for beat in 0..CYCLE_BEATS {
+    let take = crate::game::engine_casting::in_confirmed_take();
+    let passers = seats(replay).len();
+    let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
+    let mut pushed = 0;
+    for beat in 0.. {
+        if take {
+            // Entries are pushed on top, so the new ones are those above the newest one seen.
+            pushed += (replay.stack.iter().rev())
+                .take_while(|entry| stacked.insert(entry.id))
+                .count();
+        }
+        // CR 117.4 + CR 732.2c: a take's repetition (the take guard holds) also passes priority
+        // once per seat for each entry it puts on the stack, up to `MAX_OBJECT_GROWTH` entries, so
+        // draining them never ends it partway.
+        if beat >= CYCLE_BEATS + passers * pushed.min(MAX_OBJECT_GROWTH) {
+            break;
+        }
         if replay.game_end.is_some() || !end.admits(start, replay) {
             return Err(OfferRefusal::NoRecurrence);
         }

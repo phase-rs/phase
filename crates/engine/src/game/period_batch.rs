@@ -19,6 +19,7 @@ use crate::game::extremum::record_extremum_reads;
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
 use crate::game::play_trace::PeriodReach;
+use crate::game::stack::OccurrenceTally;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, SettleWitness};
 use crate::types::mana::ManaUnit;
@@ -525,6 +526,31 @@ fn performs_every_repetition() -> bool {
     false
 }
 
+thread_local! {
+    static TALLY: std::cell::RefCell<Option<OccurrenceTally>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// D6: while held, the stack's resolver tallies a self-multiplying run of the repetition.
+struct TallyingOccurrences(Option<OccurrenceTally>);
+
+impl TallyingOccurrences {
+    fn enter() -> Self {
+        Self(TALLY.with(|tally| tally.replace(Some(OccurrenceTally::Idle))))
+    }
+}
+
+impl Drop for TallyingOccurrences {
+    fn drop(&mut self) {
+        TALLY.with(|tally| *tally.borrow_mut() = self.0.take());
+    }
+}
+
+/// The held guard's run state, or `None` outside the guard.
+pub(crate) fn with_tally<R>(read: impl FnOnce(&mut OccurrenceTally) -> R) -> Option<R> {
+    TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))
+}
+
 /// A performance in progress: its count, its last repetition, and the record it writes.
 struct Performing<'p, 'a> {
     repetition: &'p Repetition<'a>,
@@ -761,13 +787,13 @@ pub(crate) fn perform(
                     .map_or(u32::MAX, |boundary| boundary - next)
             }))
             .min(repetition_budget(state, first, growth, None));
-        let k = match apply_to_breakpoint(&delta, state, horizon) {
-            Batched::Applied(k) => k,
+        let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
+            Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
             // CR 732.2a: a member that cannot be re-based for any reason but its key or a
             // crossing ends batching once the members before it apply.
             Batched::Ended(k) => {
                 batching = false;
-                k
+                (k, false)
             }
             Batched::Refused => {
                 batching = false;
@@ -777,6 +803,7 @@ pub(crate) fn perform(
         if k >= 1 {
             run.applied(k);
         }
+        let _tally = tallies.then(TallyingOccurrences::enter);
         if !run.one_after(state, &mut last) {
             break;
         }

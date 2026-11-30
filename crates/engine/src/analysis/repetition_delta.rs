@@ -1165,7 +1165,7 @@ fn debug_fields(text: &str) -> BTreeMap<&str, Vec<&str>> {
 }
 
 /// The journal records one repetition appended, in journal order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RepetitionSlice {
     pub entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     pub nodes: im::Vector<SettlementNode>,
@@ -8315,6 +8315,18 @@ pub(crate) struct MemberBinding {
 }
 
 impl MemberBinding {
+    /// The binding `entry`'s trigger was pushed with (USER ruling (ii)).
+    fn of_entry(entry: &StackEntry) -> Option<Self> {
+        let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind else {
+            return None;
+        };
+        Some(Self {
+            source: ability.trigger_source.clone()?,
+            definition: ability.trigger_definition_ref.clone(),
+            index: ability.ability_index,
+        })
+    }
+
     fn id(&self) -> ObjectId {
         self.source.identity.reference.object_id
     }
@@ -8417,13 +8429,10 @@ fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunM
         .into_iter()
         .map(|removal| {
             let (entry, _) = removed(removal)?;
-            let (push, ability) = slice.entries.iter().enumerate().find_map(|(at, e)| {
+            let (push, binding) = slice.entries.iter().enumerate().find_map(|(at, e)| {
                 match e.command.as_ref()? {
                     ResolvedRulesCommand::StackPush(push) if push.entry.id == entry => {
-                        match &push.entry.kind {
-                            StackEntryKind::TriggeredAbility { ability, .. } => Some((at, ability)),
-                            _ => None,
-                        }
+                        Some((at, MemberBinding::of_entry(&push.entry)?))
                     }
                     _ => None,
                 }
@@ -8432,11 +8441,7 @@ fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunM
                 push,
                 removal,
                 entry,
-                binding: MemberBinding {
-                    source: ability.trigger_source.clone()?,
-                    definition: ability.trigger_definition_ref.clone(),
-                    index: ability.ability_index,
-                },
+                binding,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -9303,7 +9308,23 @@ impl Template {
         places: &Places,
         mover: &Mover<'_>,
     ) -> Option<RepetitionSlice> {
-        let s0 = &self.start;
+        Self::move_records(
+            &self.start,
+            [&self.stepped, &self.start_footprint],
+            records,
+            places,
+            mover,
+        )
+    }
+
+    /// [`Template::moved`] from `s0`, whose predecessor's and own footprints are `measured`.
+    fn move_records(
+        s0: &GameState,
+        measured: [&Footprint; 2],
+        records: &RepetitionSlice,
+        places: &Places,
+        mover: &Mover<'_>,
+    ) -> Option<RepetitionSlice> {
         let mut moved = records.clone();
         for (entry, own) in moved.entries.iter_mut().zip(&places.entries) {
             let marks = recorded_marks(entry);
@@ -9331,7 +9352,7 @@ impl Template {
             &side,
             [records, &moved],
             &side.ids,
-            [&self.stepped, &self.start_footprint],
+            measured,
             [predecessor, live],
             [s0, mover.destination.start],
         )
@@ -9569,6 +9590,80 @@ fn members(
         ))
     });
     Some(members)
+}
+
+/// D6: members 3.. of a run (`members`, resolution order) from member 2's live part, its journal
+/// from its resolve call (`start`) to member 3's (`now`), the last cut at what member 2's
+/// resolution wrote (`resolved`). `None` when the part touches mana or a member cannot move.
+pub(crate) fn tally_members(
+    start: &GameState,
+    resolved: JournalLengths,
+    now: &GameState,
+    template: &StackEntry,
+    members: &[StackEntry],
+) -> Option<RepetitionSlice> {
+    let from = JournalLengths::of(&start.resolved_rules_journal);
+    let part = RepetitionSlice::appended(&now.resolved_rules_journal, from);
+    if !part.produced.is_empty() || !part.spent.is_empty() {
+        return None;
+    }
+    let (before, after) = (levels(start), levels(now));
+    let at = |n: usize| (0..n).map(|o| Place::Member(Part::Block, 1, o)).collect();
+    let places = Places {
+        entries: at(part.entries.len()),
+        nodes: at(part.nodes.len()),
+        settles: at(part.settles.len()),
+    };
+    let footprint = Footprint::of(start, 0);
+    let destination = Destination {
+        start: now,
+        footprints: [footprint.clone(), footprint.clone()],
+    };
+    let named = MemberBinding::of_entry(template)?;
+    let items = [Item::Member(Part::Block, 1), Item::Member(Part::Block, 2)];
+    let mut tallied = RepetitionSlice::default();
+    for (index, entry) in members.iter().enumerate() {
+        // D6: member 2's live part, moved one member per step; each minted value moves by the
+        // members before it.
+        let step = index as i128 + 1;
+        let law = Law {
+            start: before.clone(),
+            added: (after.iter())
+                .map(|(key, to)| ((Part::Block, *key), step * (to - level(&before, *key))))
+                .collect(),
+            carried: BTreeMap::new(),
+            drawn: BTreeMap::new(),
+            fit: BTreeMap::new(),
+            serial: (0, 0),
+        };
+        let to = MemberBinding::of_entry(entry)?;
+        let mover = Mover {
+            law: &law,
+            items: [&items[..1], &items],
+            member: 2,
+            renamed: Some((&named, &to)),
+            destination: &destination,
+        };
+        let mut moved =
+            Template::move_records(start, [&footprint, &footprint], &part, &places, &mover)?;
+        // The entry was pushed before the part began, so no record drew it.
+        write_bound(
+            |f| moved.operands(&mut |o| f(o)),
+            &[],
+            &to,
+            &[(template.id, entry.id)],
+            None,
+        )?;
+        if index + 1 == members.len() {
+            moved.entries.truncate(resolved.entries - from.entries);
+            moved.nodes.truncate(resolved.nodes - from.nodes);
+            moved.settles.truncate(resolved.settles - from.settles);
+        }
+        tallied.entries.append(moved.entries);
+        tallied.nodes.append(moved.nodes);
+        tallied.settles.append(moved.settles);
+    }
+    Some(tallied)
 }
 
 /// D3′: certifies `frames` as a multiplying pair (CR 707.2). Each slice has one run, the second
