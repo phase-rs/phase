@@ -3335,7 +3335,7 @@ fn handle_replacement_choice_inner(
                 // Mirrors the synchronous Prevented arm of the token resolver
                 // (`token::resolve_with_host_override`). Reached today when Esix, Fractal Bloom's
                 // offer is accepted with no other creature to copy (an engine path; that offer
-                // itself is a known defect, filed separately).
+                // itself is a known defect, #11498).
                 state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute

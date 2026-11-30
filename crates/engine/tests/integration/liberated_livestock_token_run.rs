@@ -86,7 +86,7 @@ const HALLOWED_MOONLIGHT: &str =
 // The instrument
 // ---------------------------------------------------------------------------
 
-/// The consumer the parser is chartered to produce for Livestock's second
+/// The consumer the parser is expected to produce for Livestock's second
 /// sentence: the production parse of [`PUT_AURA`], iterated once per member of
 /// the creation's published population (the unbound sentinel set, bound at
 /// resolution), forwarding the moved Aura into an `Attach` onto the member.
@@ -1746,7 +1746,7 @@ fn r9n_reveal_before_token_run_is_not_the_population() {
         "Grizzly Bears is P0's whole library"
     );
 
-    // Reach guard (U-d): the parse carries the per-token consumer, of the
+    // Reach guard: the parse carries the per-token consumer, of the
     // same shape as Liberated Livestock's own.
     let execute = runner.state().objects[&source].base_trigger_definitions[0]
         .execute
