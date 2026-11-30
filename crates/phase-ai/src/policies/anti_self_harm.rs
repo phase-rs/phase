@@ -1449,7 +1449,7 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
             // from sources with the protected quality. Targeting a creature with
             // protection from the spell's qualities wastes the spell entirely.
             if let Some(source) = ctx.source_object() {
-                if keywords::protection_prevents_from(object, source) {
+                if keywords::protection_prevents_from(ctx.state, object, source) {
                     score -= 100.0;
                 }
             }

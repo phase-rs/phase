@@ -980,6 +980,12 @@ pub enum ProtectionTarget {
     /// ability per member color, expanded when the grant is applied
     /// (`game::keywords::resolve_granted_protection`).
     EachColor(ProtectionColorSet),
+    /// CR 702.16a + CR 701.54b: "protection from Ring-bearers" — the quality is
+    /// the Ring-bearer designation, which a permanent holds for a player
+    /// (`GameState::ring_bearer`), not one of its characteristics. Matched
+    /// against game state when protection is checked, so it follows the
+    /// designation as it moves (CR 701.54a).
+    RingBearers,
 }
 
 /// CR 702.16i: a set of colors that "protection from each [set]" expands over.
@@ -992,6 +998,12 @@ pub enum ProtectionColorSet {
     /// CR 702.16i + CR 611.3a + CR 109.5: current colors of permanents
     /// controlled by the granting static ability's current controller.
     AmongPermanentsYouControl,
+    /// CR 702.16i + CR 608.2h: the colors of the object a resolving effect
+    /// refers to ("each of that creature's colors"). The referent is read once,
+    /// when the effect is applied, from its last known information if it has
+    /// left the zone it was in; a grant outside a resolving effect has no
+    /// referent and protects from nothing.
+    ColorsOf(TargetFilter),
 }
 
 /// CR 105.2 + CR 105.4 (Matt R8-F1): the resolved color-count quality of a
@@ -1055,6 +1067,8 @@ pub enum MatchedProtectionQuality {
     /// `CardSubtype`/`Filter` fingerprint precedent. The discriminant keeps
     /// the name domain disjoint from every other fingerprint domain.
     ChosenName(u64),
+    /// CR 702.16a + CR 701.54b: "protection from Ring-bearers".
+    RingBearers,
 }
 
 impl MatchedProtectionQuality {
@@ -1118,11 +1132,12 @@ impl MatchedProtectionQuality {
                 8,
             ),
             MatchedProtectionQuality::ChosenName(fingerprint) => (fingerprint, 9),
+            MatchedProtectionQuality::RingBearers => (0, 10),
         }
     }
 
     /// CR 616.1 (Matt R10-F1): the virtual-candidate rid parts for this
-    /// quality — the variant discriminant (selects one of the ten
+    /// quality — the variant discriminant (selects one of the eleven
     /// `PROTECTION_REPLACEMENT_SOURCE_*` sentinels) plus the minor word
     /// (rides whole in the rid index). Shares the ordinal table with
     /// [`sort_words`](Self::sort_words) so the two can never disagree.
@@ -1198,6 +1213,7 @@ impl MatchedProtectionQuality {
                 _ => None,
             },
             9 => Some(MatchedProtectionQuality::ChosenName(minor)),
+            10 if minor == 0 => Some(MatchedProtectionQuality::RingBearers),
             _ => None,
         }
     }
@@ -4068,6 +4084,8 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
         "that player" => ProtectionTarget::FromPlayer(super::ability::ControllerRef::TargetPlayer),
         // CR 702.16j: "protection from everything" — typed variant, not stringly-typed
         "everything" => ProtectionTarget::Everything,
+        // CR 701.54b: "protection from Ring-bearers" names a designation.
+        "ring-bearers" => ProtectionTarget::RingBearers,
         // CR 702.16k: "protection from each of your opponents" (Figure of
         // Fable's Avatar form) and its phrasings — protection from every
         // opponent of the protected permanent's controller.
@@ -4127,6 +4145,31 @@ fn parse_protection_color_set(s: &str) -> Option<ProtectionColorSet> {
     .parse(s)
     .ok()
     .map(|(_, set)| set)
+    .or_else(|| parse_protection_referent_colors(s))
+}
+
+/// CR 702.16i + CR 608.2c: "each of that creature's colors" / "each of that
+/// permanent's colors" — the colors of the object the enclosing ability
+/// already refers to, bound to the parent target. "That spell" and "its" are
+/// left untyped: they name a triggering spell or the protected object itself,
+/// which this referent does not cover. The demonstrative names an object
+/// an earlier instruction of the same ability chose, so the quality only
+/// appears inside a resolving effect, where it is latched
+/// (`effects::effect::snapshot_transient_modifications`); no printed static
+/// has such an antecedent.
+fn parse_protection_referent_colors(s: &str) -> Option<ProtectionColorSet> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    all_consuming(terminated(
+        preceded(
+            tag::<_, _, E<'_>>("each of that "),
+            terminated(alt((tag("creature"), tag("permanent"))), tag("'s colors")),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()
+    .map(|_| ProtectionColorSet::ColorsOf(TargetFilter::ParentTarget))
 }
 
 /// CR 702.16a + CR 202.3: Parse "mana value N or less/greater" into a
@@ -5737,6 +5780,42 @@ mod tests {
         );
     }
 
+    /// CR 701.54b: "protection from Ring-bearers" (Lord of the Nazgûl) names
+    /// the Ring-bearer designation, not a creature type that never matches.
+    #[test]
+    fn parse_protection_target_ring_bearers_is_the_designation() {
+        assert_eq!(
+            parse_protection_target("Ring-bearers"),
+            ProtectionTarget::RingBearers
+        );
+    }
+
+    /// CR 702.16i + CR 608.2c: "each of that creature's colors" (Éowyn,
+    /// Fearless Knight) and "each of that permanent's colors" (Samite Elder)
+    /// are the colors of the parent's referent. "That spell" (Opal Titan) and
+    /// "its" (Earnest Fellowship) name other referents and stay untyped.
+    #[test]
+    fn parse_protection_target_referent_colors() {
+        let referent =
+            ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(TargetFilter::ParentTarget));
+        for quality in [
+            "each of that creature's colors",
+            "each of that permanent's colors",
+            "each of that creature's colors.",
+        ] {
+            assert_eq!(parse_protection_target(quality), referent, "{quality}");
+        }
+        for quality in ["each of that spell's colors", "each of its colors"] {
+            assert!(
+                matches!(
+                    parse_protection_target(quality),
+                    ProtectionTarget::CardType(_)
+                ),
+                "{quality}"
+            );
+        }
+    }
+
     /// CR 702.16 + CR 205.2: "the chosen card type" / "chosen card
     /// type" parse to the runtime-resolved `ChosenCardType` variant. Plus the
     /// Blocker-C regression: the `Quality`/`CardType` fallthrough arms must
@@ -5884,6 +5963,7 @@ mod tests {
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
             MatchedProtectionQuality::ChosenName(0),
             MatchedProtectionQuality::ChosenName(u64::MAX),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let (discriminant, minor) = quality.replacement_rid_parts();
             assert_eq!(
@@ -5893,7 +5973,11 @@ mod tests {
             );
         }
         assert_eq!(
-            MatchedProtectionQuality::from_replacement_parts(10, 0),
+            MatchedProtectionQuality::from_replacement_parts(11, 0),
+            None
+        );
+        assert_eq!(
+            MatchedProtectionQuality::from_replacement_parts(10, 1),
             None
         );
         assert_eq!(MatchedProtectionQuality::from_replacement_parts(0, 5), None);
