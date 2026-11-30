@@ -151,7 +151,7 @@ fn stack_discards(state: &GameState) -> Vec<ObserverContext> {
             let events = state
                 .stack_trigger_event_batches
                 .get(&entry.id)
-                .map_or_else(|| trigger_event.as_slice(), Vec::as_slice);
+                .map_or(trigger_event.as_slice(), Vec::as_slice);
             (entry.source_id, entry.controller, discards(events))
         })
         .collect();
