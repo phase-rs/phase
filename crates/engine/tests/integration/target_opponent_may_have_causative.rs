@@ -7,9 +7,8 @@
 //! the declared target; no other opponent is asked or affected.
 //!
 //! Cards (printed, added through `add_real_card` on the curated card
-//! database): Synthetic Bane Stand-In (a fixture stand-in for Bane, Lord of
-//! Darkness's trigger shape; Bane's printed "equal or lesser toughness" put
-//! limit is not parsed, a pre-existing `dropped_qualifier`); Combustible
+//! database): Bane, Lord of Darkness (its printed "equal or lesser toughness"
+//! put limit is not parsed, a pre-existing `dropped_qualifier`); Combustible
 //! Gearhulk; Palantír of Orthanc; Terrapact Intimidator; Risk Factor. Tell Me
 //! What You See, the sixth member, lives in `tell_me_what_you_see_etb.rs`; its
 //! causative draw now checks the controller's draw allowance (CR 121.2b + CR
@@ -247,7 +246,7 @@ fn opponents_legal(legal: &[TargetRef]) -> bool {
         && !legal.contains(&TargetRef::Player(P0))
 }
 
-// ── Synthetic Bane Stand-In (Bane, Lord of Darkness shape) ────────────────
+// ── Bane, Lord of Darkness ─────────────────────────────────────────────────
 
 struct BaneBoard {
     runner: GameRunner,
@@ -259,17 +258,17 @@ struct BaneBoard {
     c2: ObjectId,
 }
 
-/// Synthetic Bane Stand-In, Grizzly Bears and a Mountain (Lightning Bolt's
+/// Bane, Lord of Darkness, Grizzly Bears and a Mountain (Lightning Bolt's
 /// printed {R}) under P0; P0 holds the printed bolt, two 2/2 creature cards
 /// (C0, C0b, so the put raises a choice) and a land; P1 and P2 each hold a 2/2
 /// creature card (C1, C2), so a hand-owner misreading shows up in the
-/// zone-choice candidates themselves. synthetic: Bane's printed toughness
-/// limit is not parsed (pre-existing dropped_qualifier), and no printed card
-/// needs this shape executable.
+/// zone-choice candidates themselves. Bane's printed "equal or lesser
+/// toughness" put limit is a pre-existing confirmed `dropped_qualifier` and is
+/// not asserted here; the 2/2 hand cards and the 2/2 Bears satisfy it anyway.
 fn bane_board(db: &CardDatabase, leylines: &[PlayerId]) -> BaneBoard {
     let mut scenario = three_players();
     scenario.add_basic_land(P0, ManaColor::Red);
-    scenario.add_real_card(P0, "Synthetic Bane Stand-In", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Bane, Lord of Darkness", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
     let c0 = scenario
@@ -618,8 +617,9 @@ fn palantir_two_counters_board(db: &CardDatabase, leylines: &[PlayerId]) -> (Gam
 /// loses life equal to the total mana value of those cards (CR 202.3): the
 /// milled card is "Palantír Library Top" with mana value 3, so the printed loss
 /// is 3 — Palantír of Orthanc's own {3} is not among the milled cards. The
-/// engine's tracked set also counts the source object and loses 6; the row pins
-/// that observed amount (the `palantír of orthanc` census row's defect).
+/// engine's tracked set also counts the source object and currently loses 6;
+/// the row asserts only the supported floor (>= 3), not that observed amount,
+/// so fixing the aggregate does not break it.
 #[test]
 fn palantir_decline_only_the_target_loses_life() {
     let Some(db) = shared_card_db() else {

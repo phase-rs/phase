@@ -680,11 +680,10 @@ fn harnfel_back_face_cast_grants_play_from_exile_this_turn() {
 /// H2 (priority-window MDFC face choice, CR 712.11b + CR 117.3c): P0 is active;
 /// P1 casts the real Birgi // Harnfel front face at P0's precombat main through
 /// Vedalken Orrery, choosing the front face. P0's Pyrostatic Pillar watches the
-/// cast. Head state (cf09ef8cda): GREEN guard — the auto-payment finalizer's
-/// drain places the targetless Pillar before the pass, so P1's own `Priority`
-/// survives. It becomes discriminating once U5a removes that drain; U3's
-/// `ModalFaceChoice` branch of the start-of-announcement derivation is what
-/// keeps it green.
+/// cast. This is a regression guard: the auto-payment finalizer's drain already
+/// places the targetless Pillar before the pass, so P1's own `Priority` survives
+/// at the pre-settlement state too. The `ModalFaceChoice` branch of the
+/// start-of-announcement derivation is what keeps it green.
 #[test]
 fn h2_a_priority_window_modal_face_choice_keeps_the_non_active_casters_seat() {
     let Some(db) = load_db() else { return };

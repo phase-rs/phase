@@ -12,8 +12,9 @@
 //! durable trigger-construction recipient is where the owed seat is carried.
 //!
 //! Oracle text below is verbatim from `data/mtgjson/AtomicCards.json`.
-//! Head state (cf09ef8cda): RED on the recipient — the completion-side drain
-//! opens Kaervek's target prompt with no recipient installed for the caster.
+//! The completion-side drain opens Kaervek's target prompt with no recipient
+//! installed for the caster; the settlement's recipient is what carries the
+//! caster's owed seat.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;

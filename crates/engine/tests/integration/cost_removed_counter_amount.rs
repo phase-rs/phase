@@ -5632,10 +5632,10 @@ fn for_each_group_of_n_never_reads_the_bare_count() {
 /// the non-active activation rules-legal (CR 606.3 otherwise confines loyalty
 /// abilities to the active player's main phase). The counter removal pauses on
 /// the optional replacement (CR 616.1), and the completion then queues Ajani
-/// Unrelenting's "Whenever you activate a loyalty ability" trigger. Head state
-/// (cf09ef8cda): RED — the epilogue completes the activation, the pass places
-/// Ajani's trigger, and the growth exit hands priority to active P1. After the
-/// settlement carries the announcer (U3), P0 keeps the seat.
+/// Unrelenting's "Whenever you activate a loyalty ability" trigger. The
+/// epilogue completes the activation, the pass places Ajani's trigger, and the
+/// growth exit would hand priority to active P1; the settlement carrying the
+/// announcer is what keeps P0's seat.
 #[test]
 fn h1_a_loyalty_activation_paused_on_its_counter_replacement_owes_the_non_active_player() {
     let mut scenario = replacement_board();

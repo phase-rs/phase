@@ -275,9 +275,8 @@ fn triggered_mana_resume_is_live(runner: &GameRunner) -> bool {
 /// plus the Wake echo's "one mana of any type that land produced" funds Opt on
 /// its own, so the engine settles the echo inline and the completion-side drain
 /// reaches Kaervek's targeted prompt first (the echo choice, if any, can only
-/// follow). Head state (cf09ef8cda): RED on the recipient — that drain installs
-/// none. After U5a the seat is P1's. The pool assertion (L3) pins the echo's
-/// production.
+/// follow). That drain installs no recipient, so the settlement must leave the
+/// seat with P1. The pool assertion (L3) pins the echo's production.
 #[test]
 fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
     let Some(db) = crate::support::shared_card_db() else {
@@ -322,10 +321,10 @@ fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
         })
         .expect("P1 announces Opt");
 
-    // Head behaviour (cf09ef8cda): the completion-side drain opens Kaervek's
-    // targeted prompt before the echo's colour choice when the base {G}{U}
-    // already funds Opt. A bonus-dependent payment (or a later settlement
-    // order) pauses on the echo first, so accept either order and drive it.
+    // The completion-side drain opens Kaervek's targeted prompt before the
+    // echo's colour choice when the base {G}{U} already funds Opt. A
+    // bonus-dependent payment (or a later settlement order) pauses on the echo
+    // first, so accept either order and drive it.
     for _ in 0..4 {
         match runner.state().waiting_for.clone() {
             WaitingFor::ChooseManaColor { player, .. } if player == P1 => {

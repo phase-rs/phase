@@ -477,8 +477,8 @@ fn t3b_the_ordinary_no_target_answer_keeps_the_non_active_casters_priority() {
     assert_stack_entry_has_no_targets(&runner, spell);
 }
 
-/// T4 (U3 discriminator): Doom Blade requires "target nonblack creature" and
-/// P1 owns the only creatures on the battlefield. P1's concession empties that
+/// T4 (CR 601.2c discriminator): Doom Blade requires "target nonblack creature"
+/// and P1 owns the only creatures on the battlefield. P1's concession empties that
 /// required declaration, so the rebuilt walk cannot exist at all —
 /// `build_target_slots_for_announcement` returns `Err`, not a non-empty optional
 /// set. The engine-fallback reversal must return the cast: no stack entry, no
@@ -1742,14 +1742,13 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
 // placement seam; the durable trigger-construction recipient is where the
 // announcer's owed seat is carried.
 //
-// Head state (cf09ef8cda), derived by reading and recorded per row:
-//   R2 / R2n / O2 / H3 / F2a / OT2 : RED on the recipient (the completion-side
-//     drain or the inline order prompt installs no recipient for the announcer;
-//     the final seat is the active player because the placed trigger's growth
-//     exit overwrites the completion's Priority).
-//   R2b / OT / MA / SR : GREEN guards (the pre-existing completion/departure
-//     path already returns the desired seat; they become discriminating once
-//     U5a removes the completion drain).
+// The rows below record how each route settles that seat:
+//   R2 / R2n / O2 / H3 / F2a / OT2 : the completion-side drain or the inline
+//     order prompt installs no recipient for the announcer, so the final seat
+//     is the active player because the placed trigger's growth exit overwrites
+//     the completion's Priority.
+//   R2b / OT / MA / SR : the pre-existing completion/departure path already
+//     returns the desired seat; these rows are regression guards.
 // ---------------------------------------------------------------------------
 
 /// Synthetic cast observer for rows that need a non-targetable watcher: Kaervek's

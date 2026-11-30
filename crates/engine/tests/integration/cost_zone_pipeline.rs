@@ -17022,8 +17022,8 @@ fn assert_kaervek_prompt_and_answer_keeps_p1(runner: &mut GameRunner, kaervek: O
 
 /// F1b (CR 605.4a + CR 608.2d + CR 117.3c): P0's `optional_for` triggered-mana
 /// observer pauses on the opponent's (P1, the caster's) `OpponentMayChoice`
-/// while P1 pays for Opt. Head state (cf09ef8cda): RED on the recipient — the
-/// completion drain opens Kaervek's prompt with none installed.
+/// while P1 pays for Opt. Without the settlement carrying the caster's seat,
+/// the completion drain opens Kaervek's prompt with no recipient installed.
 #[test]
 fn f1b_opponent_may_triggered_mana_completion_owes_the_caster() {
     let Some(db) = crate::support::shared_card_db() else {
@@ -17060,8 +17060,8 @@ fn f1b_opponent_may_triggered_mana_completion_owes_the_caster() {
 
 /// M1/OC (CR 605.4a + CR 608.2d + CR 117.3c): P0's `optional` triggered-mana
 /// observer pauses on its own `OptionalEffectChoice` while P1 pays for Opt.
-/// Head state (cf09ef8cda): RED on the recipient — the completion drain opens
-/// Kaervek's prompt with none installed.
+/// The completion drain opens Kaervek's prompt with no recipient installed, so
+/// the caster's owed seat is the settlement's responsibility.
 #[test]
 fn m1_optional_triggered_mana_completion_owes_the_caster() {
     let Some(db) = crate::support::shared_card_db() else {
