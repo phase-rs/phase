@@ -27,7 +27,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -185,11 +185,15 @@ fn pass_priority_until(runner: &mut GameRunner, target_player: PlayerId) {
 }
 
 fn resolve_top_entry_collecting_events(runner: &mut GameRunner) -> Vec<GameEvent> {
-    let initial_len = runner.state().stack.len();
-    assert!(initial_len > 0, "stack must be non-empty to resolve top");
+    let top_id = runner
+        .state()
+        .stack
+        .last()
+        .expect("stack must be non-empty to resolve top")
+        .id;
     let mut events = Vec::new();
     for _ in 0..32 {
-        if runner.state().stack.len() < initial_len {
+        if runner.state().stack.iter().all(|e| e.id != top_id) {
             return events;
         }
         match runner.state().waiting_for.clone() {
@@ -552,10 +556,9 @@ fn v4a_ingris_destroyed_attacker_uses_departed_lki_for_lifelink() {
     let _ingris = add_ingris(&mut scenario, P0);
     let hawk = scenario.add_real_card(P0, "Healer's Hawk", Zone::Battlefield, db);
     let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
-    scenario.with_mana_pool(
-        P1,
-        mana_units(&[ManaType::Colorless, ManaType::Black, ManaType::Black]),
-    );
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::Black);
+    }
 
     let mut runner = scenario.build();
     drive_to_declare_attackers(&mut runner);
@@ -612,7 +615,9 @@ fn v4b_ingris_blinked_attacker_reads_old_incarnation_exit_lki_not_new_object() {
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let lifelink_aura = scenario.add_real_card(P0, "Lifelink", Zone::Hand, db);
     let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
-    scenario.with_mana_pool(P0, mana_units(&[ManaType::White, ManaType::White]));
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
 
     let mut runner = scenario.build();
     runner.cast(lifelink_aura).target_object(bears).resolve();
@@ -1146,10 +1151,9 @@ fn v7_ingris_replacement_pause_resume_preserves_non_self_source_and_departed_lki
         let _furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
         let _armor = scenario.add_real_card(P1, "Urza's Armor", Zone::Battlefield, db);
         let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
-        scenario.with_mana_pool(
-            P1,
-            mana_units(&[ManaType::Colorless, ManaType::Black, ManaType::Black]),
-        );
+        for _ in 0..3 {
+            scenario.add_basic_land(P1, ManaColor::Black);
+        }
 
         let mut runner = scenario.build();
         drive_to_declare_attackers(&mut runner);
@@ -1413,10 +1417,20 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         scenario.with_counter(saga, CounterType::Lore, 2);
         scenario.add_card_to_library_top(P0, "Mountain");
         let nighthawk = scenario.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+        let _bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
 
         let mut runner = scenario.build();
         // CR 714.3c: entering PreCombatMain adds the 3rd lore counter and triggers Chapter III.
         runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(
+            runner.state().objects[&saga]
+                .counters
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0),
+            3,
+            "reach-guard: PreCombatMain turn-based action added the 3rd lore counter"
+        );
 
         match &runner.state().waiting_for {
             WaitingFor::TriggerTargetSelection {
@@ -1486,14 +1500,23 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         scenario.with_counter(saga, CounterType::Lore, 2);
         scenario.add_card_to_library_top(P0, "Mountain");
         let nighthawk = scenario.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+        let _bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
         let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
-        scenario.with_mana_pool(
-            P1,
-            mana_units(&[ManaType::Colorless, ManaType::Black, ManaType::Black]),
-        );
+        for _ in 0..3 {
+            scenario.add_basic_land(P1, ManaColor::Black);
+        }
 
         let mut runner = scenario.build();
         runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(
+            runner.state().objects[&saga]
+                .counters
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0),
+            3,
+            "reach-guard: PreCombatMain turn-based action added the 3rd lore counter"
+        );
         assert!(
             matches!(
                 runner.state().waiting_for,

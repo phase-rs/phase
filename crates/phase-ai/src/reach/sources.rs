@@ -1131,6 +1131,9 @@ mod tests {
             !self_result.reaches,
             "control: self-sourced DamageEachPlayer on red host is blocked by protection from red"
         );
-        assert_eq!(self_result.loss.controller_gain, Gain::Read(0));
+        assert_eq!(
+            self_result.loss.controller_gain,
+            Gain::Read(Linear::default())
+        );
     }
 }

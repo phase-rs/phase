@@ -49858,8 +49858,8 @@ fn damage_each_player_non_self_triggering_source_class_cards() {
     let perf_trig = performer
         .triggers
         .iter()
-        .find(|t| t.mode == TriggerMode::TurnedFaceUp)
-        .expect("Pyrotechnic Performer TurnedFaceUp trigger");
+        .find(|t| t.mode == TriggerMode::TurnFaceUp)
+        .expect("Pyrotechnic Performer TurnFaceUp trigger");
     let perf_body = perf_trig.execute.as_deref().expect("Performer body");
     assert_no_unimplemented(perf_body);
     assert!(
