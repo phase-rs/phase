@@ -2171,7 +2171,7 @@ mod pregame_color_choice_tests {
     /// in coverage until phase-rs/phase#5819 models it.
     ///
     /// Preservation: the unimplemented assertions hold before the marker exists, and fail if
-    /// the recognizer is wired into line dispatch or a coverage skip list.
+    /// the recognizer is wired into line dispatch.
     #[test]
     fn the_chosen_color_sentence_stays_unimplemented() {
         for face in class_faces() {
