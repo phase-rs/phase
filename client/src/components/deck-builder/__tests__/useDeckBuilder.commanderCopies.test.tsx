@@ -487,38 +487,81 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     });
   });
 
-  it("uses the engine commander identity even when cached card data says otherwise", async () => {
-    // CR 903.4b: The Prismatic Piper prints no color, and Grizzly Bears fixes its choice as
-    // green. The cached printed identity is colorless; only the engine knows the choice.
+  /**
+   * CR 903.4b: The Prismatic Piper prints no color, and Grizzly Bears fixes its choice as green.
+   * The panel shows the engine's commander identity only for the request it answers: after the
+   * deck switches to The Second Doctor, the Piper deck's green never shows beside the Doctor,
+   * neither while the Doctor's request is pending nor after it fails.
+   */
+  it("shows the engine commander identity only for the current request", async () => {
     const piper = "The Prismatic Piper";
-    cardDataCache.set(piper, { name: piper, cmc: 1, color_identity: [] });
-    vi.mocked(evaluateDeckCompatibility).mockResolvedValue({
+    const doctor = "The Second Doctor";
+    const piperDeck = {
+      main: [{ name: "Grizzly Bears", count: 1 }, { name: "Forest", count: 98 }],
+      sideboard: [],
+      commander: [piper],
+    };
+    const doctorDeck = { main: [{ name: "Island", count: 99 }], sideboard: [], commander: [doctor] };
+    const engineResult = (identity: DeckCompatibilityResult["commander_color_identity"]) => ({
       standard: { compatible: false, reasons: [] },
       commander: { compatible: true, reasons: [] },
       bo3_ready: false,
       unknown_cards: [],
       selected_format_reasons: [],
-      color_identity: ["G"],
-      commander_color_identity: ["Green"],
+      color_identity: [],
+      commander_color_identity: identity,
       color_distribution: [],
     } satisfies DeckCompatibilityResult);
-    const { result } = setup();
-    expect(result.current.commanderColorIdentity).toEqual([]);
+    const doctorAnswer = deferred<DeckCompatibilityResult>();
+    vi.mocked(evaluateDeckCompatibility).mockImplementation(async (request) =>
+      request.commander?.includes(piper) ? engineResult(["Green"]) : doctorAnswer.promise);
+    function Consumer() {
+      const builder = useDeckBuilder({ format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never });
+      return <>
+        <button onClick={() => builder.handleImport(piperDeck)}>Load Piper</button>
+        <button onClick={() => builder.handleImport(doctorDeck)}>Load Doctor</button>
+        <CommanderPanel
+          commanders={builder.commanders}
+          deck={builder.deck.main}
+          deckComposition="commanders-outside"
+          cardDataCache={new Map()}
+          deckSizeRule={builder.deckSizeRule}
+          commanderCandidates={builder.commanderCandidateNames}
+          onSetCommander={builder.handleSetCommander}
+          onRemoveCommander={builder.handleRemoveCommander}
+          commanderColorIdentity={builder.commanderColorIdentity}
+        />
+      </>;
+    }
+    const expectUnlit = (symbols: string[]) => {
+      for (const symbol of symbols) {
+        expect(screen.getByText(symbol)).toHaveClass("bg-gray-800", "text-gray-600");
+      }
+    };
+    render(<Consumer />);
 
-    act(() => {
-      result.current.handleImport({
-        main: [
-          { name: "Grizzly Bears", count: 1 },
-          { name: "Forest", count: 98 },
-        ],
-        sideboard: [],
-        commander: [piper],
-      });
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Load Piper" }));
+    await waitFor(() => expect(screen.getByText("G")).toHaveClass("bg-green-600"));
 
-    await waitFor(() => {
-      expect(result.current.commanderColorIdentity).toEqual(["Green"]);
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Load Doctor" }));
+    expect(await screen.findByText(doctor)).toBeInTheDocument();
+    expectUnlit(["W", "U", "B", "R", "G"]);
+    await waitFor(() => expect(evaluateDeckCompatibility).toHaveBeenLastCalledWith(
+      expect.objectContaining({ commander: [doctor] }),
+      { selectedFormat: "Commander" },
+    ));
+    expectUnlit(["W", "U", "B", "R", "G"]);
+
+    await act(async () => doctorAnswer.reject(new Error("engine unavailable")));
+    expectUnlit(["W", "U", "B", "R", "G"]);
+
+    // A later request for the Doctor deck resolves white and blue.
+    vi.mocked(evaluateDeckCompatibility).mockImplementation(async (request) =>
+      engineResult(request.commander?.includes(piper) ? ["Green"] : ["White", "Blue"]));
+    fireEvent.click(screen.getByRole("button", { name: "Load Doctor" }));
+    await waitFor(() => expect(screen.getByText("W")).toHaveClass("bg-amber-100"));
+    expect(screen.getByText("U")).toHaveClass("bg-blue-500");
+    expectUnlit(["B", "R", "G"]);
   });
 });
 

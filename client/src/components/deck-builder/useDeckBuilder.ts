@@ -173,7 +173,13 @@ export function useDeckBuilder({
     ...commanders,
   ]);
 
-  const [compatibility, setCompatibility] = useState<DeckCompatibilityResult | null>(null);
+  // The latest compatibility result and the request it answers.
+  const [compatibilityAnswer, setCompatibilityAnswer] = useState<{
+    request: ParsedDeck;
+    format: GameFormat;
+    result: DeckCompatibilityResult;
+  } | null>(null);
+  const compatibility = compatibilityAnswer?.result ?? null;
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
   const [companionCandidateNames, setCompanionCandidateNames] = useState<string[] | null>(null);
@@ -252,13 +258,13 @@ export function useDeckBuilder({
       && (currentDeck.scheme_deck?.length ?? 0) === 0
       && (currentDeck.commander?.length ?? 0) === 0
     ) {
-      setCompatibility(null);
+      setCompatibilityAnswer(null);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
-        if (!cancelled) setCompatibility(result);
+        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, result });
       }).catch(() => {
         // WASM may not be loaded yet; silently ignore
       });
@@ -929,7 +935,13 @@ export function useDeckBuilder({
     }
   }
   const colorDistribution = compatibility?.color_distribution ?? [];
-  const commanderColorIdentity = compatibility?.commander_color_identity ?? [];
+  // CR 903.4b: the commanders' identity is shown only for the request it answers, so an edit
+  // never shows the previous deck's identity beside the new commanders. It stays empty while
+  // the current request is pending, and after it fails.
+  const commanderColorIdentity = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format
+    ? compatibilityAnswer.result.commander_color_identity ?? []
+    : [];
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {

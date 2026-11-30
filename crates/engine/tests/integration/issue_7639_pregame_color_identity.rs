@@ -1010,13 +1010,13 @@ fn a_companion_takes_only_a_choice_the_starting_deck_leaves_open() {
             58,
         )
     };
+    // The summary twin checks the companion before the main deck's colors, so it names Gyruda.
     let green_reason = format!("{IDENTITY_REASON}: {ARCADES}, {GRIZZLY_BEARS}, {WALL_OF_BLOSSOMS}");
-    let wall_reason = format!("{IDENTITY_REASON}: {WALL_OF_BLOSSOMS}");
     let request = overfilled.request(GameFormat::CommanderDraft);
     Verdicts::of(&request).assert_refused(
         "no choice is left open",
         &[green_reason.as_str(), gyruda_reason.as_str()],
-        &wall_reason,
+        &gyruda_reason,
     );
     assert!(companion_candidates(card_db(), &request).is_empty());
 }
