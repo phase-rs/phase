@@ -58732,6 +58732,91 @@ fn conduit_decline_casts_nothing_and_installs_no_ban() {
     );
 }
 
+/// CR 608.2c + CR 601.2i: Conduit's "If you haven't cast a spell this turn"
+/// gate — after P0 has cast (and resolved) a spell this turn, resolving the
+/// {T} ability opens NO GraveyardPaidCast offer: the CastFromZone branch is
+/// skipped, the graveyard card stays put, and no self cast-ban is installed.
+/// Paired with the accept/decline tests, this proves the census-cited clause
+/// in full (gate + offer + rider).
+#[test]
+fn conduit_prior_cast_this_turn_suppresses_the_paid_cast_offer() {
+    let mut scenario = crate::game::scenario::GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        PlayerId(0),
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let conduit = {
+        let mut b = scenario.add_creature(PlayerId(0), "Conduit of Worlds", 1, 1);
+        b.from_oracle_text(CONDUIT_LINE2);
+        b.id()
+    };
+    let gy_creature = {
+        let mut b = scenario.add_creature_to_graveyard(PlayerId(0), "Grave Bear", 2, 2);
+        b.with_mana_cost(ManaCost::generic(1));
+        b.id()
+    };
+    let hand_bear = {
+        let mut b = scenario.add_creature_to_hand(PlayerId(0), "Hand Bear", 2, 2);
+        b.with_mana_cost(ManaCost::generic(1));
+        b.id()
+    };
+    let mut runner = scenario.build();
+
+    // Cast Hand Bear first: it resolves, so SpellsCast{Controller} == 1.
+    runner.cast(hand_bear).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&hand_bear].zone,
+        Zone::Battlefield,
+        "the prior spell must have resolved"
+    );
+
+    // Activate Conduit targeting Grave Bear and drive the ability to full
+    // resolution: the gate fails, so no CastOffer may ever open.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: conduit,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating Conduit's {T} ability must succeed");
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer { .. } => {
+                panic!("no paid-cast offer may open after a spell was cast this turn")
+            }
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(gy_creature)),
+                    })
+                    .expect("choosing the graveyard target must succeed");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed");
+            }
+            other => panic!("unexpected waiting_for: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().objects[&gy_creature].zone,
+        Zone::Graveyard,
+        "the gated cast must leave the card in the graveyard"
+    );
+    assert!(
+        !has_source_controller_cant_cast(runner.state()),
+        "the gated cast must not install the self cast-ban"
+    );
+}
+
 /// CR 601.2a + CR 701.27: the exact during-resolution grant controls whether
 /// a transforming double-faced card is cast transformed. A compatible older
 /// sibling with `cast_transformed: true` must not transform an offer whose
