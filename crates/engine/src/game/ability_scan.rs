@@ -2952,7 +2952,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
 /// permission is compared with. Its caller consults only `history` and `that_player`.
 fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Axes<'_> {
     match permission {
-        CastingPermission::AdventureCreature | CastingPermission::ExileWithEnergyCost => Axes::NONE,
+        CastingPermission::AdventureCreature => Axes::NONE,
         CastingPermission::WarpExile {
             castable_after_turn: _,
         }
@@ -2977,12 +2977,16 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             mana_spend_permission: _,
             cast_cost_modifier: _,
             single_use_group: _,
+            alt_ability_cost,
         } => {
             let mut acc = Axes {
                 history: HistoryReads::ALL,
                 ..Axes::NONE
             }
             .or(scan_pending_enters(enters_with_modifications, mode));
+            if let Some(cost) = alt_ability_cost {
+                acc = acc.or(scan_ability_cost(cost, mode));
+            }
             if let Some(constraint) = constraint {
                 acc = acc.or(scan_cast_permission_constraint(constraint, mode));
             }

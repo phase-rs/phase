@@ -9637,6 +9637,7 @@ mod tests {
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
 

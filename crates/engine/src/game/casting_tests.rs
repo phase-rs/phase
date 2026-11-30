@@ -3420,6 +3420,7 @@ fn foretell_cast_does_not_inherit_sibling_alt_cost_or_spend_rider() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -4708,6 +4709,7 @@ fn exile_with_alt_cost_zero_uses_no_cost_path() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         });
     let prepared = prepare_spell_cast(&state, PlayerId(0), exiled).unwrap();
     assert!(matches!(prepared.mana_cost, ManaCost::NoCost));
@@ -21178,6 +21180,7 @@ fn graveyard_in_place_alt_cost_grant_is_consumed_after_one_cast() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -21706,6 +21709,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
             // P2: foreign-granted (to the opponent) so it never supports
             // PlayerId(0)'s cast — it is the non-consumed sibling carrying the
@@ -21726,6 +21730,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
                     enters_with_modifications: Default::default(),
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
 
@@ -21827,6 +21832,7 @@ fn exact_permission_does_not_inherit_sibling_etb_counter() {
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -21927,6 +21933,7 @@ fn exact_permission_does_not_inherit_sibling_permanent_modification() {
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22159,6 +22166,7 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
                     single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
     }
@@ -22233,6 +22241,7 @@ fn hand_alt_cost_permission_overrides_printed_mana_cost() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -22286,6 +22295,7 @@ fn beseech_style_permission() -> CastingPermission {
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
         single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -22330,6 +22340,7 @@ fn failing_mana_value_permission_does_not_override_unconstrained_permission() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -29482,6 +29493,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         },
         CastingPermission::PlayFromExile {
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
@@ -31424,6 +31436,7 @@ fn cast_only_from_zones_blocks_affected_opponent_from_exile() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         });
 
     assert!(is_blocked_by_cast_only_from_zones(
@@ -34745,6 +34758,7 @@ fn cast_with_keyword_convoke_uses_caster_not_stored_controller() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 
@@ -48171,6 +48185,7 @@ fn normal_cost_grant(player: PlayerId, cost: ManaCost) -> crate::types::ability:
         mana_spend_permission: None,
         cast_cost_modifier: None,
         single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -48497,6 +48512,7 @@ fn free_cast_grant(player: PlayerId) -> crate::types::ability::CastingPermission
         mana_spend_permission: None,
         cast_cost_modifier: None,
         single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -49140,6 +49156,7 @@ fn resolution_offer_grant(
         mana_spend_permission: None,
         cast_cost_modifier: None,
         single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -49196,10 +49213,10 @@ fn a_resolution_offer_lends_no_zone_authority_to_an_evoke_election() {
     assert!(matches!(free.mana_cost, ManaCost::NoCost));
 }
 
-/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy permission is
-/// never the elected authority (it is not electable at all), so it must not
-/// zero the cost of an evoke election that a sibling normal-cost grant
-/// authorized. The evoke cost is the one alternative cost on that cast.
+/// CR 118.9a + CR 107.14 (#7981 review, finding 2): an energy alternative-cost
+/// permission (Amped Raptor's) that this cast did not elect must not zero the
+/// cost of an evoke election that a sibling normal-cost grant authorized. The
+/// evoke cost is the one alternative cost on that cast.
 #[test]
 fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     let mut state = setup_game_at_main_phase();
@@ -49208,7 +49225,27 @@ fn an_unelected_energy_permission_does_not_zero_an_evoke_election() {
     {
         let obj = state.objects.get_mut(&exiled).unwrap();
         obj.casting_permissions
-            .push(crate::types::ability::CastingPermission::ExileWithEnergyCost);
+            .push(crate::types::ability::CastingPermission::ExileWithAltCost {
+                cost: ManaCost::zero(),
+                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+                alt_ability_cost: Some(Box::new(AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::SelfManaValue,
+                    },
+                })),
+                source_id: None,
+                cast_transformed: false,
+                constraint: None,
+                granted_to: Some(player),
+                resolution_cleanup: None,
+                duration: None,
+                graveyard_replacement: None,
+                enters_with_counter: None,
+                enters_with_modifications: Default::default(),
+                mana_spend_permission: None,
+                cast_cost_modifier: None,
+                single_use_group: None,
+            });
         obj.casting_permissions
             .push(normal_cost_grant(player, ManaCost::generic(4)));
     }
@@ -55883,11 +55920,12 @@ fn tinybones_3player_cast_restricted_to_damaged_player_graveyard() {
     );
 }
 
-/// CR 500.7 + CR 514.2 + CR 109.5: Sphinx's Decree / Azor — "Each opponent can't
-/// cast … during that player's next turn." The ban must be dormant on the
-/// creating turn (opponents may still respond that turn) and take force on each
-/// opponent's OWN next turn. Resolving the restriction fans it out per opponent;
-/// the pre-armed marker only bites once that opponent's untap step arms it.
+/// CR 500.7 + CR 514.2 + CR 109.5: a synthetic, generic per-opponent cast ban
+/// shape ("Each opponent can't cast … during that player's next turn"), not any
+/// one card's printed ability. The ban must be dormant on the creating turn
+/// (opponents may still respond that turn) and take force on each opponent's OWN
+/// next turn. Resolving the restriction fans it out per opponent; the pre-armed
+/// marker only bites once that opponent's turn start arms it.
 #[test]
 fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     use crate::types::ability::{
@@ -55899,7 +55937,7 @@ fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
         &mut state,
         CardId(700),
         PlayerId(0),
-        "Sphinx's Decree".to_string(),
+        "Synthetic Cast Ban Source".to_string(),
         Zone::Battlefield,
     );
     let ability = ResolvedAbility::new(
@@ -55942,13 +55980,17 @@ fn cant_cast_next_turn_arms_on_each_opponents_own_turn() {
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(1), None));
     assert!(!is_blocked_by_cant_cast_spells(&state, PlayerId(0), None));
 
-    // Advance to the opponent's next turn and run their untap step, which arms
-    // the marker (UntilEndOfNextTurnOf{P1} -> EndOfTurn).
-    state.active_player = PlayerId(1);
-    state.turn_number += 1;
-    state.phase = Phase::Untap;
-    let mut untap_events = Vec::new();
-    crate::game::turns::execute_untap(&mut state, &mut untap_events);
+    // Advance to the opponent's next turn through the real turn boundary: the
+    // turn start arms the marker (UntilEndOfNextTurnOf{P1} -> EndOfTurn) in
+    // `begin_next_turn`. Driving `start_next_turn` (not the helper directly) keeps
+    // the test discriminating: dropping the call site there fails this assertion.
+    crate::game::turns::start_next_turn(&mut state, &mut events);
+    let active = state.active_player;
+    assert_eq!(
+        active,
+        PlayerId(1),
+        "reach guard: the opponent's next turn began"
+    );
 
     // Now the prohibited spell is rejected for the opponent during their own turn.
     assert!(
@@ -56717,6 +56759,7 @@ fn declining_a_paid_offer_withdraws_only_the_triggers_it_recorded() {
                 delayed_trigger_receipts: vec![second],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
     apply_as_current(
@@ -56817,6 +56860,7 @@ fn cancelling_an_accepted_paid_offer_withdraws_its_tail_receipt() {
                 ],
                 indicated_action: None,
             },
+            alternative_cost: None,
         },
     };
 
@@ -57200,6 +57244,7 @@ fn graveyard_paid_offer_uses_exact_appended_permission_over_conflicting_sibling(
             mana_spend_permission: None,
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         });
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
     resolve_graveyard_paid_grant_with_exile_rider(&mut state, spell);
@@ -57490,6 +57535,35 @@ fn mark_resolution_test_back_face_as_aftermath(state: &mut GameState, spell: Obj
         .expect("the resolution fixture has a spell back face");
     back_face.layout_kind = Some(LayoutKind::Split);
     back_face.keywords.push(Keyword::Aftermath);
+}
+
+/// CR 709.3a + CR 709.4b + CR 702.127a: a split card in exile offers each half
+/// it may cast from there at that half's own mana value, never the combined
+/// value, and its aftermath half not at all (Struggle // Survive shape:
+/// Struggle {2}{R}, Survive {1}{G} with aftermath).
+#[test]
+fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_graveyard() {
+    let mut state = setup_game_at_main_phase();
+    let spell = resolution_test_two_spell_faces(&mut state, CoreType::Sorcery, CoreType::Sorcery);
+    {
+        let object = state.objects.get_mut(&spell).expect("fixture spell exists");
+        object.mana_cost = ManaCost::generic(3);
+        let back = object.back_face.as_mut().expect("fixture has a back face");
+        back.layout_kind = Some(LayoutKind::Split);
+        back.mana_cost = ManaCost::generic(2);
+    }
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3, 2],
+        "each half is judged at its own mana value, not the combined 5"
+    );
+
+    mark_resolution_test_back_face_as_aftermath(&mut state, spell);
+    assert_eq!(
+        resolution_spell_face_mana_values(&state, spell),
+        vec![3],
+        "an aftermath half can't be cast from exile, so it isn't a face here"
+    );
 }
 
 /// A frozen resolution policy is applied to each face, rather than to the
@@ -58722,6 +58796,7 @@ fn exact_resolution_offer_does_not_inherit_sibling_cast_transformed() {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
@@ -58899,6 +58974,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
         obj.casting_permissions
             .push(CastingPermission::ExileWithAltCost {
@@ -58916,6 +58992,7 @@ fn exact_resolution_offer_without_concession_does_not_inherit_later_any_color_si
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -63718,6 +63795,7 @@ fn shared_exile_alt_cost_budget_is_spent_only_by_the_elected_permission() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: Some(TrackedSetId(7)),
+            alt_ability_cost: None,
         });
 
     assert_eq!(
@@ -63792,6 +63870,7 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: Some(TrackedSetId(7)),
+            alt_ability_cost: None,
         });
 
     assert_eq!(
@@ -63860,6 +63939,7 @@ fn shared_exile_alt_cost_budget_is_not_spent_by_an_own_exile_permission_card() {
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: Some(TrackedSetId(7)),
+            alt_ability_cost: None,
         });
     assert!(
         parsed
@@ -63908,6 +63988,7 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
         single_use_group,
+        alt_ability_cost: None,
     };
     let mut state = setup_game_at_main_phase();
     let exiled = create_object(

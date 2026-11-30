@@ -299,6 +299,7 @@ fn controller_defaults_to_owner_after_a_foreign_cast_resolves() {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
     }
 

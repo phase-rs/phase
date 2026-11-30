@@ -359,6 +359,7 @@ fn compound_exile_grants_casting_permission_over_full_tracked_set() {
                 enters_with_modifications: Default::default(),
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             },
             target: TargetFilter::TrackedSet {
                 id: engine::types::identifiers::TrackedSetId(0),

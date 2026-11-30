@@ -109,6 +109,7 @@ fn exile_cast_permission_mv_le(ceiling: i32) -> CastingPermission {
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
         single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 

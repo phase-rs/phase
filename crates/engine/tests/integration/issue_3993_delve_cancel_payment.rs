@@ -250,6 +250,7 @@ fn cruise_in_exile(constraint_value: QuantityExpr) -> (GameRunner, ObjectId, Vec
             enters_with_modifications: Default::default(),
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         });
     (runner, cruise, ids)
 }

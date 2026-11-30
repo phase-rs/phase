@@ -348,6 +348,7 @@ fn selected_permission_modifier_does_not_leak_from_sibling_permission() {
         mana_spend_permission: None,
         cast_cost_modifier: Some(CastCostModifier::raise(ManaCost::generic(2))),
         single_use_group: None,
+        alt_ability_cost: None,
     };
     runner
         .state_mut()

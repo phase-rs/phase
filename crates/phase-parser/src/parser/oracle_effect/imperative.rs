@@ -3833,6 +3833,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             },
             target,
             grantee: crate::types::ability::PermissionGrantee::ObjectOwner,

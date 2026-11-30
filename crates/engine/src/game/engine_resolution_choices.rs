@@ -3356,6 +3356,7 @@ pub(super) fn handle_resolution_choice(
                         enters_with_modifications,
                         cast_transformed,
                         additional_cost,
+                        alternative_cost,
                         cleanup,
                     },
             },
@@ -3380,9 +3381,15 @@ pub(super) fn handle_resolution_choice(
                         // rider threads into the elected permission, whose
                         // finalize application is its only application point.
                         enters_with_modifications,
-                        cost: crate::types::ability::ResolutionCastCost::FullCost {
-                            mana_spend_permission,
-                            additional_cost,
+                        // CR 118.9: an alternative cost replaces the printed cost.
+                        cost: match alternative_cost {
+                            Some(cost) => {
+                                crate::types::ability::ResolutionCastCost::Alternative { cost }
+                            }
+                            None => crate::types::ability::ResolutionCastCost::FullCost {
+                                mana_spend_permission,
+                                additional_cost,
+                            },
                         },
                     },
                     events,
@@ -13949,6 +13956,7 @@ mod tests {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             });
 
         let window = WaitingFor::CastOffer {

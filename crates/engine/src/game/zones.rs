@@ -559,7 +559,6 @@ pub(crate) fn apply_zone_exit_cleanup(
                         | crate::types::ability::CastingPermission::ExileWithAltCost { .. }
                         | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
                         | crate::types::ability::CastingPermission::PlayFromExile { .. }
-                        | crate::types::ability::CastingPermission::ExileWithEnergyCost
                         | crate::types::ability::CastingPermission::WarpExile { .. }
                         // CR 702.170d + CR 400.7: Plotted permission is scoped
                         // to the exile zone. Once the card leaves exile (cast

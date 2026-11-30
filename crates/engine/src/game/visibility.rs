@@ -296,7 +296,6 @@ fn redact_casting_permission_cleanup_authority(
         match permission {
             crate::types::ability::CastingPermission::AdventureCreature
             | crate::types::ability::CastingPermission::PlayFromExile { .. }
-            | crate::types::ability::CastingPermission::ExileWithEnergyCost
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
             | crate::types::ability::CastingPermission::Plotted { .. }
@@ -16703,6 +16702,7 @@ mod tests {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 single_use_group: None,
+                alt_ability_cost: None,
             }];
             (state, id)
         };
@@ -17266,6 +17266,7 @@ mod tests {
             mana_spend_permission: None,
             cast_cost_modifier: None,
             single_use_group: None,
+            alt_ability_cost: None,
         }
     }
 
@@ -17612,6 +17613,7 @@ mod tests {
                 cast_transformed: false,
                 additional_cost: None,
                 cleanup: offer_cleanup,
+                alternative_cost: None,
             },
         };
         let before = serde_json::to_value(&state).unwrap();
