@@ -1,4 +1,4 @@
-import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { motion, Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -172,6 +172,8 @@ export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementC
   const [arrangements, setArrangements] = useState(() =>
     data.sets.map(({ holder, cards }) => ({ holder, top: cards, bottom: [] as ObjectId[] })),
   );
+  const submissionInFlight = useRef(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   function reorder(holder: number, pile: "top" | "bottom", order: ObjectId[]) {
     setArrangements((current) =>
@@ -192,10 +194,16 @@ export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementC
   }
 
   function confirm() {
+    if (submissionInFlight.current) return;
     if (interactionId) {
+      submissionInFlight.current = true;
+      setIsSubmitting(true);
       void dispatchInteraction({
         interactionId,
         response: { type: "libraryTopArrangement", data: { arrangements } },
+      }).catch(() => undefined).finally(() => {
+        submissionInFlight.current = false;
+        setIsSubmitting(false);
       });
     } else {
       void dispatch({ type: "ArrangeLibraryTop", data: { arrangements } });
@@ -207,7 +215,7 @@ export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementC
       title={t("cardChoice.libraryArrangement.title")}
       subtitle={t("cardChoice.libraryArrangement.subtitle")}
       maxWidthClassName="max-w-[58rem]"
-      footer={<ConfirmButton onClick={confirm} />}
+      footer={<ConfirmButton onClick={confirm} disabled={isSubmitting} />}
     >
       <div className="flex min-h-0 flex-col gap-4 overflow-auto">
         {arrangements.map(({ holder, top, bottom }) => (

@@ -144,15 +144,6 @@ fn pinned_known_ids(state: &GameState, ai_player: PlayerId) -> HashSet<ObjectId>
     ids.extend(state.revealed_cards.iter().copied());
     // One-shot reveals, never cleared.
     ids.extend(state.public_revealed_cards.iter().copied());
-    if let engine::types::game_state::WaitingFor::LibraryTopArrangement { chooser, sets } =
-        &state.waiting_for
-    {
-        if engine::game::turn_control::decision_audience_for_player(state, *chooser)
-            .contains(&ai_player)
-        {
-            ids.extend(sets.iter().flat_map(|set| set.cards.iter().copied()));
-        }
-    }
     // CR 701.20e: a looked-at card is known only to the looking player.
     if state.private_look_player == Some(ai_player) {
         ids.extend(state.private_look_ids.iter().copied());
@@ -267,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_library_arrangement_only_pins_the_choosers_private_look() {
+    fn pending_library_arrangement_pins_only_the_choosers_remembered_cards() {
         let chooser = PlayerId(0);
         let holder = PlayerId(1);
         let bystander = PlayerId(2);

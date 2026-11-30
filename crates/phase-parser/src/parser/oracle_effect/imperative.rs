@@ -13360,8 +13360,6 @@ fn parse_dynamic_exile_from_top<'a>(
     None
 }
 
-/// CR 107.3 + CR 701.13a: the count head of "the top N|X card(s) of …" — a
-/// number or an X placeholder, read by the shared
 /// CR 701.20e + CR 401.4: Claim the look and its two ordered placements together.
 pub(super) fn parse_arrange_library_top<'a>(
     input: &'a str,
@@ -13403,6 +13401,8 @@ pub(super) fn parse_arrange_library_top<'a>(
     Ok((input, Effect::ArrangeLibraryTop { count, holder }))
 }
 
+/// CR 107.3 + CR 701.13a: the count head of "the top N|X card(s) of …" — a
+/// number or an X placeholder, read by the shared
 /// `nom_quantity::parse_quantity_expr_number` (`Fixed` / `Variable("X")`, bound
 /// by the spell's chosen X or a where-X definition), or no count at all ("the
 /// top card") for one card. The single count grammar of the positional

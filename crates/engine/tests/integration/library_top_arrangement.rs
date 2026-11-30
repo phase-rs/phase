@@ -291,6 +291,73 @@ fn inzerva_arranges_every_other_seat_including_teammate_then_scries_once() {
 }
 
 #[test]
+fn inzerva_rejects_an_invalid_second_arrangement_before_settling_either_library() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Scry A", "Scry B"])
+        .with_library_top(P1, &["First A", "First B", "First untouched"])
+        .with_library_top(P2, &["Second A", "Second B", "Second untouched"]);
+    let walker = scenario
+        .add_planeswalker_from_oracle(P0, "Inzerva, Master of Insights", "Inzerva", 4, INZERVA)
+        .id();
+    let mut runner = scenario.build();
+    let first = library(&runner, P1);
+    let second = library(&runner, P2);
+    runner.activate(walker, 0).resolve();
+    let offered = prompt(&runner.state().waiting_for, P0).to_vec();
+    assert_eq!(
+        offered,
+        [
+            LibraryTopSet {
+                holder: P1,
+                cards: first[..2].to_vec(),
+            },
+            LibraryTopSet {
+                holder: P2,
+                cards: second[..2].to_vec(),
+            },
+        ]
+    );
+
+    let mut arrangements = vec![
+        LibraryTopArrangement {
+            holder: P1,
+            top: vec![first[1], first[0]],
+            bottom: vec![],
+        },
+        LibraryTopArrangement {
+            holder: P2,
+            top: vec![second[1]],
+            bottom: vec![second[2]],
+        },
+    ];
+    assert!(runner
+        .act(GameAction::ArrangeLibraryTop {
+            arrangements: arrangements.clone(),
+        })
+        .is_err());
+    assert_eq!(library(&runner, P1), first);
+    assert_eq!(library(&runner, P2), second);
+    assert_eq!(prompt(&runner.state().waiting_for, P0), offered.as_slice());
+
+    arrangements[1].bottom = vec![second[0]];
+    runner
+        .act(GameAction::ArrangeLibraryTop { arrangements })
+        .unwrap();
+    assert_eq!(library(&runner, P1), [first[1], first[0], first[2]]);
+    assert_eq!(library(&runner, P2), [second[1], second[2], second[0]]);
+    let WaitingFor::ScryChoice { player: P0, cards } = runner.state().waiting_for.clone() else {
+        panic!("the corrected arrangement must resume the scry tail");
+    };
+    let result = runner.act(GameAction::SelectCards { cards }).unwrap();
+    assert_eq!(
+        result.events.iter().filter(|event| is_scry(event)).count(),
+        1
+    );
+}
+
+#[test]
 fn concession_drops_the_holders_set_and_preserves_the_scry_tail() {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario

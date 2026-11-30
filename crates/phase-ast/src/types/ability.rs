@@ -27077,7 +27077,9 @@ pub enum Effect {
     /// CR 726.1 + CR 726.2: Take the initiative. Grants the initiative
     /// designation and triggers venture into Undercity.
     TakeTheInitiative,
-    /// CR 701.20e + CR 401.4: Privately look at the top cards, then order both piles.
+    /// CR 701.20e + CR 401.4 + CR 101.1: The looking player privately sees the top
+    /// cards and chooses both pile orders under the instruction's "in any order"
+    /// wording, which overrides the default owner choice.
     ArrangeLibraryTop {
         count: QuantityExpr,
         holder: TargetFilter,

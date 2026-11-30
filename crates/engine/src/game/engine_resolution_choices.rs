@@ -2853,7 +2853,9 @@ pub(super) fn handle_resolution_choice(
                     .chain(&arrangement.bottom)
                     .copied()
                     .collect();
-                // CR 401.4 + CR 701.20d: settle both ordered piles as one in-library placement.
+                // CR 401.4 + CR 101.1: The instruction's "in any order" wording
+                // gives the looking player both pile orders, overriding the owner choice.
+                // CR 701.20d: Settle both ordered piles as one in-library placement.
                 zones::settle_library_arrangement(state, arrangement.holder, &desired, &looked_at);
                 state.remember_card_identities(audience.iter().copied(), &looked_at);
             }
