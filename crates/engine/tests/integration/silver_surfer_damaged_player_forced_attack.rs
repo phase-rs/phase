@@ -85,11 +85,10 @@ fn surfer_hits_p1_targeting_bears() -> (GameRunner, ObjectId) {
     );
 
     // The damage trigger announces its "target creature" slot as it goes on
-    // the stack (CR 603.3a); answer it with the bears.
+    // the stack (CR 603.3d + CR 601.2c); answer it with the bears.
     for _ in 0..16 {
         match &runner.state().waiting_for {
-            WaitingFor::TriggerTargetSelection { .. }
-            | WaitingFor::TargetSelection { .. } => break,
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => break,
             WaitingFor::Priority { .. } => {
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
