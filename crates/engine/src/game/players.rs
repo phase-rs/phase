@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::types::ability::{AggregateFunction, ControllerRef, PlayerRelation, SeatDirection};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::GameState;
@@ -5,7 +7,7 @@ use crate::types::game_state::StackEntry;
 use crate::types::game_state::{LinkedExileSnapshot, TriggerSourceContext};
 use crate::types::identifiers::ObjectId;
 use crate::types::phase::TurnDirection;
-use crate::types::player::PlayerId;
+use crate::types::player::{Player, PlayerId};
 use crate::types::zones::Zone;
 
 /// Returns true if the player exists in the game and is not eliminated.
@@ -264,6 +266,38 @@ pub fn choosable_opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId>
         .collect()
 }
 
+/// CR 102.1 + CR 800.4j: the player whose turn it is; `None` while a turn whose active player has
+/// left the game continues without one. `state.active_player` keeps naming that seat, because
+/// turn order still runs from it.
+pub fn active_player(state: &GameState) -> Option<PlayerId> {
+    is_alive(state, state.active_player).then_some(state.active_player)
+}
+
+/// CR 102.1 + CR 805.4a: the players whose turn it is — every living member of the active
+/// player's side on a shared team turn, else the active player; nobody without one (CR 800.4j).
+pub fn turn_players(state: &GameState) -> Vec<PlayerId> {
+    let Some(active) = active_player(state) else {
+        return Vec::new();
+    };
+    if super::topology::side_takes_shared_turn(state, active) {
+        super::topology::team_members(state, active)
+    } else {
+        vec![active]
+    }
+}
+
+/// CR 805.4 + CR 805.9: whether it is `player`'s turn — on a shared team turn every member of
+/// the active team is an active player, so "your turn" holds for each of them.
+pub fn is_turn_player(state: &GameState, player: PlayerId) -> bool {
+    turn_players(state).contains(&player)
+}
+
+/// CR 102.3 + CR 800.4j: whether it is an opponent's turn for `player`; a turn without an active
+/// player is no player's turn.
+pub fn is_opponents_turn(state: &GameState, player: PlayerId) -> bool {
+    active_player(state).is_some_and(|active| is_opponent(state, player, active))
+}
+
 /// CR 102.2 / CR 102.3: Whether `other` is an opponent of `player`.
 pub fn is_opponent(state: &GameState, player: PlayerId, other: PlayerId) -> bool {
     super::topology::is_opponent(state, player, other)
@@ -357,7 +391,7 @@ pub fn apnap_order_from(
             | ControllerRef::ParentTargetController
             | ControllerRef::EventTargetController
             | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer
+            | ControllerRef::DefendingPlayer { .. }
             | ControllerRef::SourceChosenPlayer
             | ControllerRef::ChosenPlayer { .. }
             | ControllerRef::TriggeringPlayer
@@ -477,7 +511,10 @@ pub fn teammates(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
 }
 
 /// CR 810.9a + CR 810.9d: Fold a player population into one i32 by aggregating
-/// each DISTINCT team's shared `team_life_total` exactly once (dedup by team).
+/// each DISTINCT team's exact shared total ([`team_life_sum`]) exactly once
+/// (dedup by team), then saturating the result into `i32` once, so a Sum stays
+/// exact whenever the result fits, even when a team above `i32::MAX` and a team
+/// below 0 fold back into range.
 /// Min/Max = extremum over team totals; Sum = Σ team totals (no double-count).
 /// Empty population → 0. Off-team every player is its own singleton team, so
 /// this matches a per-individual fold: the dedup key is a per-seat variant,
@@ -495,15 +532,24 @@ where
     I: IntoIterator<Item = PlayerId>,
 {
     let mut seen = std::collections::BTreeSet::new();
-    let team_totals = players.into_iter().filter_map(|pid| {
+    let team_sums = players.into_iter().filter_map(|pid| {
         let key = super::topology::shared_life_dedup_key(state, pid);
-        seen.insert(key).then(|| team_life_total(state, pid))
+        seen.insert(key).then(|| team_life_sum(state, pid))
     });
-    match aggregate {
-        AggregateFunction::Max => team_totals.max().unwrap_or(0),
-        AggregateFunction::Min => team_totals.min().unwrap_or(0),
-        AggregateFunction::Sum => team_totals.sum(),
-    }
+    let exact = match aggregate {
+        AggregateFunction::Max => team_sums.max().unwrap_or(0),
+        AggregateFunction::Min => team_sums.min().unwrap_or(0),
+        AggregateFunction::Sum => team_sums.sum(),
+    };
+    super::arithmetic::i64_to_i32_saturating(exact)
+}
+
+/// CR 810.4 + CR 810.9a: the exact value of a player's team's shared life
+/// total: the sum of the living members' `Player::life` fields, in `i64` so no
+/// team can overflow it. Outside a shared-life format it is the player's own
+/// life, and a player who has left the game reads 0, as `team_life_total` does.
+pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
+    life_fields_total(state, &super::topology::shared_life_members(state, player))
 }
 
 /// CR 810.4 + CR 810.9a: A player's team's shared life total. In non-team
@@ -516,12 +562,65 @@ where
 /// directly. The underlying per-player `life` fields remain the single
 /// source of truth (CR 810.9: life loss/gain still happens to "each player
 /// individually") — this is a pure derived sum, not a separate stored pool.
+/// The reading is the exact [`team_life_sum`] saturated into `i32` once;
+/// saturation keeps the sign, so the CR 810.8c / CR 704.5a "0 or less" check
+/// answers as the exact total does.
 pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
-    super::topology::shared_life_members(state, player)
-        .into_iter()
-        .filter_map(|member| state.players.iter().find(|p| p.id == member))
-        .map(|p| p.life)
+    super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
+}
+
+/// CR 810.4 + CR 810.9: The stored life fields a life change to `player`
+/// adjusts, in the order the change is stored: `player`'s own field first,
+/// then the other living members of its shared life total in
+/// `topology::shared_life_members` order. Outside a shared-life format this is
+/// `player` alone; `player` is always included, so a player outside every
+/// living team adjusts its own total. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this, once per life change.
+pub(crate) fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if !super::topology::has_shared_life(state, player) {
+        return vec![player];
+    }
+    std::iter::once(player)
+        .chain(
+            super::topology::shared_life_members(state, player)
+                .into_iter()
+                .filter(|&member| member != player),
+        )
+        .collect()
+}
+
+/// CR 810.4 + CR 810.9: The exact sum of the life fields `fields` names, in
+/// `i64` so no team can overflow it. Over [`life_change_fields`] it is the
+/// total a life change adjusts; over `topology::shared_life_members` it is
+/// [`team_life_sum`].
+pub(crate) fn life_fields_total(state: &GameState, fields: &[PlayerId]) -> i64 {
+    fields
+        .iter()
+        .filter_map(|&member| state.players.iter().find(|p| p.id == member))
+        .map(|p| i64::from(p.life))
         .sum()
+}
+
+/// CR 810.9: Stores a change of the total a life change adjusts across the
+/// fields [`life_change_fields`] names. The change lands on the first (the
+/// acting player's own) field first, and only the part that field cannot hold
+/// within the `i32` limits moves on to its teammates, each field saturating at
+/// its own limits. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this.
+pub(crate) fn spread_life_change(state: &mut GameState, fields: &[PlayerId], change: i64) {
+    let mut remaining = change;
+    for &member in fields {
+        if remaining == 0 {
+            break;
+        }
+        let Some(field) = state.players.iter_mut().find(|p| p.id == member) else {
+            continue;
+        };
+        let before = i64::from(field.life);
+        field.life = super::arithmetic::i64_to_i32_saturating(before.saturating_add(remaining));
+        remaining -= i64::from(field.life) - before;
+    }
+    debug_assert_eq!(remaining, 0, "a saturated total always fits its fields");
 }
 
 /// CR 810.10 + CR 810.10a: A player's team's shared poison-counter total.
@@ -535,6 +634,115 @@ pub fn team_poison_total(state: &GameState, player: PlayerId) -> u32 {
         .filter_map(|member| state.players.iter().find(|p| p.id == member))
         .map(|p| p.poison_counters)
         .sum()
+}
+
+/// CR 704.5c / CR 704.6b + CR 810.8d / CR 904.13c: whose poison counters a
+/// poison loss is measured on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PoisonLossScope {
+    /// CR 704.5c / CR 904.13c: the player's own counters.
+    Player,
+    /// CR 704.6b + CR 810.10: the team's shared counters.
+    Team,
+}
+
+/// CR 704.6b / CR 810.8d: fifteen shared poison counters.
+pub const TEAM_POISON_LOSS_THRESHOLD: u32 = 15;
+
+/// The poison count that decides a player's poison loss and the threshold it
+/// is checked against, as returned by [`poison_loss_measure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoisonLossMeasure {
+    pub scope: PoisonLossScope,
+    pub count: u32,
+    pub threshold: u32,
+}
+
+impl PoisonLossMeasure {
+    /// CR 704.5c / CR 704.6b: "… or more poison counters" — the count reaching
+    /// the threshold is a loss.
+    pub fn is_lethal(self) -> bool {
+        self.count >= self.threshold
+    }
+}
+
+/// The poison count that decides `player`'s poison loss and the threshold it
+/// is checked against: the team's shared total against fifteen where poison
+/// is shared (`topology::has_shared_poison`), else the player's own counters
+/// against the format's individual threshold. `None` when no poison-loss rule
+/// applies to `player` (individual branch with `poison_counter_threshold:
+/// None`). The single authority: `LossPool::poison` and the HUD's
+/// `DerivedViews.poison_loss` read it.
+pub fn poison_loss_measure(state: &GameState, player: &Player) -> Option<PoisonLossMeasure> {
+    if super::topology::has_shared_poison(state, player.id) {
+        // CR 704.6b + CR 810.8d / CR 810.10: the team's shared total.
+        Some(PoisonLossMeasure {
+            scope: PoisonLossScope::Team,
+            count: team_poison_total(state, player.id),
+            threshold: TEAM_POISON_LOSS_THRESHOLD,
+        })
+    } else {
+        // CR 704.5c / CR 904.13c: the player's own counters against the
+        // format's individual threshold.
+        state
+            .format_config
+            .poison_counter_threshold
+            .map(|threshold| PoisonLossMeasure {
+                scope: PoisonLossScope::Player,
+                count: player.poison_counters,
+                threshold: u32::from(threshold),
+            })
+    }
+}
+
+/// CR 704.5a + CR 704.5c + CR 704.6a + CR 704.6b: the seats whose life or poison one state-based
+/// loss is checked against together, and how far that total still is from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LossPool {
+    /// CR 810.4 / CR 904.13b + CR 810.10: the living seats sharing the total; the player alone where
+    /// nothing is shared.
+    pub(crate) members: Vec<PlayerId>,
+    /// How far the total is from the threshold; 0 or less once reached.
+    pub(crate) to_threshold: i64,
+}
+
+impl LossPool {
+    /// CR 704.5a / CR 704.6a: 0 or less life loses. `None` for a seat out of the game or with no
+    /// life total.
+    pub(crate) fn life(state: &GameState, player: PlayerId) -> Option<LossPool> {
+        if !is_alive(state, player) || super::horde::player_has_no_life_total(state, player) {
+            return None;
+        }
+        Some(LossPool {
+            members: super::topology::shared_life_members(state, player),
+            to_threshold: i64::from(team_life_total(state, player)),
+        })
+    }
+
+    /// CR 704.5c / CR 704.6b: the poison-loss rule [`poison_loss_measure`] applies. `None` for a
+    /// seat out of the game or one no poison-loss rule applies to.
+    pub(crate) fn poison(state: &GameState, player: PlayerId) -> Option<LossPool> {
+        if !is_alive(state, player) {
+            return None;
+        }
+        let measure = poison_loss_measure(state, state.players.iter().find(|p| p.id == player)?)?;
+        Some(LossPool {
+            members: super::topology::shared_poison_members(state, player),
+            to_threshold: i64::from(measure.threshold) - i64::from(measure.count),
+        })
+    }
+
+    pub(crate) fn reached(&self) -> bool {
+        self.to_threshold <= 0
+    }
+
+    /// CR 810.9 / CR 810.10: what `axis` moves the pool's total by, summed over its members.
+    pub(crate) fn moved_by(&self, axis: &std::collections::BTreeMap<PlayerId, i64>) -> i64 {
+        self.members
+            .iter()
+            .map(|member| axis.get(member).copied().unwrap_or(0))
+            .sum()
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +786,7 @@ mod tests {
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{CastingVariant, LinkedExileLki, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::ResolvedPlayerEdit;
 
     fn make_state(player_count: u8, config: FormatConfig) -> GameState {
         GameState::new(config, player_count, 0)
@@ -1149,6 +1358,69 @@ mod tests {
         assert_eq!(team_poison_total(&state, PlayerId(2)), 0);
     }
 
+    /// CR 810.4 + CR 810.9a: a Two-Headed Giant team's shared total is the exact
+    /// `i64` sum of its living members' life fields, and the `i32` reading
+    /// saturates it at both limits while keeping its sign: two members at
+    /// `i32::MAX` (or `i32::MIN`) no longer overflow the team reading.
+    #[test]
+    fn team_life_sum_is_exact_and_team_life_total_saturates_at_both_limits() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MAX;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), 4_294_967_294);
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MAX);
+
+        state.players[0].life = i32::MIN;
+        state.players[1].life = i32::MIN;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), -4_294_967_296);
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MIN);
+
+        // In range: (MAX, MIN) sums to -1 exactly, and both members read the
+        // same team total (CR 810.9a). The opposing team keeps its own 30.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MIN;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), -1);
+        assert_eq!(team_life_total(&state, PlayerId(0)), -1);
+        assert_eq!(team_life_sum(&state, PlayerId(1)), -1);
+        assert_eq!(team_life_total(&state, PlayerId(1)), -1);
+        assert_eq!(team_life_sum(&state, PlayerId(2)), 30);
+        assert_eq!(team_life_total(&state, PlayerId(2)), 30);
+
+        // Only living members count: an eliminated teammate at MAX adds nothing.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MAX;
+        eliminate(&mut state, PlayerId(1));
+        assert_eq!(team_life_sum(&state, PlayerId(0)), i64::from(i32::MAX));
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MAX);
+
+        // Off-team, the exact sum is the player's own life.
+        let mut commander = GameState::new(FormatConfig::commander(), 4, 0);
+        commander.players[0].life = i32::MIN;
+        assert_eq!(team_life_sum(&commander, PlayerId(0)), i64::from(i32::MIN));
+        assert_eq!(team_life_total(&commander, PlayerId(0)), i32::MIN);
+    }
+
+    /// CR 810.4 + CR 810.9: an eliminated teammate is not part of the shared
+    /// total a life change adjusts. With P1 eliminated at -5 and P0 at
+    /// `i32::MAX`, a gain of 3 for P0 holds P0 at the cap and leaves P1's stored
+    /// field alone; were P1 still counted, the part P0's field cannot hold
+    /// would move P1 to -2.
+    #[test]
+    fn life_gain_at_the_cap_leaves_an_eliminated_teammates_field_alone() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        state.players[0].life = i32::MAX;
+        state.players[1].life = -5;
+        eliminate(&mut state, PlayerId(1));
+
+        state
+            .resolve_and_apply_player_edit(PlayerId(0), ResolvedPlayerEdit::Life { delta: 3 })
+            .unwrap();
+
+        assert_eq!(state.players[0].life, i32::MAX);
+        assert_eq!(state.players[1].life, -5);
+    }
+
     #[test]
     fn archenemy_life_and_poison_are_individual_not_shared_by_side() {
         let mut state = GameState::new(FormatConfig::archenemy(), 4, 0);
@@ -1160,6 +1432,105 @@ mod tests {
         assert_eq!(team_life_total(&state, PlayerId(2)), 20);
         assert_eq!(team_poison_total(&state, PlayerId(1)), 6);
         assert_eq!(team_poison_total(&state, PlayerId(2)), 9);
+    }
+
+    fn pool(members: &[u8], to_threshold: i64) -> Option<LossPool> {
+        Some(LossPool {
+            members: members.iter().map(|&n| PlayerId(n)).collect(),
+            to_threshold,
+        })
+    }
+
+    /// CR 704.5a + CR 704.5c: one-member pools read the player's own life and ten poison.
+    #[test]
+    fn loss_pool_of_an_unshared_seat_is_the_seat() {
+        let mut state = make_state(2, FormatConfig::standard());
+        state.players[1].life = 7;
+        state.players[1].poison_counters = 3;
+        assert_eq!(LossPool::life(&state, PlayerId(1)), pool(&[1], 7));
+        assert_eq!(LossPool::poison(&state, PlayerId(1)), pool(&[1], 7));
+
+        eliminate(&mut state, PlayerId(1));
+        assert_eq!(LossPool::life(&state, PlayerId(1)), None);
+        assert_eq!(LossPool::poison(&state, PlayerId(1)), None);
+    }
+
+    /// CR 704.6a + CR 704.6b: a Two-Headed Giant team is one pool, at team life and fifteen
+    /// shared poison.
+    #[test]
+    fn loss_pool_of_a_two_headed_giant_team_is_the_team() {
+        let mut state = make_state(4, FormatConfig::two_headed_giant());
+        state.players[2].life = 4;
+        state.players[3].life = 9;
+        state.players[2].poison_counters = 6;
+        state.players[3].poison_counters = 2;
+        for seat in [2, 3] {
+            assert_eq!(LossPool::life(&state, PlayerId(seat)), pool(&[2, 3], 13));
+            assert_eq!(LossPool::poison(&state, PlayerId(seat)), pool(&[2, 3], 7));
+        }
+
+        eliminate(&mut state, PlayerId(3));
+        assert_eq!(LossPool::life(&state, PlayerId(3)), None);
+        assert_eq!(LossPool::poison(&state, PlayerId(3)), None);
+    }
+
+    /// CR 904.13b + CR 904.13c: Archenemy Commander heroes pool life but not poison.
+    #[test]
+    fn loss_pool_of_an_archenemy_commander_hero_shares_life_only() {
+        let mut state = make_state(4, FormatConfig::archenemy_commander());
+        state.players[1].poison_counters = 6;
+        assert_eq!(LossPool::life(&state, PlayerId(1)), pool(&[1, 2, 3], 60));
+        assert_eq!(LossPool::poison(&state, PlayerId(1)), pool(&[1], 4));
+        assert_eq!(LossPool::life(&state, PlayerId(0)), pool(&[0], 60));
+        assert_eq!(LossPool::poison(&state, PlayerId(0)), pool(&[0], 10));
+    }
+
+    #[test]
+    fn loss_pool_of_horde_seats() {
+        let state = GameState::new(
+            FormatConfig::horde(
+                crate::types::format::ChallengeDeck::CybermanHorde.default_ruleset(),
+            ),
+            3,
+            42,
+        );
+        assert_eq!(LossPool::life(&state, PlayerId(0)), None);
+        assert_eq!(LossPool::poison(&state, PlayerId(0)), pool(&[0], 10));
+        let survivors = LossPool::life(&state, PlayerId(1)).unwrap();
+        assert_eq!(survivors.members, [PlayerId(1), PlayerId(2)]);
+        assert_eq!(
+            survivors.to_threshold,
+            i64::from(team_life_total(&state, PlayerId(1)))
+        );
+        assert_eq!(LossPool::poison(&state, PlayerId(1)), pool(&[1, 2], 15));
+    }
+
+    /// CR 704.5a + CR 704.5c + CR 704.6b: a pool is reached at 0 life, ten poison, and fifteen
+    /// shared poison, and not one short of each.
+    #[test]
+    fn loss_pool_reached_at_each_threshold() {
+        let mut state = make_state(2, FormatConfig::standard());
+        for (life, poison, reached) in [(0, 10, true), (1, 9, false)] {
+            state.players[1].life = life;
+            state.players[1].poison_counters = poison;
+            assert_eq!(
+                LossPool::life(&state, PlayerId(1)).unwrap().reached(),
+                reached
+            );
+            assert_eq!(
+                LossPool::poison(&state, PlayerId(1)).unwrap().reached(),
+                reached
+            );
+        }
+        let mut team = make_state(4, FormatConfig::two_headed_giant());
+        for (held, reached) in [(15, true), (14, false)] {
+            team.players[2].poison_counters = held - 5;
+            team.players[3].poison_counters = 5;
+            assert_eq!(
+                LossPool::poison(&team, PlayerId(2)).unwrap().reached(),
+                reached
+            );
+        }
     }
 
     // --- aggregate_over_teams ---
@@ -1223,6 +1594,43 @@ mod tests {
         assert_eq!(
             aggregate_over_teams(&state, empty, AggregateFunction::Sum),
             0
+        );
+    }
+
+    /// CR 810.9a + CR 810.9d: the aggregate folds each team's EXACT shared total
+    /// and saturates into `i32` once at the end, so a team above `i32::MAX` and
+    /// a team below 0 sum back into range exactly.
+    #[test]
+    fn aggregate_over_teams_folds_exact_team_sums_and_saturates_once() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        // Team A (P0 + P1) = 3,000,000,000; team B (P2 + P3) = -2,000,000,000.
+        state.players[0].life = 2_000_000_000;
+        state.players[1].life = 1_000_000_000;
+        state.players[2].life = -1_000_000_000;
+        state.players[3].life = -1_000_000_000;
+        let population = vec![PlayerId(0), PlayerId(2)];
+        // Saturating each team first would give MAX + (-2e9) = 147,483,647.
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Sum),
+            1_000_000_000
+        );
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Max),
+            i32::MAX
+        );
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Min),
+            -2_000_000_000
+        );
+
+        // Two teams at (MAX, 0) each: the exact Sum saturates once at MAX.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = 0;
+        state.players[2].life = i32::MAX;
+        state.players[3].life = 0;
+        assert_eq!(
+            aggregate_over_teams(&state, population, AggregateFunction::Sum),
+            i32::MAX
         );
     }
 

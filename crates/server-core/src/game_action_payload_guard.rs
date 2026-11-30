@@ -195,6 +195,7 @@ fn guard_mana_restrictions_payload(
             | ManaRestriction::OnlyForSpellFromZone(_)
             | ManaRestriction::CannotCastSpellFromZone(_)
             | ManaRestriction::OnlyForFaceDownSpell
+            | ManaRestriction::OnlyForSpellProperty(_)
             | ManaRestriction::OnlyForSpecialAction(_)
             | ManaRestriction::Impossible
             | ManaRestriction::ConvokePayment => {}
@@ -559,7 +560,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
             // here so its wire bound is a conscious decision, not a silent gap.
             match count {
                 IterationCount::Fixed(n) => bound_batch_count("DeclareShortcut.count", *n)?,
-                IterationCount::UntilLethal | IterationCount::WithoutEnd => {}
+                IterationCount::WithoutEnd => {}
             }
             if let Some(template) = template {
                 bound_list("DeclareShortcut.template.decisions", template.decisions.len())?;
@@ -756,6 +757,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::PlayFaceDown { .. }
         | GameAction::TurnFaceUp { .. }
         | GameAction::ChoosePlayDraw { .. }
+        | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChoosePile { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::ChooseBranch { .. }

@@ -5,6 +5,8 @@
 //! time in hand order is exactly how "Seal + Seal" (4 damage) beats
 //! "Seal + Flame Rift" (6 damage) — each Seal is cheaper in isolation.
 
+use std::collections::HashSet;
+
 use super::sources::{Gain, LifeLoss, Linear, PricedSource};
 use super::LineStep;
 
@@ -63,7 +65,7 @@ pub(super) fn lethal_combinations(sources: &[PricedSource], budget: &Budget) -> 
             .iter()
             .filter(|&&index| sources[index].loss.opponent.per_x > 0);
         let x_member = scaling.next();
-        if scaling.next().is_some() {
+        if scaling.next().is_some() || casts_one_object_twice(sources, &members) {
             continue;
         }
         let mana_value: u32 = members
@@ -86,7 +88,10 @@ pub(super) fn lethal_combinations(sources: &[PricedSource], budget: &Budget) -> 
         // CR 104.4a: if both players hit 0 together the game is a draw, so the
         // AI must stay above 0 for the line to win.
         let survives = |x: u32| match gain {
-            Gain::Read(gained) => paid.at(x) < budget.controller_life + gained.at(x),
+            // Widened: a read gain added to the AI's life can pass `u32::MAX`.
+            Gain::Read(gained) => {
+                u64::from(paid.at(x)) < u64::from(budget.controller_life) + u64::from(gained.at(x))
+            }
             Gain::Unread => true,
         };
         let lethal_at = |x: u32| damage.at(x) >= budget.opponent_life;
@@ -145,7 +150,7 @@ pub(super) fn response_combinations(sources: &[PricedSource], mana: u32) -> Vec<
             .iter()
             .filter(|&&index| sources[index].loss.opponent.per_x > 0);
         let x_member = scaling.next();
-        if scaling.next().is_some() {
+        if scaling.next().is_some() || casts_one_object_twice(sources, &members) {
             continue;
         }
         let mana_value: u32 = members
@@ -175,6 +180,17 @@ pub(super) fn response_combinations(sources: &[PricedSource], mana: u32) -> Vec<
         .into_iter()
         .map(|(.., combination)| combination)
         .collect()
+}
+
+/// Two members casting the same object are alternative ways to cast one card
+/// (CR 601.2b, one alternative cost per cast), never both in one line.
+/// Activations carry no object and may repeat.
+fn casts_one_object_twice(sources: &[PricedSource], members: &[usize]) -> bool {
+    let mut seen = HashSet::new();
+    members
+        .iter()
+        .filter_map(|&index| sources[index].exclusive_object)
+        .any(|object| !seen.insert(object))
 }
 
 /// The least X at which `damage` reaches `life`, or `None` when no X does.
@@ -238,4 +254,100 @@ fn searched_indices(sources: &[PricedSource], mana: u32) -> Vec<usize> {
         indices.sort_unstable();
     }
     indices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sources::StepOrder;
+    use super::*;
+    use engine::types::identifiers::ObjectId;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    /// Essence Harvest ({2}{B}, "Target player loses X life and you gain X
+    /// life, where X is the greatest power among creatures you control."),
+    /// priced as `reach_sources` reads it when that greatest power is
+    /// `i32::MAX`.
+    fn essence_harvest(object: u64) -> PricedSource {
+        let x = Linear {
+            fixed: 2_147_483_647,
+            per_x: 0,
+        };
+        PricedSource {
+            steps: vec![],
+            loss: LifeLoss {
+                opponent: x,
+                controller: Linear::default(),
+                controller_gain: Gain::Read(x),
+            },
+            mana: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 2,
+            },
+            order: StepOrder::SorcerySpeed,
+            exclusive_object: Some(ObjectId(object)),
+        }
+    }
+
+    /// Flame Rift ({1}{R}, "Flame Rift deals 4 damage to each player."): a
+    /// loss to the AI and no gain.
+    fn flame_rift() -> PricedSource {
+        let four = Linear { fixed: 4, per_x: 0 };
+        PricedSource {
+            steps: vec![],
+            loss: LifeLoss {
+                opponent: four,
+                controller: four,
+                controller_gain: Gain::default(),
+            },
+            mana: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+            order: StepOrder::SorcerySpeed,
+            exclusive_object: Some(ObjectId(1)),
+        }
+    }
+
+    fn members_and_x(combinations: &[Combination]) -> Vec<(Vec<usize>, Option<u32>)> {
+        combinations
+            .iter()
+            .map(|combination| (combination.members.clone(), combination.x))
+            .collect()
+    }
+
+    /// CR 104.3b + CR 119.3: the survival check adds the life a line gains to
+    /// the AI's life. Two Essence Harvests read at `i32::MAX` each gain
+    /// 4,294,967,294 together, which with 20 life passes `u32::MAX`; the check
+    /// is exact, so each Harvest alone and the pair are all lethal lines the AI
+    /// survives. Flame Rift is the control with a loss and no gain: at 4 life
+    /// the AI and its opponent reach 0 together, a draw (CR 104.4a), so no line
+    /// is offered; at 5 life the AI survives.
+    #[test]
+    fn survival_check_holds_when_life_plus_read_gain_passes_u32() {
+        let harvests = lethal_combinations(
+            &[essence_harvest(1), essence_harvest(2)],
+            &Budget {
+                opponent_life: 20,
+                controller_life: 20,
+                mana: 6,
+            },
+        );
+        assert_eq!(
+            members_and_x(&harvests),
+            vec![(vec![0], None), (vec![1], None), (vec![0, 1], None)]
+        );
+
+        let rift_at = |controller_life: u32| {
+            members_and_x(&lethal_combinations(
+                &[flame_rift()],
+                &Budget {
+                    opponent_life: 4,
+                    controller_life,
+                    mana: 2,
+                },
+            ))
+        };
+        assert_eq!(rift_at(4), vec![]);
+        assert_eq!(rift_at(5), vec![(vec![0], None)]);
+    }
 }

@@ -52,6 +52,19 @@ pub enum ManaType {
     Colorless,
 }
 
+impl ManaType {
+    /// CR 106.1b: the six types of mana, in canonical order — the five colors
+    /// in WUBRG order (CR 105.1), then colorless.
+    pub const ALL: [ManaType; 6] = [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+        ManaType::Colorless,
+    ];
+}
+
 impl From<ManaColor> for ManaType {
     fn from(color: ManaColor) -> Self {
         match color {
@@ -95,6 +108,27 @@ impl ManaTypeSet {
     /// mana that satisfies `self` also satisfies `other`.
     pub const fn is_subset_of(self, other: Self) -> bool {
         self.0 & !other.0 == 0
+    }
+
+    /// Every mana type in either set.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// CR 105.1: the colored members only. Colorless is a type of mana
+    /// (CR 106.1b) but not a color, so a clause that asks for mana *colors*
+    /// (Exotic Orchard, Fellwar Stone) never offers it.
+    pub const fn colors(self) -> Self {
+        Self(self.0 & !Self::of(ManaType::Colorless).0)
+    }
+
+    /// The members in canonical [`ManaType::ALL`] order (W, U, B, R, G, C), so
+    /// anything built from the set — a choice prompt, an LKI snapshot — is
+    /// deterministic.
+    pub fn iter(self) -> impl Iterator<Item = ManaType> {
+        ManaType::ALL
+            .into_iter()
+            .filter(move |mana_type| self.contains(*mana_type))
     }
 }
 
@@ -161,8 +195,10 @@ pub struct SpellMeta {
     pub subtypes: Vec<String>,
     /// Effective keyword classes on the spell while being cast.
     pub keyword_kinds: Vec<KeywordKind>,
-    /// Zone the spell is being cast from.
-    pub cast_from_zone: Option<crate::types::zones::Zone>,
+    /// CR 601.2a + CR 707.13 + CR 400.11: where the spell is being cast from — a zone or
+    /// outside the game. `None` means the origin is unknown (no payment site recorded
+    /// one), which satisfies no zone-gated spend restriction.
+    pub cast_origin: Option<crate::types::zones::CastProvenance>,
     /// CR 202.3: Mana value of the spell being cast, consulted by mana-value
     /// spend restrictions (`OnlyForSpellWithManaValue`). `None` at payment
     /// sites with no associated spell mana value.
@@ -214,6 +250,18 @@ pub struct SpellMeta {
     /// using only the specified `spend_only_on_x_colors`.
     pub spend_only_on_x_colors: Option<Vec<ManaColor>>,
     pub spend_only_on_x_generic_count: u32,
+    /// CR 903.3 + CR 903.3d / CR 108.3: the caster's relation to the spell's
+    /// card (own / own commander / not owned), consulted by
+    /// [`SpellProperty::Commander`] and [`SpellProperty::NotOwnedByCaster`].
+    /// Sourced from the frozen `obj.owner` and `obj.is_commander` facts, so it
+    /// needs no announcement-time carrier.
+    pub caster_relation: SpellCasterRelation,
+    /// CR 113.1 + CR 113.3: the live object has no abilities AND no keyword
+    /// instance is granted to the spell being cast. A plain `bool`, not an
+    /// enum: it is one predicate fact of this non-serialized snapshot with no
+    /// case axis to parameterize, the same shape as `has_x_in_cost`,
+    /// `is_face_down`, and `cant_spend_mana`.
+    pub has_no_abilities: bool,
 }
 
 /// CR 106.6: Context for a mana-payment decision. Distinguishes "paying for a
@@ -360,12 +408,12 @@ pub enum SpecialAction {
     /// activation, so mana restricted to spells or activated abilities MUST be
     /// rejected here, while special-action-restricted mana is eligible.
     Foretell,
+    /// CR 116.2f: Pay the printed Suspend cost to exile the card from hand.
+    Suspend,
 }
 
-/// CR 106.6: The ability-activation half of a "spend only to cast [X] spell or
-/// activate …" restriction. Parameterizes *which* ability activations the mana
-/// may also be spent on, so the spell-type + ability-activation OR restriction
-/// needs a single variant rather than a sibling per ability scope.
+/// CR 106.6: Non-spell payment eligibility for mana whose spell spending is
+/// limited to a named type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbilityActivationScope {
     /// "… or activate abilities of [the spell's type]" — only abilities on a
@@ -375,6 +423,9 @@ pub enum AbilityActivationScope {
     /// "… or to activate an ability" — any ability activation is permitted
     /// (e.g. Sage of the Unknowable, "a colorless spell or to activate an ability").
     Any,
+    /// "This mana can't be spent to cast a non-[type] spell" — the prohibition
+    /// applies only to casts. All non-spell payments are permitted.
+    AnyNonSpellPayment,
 }
 
 /// CR 106.6 + CR 400.7: Whether a zone-gated spend restriction names the zone a
@@ -471,6 +522,61 @@ impl SpellCostCriterion {
     }
 }
 
+/// CR 903.3 + CR 903.3d / CR 108.3: the caster's relation to the spell's card.
+///
+/// One typed axis rather than two independent booleans (`is_commander` and
+/// `is_owned`): the three readings are mutually exclusive at a payment site and
+/// every spend restriction that asks about either reads this single fact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SpellCasterRelation {
+    /// CR 108.3: `obj.owner == caster`, and not the caster's commander. The two
+    /// are mutually exclusive here, so a future ownership leaf must treat
+    /// `Commander` as owned too.
+    #[default]
+    Owned,
+    /// CR 903.1 + CR 903.3 + CR 903.3d: "your commander" —
+    /// `obj.is_commander && obj.owner == caster` (the same predicate
+    /// `game::commander` uses for "whose commander"). `Default` is `Owned`, the
+    /// fail-closed reading at a site with no spell association.
+    Commander,
+    /// CR 108.3: `obj.owner != caster` ("spells you don't own").
+    NotOwned,
+}
+
+/// CR 106.6: A static property of the spell a restricted mana may be spent on.
+///
+/// One leaf per property category, read from the payment-time [`SpellMeta`]
+/// snapshot by [`SpellProperty::matches`]. The variants share a single
+/// categorical axis — "a fact about the spell being cast" — rather than one
+/// sibling restriction variant per Oracle phrase ("OnlyForCommander",
+/// "OnlyForNotOwned", …), so the parser lowers every phrase to
+/// [`ManaRestriction::OnlyForSpellProperty`] and the runtime gate has one arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SpellProperty {
+    /// CR 903.3d + CR 108.3: "your commander".
+    Commander,
+    /// CR 108.3: "spells you don't own".
+    NotOwnedByCaster,
+    /// CR 113.1 + CR 113.3: no abilities of any category.
+    NoAbilities,
+    /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
+    WithoutXInManaCost,
+}
+
+impl SpellProperty {
+    /// CR 106.6: Whether the spell described by `meta` has this property.
+    pub fn matches(&self, meta: &SpellMeta) -> bool {
+        match self {
+            SpellProperty::Commander => meta.caster_relation == SpellCasterRelation::Commander,
+            SpellProperty::NotOwnedByCaster => {
+                meta.caster_relation == SpellCasterRelation::NotOwned
+            }
+            SpellProperty::NoAbilities => meta.has_no_abilities,
+            SpellProperty::WithoutXInManaCost => !meta.has_x_in_cost,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ManaRestriction {
     /// "Spend this mana only to cast spells."
@@ -480,11 +586,10 @@ pub enum ManaRestriction {
     /// "Spend this mana only to cast a creature spell of the chosen type."
     /// The `String` is the chosen creature type (e.g., "Elf").
     OnlyForCreatureType(String),
-    /// CR 106.6: "Spend this mana only to cast creature spells or activate abilities of creatures."
-    /// Allows spending for spells of `spell_type` (checked via `allows_spell`) OR for ability
-    /// activations whose scope is described by `ability` (checked via `allows_activation`):
-    /// `OfSpellType` restricts to abilities of permanents of `spell_type`; `Any` permits any
-    /// ability activation ("… or to activate an ability").
+    /// CR 106.6: Allows spending for spells of `spell_type`. Positive
+    /// restrictions also allow activations of that type (`OfSpellType`) or of
+    /// any type (`Any`). A prohibition on casting spells outside that type
+    /// allows all other payments (`AnyNonSpellPayment`).
     OnlyForTypeSpellsOrAbilities {
         spell_type: String,
         ability: AbilityActivationScope,
@@ -533,7 +638,7 @@ pub enum ManaRestriction {
     /// graveyard" / "from exile" ([`ZoneSpendPolarity::From`]) and "from anywhere
     /// other than your hand" ([`ZoneSpendPolarity::NotFrom`], Mm'menon, the Right
     /// Hand). Gates on the spell's cast-from zone, consulting
-    /// `SpellMeta.cast_from_zone`. A distinct axis from
+    /// `SpellMeta.cast_origin`. A distinct axis from
     /// `OnlyForSpellWithKeywordKindFromZone` (which also requires a keyword).
     /// Carried as a [`ZoneSpend`] newtype payload whose custom `Deserialize`
     /// accepts the legacy bare-`Zone` form (`{"OnlyForSpellFromZone":"Graveyard"}`)
@@ -565,6 +670,12 @@ pub enum ManaRestriction {
     /// includes this leaf is therefore absorbed at the `Effect::Mana` seam and
     /// coverage-supported via `ManaSpendRestriction::is_coverage_supported`.
     OnlyForFaceDownSpell,
+    /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
+    /// "Spend this mana only to cast your commander" / "spells you don't own" /
+    /// "creature spells with no abilities" / "a spell that's one or more colors
+    /// without {X} in its mana cost". Gates spending on a static property of the
+    /// spell being cast, read from [`SpellMeta`] by [`SpellProperty::matches`].
+    OnlyForSpellProperty(SpellProperty),
     /// CR 106.6: Disjunctive spend restriction — the mana may be spent on any
     /// payment that satisfies at least one inner restriction. Composition
     /// combinator (each branch is itself a full restriction), not a leaf
@@ -692,7 +803,9 @@ impl ManaRestriction {
                 required_zone,
             ) => {
                 meta.keyword_kinds.contains(required_keyword)
-                    && meta.cast_from_zone == Some(*required_zone)
+                    && meta
+                        .cast_origin
+                        .is_some_and(|origin| origin.is_from(*required_zone))
             }
             // CR 106.6: Mana-value-gated spend. Mirrors the cast-permission
             // mana-value check in game::casting
@@ -728,18 +841,18 @@ impl ManaRestriction {
             // CR 106.6 + CR 400.7: zone-gated spend. `From` requires the spell be
             // cast from the named zone; `NotFrom` requires it be cast from any
             // zone *except* the named one (e.g. "from anywhere other than your
-            // hand"). A spell with no recorded cast-from zone satisfies neither
-            // reading (conservative — `None == Some(zone)` is false for `From`,
-            // and `NotFrom` treats unknown origin as ineligible).
-            ManaRestriction::OnlyForSpellFromZone(zs) => match zs.polarity {
-                ZoneSpendPolarity::From => meta.cast_from_zone == Some(zs.zone),
-                ZoneSpendPolarity::NotFrom => meta
-                    .cast_from_zone
-                    .is_some_and(|cast_from| cast_from != zs.zone),
-            },
+            // hand"). A spell with no recorded cast origin (`None`, unknown) satisfies
+            // neither reading. A spell cast from OUTSIDE the game (CR 707.13 + CR 400.11:
+            // not a zone) fails `From` and satisfies `NotFrom`.
+            ManaRestriction::OnlyForSpellFromZone(zs) => {
+                meta.cast_origin.is_some_and(|origin| match zs.polarity {
+                    ZoneSpendPolarity::From => origin.is_from(zs.zone),
+                    ZoneSpendPolarity::NotFrom => origin.is_not_from(zs.zone),
+                })
+            }
             ManaRestriction::CannotCastSpellFromZone(zone) => meta
-                .cast_from_zone
-                .is_some_and(|cast_from| cast_from != *zone),
+                .cast_origin
+                .is_some_and(|origin| origin.is_not_from(*zone)),
             // CR 708.4: Face-down-spell-gated spend. The eligibility predicate is
             // `meta.is_face_down` — a spell qualifies only when it is being CAST
             // face down (morph/disguise/cloak); normal face-up casts are
@@ -756,6 +869,10 @@ impl ManaRestriction {
             // routes its `{3}` cost through `PaymentContext::Spell` with that flag
             // set, the gate becomes live with no change here. See the variant doc.
             ManaRestriction::OnlyForFaceDownSpell => meta.is_face_down,
+            // CR 106.6: Static-property-gated spend — the spell qualifies when it
+            // satisfies the named property of the payment-time snapshot
+            // (`SpellProperty::matches` is the single leaf authority).
+            ManaRestriction::OnlyForSpellProperty(property) => property.matches(meta),
             // CR 106.6: Disjunction — the spell is payable if it satisfies any branch.
             ManaRestriction::OnlyForAny(subs) => subs.iter().any(|r| r.allows_spell(meta)),
             // CR 116.2: Special-action-only mana never pays for a spell cast.
@@ -789,6 +906,8 @@ impl ManaRestriction {
             | ManaRestriction::OnlyForSpellFromZone(_)
             // CR 708.4: Face-down-spell-only mana never pays for ability activation.
             | ManaRestriction::OnlyForFaceDownSpell
+            // CR 106.6: Spell-property-only mana never pays for ability activation.
+            | ManaRestriction::OnlyForSpellProperty(_)
             // CR 116.2: Special-action-only mana never pays for ability activation.
             | ManaRestriction::OnlyForSpecialAction(_)
             | ManaRestriction::Impossible => false,
@@ -796,7 +915,7 @@ impl ManaRestriction {
             // CR 106.6: The ability-activation half of the OR. `OfSpellType`
             // restricts to abilities of permanents whose type matches the
             // restriction ("Elemental sources" includes creature type Elemental —
-            // consult subtypes too); `Any` permits any ability activation.
+            // consult subtypes too). Both broader scopes permit any activation.
             ManaRestriction::OnlyForTypeSpellsOrAbilities {
                 spell_type,
                 ability,
@@ -805,7 +924,7 @@ impl ManaRestriction {
                     spell_type,
                     source_types.iter().chain(source_subtypes.iter()),
                 ),
-                AbilityActivationScope::Any => true,
+                AbilityActivationScope::Any | AbilityActivationScope::AnyNonSpellPayment => true,
             },
             // Activation-only mana always allows ability activation.
             ManaRestriction::OnlyForActivation => true,
@@ -839,6 +958,10 @@ impl ManaRestriction {
             } => self.allows_activation(source_types, source_subtypes, *ability_tag),
             PaymentContext::Effect => match self {
                 ManaRestriction::CannotCastSpellFromZone(_) => true,
+                ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
+                    AbilityActivationScope::AnyNonSpellPayment => true,
+                    AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
+                },
                 ManaRestriction::OnlyForAny(subs) => subs.iter().any(|r| r.allows(ctx)),
                 _ => false,
             },
@@ -859,13 +982,16 @@ impl ManaRestriction {
         match self {
             ManaRestriction::OnlyForSpecialAction(allowed) => *allowed == action,
             ManaRestriction::CannotCastSpellFromZone(_) => true,
+            ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
+                AbilityActivationScope::AnyNonSpellPayment => true,
+                AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
+            },
             ManaRestriction::OnlyForAny(subs) => {
                 subs.iter().any(|r| r.allows_special_action(action))
             }
             ManaRestriction::OnlyForSpell
             | ManaRestriction::OnlyForSpellType(_)
             | ManaRestriction::OnlyForCreatureType(_)
-            | ManaRestriction::OnlyForTypeSpellsOrAbilities { .. }
             | ManaRestriction::OnlyForActivation
             | ManaRestriction::OnlyForTaggedActivation(_)
             | ManaRestriction::OnlyForXCosts
@@ -877,6 +1003,7 @@ impl ManaRestriction {
             | ManaRestriction::OnlyForSpellColor(_)
             | ManaRestriction::OnlyForSpellFromZone(_)
             | ManaRestriction::OnlyForFaceDownSpell
+            | ManaRestriction::OnlyForSpellProperty(_)
             | ManaRestriction::Impossible
             | ManaRestriction::ConvokePayment => false,
         }
@@ -2193,7 +2320,12 @@ impl ColoredManaCount {
     /// (Adamant and related checks only care about the five colors, per
     /// CR 207.2c's "of [color]" wording).
     pub fn add_unit(&mut self, unit: &ManaUnit) {
-        let color = match unit.color {
+        self.add_type(unit.color);
+    }
+
+    /// One mana of `mana_type`; colorless adds nothing (see `add_unit`).
+    pub fn add_type(&mut self, mana_type: ManaType) {
+        let color = match mana_type {
             ManaType::White => ManaColor::White,
             ManaType::Blue => ManaColor::Blue,
             ManaType::Black => ManaColor::Black,
@@ -2231,6 +2363,7 @@ pub enum ExactManaRemovalError {
 mod tests {
     use super::*;
     use crate::types::ability::{AbilityDefinition, AbilityKind, Effect};
+    use crate::types::zones::CastProvenance;
 
     #[test]
     fn mana_spell_grant_accepts_legacy_unqualified_counter_protection() {
@@ -2443,7 +2576,7 @@ mod tests {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Elf".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2452,12 +2585,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2466,12 +2601,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let legendary_spell = SpellMeta {
             types: vec!["Legendary".to_string(), "Creature".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2480,6 +2617,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&creature_spell));
         assert!(!restriction.allows_spell(&instant_spell));
@@ -2501,7 +2640,7 @@ mod tests {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Dragon".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2510,12 +2649,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let omen_spell = SpellMeta {
             types: vec!["Enchantment".to_string(), "Omen".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2524,12 +2665,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let goblin_spell = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Goblin".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2538,6 +2681,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         // Matches one branch each.
         assert!(restriction.allows_spell(&dragon_spell));
@@ -2581,7 +2726,7 @@ mod tests {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Ninja".to_string(), "Turtle".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2590,12 +2735,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let turtle_creature = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Turtle".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2604,12 +2751,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Goblin".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2618,6 +2767,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&ninja_creature));
         assert!(!restriction.allows_spell(&turtle_creature));
@@ -2631,7 +2782,7 @@ mod tests {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2640,6 +2791,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let source_types = vec!["Artifact".to_string()];
         let source_subtypes = Vec::new();
@@ -2661,7 +2814,7 @@ mod tests {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Elf".to_string(), "Warrior".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2670,12 +2823,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Goblin".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2684,12 +2839,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let elf_instant = SpellMeta {
             types: vec!["Instant".to_string()],
             subtypes: vec!["Elf".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2698,6 +2855,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&elf_creature));
         assert!(!restriction.allows_spell(&goblin_creature));
@@ -2717,7 +2876,7 @@ mod tests {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Elemental".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2726,12 +2885,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let tribal_elemental_instant = SpellMeta {
             types: vec!["Tribal".to_string(), "Instant".to_string()],
             subtypes: vec!["Elemental".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2740,12 +2901,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Goblin".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2754,12 +2917,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let plain_instant = SpellMeta {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2768,6 +2933,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&elemental_creature));
         assert!(restriction.allows_spell(&tribal_elemental_instant));
@@ -2787,7 +2954,7 @@ mod tests {
             types: vec!["Creature".to_string(), "Colorless".to_string()],
             subtypes: vec!["Eldrazi".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2796,12 +2963,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let colored_eldrazi = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Eldrazi".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2810,12 +2979,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let colorless_construct = SpellMeta {
             types: vec!["Artifact".to_string(), "Colorless".to_string()],
             subtypes: vec!["Construct".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2824,6 +2995,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&colorless_eldrazi));
         assert!(!restriction.allows_spell(&colored_eldrazi));
@@ -2873,7 +3046,7 @@ mod tests {
             types: vec!["Artifact".to_string(), "Colorless".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2882,12 +3055,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let colored_spell = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2896,6 +3071,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         // Spell half: still gated to the named type.
         assert!(restriction.allows_spell(&colorless_spell));
@@ -2911,7 +3088,7 @@ mod tests {
 
     // CR 106.6: Hydraulic Helper — "{T}: Add {U}. This mana can't be spent to
     // cast a nonartifact spell." The negative phrasing lowers to
-    // `OnlyForTypeSpellsOrAbilities { spell_type: "Artifact", ability: Any }`:
+    // `OnlyForTypeSpellsOrAbilities` with `AnyNonSpellPayment`:
     // the produced {U} may pay for an artifact spell but not for any nonartifact
     // spell (here, an instant), while leaving EVERY ability activation payable.
     // This is the runtime half of the discriminating coverage — it exercises the
@@ -2924,13 +3101,13 @@ mod tests {
     fn hydraulic_helper_artifact_mana_casts_artifacts_and_pays_any_ability() {
         let restriction = ManaRestriction::OnlyForTypeSpellsOrAbilities {
             spell_type: "Artifact".to_string(),
-            ability: AbilityActivationScope::Any,
+            ability: AbilityActivationScope::AnyNonSpellPayment,
         };
         let artifact_spell = SpellMeta {
             types: vec!["Artifact".to_string()],
             subtypes: vec!["Equipment".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2939,12 +3116,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let artifact_creature_spell = SpellMeta {
             types: vec!["Artifact".to_string(), "Creature".to_string()],
             subtypes: vec!["Golem".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2953,12 +3132,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2967,12 +3148,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec!["Human".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -2981,6 +3164,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         // Permitted: any artifact spell (incl. artifact creatures).
         assert!(restriction.allows(&PaymentContext::Spell(&artifact_spell)));
@@ -3014,7 +3199,7 @@ mod tests {
             types: vec!["Artifact".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3023,12 +3208,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3037,6 +3224,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let artifact_types = vec!["Artifact".to_string()];
         let creature_types = vec!["Creature".to_string()];
@@ -3057,6 +3246,64 @@ mod tests {
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
+    }
+
+    // CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
+    // each `OnlyForSpellProperty` leaf reads exactly one fact of the payment-time
+    // snapshot, and a spell-property-only unit never pays for an activation or a
+    // special action.
+    #[test]
+    fn restriction_only_for_spell_property_matches_each_leaf() {
+        let commander = SpellMeta {
+            caster_relation: SpellCasterRelation::Commander,
+            ..SpellMeta::default()
+        };
+        let owned = SpellMeta {
+            caster_relation: SpellCasterRelation::Owned,
+            ..SpellMeta::default()
+        };
+        let not_owned = SpellMeta {
+            caster_relation: SpellCasterRelation::NotOwned,
+            ..SpellMeta::default()
+        };
+
+        // CR 903.3d: only the caster's own commander spell qualifies.
+        let commander_restriction = ManaRestriction::OnlyForSpellProperty(SpellProperty::Commander);
+        assert!(commander_restriction.allows_spell(&commander));
+        assert!(!commander_restriction.allows_spell(&owned));
+        assert!(!commander_restriction.allows_spell(&not_owned));
+
+        // CR 108.3: "spells you don't own" excludes own (and own-commander) spells.
+        let not_owned_restriction =
+            ManaRestriction::OnlyForSpellProperty(SpellProperty::NotOwnedByCaster);
+        assert!(not_owned_restriction.allows_spell(&not_owned));
+        assert!(!not_owned_restriction.allows_spell(&owned));
+        assert!(!not_owned_restriction.allows_spell(&commander));
+
+        // CR 113.1 + CR 113.3: the ability census decides; a granted keyword also
+        // clears it (that merge happens in `build_spell_meta`).
+        let no_abilities_restriction =
+            ManaRestriction::OnlyForSpellProperty(SpellProperty::NoAbilities);
+        let vanilla = SpellMeta {
+            has_no_abilities: true,
+            ..SpellMeta::default()
+        };
+        assert!(no_abilities_restriction.allows_spell(&vanilla));
+        assert!(!no_abilities_restriction.allows_spell(&SpellMeta::default()));
+
+        // CR 202.1 + CR 107.3: an {X} in the printed cost disqualifies.
+        let without_x_restriction =
+            ManaRestriction::OnlyForSpellProperty(SpellProperty::WithoutXInManaCost);
+        let with_x = SpellMeta {
+            has_x_in_cost: true,
+            ..SpellMeta::default()
+        };
+        assert!(without_x_restriction.allows_spell(&SpellMeta::default()));
+        assert!(!without_x_restriction.allows_spell(&with_x));
+
+        // CR 106.6: a spell property never authorizes a non-spell payment.
+        assert!(!commander_restriction.allows_activation(&[], &[], None));
+        assert!(!commander_restriction.allows_special_action(SpecialAction::UnlockDoor));
     }
 
     // CR 708.4: "Spend this mana only to cast face-down spells" (Tin Street
@@ -3204,7 +3451,7 @@ mod tests {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3213,12 +3460,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let sorcery = SpellMeta {
             types: vec!["Sorcery".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3227,12 +3476,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let creature = SpellMeta {
             types: vec!["Creature".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3241,6 +3492,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         // Manamorphose is an instant — the {R}{R} restricted mana must pay for it.
         assert!(restriction.allows_spell(&instant));
@@ -3278,7 +3531,7 @@ mod tests {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![KeywordKind::Flashback],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3287,12 +3540,14 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         let normal_spell = SpellMeta {
             types: vec!["Instant".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3301,6 +3556,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&flashback_spell));
         assert!(!restriction.allows_spell(&normal_spell));
@@ -3508,11 +3765,11 @@ mod tests {
             polarity: ZoneSpendPolarity::From,
         });
         let from_gy = SpellMeta {
-            cast_from_zone: Some(Zone::Graveyard),
+            cast_origin: Some(CastProvenance::Zone(Zone::Graveyard)),
             ..SpellMeta::default()
         };
         let from_exile = SpellMeta {
-            cast_from_zone: Some(Zone::Exile),
+            cast_origin: Some(CastProvenance::Zone(Zone::Exile)),
             ..SpellMeta::default()
         };
         assert!(restriction.allows_spell(&from_gy));
@@ -3533,11 +3790,11 @@ mod tests {
             polarity: ZoneSpendPolarity::NotFrom,
         });
         let from_hand = SpellMeta {
-            cast_from_zone: Some(Zone::Hand),
+            cast_origin: Some(CastProvenance::Zone(Zone::Hand)),
             ..SpellMeta::default()
         };
         let from_gy = SpellMeta {
-            cast_from_zone: Some(Zone::Graveyard),
+            cast_origin: Some(CastProvenance::Zone(Zone::Graveyard)),
             ..SpellMeta::default()
         };
         // Cast from hand → forbidden; cast from any other zone → allowed.
@@ -3547,6 +3804,40 @@ mod tests {
         assert!(!restriction.allows_spell(&SpellMeta::default()));
         // Still spell-casting only — never permits ability activation.
         assert!(!restriction.allows_activation(&["Creature".to_string()], &[], None));
+    }
+
+    // CR 106.6 + CR 707.13 + CR 400.11: a cast from OUTSIDE the game (Garth One-Eye's
+    // copy) is from no zone — it fails every inclusion ("from exile") reading and
+    // satisfies every negated ("from anywhere other than your hand") one, while an
+    // unknown origin (`None`) satisfies neither.
+    #[test]
+    fn outside_game_cast_origin_fails_from_and_satisfies_not_from() {
+        let outside = SpellMeta {
+            cast_origin: Some(CastProvenance::OutsideGame),
+            ..SpellMeta::default()
+        };
+        let from_exile = ManaRestriction::OnlyForSpellFromZone(ZoneSpend {
+            zone: Zone::Exile,
+            polarity: ZoneSpendPolarity::From,
+        });
+        let not_from_hand = ManaRestriction::OnlyForSpellFromZone(ZoneSpend {
+            zone: Zone::Hand,
+            polarity: ZoneSpendPolarity::NotFrom,
+        });
+        let keyword_from_exile = ManaRestriction::OnlyForSpellWithKeywordKindFromZone(
+            KeywordKind::Flashback,
+            Zone::Exile,
+        );
+        assert!(!from_exile.allows_spell(&outside));
+        assert!(not_from_hand.allows_spell(&outside));
+        assert!(ManaRestriction::CannotCastSpellFromZone(Zone::Hand).allows_spell(&outside));
+        assert!(!keyword_from_exile.allows_spell(&SpellMeta {
+            keyword_kinds: vec![KeywordKind::Flashback],
+            ..outside.clone()
+        }));
+        for restriction in [&from_exile, &not_from_hand] {
+            assert!(!restriction.allows_spell(&SpellMeta::default()));
+        }
     }
 
     // CR 106.6 + CR 400.7: backward-compat for the zone-spend restriction. The
@@ -3800,7 +4091,7 @@ mod tests {
             types: vec!["Artifact".to_string()],
             subtypes: vec!["Equipment".to_string()],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3809,6 +4100,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(restriction.allows_spell(&equipment_spell));
         // Non-Equipment artifact spell: REJECTED.
@@ -3816,7 +4109,7 @@ mod tests {
             types: vec!["Artifact".to_string()],
             subtypes: vec![],
             keyword_kinds: vec![],
-            cast_from_zone: None,
+            cast_origin: None,
             mana_value: None,
             color_count: None,
             colors: vec![],
@@ -3825,6 +4118,8 @@ mod tests {
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
+            caster_relation: SpellCasterRelation::default(),
+            has_no_abilities: false,
         };
         assert!(!restriction.allows_spell(&artifact_spell));
     }

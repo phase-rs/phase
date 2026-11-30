@@ -174,6 +174,7 @@ impl PeriodExcursions {
 
     /// The player-resource excursions of one performed repetition, read off the frames of a
     /// period in the loop-detection ring (newest last).
+    #[cfg(test)]
     pub(crate) fn of_frames(frames: &[&GameState]) -> Self {
         let Some(&first) = frames.first() else {
             return Self::default();
@@ -268,6 +269,7 @@ impl PeriodExcursions {
     }
 
     /// Repetitions that `state` can represent when the cycle seen in `frames` repeats unchanged.
+    #[cfg(test)]
     pub(crate) fn representable_over_frames(
         frames: &[&GameState],
         state: &GameState,
@@ -375,7 +377,10 @@ impl PeriodExcursions {
                         observed.lost.max(charged_loss),
                     )
                 }
-                None => (charged_loss.max(net_gain), charged_loss),
+                None => {
+                    let implicit_gain = (charged_loss - charge.net).max(0);
+                    (implicit_gain.max(net_gain), charged_loss)
+                }
             };
             let net = net_gain - charge.net;
             if net != 0 || gained != 0 || lost != 0 {
@@ -817,13 +822,13 @@ mod tests {
         let mut delta = ResourceVector::default();
         delta.life.insert(P0, -1);
         let period = PeriodicDelta {
-            frames_per_period: 1,
             seat_life_gross: None,
             delta,
             victim_slot: vec![],
             declarable_victims: vec![],
             seat_life_charge: vec![(P0, 2)],
             cleanup: None,
+            ..Default::default()
         };
         let representable = |state: &GameState| {
             PeriodExcursions::representable_under_schedule(
@@ -862,7 +867,6 @@ mod tests {
             delta.life.insert(P0, -1);
             delta.life.insert(P1, -3);
             PeriodicDelta {
-                frames_per_period: 1,
                 seat_life_gross: Some(vec![
                     SeatGrossLife {
                         seat: P0,
@@ -880,6 +884,7 @@ mod tests {
                 declarable_victims: vec![],
                 seat_life_charge: vec![(P0, 2), (P1, 3)],
                 cleanup: None,
+                ..Default::default()
             }
         };
         let representable = |period: &PeriodicDelta, state: &GameState| {

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::game::combat::AttackTarget;
+use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
@@ -20,14 +21,22 @@ use crate::types::zones::Zone;
 
 /// Resolve a batch of events into structured log entries.
 /// Events that could leak hidden information are tagged for an explicit diagnostic opt-in.
+///
+/// `after` is the state the batch left: every caller passes it, and every
+/// entry is read from it, its game included. `before` is the state the batch
+/// began from where the caller keeps one (the contest hosts pass the stepped
+/// state for both), and seeds the turn, the phase and ability-source names.
 pub fn resolve_log_entries(
     events: &[GameEvent],
     before: &GameState,
     after: &GameState,
 ) -> Vec<GameLogEntry> {
-    let has_game_start = events
-        .iter()
-        .any(|event| matches!(event, GameEvent::GameStarted));
+    let has_game_start = events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::GameStarted | GameEvent::StartingPlayerContest { .. }
+        )
+    });
     let mut cursor = if has_game_start {
         LogCursor::pregame()
     } else {
@@ -38,6 +47,13 @@ pub fn resolve_log_entries(
     };
 
     let batch = BatchIndex::new(events, after);
+    // The game the batch's entries belong to: the one whose position the
+    // batch left. A batch never spans two games: the one that ends a game
+    // leaves the match between games, where the next game waits on the
+    // sideboarding and begins with an action of its own. So the state the
+    // batch left names the right game at both ends, including a contest
+    // settle, whose host passes that state as `before` too.
+    let game_number = game_on_board(after);
     events
         .iter()
         .enumerate()
@@ -53,6 +69,7 @@ pub fn resolve_log_entries(
                 name_at_event_time(&mut segments, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
+                    game_number,
                     turn: cursor.turn,
                     phase: cursor.phase,
                     category: categorize(event),
@@ -93,13 +110,18 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     _ => break,
                 }
             }
+            // CR 120.3a: the loss repeats its damage only when both amounts are exact and
+            // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss,
+            // so it hides nothing.
             matches!(
                 events.get(next_index),
                 Some(GameEvent::DamageDealt {
                     target: TargetRef::Player(damaged_player),
                     amount: damage,
                     ..
-                }) if damaged_player == player_id && *damage == amount.unsigned_abs()
+                }) if damaged_player == player_id
+                    && *damage == amount.unsigned_abs()
+                    && amount.unsigned_abs() < i32::MAX.unsigned_abs()
             )
         }
         Some(GameEvent::CombatDamageDealtToPlayer {
@@ -333,7 +355,9 @@ impl LogCursor {
 
     fn apply(&mut self, event: &GameEvent) {
         match event {
-            GameEvent::GameStarted => *self = Self::pregame(),
+            GameEvent::GameStarted | GameEvent::StartingPlayerContest { .. } => {
+                *self = Self::pregame()
+            }
             GameEvent::TurnStarted { turn_number, .. } => {
                 self.turn = *turn_number;
                 self.phase = Phase::Untap;
@@ -376,8 +400,10 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::CreatureDestroyed { .. }
         | GameEvent::PermanentSacrificed { .. }
         | GameEvent::TokenCreated { .. }
+        | GameEvent::CardCopyCreated { .. }
         | GameEvent::ObjectConjured { .. } => LogImportance::Essential,
         GameEvent::PhaseChanged { .. }
+        | GameEvent::PhaseChangedFor { .. }
         | GameEvent::AbilityActivated { .. }
         | GameEvent::NinjutsuActivated { .. }
         | GameEvent::KeywordAbilityActivated { .. }
@@ -441,6 +467,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::PlayerPhasedIn { .. }
         | GameEvent::BecomesPlotted { .. }
         | GameEvent::StackPushed { .. }
+        | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
@@ -450,9 +477,10 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::ResolutionHalted { .. }
         | GameEvent::ObjectIntensified { .. }
         | GameEvent::Evolved { .. }
+        | GameEvent::Attached { .. }
         | GameEvent::Unattached { .. }
         | GameEvent::ContinuousEffectEnded { .. }
-        | GameEvent::AttackerBecameBlockedByEffect { .. }
+        | GameEvent::AttackerBecameBlocked { .. }
         | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
         | GameEvent::CombatTaxPaid { .. }
         | GameEvent::CombatTaxDeclined { .. }
@@ -482,6 +510,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::UnTellPerformed { .. }
         | GameEvent::PhraseSaid { .. }
         | GameEvent::GotchaSaid { .. }
+        | GameEvent::ObjectTouched { .. }
         | GameEvent::RingTemptsYou { .. }
         | GameEvent::CreatureExploited { .. }
         | GameEvent::RoomDoorUnlocked { .. }
@@ -527,6 +556,7 @@ fn tone(event: &GameEvent) -> LogTone {
         GameEvent::LifeChanged { amount, .. } if *amount > 0 => LogTone::Positive,
         GameEvent::TokenCreated { .. }
         | GameEvent::ObjectConjured { .. }
+        | GameEvent::CardCopyCreated { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
         | GameEvent::MonarchChanged { .. }
@@ -548,7 +578,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::KeywordAbilityActivated { .. }
         | GameEvent::AttackersDeclared { .. }
         | GameEvent::BlockersDeclared { .. }
-        | GameEvent::AttackerBecameBlockedByEffect { .. }
+        | GameEvent::AttackerBecameBlocked { .. }
         | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
         | GameEvent::CombatTaxPaid { .. }
         | GameEvent::CombatTaxDeclined { .. }
@@ -562,6 +592,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::UnTellPerformed { .. }
         | GameEvent::PhraseSaid { .. }
         | GameEvent::GotchaSaid { .. }
+        | GameEvent::ObjectTouched { .. }
         | GameEvent::RingTemptsYou { .. }
         | GameEvent::Firebend { .. }
         | GameEvent::Airbend { .. }
@@ -583,6 +614,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PhaseChanged { .. }
+        | GameEvent::PhaseChangedFor { .. }
         | GameEvent::PriorityPassed { .. }
         | GameEvent::Mutated { .. }
         | GameEvent::Augmented { .. }
@@ -607,6 +639,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::BecomesPlotted { .. }
         | GameEvent::LandPlayed { .. }
         | GameEvent::StackPushed { .. }
+        | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
         // CR 714.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
@@ -623,6 +656,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CounterRemoved { .. }
         | GameEvent::ControllerChanged { .. }
         | GameEvent::EffectResolved { .. }
+        | GameEvent::Attached { .. }
         | GameEvent::Unattached { .. }
         | GameEvent::ContinuousEffectEnded { .. }
         | GameEvent::BecomesTarget { .. }
@@ -718,8 +752,11 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             ..
         } => true,
         // StackPushed/StackResolved are low-signal bookkeeping —
-        // the meaningful info is in SpellCast/AbilityActivated and EffectResolved
-        GameEvent::StackPushed { .. } | GameEvent::StackResolved { .. } => true,
+        // the meaningful info is in SpellCast/AbilityActivated and EffectResolved.
+        // AbilityTriggered is the observer-matcher bookkeeping beside StackPushed.
+        GameEvent::StackPushed { .. }
+        | GameEvent::AbilityTriggered { .. }
+        | GameEvent::StackResolved { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
@@ -822,6 +859,21 @@ fn num(n: i32) -> LogSegment {
     LogSegment::Number(n)
 }
 
+/// CR 107.1 + CR 107.1c + CR 122.1: no rule caps a count (game numbers are
+/// integers; a player may have any number of counters on a permanent or
+/// choose any number); the engine stores it as `u32`. A count that fits
+/// `i32` stays a `Number` chip; a larger count is carried exactly as text
+/// rather than saturated or wrapped, so the log never misreports the amount.
+/// The same chip carries the other `u32` amounts the log prints: damage dealt,
+/// damage prevented, a player's combat damage total, and the life lost to mana
+/// burn (a count of emptied mana units).
+fn exact_u32_segment(n: u32) -> LogSegment {
+    match i32::try_from(n) {
+        Ok(n) => num(n),
+        Err(_) => LogSegment::Text(n.to_string()),
+    }
+}
+
 fn phase_label(phase: Phase) -> &'static str {
     match phase {
         Phase::Untap => "Untap step",
@@ -916,6 +968,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PhaseChanged { .. }
+        | GameEvent::PhaseChangedFor { .. }
         | GameEvent::PriorityPassed { .. } => LogCategory::Turn,
 
         GameEvent::SpellCast { .. }
@@ -924,6 +977,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::NinjutsuActivated { .. }
         | GameEvent::KeywordAbilityActivated { .. }
         | GameEvent::StackPushed { .. }
+        | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
         // CR 714.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -931,7 +985,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
 
         GameEvent::AttackersDeclared { .. }
         | GameEvent::BlockersDeclared { .. }
-        | GameEvent::AttackerBecameBlockedByEffect { .. }
+        | GameEvent::AttackerBecameBlocked { .. }
         | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
@@ -1009,8 +1063,10 @@ fn categorize(event: &GameEvent) -> LogCategory {
         GameEvent::SpeedChanged { .. } | GameEvent::ArmyAmassed { .. } => LogCategory::Special,
 
         GameEvent::TokenCreated { .. } | GameEvent::ObjectConjured { .. } => LogCategory::Token,
+        GameEvent::CardCopyCreated { .. } => LogCategory::Token,
 
         GameEvent::EffectResolved { .. }
+        | GameEvent::Attached { .. }
         | GameEvent::Unattached { .. }
         // CR 116.2c: a special action that ends a continuous effect is an
         // effect-level state change, grouped with the other effect events.
@@ -1038,6 +1094,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::UnTellPerformed { .. }
         | GameEvent::PhraseSaid { .. }
         | GameEvent::GotchaSaid { .. }
+        | GameEvent::ObjectTouched { .. }
         | GameEvent::RingTemptsYou { .. }
         | GameEvent::CreatureExploited { .. }
         | GameEvent::Firebend { .. }
@@ -1099,7 +1156,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             player_seg(state, *player_id),
         ],
 
-        GameEvent::PhaseChanged { phase } => {
+        GameEvent::PhaseChanged { phase } | GameEvent::PhaseChangedFor { phase, .. } => {
             vec![text(phase_label(*phase))]
         }
 
@@ -1255,6 +1312,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![card_seg(state, *object_id), text(" added to stack")]
         }
 
+        GameEvent::AbilityTriggered { source_id, .. } => {
+            vec![card_seg(state, *source_id), text("'s ability triggered")]
+        }
+
         GameEvent::StackResolved { object_id } => {
             vec![card_seg(state, *object_id), text(" resolves")]
         }
@@ -1272,6 +1333,21 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" counters "),
             card_seg(state, *object_id),
         ],
+
+        GameEvent::Attached {
+            attachment_id,
+            target,
+        } => {
+            let mut segments = vec![
+                card_seg(state, *attachment_id),
+                text(" becomes attached to "),
+            ];
+            match target {
+                TargetRef::Object(object_id) => segments.push(card_seg(state, *object_id)),
+                TargetRef::Player(player_id) => segments.push(player_seg(state, *player_id)),
+            }
+            segments
+        }
 
         GameEvent::Unattached {
             attachment_id,
@@ -1388,7 +1464,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                 }
                 segments.push(player_seg(state, *player));
                 segments.push(text(" "));
-                segments.push(num(crate::game::arithmetic::u32_to_i32_saturating(*value)));
+                segments.push(exact_u32_segment(*value));
             }
             segments
         }
@@ -1418,7 +1494,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         GameEvent::ManaBurn { player_id, amount } => vec![
             player_seg(state, *player_id),
             text(" loses "),
-            num(*amount as i32),
+            exact_u32_segment(*amount),
             text(" life to mana burn"),
         ],
 
@@ -1457,7 +1533,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![
                 card_seg(state, *source_id),
                 text(" deals "),
-                num(*amount as i32),
+                exact_u32_segment(*amount),
                 text(combat_text),
                 target_seg,
             ]
@@ -1473,7 +1549,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                 TargetRef::Object(oid) => card_seg(state, *oid),
             };
             vec![
-                num(*amount as i32),
+                exact_u32_segment(*amount),
                 text(" damage to "),
                 target_seg,
                 text(" from "),
@@ -1552,13 +1628,13 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             segs
         }
 
-        // CR 509.1h: an effect made an attacker become blocked (no blockers).
-        GameEvent::AttackerBecameBlockedByEffect { attacker } => {
+        // CR 509.1h + CR 509.3c: an effect first made the attacker become blocked.
+        GameEvent::AttackerBecameBlocked { attacker, .. } => {
             vec![card_seg(state, *attacker), text(" becomes blocked")]
         }
 
-        // CR 509.3d: a disambiguated single blocker/attacker pair from a
-        // per-blocker filtered blocks-or-becomes-blocked firing.
+        // CR 509.3d: an attacker-side entering-blocker relationship or a
+        // disambiguated per-blocker filtered firing carries this exact pair.
         GameEvent::AttackerBecameBlockedByFilteredBlocker { attacker, blocker } => {
             vec![
                 card_seg(state, *blocker),
@@ -1575,7 +1651,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         } => vec![
             player_seg(state, *player_id),
             text(" is dealt "),
-            num(*total_damage as i32),
+            exact_u32_segment(*total_damage),
             text(" combat damage by "),
             num(source_amounts.len() as i32),
             text(if source_amounts.len() == 1 {
@@ -1662,7 +1738,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             // not surfaced).
             ..
         } => vec![
-            num(*count as i32),
+            exact_u32_segment(*count),
             text(" "),
             LogSegment::Keyword(counter_type.display_phrase().into_owned()),
             text(if *count == 1 {
@@ -1687,8 +1763,9 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             object_id,
             counter_type,
             count,
+            ..
         } => vec![
-            num(*count as i32),
+            exact_u32_segment(*count),
             text(" "),
             LogSegment::Keyword(counter_type.display_phrase().into_owned()),
             text(if *count == 1 {
@@ -1794,7 +1871,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             num(*level as i32),
         ],
 
-        GameEvent::DayNightChanged { new_state } => {
+        GameEvent::DayNightChanged { new_state, .. } => {
             vec![text("Day/Night changed to "), text(new_state)]
         }
 
@@ -1810,6 +1887,17 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
 
         GameEvent::ObjectConjured { object_id, name } => vec![
             text("Conjured: "),
+            LogSegment::CardName {
+                name: name.clone(),
+                object_id: *object_id,
+            },
+        ],
+
+        // CR 707.13: a copy created from a name, not a conjure — the log must not
+        // call it one, or the player reads a permanent card where there is a copy
+        // CR 704.5e is about to sweep.
+        GameEvent::CardCopyCreated { object_id, name } => vec![
+            text("Copy created: "),
             LogSegment::CardName {
                 name: name.clone(),
                 object_id: *object_id,
@@ -1872,7 +1960,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![player_seg(state, *player_id), text(" commits a crime")]
         }
 
-        GameEvent::PlayerLost { player_id } => {
+        GameEvent::PlayerLost { player_id, .. } => {
             vec![player_seg(state, *player_id), text(" loses the game")]
         }
 
@@ -1886,7 +1974,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         // round-by-round detail lives in the structured event for the UI.
         GameEvent::StartingPlayerContest { winner, .. } => vec![
             player_seg(state, *winner),
-            text(" wins the roll to take the first turn"),
+            text(" wins the roll and chooses who takes the first turn"),
         ],
 
         GameEvent::GameOver { winner } => match winner {
@@ -1936,6 +2024,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             player_id,
             sides,
             result,
+            ..
         } => match result {
             // CR 706: a numeric die roll renders its face value.
             Some(r) => vec![
@@ -1984,6 +2073,12 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         GameEvent::GotchaSaid { player, .. } => {
             vec![player_seg(state, *player), text(" says \"Gotcha!\"")]
         }
+
+        GameEvent::ObjectTouched { player, object_id } => vec![
+            player_seg(state, *player),
+            text(" touches "),
+            card_seg(state, *object_id),
+        ],
 
         GameEvent::RingTemptsYou { player_id, .. } => {
             vec![text("The Ring tempts "), player_seg(state, *player_id)]
@@ -2149,7 +2244,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" stationed by "),
             card_seg(state, *creature_id),
             text(" (+"),
-            num(*counters_added as i32),
+            exact_u32_segment(*counters_added),
             text(" charge)"),
         ],
         GameEvent::Saddled {
@@ -2388,11 +2483,14 @@ mod tests {
 
     use super::*;
     use crate::game::engine::{
-        start_game, start_game_skip_mulligan, start_game_with_starting_player,
+        apply, start_game, start_game_skip_mulligan, start_game_with_starting_player,
     };
     use crate::game::zones::create_object;
+    use crate::types::actions::GameAction;
     use crate::types::game_state::StackEntryKind;
+    use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::CardId;
+    use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
 
     /// CR 701.17a + CR 701.17c: the paired `ZoneChanged` names the milled card, so the
@@ -2413,6 +2511,8 @@ mod tests {
             controller: PlayerId(0),
             object_id: ObjectId(7),
             cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
         };
         assert!(!should_exclude_event(&cast));
     }
@@ -2563,6 +2663,8 @@ mod tests {
             controller: PlayerId(0),
             object_id: id,
             cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
         };
         let entries = resolve_log_entries(&[event], &state, &state);
         assert_eq!(entries.len(), 1);
@@ -3043,6 +3145,7 @@ mod tests {
                 is_suspected: false,
                 was_prepared: false,
                 attachments: Vec::new(),
+                produceable_mana_types: Vec::new(),
                 intensity: 0,
             },
         );
@@ -3284,6 +3387,9 @@ mod tests {
             GameEvent::GameOver { winner: None },
             GameEvent::PlayerLost {
                 player_id: PlayerId(0),
+                reasons: std::collections::BTreeSet::from([
+                    crate::types::events::LossReason::LifeTotal,
+                ]),
             },
             GameEvent::PlayerEliminated {
                 player_id: PlayerId(0),
@@ -3295,6 +3401,7 @@ mod tests {
                 player_id: PlayerId(0),
                 sides: 20,
                 result: Some(17),
+                pre_entry_source: None,
             },
             GameEvent::StartingPlayerContest {
                 rounds: vec![crate::types::events::ContestRound {
@@ -3315,6 +3422,7 @@ mod tests {
             },
             GameEvent::DayNightChanged {
                 new_state: "Day".to_string(),
+                previous: None,
             },
             GameEvent::TokenCreated {
                 object_id: ObjectId(1),
@@ -3482,28 +3590,117 @@ mod tests {
     }
 
     #[test]
-    fn start_game_log_entries_reset_hostile_context_before_turn_one() {
+    fn start_game_log_entries_reset_hostile_context_at_the_choice() {
         let mut state = GameState::new_two_player(42);
         state.turn_number = 99;
         state.phase = Phase::End;
 
         let result = start_game(&mut state);
 
+        // CR 103.1: the start batch is the contest alone; it resets the log
+        // cursor like a game-start batch despite the hostile turn-99 context.
         assert!(matches!(
             result.events.as_slice(),
+            [GameEvent::StartingPlayerContest { .. }]
+        ));
+        assert_eq!(result.log_entries[0].turn, 0);
+        assert_eq!(result.log_entries[0].phase, Phase::Untap);
+        assert_eq!(
+            result.log_entries[0].segments.last(),
+            Some(&LogSegment::Text(
+                " wins the roll and chooses who takes the first turn".to_string()
+            ))
+        );
+
+        let WaitingFor::ChooseStartingPlayer {
+            player: chooser, ..
+        } = state.waiting_for
+        else {
+            panic!("the start rests at the CR 103.1 choice");
+        };
+        let answer = apply(
+            &mut state,
+            chooser,
+            GameAction::ChooseStartingPlayer { player: chooser },
+        )
+        .expect("the chooser elects to play first");
+
+        assert!(matches!(
+            answer.events.as_slice(),
             [
-                GameEvent::StartingPlayerContest { .. },
                 GameEvent::GameStarted,
                 GameEvent::TurnStarted { turn_number: 1, .. },
                 ..
             ]
         ));
-        assert_eq!(result.log_entries[0].turn, 0);
-        assert_eq!(result.log_entries[0].phase, Phase::Untap);
-        assert_eq!(result.log_entries[1].turn, 0);
-        assert_eq!(result.log_entries[1].phase, Phase::Untap);
-        assert_eq!(result.log_entries[2].turn, 1);
-        assert_eq!(result.log_entries[2].phase, Phase::Untap);
+        assert_eq!(answer.log_entries[0].turn, 0);
+        assert_eq!(answer.log_entries[0].phase, Phase::Untap);
+        assert_eq!(answer.log_entries[1].turn, 1);
+        assert_eq!(answer.log_entries[1].phase, Phase::Untap);
+    }
+
+    /// CR 104.3a: a player can concede at any time, so a game of a
+    /// best-of-three can end at its CR 103.1 starting-player choice, before
+    /// any turn begins. The batch that ends it leaves the match already
+    /// numbering the next game, and its entries are still the game's that
+    /// ended. CR 100.6a: the game that decides the match keeps its own
+    /// number, and so do its entries.
+    #[test]
+    fn a_game_conceded_at_its_starting_player_choice_logs_its_end_in_that_game() {
+        let concede_at_the_choice = |game_number: u8, p1_wins: u8| {
+            let mut state = GameState::new_two_player(42);
+            state.set_match_config(MatchConfig {
+                match_type: MatchType::Bo3,
+                ..MatchConfig::default()
+            });
+            state.game_number = game_number;
+            state.match_score.p1_wins = p1_wins;
+            start_game(&mut state);
+            assert!(
+                matches!(state.waiting_for, WaitingFor::ChooseStartingPlayer { .. }),
+                "the game rests at its starting-player choice: {:?}",
+                state.waiting_for
+            );
+            let conceded = apply(
+                &mut state,
+                PlayerId(0),
+                GameAction::Concede {
+                    player_id: PlayerId(0),
+                },
+            )
+            .expect("a player can concede at the starting-player choice");
+            (state, conceded.log_entries)
+        };
+        let logs_a_game_over = |entries: &[GameLogEntry]| {
+            entries.iter().any(|entry| {
+                entry.segments.iter().any(|segment| {
+                    matches!(segment, LogSegment::Text(text) if text.starts_with("Game over — "))
+                })
+            })
+        };
+
+        // Game one ends, and the match has already numbered game two.
+        let (state, entries) = concede_at_the_choice(1, 0);
+        assert_eq!(state.match_phase, MatchPhase::BetweenGames);
+        assert_eq!(state.game_number, 2);
+        assert!(!entries.is_empty());
+        assert!(entries.iter().all(|entry| entry.turn == 0), "{entries:?}");
+        assert!(logs_a_game_over(&entries), "{entries:?}");
+        assert!(
+            entries.iter().all(|entry| entry.game_number == 1),
+            "game one's end is logged in game one: {entries:?}"
+        );
+
+        // P1 already won game one, so conceding game two decides the match.
+        let (state, entries) = concede_at_the_choice(2, 1);
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        assert_eq!(state.game_number, 2);
+        assert!(!entries.is_empty());
+        assert!(logs_a_game_over(&entries), "{entries:?}");
+        assert!(
+            entries.iter().all(|entry| entry.game_number == 2),
+            "the deciding game's end is logged in that game: {entries:?}"
+        );
     }
 
     #[test]
@@ -3542,6 +3739,7 @@ mod tests {
     fn roundtrip_serialization() {
         let entry = GameLogEntry {
             seq: 0,
+            game_number: 2,
             turn: 1,
             phase: crate::types::phase::Phase::PreCombatMain,
             category: LogCategory::Stack,
@@ -3554,6 +3752,7 @@ mod tests {
             ],
             presentation: Default::default(),
         };
+        assert_eq!(serde_json::to_value(&entry).unwrap()["game_number"], 2);
         let json = serde_json::to_string(&entry).unwrap();
         let deserialized: GameLogEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(entry, deserialized);
@@ -3564,7 +3763,12 @@ mod tests {
         let json = r#"{"seq":1,"turn":1,"phase":"Untap","category":"Game","segments":[{"type":"Text","value":"Game started"}]}"#;
         let entry: GameLogEntry = serde_json::from_str(json).unwrap();
         assert_eq!(entry.presentation, LogPresentation::default());
+        assert_eq!(entry.game_number, 1);
         let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(
+            serialized.get("game_number").is_none(),
+            "a first-game entry serializes as it did before the field"
+        );
         assert_eq!(serialized["presentation"]["importance"], "Detail");
     }
 
@@ -4016,6 +4220,7 @@ mod tests {
             trigger_state: crate::types::events::ActivationTriggerState::Pending,
             stack_entry: None,
             activation_cost: crate::types::events::BoundActivationCost::Unknown,
+            loyalty_counters_removed: None,
         };
         let keyword = |source_id| GameEvent::KeywordAbilityActivated {
             ability_tag: AbilityTag::Equip,
@@ -4040,7 +4245,224 @@ mod tests {
             trigger_state: crate::types::events::ActivationTriggerState::Pending,
             stack_entry: None,
             activation_cost: crate::types::events::BoundActivationCost::Unknown,
+            loyalty_counters_removed: None,
         };
         assert_eq!(lines(&[mana]), 0);
+    }
+}
+
+#[cfg(test)]
+mod counter_count_log_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::counter::CounterType;
+    use crate::types::identifiers::CardId;
+
+    fn charge() -> CounterType {
+        CounterType::Generic("charge".to_string())
+    }
+
+    fn relic(state: &mut GameState) -> ObjectId {
+        create_object(
+            state,
+            CardId(1),
+            PlayerId(0),
+            "Astral Cornucopia".to_string(),
+            Zone::Battlefield,
+        )
+    }
+
+    /// CR 107.1 + CR 122.1: a count above `i32::MAX` logs its exact value as
+    /// text, never saturated to `i32::MAX` nor wrapped negative; a count that
+    /// fits `i32` stays a `Number`.
+    #[test]
+    fn counter_counts_past_i32_max_log_exactly() {
+        let mut state = GameState::new_two_player(7);
+        let id = relic(&mut state);
+        let removed = |count: u32| GameEvent::CounterRemoved {
+            object_id: id,
+            counter_type: charge(),
+            count,
+            instruction_lead: None,
+        };
+        let segments = format_segments(&removed(1 << 31), &state);
+        assert_eq!(segments[0], LogSegment::Text("2147483648".into()));
+        assert_eq!(segments[3], text(" counters removed from "));
+
+        // Boundary: `i32::MAX` is still a `Number`; one more is exact text.
+        assert_eq!(
+            format_segments(&removed(i32::MAX as u32), &state)[0],
+            LogSegment::Number(i32::MAX)
+        );
+        assert_eq!(
+            format_segments(&removed(i32::MAX as u32 + 1), &state)[0],
+            LogSegment::Text("2147483648".into())
+        );
+
+        let added = GameEvent::CounterAdded {
+            object_id: id,
+            counter_type: charge(),
+            count: u32::MAX,
+            actor: PlayerId(0),
+            instruction_lead: None,
+        };
+        let segments = format_segments(&added, &state);
+        assert_eq!(segments[0], LogSegment::Text("4294967295".into()));
+        assert_eq!(segments[3], text(" counters on "));
+
+        let stationed = GameEvent::Stationed {
+            spacecraft_id: id,
+            creature_id: id,
+            counters_added: 1 << 31,
+        };
+        let segments = format_segments(&stationed, &state);
+        assert_eq!(segments[4], LogSegment::Text("2147483648".into()));
+    }
+
+    /// CR 107.1 + CR 120.1: no rule caps a damage amount; the engine stores
+    /// damage, prevented damage, a player's combat damage total and mana burn's
+    /// life loss as `u32`. An amount above `i32::MAX` logs its exact value as
+    /// text, never wrapped negative; an amount that fits `i32` stays a `Number`.
+    #[test]
+    fn damage_and_life_amounts_past_i32_max_log_exactly() {
+        let mut state = GameState::new_two_player(7);
+        let source = relic(&mut state);
+        let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            source_id: source,
+            target,
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+        };
+        let prevented = |amount: u32| GameEvent::DamagePrevented {
+            source_id: source,
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+        };
+        let combat_total = |total_damage: u32| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(1),
+            source_amounts: vec![(source, total_damage)],
+            total_damage,
+            source_incarnations: vec![],
+        };
+        let burn = |amount: u32| GameEvent::ManaBurn {
+            player_id: PlayerId(0),
+            amount,
+        };
+        // Each row with the index of its amount segment, read from its
+        // constructor in `format_segments`.
+        let rows = |wide: u32| {
+            [
+                (dealt(TargetRef::Object(source), wide), 2),
+                (dealt(TargetRef::Player(PlayerId(1)), wide), 2),
+                (prevented(wide), 0),
+                (combat_total(wide), 2),
+                (burn(wide), 2),
+            ]
+        };
+
+        for (event, at) in rows(3_000_000_000) {
+            let segments = format_segments(&event, &state);
+            assert_eq!(
+                segments[at],
+                LogSegment::Text("3000000000".into()),
+                "{event:?}"
+            );
+            assert!(
+                !segments
+                    .iter()
+                    .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0)),
+                "no negative amount: {segments:?}"
+            );
+        }
+        let segments = format_segments(&combat_total(4_000_000_000), &state);
+        assert_eq!(segments[2], LogSegment::Text("4000000000".into()));
+        assert_eq!(segments[3], text(" combat damage by "));
+        let segments = format_segments(&burn(2_147_483_648), &state);
+        assert_eq!(segments[2], LogSegment::Text("2147483648".into()));
+        assert_eq!(segments[3], text(" life to mana burn"));
+
+        // Boundary: `i32::MAX` is still a `Number` on every row.
+        for (event, at) in rows(i32::MAX as u32) {
+            assert_eq!(
+                format_segments(&event, &state)[at],
+                LogSegment::Number(i32::MAX),
+                "{event:?}"
+            );
+        }
+    }
+
+    /// CR 107.1c: a revealed "any number" choice above `i32::MAX` logs its
+    /// exact value; a small number in the same reveal stays a `Number`.
+    #[test]
+    fn chosen_numbers_past_i32_max_log_exactly() {
+        let state = GameState::new_two_player(7);
+        let revealed = GameEvent::ChosenNumbersRevealed {
+            numbers: vec![(PlayerId(0), 3_000_000_000), (PlayerId(1), 7)],
+        };
+        let segments = format_segments(&revealed, &state);
+        assert_eq!(segments[3], LogSegment::Text("3000000000".into()));
+        assert_eq!(segments[7], LogSegment::Number(7));
+    }
+
+    #[test]
+    fn small_counter_counts_log_unchanged() {
+        let mut state = GameState::new_two_player(7);
+        let id = relic(&mut state);
+        let three = GameEvent::CounterRemoved {
+            object_id: id,
+            counter_type: charge(),
+            count: 3,
+            instruction_lead: None,
+        };
+        let segments = format_segments(&three, &state);
+        assert_eq!(segments[0], LogSegment::Number(3));
+        assert_eq!(segments[3], text(" counters removed from "));
+        let one = GameEvent::CounterRemoved {
+            object_id: id,
+            counter_type: charge(),
+            count: 1,
+            instruction_lead: None,
+        };
+        assert_eq!(
+            format_segments(&one, &state)[3],
+            text(" counter removed from ")
+        );
+    }
+
+    /// CR 120.3a: a life-loss row is redundant with its damage row only when both
+    /// amounts are exact and equal. A `LifeChanged` amount at the `i32` clamp may
+    /// stand for a larger loss, so its row survives beside equal damage; one below
+    /// the clamp still folds into the damage row.
+    #[test]
+    fn a_loss_at_the_i32_clamp_keeps_its_row_beside_equal_damage() {
+        let mut state = GameState::new_two_player(7);
+        let source = relic(&mut state);
+        let pair = |amount: i32| {
+            [
+                GameEvent::LifeChanged {
+                    player_id: PlayerId(1),
+                    amount: -amount,
+                    new_total: crate::types::events::LifeTotalReading::default(),
+                },
+                GameEvent::DamageDealt {
+                    source_id: source,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount: amount.unsigned_abs(),
+                    is_combat: false,
+                    excess: 0,
+                    source_incarnation: None,
+                },
+            ]
+        };
+        assert!(
+            !is_redundant_log_event(&pair(i32::MAX), 0),
+            "a loss at the clamp keeps its row"
+        );
+        assert!(
+            is_redundant_log_event(&pair(i32::MAX - 1), 0),
+            "an exact loss one below the clamp still folds into its damage row"
+        );
     }
 }

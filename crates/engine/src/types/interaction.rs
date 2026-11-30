@@ -114,6 +114,9 @@ pub struct InteractionWaitingForKind {
     pub simultaneous: Option<SimultaneousDecisionKind>,
     pub terminal: bool,
     pub code: InteractionWaitingForCode,
+    /// Preference actions are refused while this holds (a shortcut window is open).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preferences_frozen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +309,7 @@ pub enum InteractionManaComparator {
 pub enum InteractionManaAbilityActivationScope {
     OfSpellType,
     Any,
+    AnyNonSpellPayment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +335,26 @@ pub enum InteractionManaSpecialAction {
     EndContinuousEffect,
     /// CR 116.2h: pay {2} to foretell a card from hand.
     Foretell,
+    /// CR 116.2f: pay a card’s Suspend cost.
+    Suspend,
+}
+
+/// CR 106.6: Viewer-safe mirror of the runtime `SpellProperty` leaf — a static
+/// property of the spell a restricted mana may be spent on. A fieldless string
+/// enum (not a `String` payload) so the wire cannot carry an unknown property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
+pub enum InteractionManaSpellProperty {
+    /// CR 903.3d + CR 108.3: "your commander".
+    Commander,
+    /// CR 108.3: "spells you don't own".
+    NotOwnedByCaster,
+    /// CR 113.1 + CR 113.3: no abilities of any category.
+    NoAbilities,
+    /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
+    WithoutXInManaCost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,6 +442,9 @@ pub enum InteractionManaRestriction {
         zone: InteractionZoneCode,
     },
     OnlyForFaceDownSpell,
+    OnlyForSpellProperty {
+        property: InteractionManaSpellProperty,
+    },
     OnlyForAny {
         restrictions: Vec<InteractionManaRestriction>,
     },
@@ -543,6 +570,7 @@ pub enum InteractionActionCode {
     TurnFaceUp,
     SubmitSideboard,
     ChoosePlayDraw,
+    ChooseStartingPlayer,
     ChooseOption,
     SubmitVoteCandidate,
     SubmitSpellbookDraft,
@@ -890,6 +918,7 @@ pub enum InteractionShortcutPointKind {
     MayChoice,
     UnlessBreak,
     ManaColor,
+    Order,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -931,10 +960,7 @@ pub struct InteractionShortcutPin {
     /// outnumber the point's published `max` — and both limbs bind the same partition,
     /// which only an `IterationCount::Fixed` can fill. Under a fixed count that
     /// partition is `amounts`: one part per announced subject, in the sequence's own
-    /// order, every part at least 1, summing to the DECLARED count. An until-lethal
-    /// count has nothing to partition and refuses BOTH limbs — an empty `amounts` does
-    /// not rescue a longer `choice_ids` list — so no announcement order past the head
-    /// is declarable through this ingress.
+    /// order, every part at least 1, summing to the DECLARED count.
     ///
     /// A sequenced pin is admissible only on a `Targets` point whose published `max`
     /// is 1: a multi-position slot needs a per-position carrier a flat list cannot
@@ -1071,8 +1097,7 @@ pub enum InteractionResponseSpec {
     /// `declared` is what the DECLARED count does: the same element vocabulary the offer's own
     /// published list carries, minted by the same producer over the allocation the proposer
     /// actually declared. Absent only on a declaration whose PARTITION cannot be stated: an
-    /// order-only one (CR 732.1b: an until-lethal proposal names no count to partition, so a
-    /// magnitude there could only be invented), and one whose segments cannot be read back
+    /// order-only one, and one whose segments cannot be read back
     /// against the announced-target decision's own published ids and total. A declaration whose
     /// partition IS stated and whose magnitudes are not — a proposal carrying no per-period
     /// signature, or one whose per-slot life charge resolves to a seat the declaration never
@@ -1153,7 +1178,6 @@ pub struct InteractionShortcutOutcome {
 )]
 pub enum InteractionShortcutCountSpec {
     Fixed { min: u32, max: u32, suggested: u32 },
-    UntilLethal,
     WithoutEnd,
 }
 

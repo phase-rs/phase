@@ -18,12 +18,28 @@ export interface ParsedItem {
   children?: ParsedItem[];
 }
 
+/** One engine-authored reason a card is unsupported: a gap-kind handler
+ *  label (e.g. "Misparse:wrong_object") plus the printed clause or feature
+ *  that produced it, when the engine sends one. Extra engine fields are
+ *  ignored. */
+export interface GapDetail {
+  handler: string;
+  source_text?: string;
+}
+
 export interface UnsupportedCard {
   name: string;
   gaps: string[];
   copies?: number;
   oracle_text?: string;
   parse_details?: ParsedItem[];
+  /** Per-gap detail (handler + clause) from newer engines; older builds omit it. */
+  gap_details?: GapDetail[];
+  /** Every deck-request spelling that resolves to this card, in engine order
+   *  (sorted, byte-exact as requested). Deck rows are matched only through the
+   *  engine-provided resolved name and these `entry_names`; older builds that
+   *  omit the field match only the resolved name. */
+  entry_names?: string[];
 }
 
 export interface DeckCoverage {
@@ -69,6 +85,11 @@ interface DeckCompatibilityRequest {
   companion: string[];
   /** CR 903.13f(3): set codes the draft contained, latched by the draft session. */
   draft_set_codes: string[];
+  /**
+   * CR 100.2b + CR 702.139b: the draft session's own minimum deck size, which a
+   * Cube may configure away from 40. Absent keeps the selected format's minimum.
+   */
+  min_deck_size?: number | null;
   selected_format?: GameFormat | null;
   selected_match_type?: MatchType | null;
   selected_challenge_deck?: ChallengeDeck | null;
@@ -79,6 +100,8 @@ interface DeckCompatibilityRequest {
 interface EvaluateOptions {
   selectedFormat?: GameFormat | null;
   draftSetCodes?: readonly string[];
+  /** The draft session's resolved minimum deck size (engine-published `min_deck_size`). */
+  minDeckSize?: number | null;
   selectedMatchType?: MatchType | null;
   /**
    * The Horde challenge deck to validate survivor requirements against, with
@@ -92,6 +115,18 @@ interface EvaluateOptions {
   onResult?: (name: string, result: DeckCompatibilityResult) => void;
   onStatus?: (status: "starting-worker" | "loading-card-database" | "checking-deck", name?: string) => void;
   playerCount?: number;
+}
+
+/** Plain-text one-liner for tooltips: joins engine-authored gap strings
+ *  verbatim — no game logic. Uses gap_details (clause + handler) when the
+ *  engine sent it, falling back to the plain handler labels in `gaps`. */
+export function describeUnsupportedGaps(card: UnsupportedCard): string {
+  if (card.gap_details && card.gap_details.length > 0) {
+    return card.gap_details
+      .map((gap) => (gap.source_text ? `${gap.source_text} [${gap.handler}]` : `[${gap.handler}]`))
+      .join("; ");
+  }
+  return card.gaps.join(", ");
 }
 
 const fullCompatibilityCache = new Map<string, DeckCompatibilityResult>();
@@ -108,6 +143,7 @@ function buildRequest(deck: ParsedDeck, options: EvaluateOptions): DeckCompatibi
     player_count: options.playerCount ?? 2,
     summary_only: options.summaryOnly ?? false,
     draft_set_codes: [...(options.draftSetCodes ?? [])],
+    min_deck_size: options.minDeckSize ?? null,
   };
 }
 
@@ -134,6 +170,7 @@ function compatibilityCacheKey(request: DeckCompatibilityRequest): string {
     // run `cd client && npx vitest run --coverage.enabled=false
     // src/services/__tests__/deckCompatibility.test.ts`.
     draft_set_codes: request.draft_set_codes,
+    min_deck_size: request.min_deck_size ?? null,
   });
 }
 
