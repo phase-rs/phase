@@ -18,6 +18,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, LibraryPosition, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::ScopedLibrarySearchCompletion;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -315,6 +316,58 @@ fn scheming_symmetry_collects_in_apnap_order_before_shuffling_and_placing() {
         assert_eq!(runner.state().library_of(seat).front(), Some(&pick));
     }
     assert!(engine::game::derived::continuously_revealed_cards(runner.state()).contains(&p1_pick));
+    assert_spell_completion(&runner, spell, &events);
+}
+
+#[test]
+fn scheming_symmetry_shuffles_one_shared_pile_excluding_both_finds() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (spell, swamp) = add_spell(&mut scenario);
+    add_library(&mut scenario, P0);
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Library);
+    let mut runner = scenario.build();
+    let before = library_identities(&runner, P0);
+    assert_eq!(library_identities(&runner, P1), before);
+    let p0_pick = before[1].0;
+    let p1_pick = before[2].0;
+    assert_eq!(runner.state().objects[&p1_pick].owner, P0);
+
+    tap_land(&mut runner, swamp);
+    let mut events = runner
+        .cast(spell)
+        .target_players(&[P1, P0])
+        .resolve()
+        .events()
+        .to_vec();
+    assert_search(&runner, P0);
+    assert_eq!(runner.state().active_library_searches.iter().count(), 2);
+    assert_eq!(library_identities(&runner, P0), before);
+
+    events.extend(answer(&mut runner, p0_pick));
+    assert_search(&runner, P1);
+    assert_eq!(library_identities(&runner, P1), before);
+    assert!(shuffled_seats(&events).is_empty());
+    assert!(receipts(&runner).is_empty());
+
+    events.extend(answer(&mut runner, p1_pick));
+    assert_eq!(
+        shuffled_seats(&events),
+        [P0],
+        "shuffle the shared pile once"
+    );
+    let receipts = receipts(&runner);
+    assert_eq!(receipts.len(), 1);
+    let receipt = receipts[0];
+    let original_order: Vec<_> = before.iter().map(|&(id, _)| id).collect();
+    assert_eq!(receipt.precondition_order, original_order);
+    assert_eq!(receipt.excluded.len(), 2);
+    for (index, pick) in [(1, p0_pick), (2, p1_pick)] {
+        assert!(receipt.excluded.contains(&pick));
+        assert_eq!(receipt.resulting_order[index], pick);
+    }
+    assert_eq!(runner.state().library_of(P0)[0], p1_pick);
+    assert_eq!(runner.state().library_of(P1)[1], p0_pick);
     assert_spell_completion(&runner, spell, &events);
 }
 

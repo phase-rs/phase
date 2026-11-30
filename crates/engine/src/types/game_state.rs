@@ -8303,12 +8303,11 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
                             Some(placement),
                         ) => {
                             let mut searchers = BTreeSet::new();
-                            let mut identities = HashSet::new();
+                            // Two searchers can independently find the same card
+                            // in a shared library. Validate each row by searcher.
                             position == &placement.position
-                                && placement.survivors.iter().all(|(searcher, identity)| {
-                                    keys.contains(searcher)
-                                        && searchers.insert(*searcher)
-                                        && identities.insert(*identity)
+                                && placement.survivors.iter().all(|(searcher, _)| {
+                                    keys.contains(searcher) && searchers.insert(*searcher)
                                 })
                         }
                         _ => false,

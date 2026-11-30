@@ -740,6 +740,15 @@ fn prepared_candidate_is_live(
     let Some(pending) = state.pending_scoped_library_search.as_ref() else {
         return false;
     };
+    if matches!(
+        pending.completion,
+        ScopedLibrarySearchCompletion::ShuffleThenPlace { .. }
+    ) && !choice
+        .library_owner
+        .is_some_and(|seat| is_live_placement_survivor(state, seat, *identity))
+    {
+        return false;
+    }
     let mut ability = (*pending.ability).clone();
     ability.set_controller_recursive(choice.player);
     ability.set_scoped_player_recursive(choice.player);
@@ -950,14 +959,13 @@ fn is_live_placement_survivor(
         .get(&identity.object_id)
         .is_some_and(|object| {
             object.incarnation == identity.incarnation
-                && object.zone == Zone::Library
-                && object.owner == searcher
+                && state.object_in_players_zone(object, Zone::Library, searcher)
                 && state.library_of(searcher).contains(&identity.object_id)
         })
 }
 
-/// CR 101.4 + CR 701.24b: Shuffle each participating library except its
-/// surviving found card, then place the survivors within their own libraries.
+/// CR 701.24b: Shuffle each participating library except its surviving finds,
+/// then place the survivors within the library they were found in.
 pub(crate) fn shuffle_then_place(
     state: &mut GameState,
     search_keys: &[PlayerId],
@@ -968,30 +976,51 @@ pub(crate) fn shuffle_then_place(
         .into_iter()
         .filter(|searcher| search_keys.contains(searcher))
         .collect();
+    let mut shuffled_piles = std::collections::HashSet::new();
     for &searcher in &participants {
-        if super::shuffle::library_shuffle_is_suppressed(state, searcher) {
+        let pile = state.zone_storage_seat(Zone::Library, searcher);
+        // CR 400.1 (as modified by the shared-library format) + CR 101.2:
+        // One player shuffles the shared pile, as with a wheel. Apply the ordinary
+        // Shuffle prohibition to the actor and use the first eligible APNAP searcher.
+        if super::shuffle::library_shuffle_is_suppressed(state, searcher)
+            || !shuffled_piles.insert(pile)
+        {
             continue;
         }
-        let excluded = placement
+        let mut seen = std::collections::HashSet::new();
+        let excluded: Vec<_> = placement
             .survivors
             .iter()
-            .find(|(player, identity)| {
-                *player == searcher && is_live_placement_survivor(state, searcher, *identity)
+            .filter(|&&(player, identity)| {
+                participants.contains(&player)
+                    && state.zone_storage_seat(Zone::Library, player) == pile
+                    && is_live_placement_survivor(state, player, identity)
+                    && seen.insert(identity.object_id)
             })
-            .map(|(_, identity)| identity.object_id);
+            .map(|(_, identity)| identity.object_id)
+            .collect();
         crate::game::library::resolve_and_apply_library_shuffle_excluding(
-            state,
-            searcher,
-            excluded.as_slice(),
-            events,
+            state, searcher, &excluded, events,
         )
         .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
     }
-    for (searcher, identity) in placement.survivors {
-        if participants.contains(&searcher) && is_live_placement_survivor(state, searcher, identity)
-        {
-            zone_pipeline::place_within_own_library(state, identity, &placement.position, events);
-        }
+    // CR 101.4: Apply the placements in APNAP order. In a shared pile the
+    // last searcher placing a card on top leaves their card uppermost.
+    let to_place: Vec<_> = participants
+        .into_iter()
+        .filter_map(|searcher| {
+            placement.survivors.iter().find_map(|&(player, identity)| {
+                (player == searcher && is_live_placement_survivor(state, searcher, identity))
+                    .then_some(identity.object_id)
+            })
+        })
+        .collect();
+    // CR 608.2e + CR 701.20d: Validate the finds together. A reorder can
+    // retire a shifted card's reveal and bump its incarnation during this same
+    // synchronous step, so use the current incarnation when placing it.
+    for id in to_place {
+        let identity = ObjectIncarnationRef::from_object(&state.objects[&id]);
+        zone_pipeline::place_within_own_library(state, identity, &placement.position, events);
     }
     Ok(())
 }
@@ -1975,12 +2004,17 @@ mod tests {
         for rows in [
             vec![survivors[0], (survivors[0].0, survivors[1].1)],
             vec![(PlayerId(0), survivors[0].1)],
-            vec![survivors[0], (survivors[1].0, survivors[0].1)],
         ] {
             let mut invalid = wire.clone();
             invalid["phase"]["placement"]["survivors"] = serde_json::to_value(rows).unwrap();
             assert!(serde_json::from_value::<PendingScopedLibrarySearch>(invalid).is_err());
         }
+        let mut shared = wire.clone();
+        shared["phase"]["placement"]["survivors"] =
+            serde_json::to_value([survivors[0], (survivors[1].0, survivors[0].1)]).unwrap();
+        let restored =
+            serde_json::from_value::<PendingScopedLibrarySearch>(shared.clone()).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), shared);
 
         let mut legacy = wire.clone();
         legacy.as_object_mut().unwrap().remove("completion");

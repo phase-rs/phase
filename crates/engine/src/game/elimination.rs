@@ -2302,7 +2302,9 @@ fn do_eliminate(
             } => {
                 search_keys.retain(|searcher| *searcher != player);
                 if let Some(placement) = placement {
-                    // CR 800.4a: The departed player's found cards leave with them.
+                    // CR 800.4a: Drop the departed searcher's placement. A
+                    // remaining searcher can still place a live card they found
+                    // in the shared pile.
                     placement
                         .survivors
                         .retain(|(searcher, _)| *searcher != player);
