@@ -50401,7 +50401,7 @@ mod tests {
 
     #[test]
     fn damage_target_filter_creature_only_serde_bare_string() {
-        // CR 614.1a: CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
+        // CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
         let filter = DamageTargetFilter::CreatureOnly;
         let json = serde_json::to_string(&filter).unwrap();
         assert_eq!(json, r#""CreatureOnly""#);
