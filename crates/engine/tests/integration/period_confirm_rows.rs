@@ -2475,7 +2475,18 @@ fn an_altar_zulaport_offer_near_the_life_limit_states_the_representable_repetiti
         "reach guard: P0's gains bind before P1's life ({representable} vs {})",
         offered.players[1].life
     );
-    bounded_recorded_offer(&offered, representable);
+    // P1's loss is not reached within the stated count, so the offer ends on no win.
+    let WaitingFor::LoopShortcut {
+        certificate,
+        schema,
+        ..
+    } = &offered.waiting_for
+    else {
+        panic!("no offer: {:?}", latest_verdict(&offered));
+    };
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(representable));
+    assert_eq!(schema.deliverable_capacity, representable);
+    assert_eq!(certificate.win_kind, None);
 
     let all = taken(&offered, representable);
     assert_eq!(

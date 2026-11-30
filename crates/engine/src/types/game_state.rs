@@ -19266,8 +19266,6 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
 /// wherever that maximum is an engine capacity rather than a rules bound, so a prompt written by
 /// a predecessor never shows a number its own reducer refuses:
 ///
-/// * CR 614.1 + CR 732.2a: `PayableResource::LoopCollapse` — the repetitions the restored board
-///   can represent, accounting for its live replacements.
 /// * CR 107.14: `PayableResource::Energy` — what one checked payment can remove
 ///   (`effects::life::max_representable_energy_spend`), the bound the prompt's mint and the
 ///   submit-time guard in `engine_resolution_choices` share. A predecessor minted the bare
@@ -19276,11 +19274,6 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
 /// Only ever narrows, and `min` follows `max` down so the published range stays non-empty.
 pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
     let bound = match &state.waiting_for {
-        WaitingFor::PayAmountChoice {
-            player,
-            resource: PayableResource::LoopCollapse { .. },
-            ..
-        } => crate::game::turns::materialization_representable_bound(state, *player),
         WaitingFor::PayAmountChoice {
             player,
             resource: PayableResource::Energy,

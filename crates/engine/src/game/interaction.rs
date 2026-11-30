@@ -12977,6 +12977,7 @@ mod tests {
                     repetition_bound: measured
                         .map_or(RepetitionBound::Unmeasured, |_| RepetitionBound::Measured),
                     deliverable_capacity: capacity,
+                    headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                     ..Default::default()
                 },
                 declaration: None,

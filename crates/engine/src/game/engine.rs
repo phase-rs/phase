@@ -4031,24 +4031,14 @@ fn bounded_offer_tail(
     let own_cap = own.capacity_count();
     let own_representable =
         crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
-            &periodic,
-            pins.as_ref(),
-            pins.as_ref(),
-            &points,
-            state,
-            lead,
-            own_cap,
+            &periodic, state, own_cap,
         );
     let witness_representable = witnesses
         .iter()
-        .filter_map(|(witness, cascade)| {
+        .filter_map(|(_, cascade)| {
             crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
                 &periodic,
-                Some(witness),
-                pins.as_ref(),
-                &points,
                 state,
-                lead,
                 cascade.capacity_count(),
             )
         })
@@ -8263,15 +8253,9 @@ fn declare_step<'t>(
         if let Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) =
             &offer.certificate.per_cycle
         {
-            let leading = leading_announcement_aims(state, offer.proposer);
-            let lead = crate::analysis::resource::AnnouncedLead::LeadingRepetition(&leading);
             let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
                 periodic,
-                template.as_ref().copied(),
-                offer.declaration,
-                &offer.schema.points,
                 state,
-                lead,
                 offer.schema.deliverable_capacity,
             );
             rep.map_or(offer.schema.deliverable_capacity, |r| {
@@ -25313,6 +25297,8 @@ mod stage2_injector_tests {
                     },
                     kind: DecisionPointKind::MayChoice,
                 }],
+                // A minted offer is always measured; an unmeasured one takes no count.
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..ShortcutDecisionSchema::default()
             },
         );

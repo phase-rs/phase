@@ -9536,14 +9536,13 @@ fn a_predecessor_ring_offer_without_measured_headroom_takes_no_fixed_count() {
     assert_eq!(honest.state().players[P0.0 as usize].life, i32::MAX);
 }
 
-/// CR 732.2a: an offer restored from a save that carries no capacity decodes the engine budget,
-/// and the declare seam re-proves the representable headroom on the board before any response
-/// window opens, so that budget never reaches a proposal as if it were proof. On the near-limit
-/// Dina board the offer proves two representable gains; with its capacity stripped — the shape
-/// every save written before the field had — it decodes a thousand, yet a declaration of three is
-/// still handed back, and two is still taken to the life limit (#10543).
+/// CR 732.2a + CR 119.3: an offer restored from a save that carries no capacity decodes the engine
+/// budget. A life total stops at `i32::MAX` rather than refusing the change, so that budget is a
+/// count the take can perform: on the near-limit Dina board the offer proves two gains, and with
+/// its capacity stripped — the shape every save written before the field had — a declaration of
+/// three opens the response window, while two is still taken to the life limit (#10543, #10416).
 #[test]
-fn a_restored_budget_only_offer_is_re_proved_before_its_response_window() {
+fn a_restored_budget_only_offer_declares_past_the_life_limit() {
     let mut state = restore_dump(&gunzip_dump(include_bytes!(
         "../fixtures/dina_conqueror_4p.json.gz"
     )));
@@ -9584,13 +9583,12 @@ fn a_restored_budget_only_offer_is_re_proved_before_its_response_window() {
             template: None,
         },
     )
-    .expect("a refused declaration does not error");
-    assert_eq!(
-        result.waiting_for,
-        WaitingFor::Priority { player: P0 },
-        "the budget is re-proved on the board, so three is handed back before any window"
+    .expect("the declaration is dispatched");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::RespondToShortcut { .. }),
+        "life saturates, so three opens the response window, got {:?}",
+        result.waiting_for
     );
-    assert_eq!(over.players[0].life, i32::MAX - 2, "nothing was performed");
 
     let mut restored = restored;
     let result = take_recorded(&mut restored, 2);
@@ -12177,14 +12175,13 @@ fn r5_probe_delta() -> i32 {
 }
 
 /// CR 119.3: on the printed Sanguine Bond board ("Whenever you gain life, target opponent loses
-/// that much life."), a declaration re-aiming the Bond at P2 drains P2, which only ever LOSES
-/// life. P2's per-turn gained tally full to the stored limit refuses nothing: the headroom proof
-/// steps each tally by its own gross edit, and P2 gains none. P2's LOST tally full to the limit
-/// is the control — the drain advances it, so it bounds the declaration and the declaration is
-/// handed back before any response window (#10543). Two repetitions, because the first resolves
-/// the trigger already on the stack, aimed at P1 (CR 603.3d + CR 601.2c); the second drains P2.
+/// that much life."), a declaration re-aiming the Bond at P2 drains P2. A life change advances
+/// the per-turn gained or lost tally by saturating at `u32::MAX` and never fails, so no tally
+/// state — full gained, full lost, or neither — refuses the declaration (#10543, #10416). Two
+/// repetitions, because the first resolves the trigger already on the stack, aimed at P1
+/// (CR 603.3d + CR 601.2c); the second drains P2.
 #[test]
-fn a_seat_that_only_loses_life_is_not_bounded_by_its_gained_tally() {
+fn a_full_per_turn_life_tally_does_not_refuse_a_declaration() {
     let declare = |gained: u32, lost: u32| {
         let (mut runner, slot, _bond, _hexproof_src, _lives) = r5_reach_offer();
         let p2 = &mut runner.state_mut().players[P2.0 as usize];
@@ -12198,18 +12195,12 @@ fn a_seat_that_only_loses_life_is_not_bounded_by_its_gained_tally() {
             .expect("a declaration is answered, not an error");
         runner.state().waiting_for.clone()
     };
-    assert!(
-        matches!(declare(0, 0), WaitingFor::RespondToShortcut { .. }),
-        "reach guard: the declaration aimed at P2 opens the response window"
-    );
-    assert!(
-        matches!(declare(u32::MAX, 0), WaitingFor::RespondToShortcut { .. }),
-        "a full gained tally on the drained seat, which gains no life, refuses nothing"
-    );
-    assert!(
-        matches!(declare(0, u32::MAX), WaitingFor::Priority { player } if player == P0),
-        "control: the lost tally the drain advances does bound the declaration"
-    );
+    for (gained, lost) in [(0, 0), (u32::MAX, 0), (0, u32::MAX)] {
+        assert!(
+            matches!(declare(gained, lost), WaitingFor::RespondToShortcut { .. }),
+            "tallies ({gained}, {lost}): the declaration aimed at P2 opens the response window"
+        );
+    }
 }
 
 /// ITEM 2 / R5 ⭐ — **a declared target made illegal mid-drive stops the drive short and is
@@ -12405,51 +12396,34 @@ fn a_declared_target_made_illegal_mid_drive_stops_short_and_never_retargets() {
 }
 
 /// CR 732.2a + CR 119.3: when an offer's choices re-aim a drain from the observed victim (P1)
-/// onto another legal victim (P2), the declaration's capacity must be constructed from the
-/// declared victim charges rather than the historical vector, so gross edits on the newly
-/// declared victim bound the take. With P2 having life_lost_this_turn = u32::MAX - 1, two
-/// repetitions are representable (the in-flight lead's loss lands on P1), so Fixed(3) is
-/// refused AT THE DECLARATION (#10543).
+/// onto another legal victim (P2), the re-aimed seat's per-turn lost tally is advanced by the
+/// drain. That tally saturates at `u32::MAX` and a life change never fails on it, so a tally one
+/// short of the limit refuses no count: the declaration opens its window and the take leaves the
+/// tally at the limit (#10543, #10416).
 #[test]
-fn r5_drain_retargeted_to_p2_with_near_max_life_lost_bounds_take() {
+fn a_drain_retargeted_to_a_near_full_lost_tally_saturates_it() {
     let (mut runner, slot, _bond, _hexproof_src, _l0) = r5_reach_offer();
-    // P2 has life_lost_this_turn = u32::MAX - 1.
     runner.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
 
-    // Declaring 3 cycles targeting P2. P2 can only represent 2 repetitions before
-    // life_lost_this_turn overflows, so the declaration is refused before any window opens.
-    let template = r5_pin_template(slot.clone(), P2, 3);
     runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(3),
-            template: Some(template),
+            template: Some(r5_pin_template(slot, P2, 3)),
         })
-        .expect("a refused declaration is a manual handback, not an error");
+        .expect("declare Fixed(3)");
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-        "declaring past the declaration's own capacity opens no response window; got {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "the declaration opens its response window; got {:?}",
         runner.state().waiting_for
     );
+    accept_all_opponents(&mut runner);
     assert_eq!(
         runner.state().players[P2.0 as usize].life_lost_this_turn,
-        u32::MAX - 1,
-        "zero cycles commit on the refused count, leaving P2 life loss unchanged"
-    );
-
-    // With a fresh offer and count 2, declaration and accept succeed.
-    let (mut runner1, slot1, _bond, _hexproof_src, _l0) = r5_reach_offer();
-    runner1.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
-    let template1 = r5_pin_template(slot1.clone(), P2, 2);
-    runner1
-        .act(GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(2),
-            template: Some(template1),
-        })
-        .expect("declare Fixed(2)");
-    accept_all_opponents(&mut runner1);
-    assert_eq!(
-        runner1.state().players[P2.0 as usize].life_lost_this_turn,
-        u32::MAX
+        u32::MAX,
+        "the tally stops at the limit"
     );
 }
 
@@ -13877,79 +13851,48 @@ fn r5_piecewise_pin_template(slot: DecisionSlot, p1_count: u32, p2_count: u32) -
     }
 }
 
-/// CR 732.2a: evaluate representability under each piecewise schedule segment so later pins
-/// cannot escape the scalar headroom cap (#10543).
-/// In 4p Sanguine Bond drain, pinning P1 for the first repetitions and P2 thereafter when P2
-/// has only 1 headroom remaining must refuse Fixed(4) at the declaration and admit Fixed(3),
-/// whose take performs exactly its one representable loss to P2.
+/// CR 732.2a + CR 119.3: a piecewise schedule re-aims the Sanguine Bond drain from P1 to P2
+/// partway through a take. P2's per-turn lost tally saturates at `u32::MAX` rather than refusing
+/// the loss, so a tally one short of the limit bounds no segment of the schedule: Fixed(4) opens
+/// its window, runs to its ending point, and leaves the tally at the limit (#10543, #10416).
 #[test]
-fn sanguine_bond_piecewise_schedule_bounds_later_pins_at_declaration() {
+fn sanguine_bond_piecewise_schedule_saturates_a_later_pins_tally() {
     let (mut runner, slot, _bond, _hexproof_src, _l0) = r5_reach_offer();
-    // P2 has life_lost_this_turn = u32::MAX - 1 (room for only 1 loss).
     runner.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
 
-    // Piecewise schedule: P1 for the first repetitions, then P2. Over four repetitions the
-    // schedule makes P2 take a second loss it cannot represent, so the declaration is refused.
-    let template_4 = r5_piecewise_pin_template(slot.clone(), 1, 3);
     runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(4),
-            template: Some(template_4),
+            template: Some(r5_piecewise_pin_template(slot, 1, 3)),
         })
         .expect("declare Fixed(4)");
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "Fixed(4) is unrepresentable under this schedule, so the declaration is refused 
-         before any response window opens; got {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "Fixed(4) opens its response window, got {:?}",
         runner.state().waiting_for
     );
-    assert_eq!(
-        runner.state().players[P2.0 as usize].life_lost_this_turn,
-        u32::MAX - 1,
-        "a refused declaration performs nothing"
-    );
-
-    // The same schedule over three repetitions keeps P2 within its one-loss headroom: the take
-    // commits that loss and lands P2's tally exactly on the limit.
-    let (mut runner_3, slot_3, _bond, _hexproof_src, _l0) = r5_reach_offer();
-    runner_3.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
-    let template_3 = r5_piecewise_pin_template(slot_3, 1, 2);
-    runner_3
-        .act(GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(3),
-            template: Some(template_3),
-        })
-        .expect("declare Fixed(3)");
-    let WaitingFor::RespondToShortcut {
-        proposal: proposal_3,
-        ..
-    } = &runner_3.state().waiting_for
-    else {
-        panic!("expected RespondToShortcut");
-    };
-    assert_eq!(proposal_3.deliverable_capacity, Some(3));
     while matches!(
-        runner_3.state().waiting_for,
+        runner.state().waiting_for,
         WaitingFor::RespondToShortcut { .. }
     ) {
-        runner_3
+        runner
             .act(GameAction::RespondToShortcut {
                 response: ShortcutResponse::Accept,
             })
             .expect("respond to shortcut");
     }
-    // Positive control: the admitted take ran to its ending point and P2 absorbed exactly the
-    // one loss its headroom allowed. Fixed(4) above is refused because its fourth repetition
-    // would take a second.
     assert!(
-        matches!(runner_3.state().waiting_for, WaitingFor::Priority { .. }),
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "the admitted take ends at priority; got {:?}",
-        runner_3.state().waiting_for
+        runner.state().waiting_for
     );
     assert_eq!(
-        runner_3.state().players[P2.0 as usize].life_lost_this_turn,
+        runner.state().players[P2.0 as usize].life_lost_this_turn,
         u32::MAX,
-        "the take performed exactly its one representable loss to P2"
+        "the tally stops at the limit"
     );
 }
 
@@ -13996,48 +13939,14 @@ fn proposal_shortening_range_and_zero_capacity_fallback() {
 
 const BOON_REFLECTION: &str = "If you would gain life, you gain twice that much life instead.";
 
-/// CR 614.1 + CR 614.1a + CR 732.2a: the parked prompt's bound is sized from the axes the
-/// settlement boundary will actually apply. Boon Reflection is a live `GainLife` replacement, so
-/// the boundary DECLINES the batched life axis (applying it would double the replacement) and the
-/// preflight must not bound a count by growth that will never settle. A mixed stash settles its
-/// other axes and leaves the declined life axis ∞.
+/// CR 119.3 + CR 732.2a: a life total stops at the `i32` limit rather than refusing the change, so
+/// a parked collapse prompt near that limit keeps the count the players agreed to, restore leaves
+/// its maximum as it was, and the submitted count settles with life at the limit.
 #[test]
-fn a_declined_life_axis_does_not_bound_the_parked_prompt_or_restore() {
+fn a_life_stash_near_the_limit_keeps_the_agreed_count_and_saturates() {
     let controller = P0;
-
-    // Control: without Boon Reflection, 2 repetitions gaining 1 each fit in headroom of 2.
-    let mut control_scenario = GameScenario::new();
-    control_scenario.at_phase(Phase::PreCombatMain);
-    let mut control_runner = control_scenario.build();
-    control_runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
-    control_runner
-        .state_mut()
-        .pending_unbounded_materialization
-        .insert(
-            controller,
-            vec![
-                engine::types::game_state::PersistentAxisMaterialization::Life {
-                    player: controller,
-                    per_cycle_delta: 1,
-                },
-            ],
-        );
-    control_runner
-        .state_mut()
-        .pending_materialization_count
-        .insert(controller, 2);
-    let bound_control = engine::game::turns::materialization_representable_bound(
-        control_runner.state(),
-        controller,
-    );
-    assert_eq!(bound_control, Some(2));
-
-    // Subject: Boon Reflection is a live `GainLife` replacement, so the boundary declines the
-    // batched life axis - and the preflight asks the boundary's own selection, so that axis
-    // bounds nothing.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(controller, "Boon Reflection", BOON_REFLECTION);
     let mut runner = scenario.build();
     runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
     runner.state_mut().pending_unbounded_materialization.insert(
@@ -14052,56 +13961,29 @@ fn a_declined_life_axis_does_not_bound_the_parked_prompt_or_restore() {
     runner
         .state_mut()
         .pending_materialization_count
-        .insert(controller, 2);
-
-    let bound =
-        engine::game::turns::materialization_representable_bound(runner.state(), controller);
-    assert_eq!(
-        bound, None,
-        "a declined life axis is never settled, so it cannot bound the count the prompt offers"
-    );
-
-    // Park a PayAmountChoice with stale max = 2 (as if minted before Boon Reflection).
+        .insert(controller, 5);
     runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
         player: controller,
         resource: engine::types::game_state::PayableResource::LoopCollapse {
             axis: engine::types::game_state::LoopCollapseAxis::Life,
         },
         min: 0,
-        max: 2,
+        max: 5,
         accumulated: 0,
         source_id: ObjectId(0),
         pending_mana_ability: None,
     };
 
-    // Submitting 2 is admitted: the boundary declines the life axis, so no growth is applied and
-    // the prompt's own maximum cannot overflow anything.
-    let submitted = runner.act(GameAction::SubmitPayAmount { amount: 2 });
-    assert!(
-        submitted.is_ok(),
-        "a count the prompt published must be admitted when its axis is declined, got {submitted:?}"
-    );
-
-    // On restore of the parked prompt, normalize_parked_pay_amount_max has nothing to narrow.
-    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
-        player: controller,
-        resource: engine::types::game_state::PayableResource::LoopCollapse {
-            axis: engine::types::game_state::LoopCollapseAxis::Life,
-        },
-        min: 0,
-        max: 2,
-        accumulated: 0,
-        source_id: ObjectId(0),
-        pending_mana_ability: None,
-    };
     engine::types::game_state::normalize_parked_pay_amount_max(runner.state_mut());
     let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for else {
         panic!("expected PayAmountChoice");
     };
-    assert_eq!(
-        max, 2,
-        "a declined axis proves no limit, so restore leaves the prompt's maximum as it was"
-    );
+    assert_eq!(max, 5, "life saturates, so no live total narrows the count");
+
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 5 })
+        .expect("the agreed count is admitted and life stops at the limit");
+    assert_eq!(runner.state().players[controller.0 as usize].life, i32::MAX);
 }
 
 /// CR 614.1 + CR 732.2a: a MIXED stash settles the axes the boundary accepts and leaves a

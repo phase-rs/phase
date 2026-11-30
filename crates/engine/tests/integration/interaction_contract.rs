@@ -3456,6 +3456,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
                 deliverable_capacity,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..Default::default()
             },
             declaration: None,
@@ -3524,6 +3525,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(9),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3577,6 +3579,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
             // No narrowed CR 732.2a bound — `Default` carries the global cap.
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3691,6 +3694,7 @@ fn preview_offer_with_points(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points,
             ..Default::default()
         },

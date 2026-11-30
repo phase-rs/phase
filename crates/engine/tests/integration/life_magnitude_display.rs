@@ -191,12 +191,13 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     );
 }
 
-/// CR 732.2a + CR 119.3: An accepted marked shortcut records the agreed count, but an intervening
+/// CR 732.2a + CR 119.3: An accepted marked shortcut records the agreed count, and an intervening
 /// ordinary action taken during priority before the phase boundary (e.g. Chaplain's Blessing gaining
-/// 5 life) moves life closer to the limit. The boundary choice prompt re-validates the live
-/// representable headroom without exceeding the count the players agreed to (#10543).
+/// 5 life) moves life closer to the `i32` limit. A life total stops at that limit rather than
+/// refusing the change, so the boundary prompt still offers the agreed count and the collapse
+/// lands life on the limit (#10543, #10416).
 #[test]
-fn marked_shortcut_revalidates_representable_bound_at_boundary_after_intervening_gain() {
+fn marked_shortcut_keeps_the_agreed_count_at_the_boundary_after_intervening_gain() {
     let (mut runner, certificate) = altar_offer_with(true, false, |s| {
         s.add_spell_to_hand_from_oracle(P0, "Chaplain's Blessing", false, "You gain 5 life.")
             .with_mana_cost(ManaCost::zero());
@@ -248,15 +249,14 @@ fn marked_shortcut_revalidates_representable_bound_at_boundary_after_intervening
     cast(&mut runner, blessing, vec![], CastPaymentMode::Auto);
     settle(&mut runner, &|_| 0);
 
-    // P0's life is now i32::MAX - 5; only 5 repetitions can now be represented.
+    // P0's life is now i32::MAX - 5; the 10 agreed repetitions would pass the limit.
     assert_eq!(life(runner.state(), P0), i32::MAX - 5);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
 
-    // Pass to the phase boundary. The collapse prompt must re-validate the live bound,
-    // capping max at 5 rather than the previously agreed 10.
+    // Pass to the phase boundary. The collapse prompt keeps the agreed 10.
     pass_to_boundary(&mut runner);
     let state = runner.state();
     let WaitingFor::PayAmountChoice {
@@ -270,19 +270,12 @@ fn marked_shortcut_revalidates_representable_bound_at_boundary_after_intervening
     };
     assert_eq!(player, P0);
     assert_eq!(min, 0);
-    assert_eq!(max, 5);
+    assert_eq!(max, 10);
 
-    // Attempting to submit 10 exceeds the live representable max and is rejected.
-    let over = runner.act(GameAction::SubmitPayAmount { amount: 10 });
-    assert!(
-        over.is_err(),
-        "submitting 10 when only 5 can be represented must be rejected"
-    );
-
-    // Submitting 5 succeeds and lands P0 on exactly i32::MAX without overflow.
+    // Submitting 10 succeeds and life stops at i32::MAX.
     runner
-        .act(GameAction::SubmitPayAmount { amount: 5 })
-        .expect("submit live representable amount 5");
+        .act(GameAction::SubmitPayAmount { amount: 10 })
+        .expect("submit the agreed amount 10");
     let state = runner.state();
     assert_eq!(life(state, P0), i32::MAX);
     assert!(state.unbounded_resources.is_empty());
@@ -290,12 +283,12 @@ fn marked_shortcut_revalidates_representable_bound_at_boundary_after_intervening
 }
 
 /// CR 732.2a + CR 119.3: Multiple accepted marked shortcuts in the stash for the same player
-/// each apply their per-cycle gain to the submitted amount at the boundary. The boundary prompt
-/// aggregates the per-cycle gain across all pending items for that player before computing the
-/// live representable bound, preventing the prompt from offering counts whose materialization
-/// would overflow the stored scalar (#10543).
+/// each apply their per-cycle gain to the submitted amount at the boundary. Life stops at the
+/// `i32` limit rather than refusing the change, so the aggregated gain (1 + 1 per repetition)
+/// narrows nothing: the prompt offers the agreed count and the collapse lands on the limit
+/// (#10543, #10416).
 #[test]
-fn multiple_accepted_marked_life_batches_aggregate_per_cycle_deltas_at_boundary() {
+fn multiple_accepted_marked_life_batches_saturate_at_the_boundary() {
     let db = shared_card_db().expect("card db");
     let (mut runner, altar, gravecrawler) = altar_board_with(Some("Soul Warden"), db, |_| {});
     let score = |a: &GameAction| 2 * names(&[gravecrawler])(a) + chooses_color(ManaType::Black)(a);
@@ -366,7 +359,7 @@ fn multiple_accepted_marked_life_batches_aggregate_per_cycle_deltas_at_boundary(
         Some(2)
     );
 
-    // Set P0 near the limit where exactly 10 life of headroom remains (P0 life = i32::MAX - 10).
+    // Set P0 near the limit: 10 repetitions of 2 life each would pass it.
     runner
         .state_mut()
         .players
@@ -375,9 +368,6 @@ fn multiple_accepted_marked_life_batches_aggregate_per_cycle_deltas_at_boundary(
         .expect("P0 exists")
         .life = i32::MAX - 10;
 
-    // Pass to the phase boundary. The collapse prompt must aggregate the 2 pending items
-    // (1 + 1 = 2 life per repetition) against the 10 life of headroom, capping max at 5
-    // rather than offering 10 (which would apply 10 * 2 = 20 life and overflow).
     pass_to_boundary(&mut runner);
     let state = runner.state();
     let WaitingFor::PayAmountChoice {
@@ -391,22 +381,12 @@ fn multiple_accepted_marked_life_batches_aggregate_per_cycle_deltas_at_boundary(
     };
     assert_eq!(player, P0);
     assert_eq!(min, 0);
-    assert_eq!(
-        max, 5,
-        "aggregated per-cycle delta (1+1=2) caps 10 headroom at 5 repetitions"
-    );
+    assert_eq!(max, 10, "saturating life narrows nothing");
 
-    // Submitting 6 exceeds the aggregated representable max and is rejected.
-    let over = runner.act(GameAction::SubmitPayAmount { amount: 6 });
-    assert!(
-        over.is_err(),
-        "submitting 6 when only 5 can be represented must be rejected"
-    );
-
-    // Submitting 5 succeeds, applying 5 to both items (+5 + +5 = +10), landing P0 on exactly i32::MAX.
+    // Submitting 10 applies +10 to both items; life stops at i32::MAX.
     runner
-        .act(GameAction::SubmitPayAmount { amount: 5 })
-        .expect("submit live representable amount 5");
+        .act(GameAction::SubmitPayAmount { amount: 10 })
+        .expect("submit the agreed amount 10");
     let state = runner.state();
     assert_eq!(life(state, P0), i32::MAX);
     assert!(state.unbounded_resources.is_empty());

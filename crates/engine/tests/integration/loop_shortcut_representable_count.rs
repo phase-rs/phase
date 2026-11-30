@@ -244,13 +244,13 @@ fn a_loop_a_few_repetitions_from_the_limit_states_those_repetitions() {
     }
 }
 
-/// CR 732.2a: an offer restored from a save written before the representable bound existed
-/// decodes the engine budget in place of its capacity. The declare seam re-proves the headroom by
-/// replaying the offer's confirmed period on the board before any response window opens, so the
-/// restored budget is never copied into a proposal as proof: a count past what fits is handed
-/// back, and the representable count is still taken to the limit.
+/// CR 732.2a + CR 119.3: an offer restored from a save written before the representable bound
+/// existed decodes the engine budget in place of its capacity. Life stops at `i32::MAX` rather
+/// than refusing the change, so no count is unrepresentable: the restored budget is a count the
+/// take can perform, one repetition past the last that fits lands life on the limit, and the
+/// representable count is still taken exactly.
 #[test]
-fn a_restored_budget_only_offer_is_re_proved_by_replaying_its_period() {
+fn a_restored_budget_only_offer_saturates_life_past_the_limit() {
     let Some(db) = shared_card_db() else { return };
     let mut board = board(i32::MAX - 18, db);
     drive_to_offer(&mut board);
@@ -297,13 +297,20 @@ fn a_restored_budget_only_offer_is_re_proved_by_replaying_its_period() {
         count: IterationCount::Fixed(representable + 1),
         template: None,
     })
-    .expect("a refused declaration is handed back, not an error");
+    .expect("the over-count is a legal declaration");
     assert!(
-        matches!(over.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-        "the re-proved headroom refuses the over-count before any window, got {:?}",
+        matches!(
+            over.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "life saturates, so the over-count opens the response window, got {:?}",
         over.state().waiting_for
     );
-    assert_eq!(life(over.state()), at_offer, "nothing was performed");
+    over.act(GameAction::RespondToShortcut {
+        response: ShortcutResponse::Accept,
+    })
+    .expect("P1's accept takes the shortcut");
+    assert_eq!(life(over.state()), i32::MAX, "life stops at the limit");
 
     let mut taken = Board {
         runner: GameRunner::from_state(restored),

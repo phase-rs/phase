@@ -1091,11 +1091,12 @@ fn public_recorded_period_replay_holds_life_at_the_cap() {
 /// recorded attendant energy gain once in each cycle. With the energy total three cycles' gains
 /// short of its limit (the exact row), every Accept action is accepted and the total lands exactly
 /// on `u32::MAX`. With it one cycle's gains short (the hostile row), the first replayed cycle fits
-/// exactly and the next one rejects the final Accept action and restores that action's entire entry
-/// state. The exact row's last cycle starts where the hostile row's first starts, so the hostile
-/// row's rejection is not its first cycle's.
+/// exactly and the next one overflows, so the declaration is refused before any response window
+/// opens and performs nothing; the one count that fits is still taken. The exact row's last cycle
+/// starts where the hostile row's first starts, so the hostile row's refusal is not its first
+/// cycle's.
 #[test]
-fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
+fn public_recorded_period_replay_refuses_a_later_energy_overflow_at_the_declaration() {
     const COUNT: u32 = 3;
     let (mut control, _) = offered(Board::BEnergyAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
@@ -1184,49 +1185,36 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
         .expect("the real Board B fixture must produce its recorded-period offer");
     hostile.runner.state_mut().players[0].energy = u32::MAX - takes;
     let hostile_recorded = recorded_declaration(hostile.state(), |_| false);
-    let before_hostile = take_cost_snapshot();
+    let entry = hostile.state().clone();
     hostile
         .runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(COUNT),
             template: Some(hostile_recorded),
         })
-        .expect("a valid recorded declaration opens the response window");
-    let mut rejected_after_progress = false;
-    for _ in 0..4 {
-        if !matches!(
-            hostile.state().waiting_for,
-            WaitingFor::RespondToShortcut { .. }
-        ) {
-            break;
-        }
-        let entry = hostile.state().clone();
-        match hostile.runner.act(GameAction::RespondToShortcut {
-            response: ShortcutResponse::Accept,
-        }) {
-            Ok(_) => {}
-            Err(engine::game::engine::EngineError::LifeChangeUnrepresentable { player }) => {
-                assert_eq!(player, P0, "the attendant's overflowing energy is rejected");
-                assert_eq!(
-                    hostile.state(),
-                    &entry,
-                    "the failing public Accept restores its complete entry state, including the response window"
-                );
-                let hostile_drive = take_cost_snapshot().since(before_hostile);
-                assert!(
-                    hostile_drive.drive_snapshots > 0,
-                    "reach guard: the public response entered the real Replay drive"
-                );
-                rejected_after_progress = true;
-                break;
-            }
-            Err(error) => panic!("expected typed energy rejection, got {error:?}"),
-        }
-    }
+        .expect("a refused declaration is handed back, not an error");
     assert!(
-        rejected_after_progress,
-        "the later-cycle energy overflow must reject after an earlier cycle fit"
+        matches!(
+            hostile.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "the second cycle's energy overflows, so the declaration is refused before any response \
+         window, got {}",
+        hostile.state().waiting_for.variant_name()
     );
+    assert_eq!(
+        hostile.state().players[0].energy,
+        entry.players[0].energy,
+        "the refused declaration performed nothing"
+    );
+
+    // The count the energy reserve can take is still taken, and lands exactly on the limit.
+    let (mut fits, _) = offered(Board::BEnergyAttendant)
+        .expect("the real Board B fixture must produce its recorded-period offer");
+    fits.runner.state_mut().players[0].energy = u32::MAX - takes;
+    let fits_recorded = recorded_declaration(fits.state(), |_| false);
+    fits.take_declared(IterationCount::Fixed(1), Some(fits_recorded));
+    assert_eq!(fits.state().players[0].energy, u32::MAX);
 }
 
 /// CR 732.2a + CR 603.5: the recorded offer `drive` stands on states each "may" as fixed. A

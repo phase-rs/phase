@@ -4229,11 +4229,6 @@ pub(super) fn handle_resolution_choice(
                     amount, min, max
                 )));
             }
-            if matches!(resource, PayableResource::LoopCollapse { .. })
-                && !super::turns::materialization_count_is_representable(state, player, amount)
-            {
-                return Err(EngineError::LifeChangeUnrepresentable { player });
-            }
             if let Some(pending_mana_ability) = pending_mana_ability {
                 let mut pending = pending_mana_ability.as_ref().clone();
                 // CR 107.1c / CR 107.3a: bind the announced amount to the
