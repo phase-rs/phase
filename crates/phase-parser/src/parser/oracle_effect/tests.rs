@@ -45134,7 +45134,7 @@ fn conduit_of_worlds_full_card_is_supported_no_unimplemented() {
     }
 }
 
-/// CR 605.1a + CR 111.4 + CR 111.1 + CR 614.1: the WHOLE Great Mound card
+/// CR 605.1a + CR 111.4 + CR 111.1 + CR 110.5b: the WHOLE Great Mound card
 /// (verbatim Oracle text) parses to an honest, fully-supported AST — "{T}: Add
 /// {C}" to a mana ability, "{3}, {T}" to a tapped Vibranium token creation via
 /// the registry-named-token path (Vibranium resolves from the predefined-token
