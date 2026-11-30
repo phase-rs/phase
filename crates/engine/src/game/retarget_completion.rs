@@ -18,8 +18,9 @@
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
 //! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot. [`retarget_dependencies`] classifies every position's
-//! filter exhaustively; any target-dependent read it does not name
+//! another declared slot or exclude all earlier occurrences.
+//! [`retarget_dependencies`] classifies target-dependent filter reads
+//! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative
 //! controllers/owners, ...) returns [`RetargetDeps::AllPositions`], which joins
 //! every position into one combined component. Because "keep everything" is a
@@ -315,6 +316,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::Other { .. } => RetargetDeps::AllPositions,
         FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
@@ -473,7 +475,8 @@ impl<'s> RetargetSearch<'s> {
         let keep_is_distinct = retarget_keep_is_distinct(state, pre, &slots);
         let runs: Vec<Option<usize>> = bindings.iter().map(|binding| binding.run).collect();
 
-        // CR 115.7e: the coupling graph — runs and declared-slot reads.
+        // CR 115.7e: the coupling graph — runs, earlier-target exclusions,
+        // and declared-slot reads.
         let n = bindings.len();
         let declared = declared_position_addresses(pre);
         let position_of_declared = |slot: usize| -> Option<usize> {
@@ -512,6 +515,13 @@ impl<'s> RetargetSearch<'s> {
             }
             for j in 0..i {
                 if runs[i].is_some() && runs[i] == runs[j] {
+                    union(&mut parent, i, j);
+                }
+            }
+            if bindings[i].excludes_earlier_targets() {
+                dependent[i] = true;
+                for (j, earlier_dependent) in dependent[..i].iter_mut().enumerate() {
+                    *earlier_dependent = true;
                     union(&mut parent, i, j);
                 }
             }

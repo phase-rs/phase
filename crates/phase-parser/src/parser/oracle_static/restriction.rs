@@ -3784,6 +3784,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::Owned { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::HasSupertype { .. }
