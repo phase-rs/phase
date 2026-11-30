@@ -1734,12 +1734,21 @@ fn ego_drain_with_a_faerie_settles_the_discard_without_the_exile_choice() {
 const PORT_TOWN: &str = "As this land enters, you may reveal a Plains or Island card from your hand. If you don't, this land enters tapped.\n{T}: Add {W} or {U}.";
 
 /// CR 305.1 and CR 614.1c: the land-entry replacement's accepted and
-/// declined branches retain their normal entry owner.
+/// declined branches each dispatch one landfall trigger (CR 603.6a).
 #[test]
 fn port_town_reveals_its_island_or_enters_tapped() {
     let db = shared_card_db().expect("a real Island eligible for Port Town");
     for reveal in [true, false] {
         let mut scenario = main_phase(&[]);
+        let scythecat = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Territorial Scythecat",
+                2,
+                1,
+                "Trample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)\nLandfall — Whenever a land you control enters, put a +1/+1 counter on this creature.",
+            )
+            .id();
         let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
         let town = scenario
             .add_land_to_hand(P0, "Port Town")
@@ -1773,6 +1782,12 @@ fn port_town_reveals_its_island_or_enters_tapped() {
         assert_eq!(state.objects[&town].zone, Zone::Battlefield);
         assert_eq!(state.objects[&town].tapped, !reveal);
         assert_eq!(state.objects[&island].zone, Zone::Hand);
+        assert_eq!(
+            stack_sources(state),
+            [scythecat],
+            "Port Town must trigger landfall once with reveal={reveal}"
+        );
+        pass_to_resolve(&mut runner);
         assert_settled(&runner);
     }
 }
