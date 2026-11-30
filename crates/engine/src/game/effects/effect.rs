@@ -990,9 +990,9 @@ fn bind_transient_effect(
         // of a player-iterating frame, stamped on the ability as `scoped_player`: the
         // active player of an "on each player's turn" phase trigger (Peace in Our
         // Time: "If they do, they can't attack this turn") or the seat of a
-        // per-player iteration. `resolve_effect_player_ref` is the single
-        // player-reference resolver and never falls back to the controller, so an
-        // unbound scope names no one and installs nothing.
+        // per-player iteration. `resolve_effect_player_ref` resolves it and, unlike
+        // `effects::resolve_player_for_context_ref`, never falls back to the
+        // controller, so an unbound scope names no one and installs nothing.
         // CR 800.4a: a player who left the game is not bound.
         Some(player_ref @ (TargetFilter::SpecificPlayer { .. } | TargetFilter::ScopedPlayer)) => {
             let bound =
