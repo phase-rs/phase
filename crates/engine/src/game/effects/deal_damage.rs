@@ -8967,7 +8967,7 @@ mod tests {
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::DamageDone)
                     .prevention_shield(PreventionAmount::All)
-                    .damage_target_filter(DamageTargetFilter::CreatureOnly)
+                    .damage_target_filter(DamageTargetFilter::creature_any())
                     .execute(AbilityDefinition::new(
                         AbilityKind::Spell,
                         Effect::PutCounter {
@@ -9217,7 +9217,7 @@ mod tests {
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::DamageDone)
                     .prevention_shield(PreventionAmount::All)
-                    .damage_target_filter(DamageTargetFilter::CreatureOnly)
+                    .damage_target_filter(DamageTargetFilter::creature_any())
                     .execute(AbilityDefinition::new(
                         AbilityKind::Spell,
                         Effect::PutCounter {

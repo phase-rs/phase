@@ -45543,12 +45543,32 @@ pub enum DamageTargetPlayerScope {
     Specific(PlayerId),
 }
 
+impl DamageTargetPlayerScope {
+    pub fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+}
+
+impl Default for DamageTargetPlayerScope {
+    fn default() -> Self {
+        Self::Any
+    }
+}
+
 /// CR 614.1a: Restricts which damage targets a replacement applies to.
 /// Dedicated enum because `TargetRef` can be `Player` (not handled by `matches_target_filter`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DamageTargetFilter {
-    /// "to a creature" / "to that creature"
-    CreatureOnly,
+    /// "to a creature" / "to that creature" / "to a creature you control" / "to a creature an opponent controls"
+    ///
+    /// CR 109.5 + CR 614.1a: `controller` scopes the creature's controller when
+    /// the Oracle text qualifies recipient control ("a creature you control" on
+    /// Lashknife Barrier, "a creature an opponent controls"). Defaults to `Any`
+    /// for unqualified phrases ("to a creature").
+    CreatureOnly {
+        #[serde(default, skip_serializing_if = "DamageTargetPlayerScope::is_any")]
+        controller: DamageTargetPlayerScope,
+    },
     /// "to a player" / "to that player" / "to an opponent"
     Player { player: DamageTargetPlayerScope },
     /// "to an opponent or a permanent an opponent controls" /
@@ -45588,6 +45608,18 @@ pub enum DamageTargetFilter {
         #[serde(default, skip_serializing_if = "SourceExclusion::is_include")]
         source_scope: SourceExclusion,
     },
+}
+
+impl DamageTargetFilter {
+    pub const fn creature_any() -> Self {
+        Self::CreatureOnly {
+            controller: DamageTargetPlayerScope::Any,
+        }
+    }
+
+    pub const fn creature_controlled_by(controller: DamageTargetPlayerScope) -> Self {
+        Self::CreatureOnly { controller }
+    }
 }
 
 /// CR 614.1a: Restricts whether a damage replacement applies to combat, noncombat, or all damage.
@@ -50397,6 +50429,44 @@ mod tests {
             "non-default distinctness must serialize, got {json}"
         );
         assert_eq!(serde_json::from_str::<ChoiceType>(&json).unwrap(), distinct);
+    }
+
+    #[test]
+    fn damage_target_filter_creature_only_serde_roundtrip() {
+        // CR 109.5 + CR 614.1a: CreatureOnly with default scope (Any) omits the controller field.
+        let default_scope = DamageTargetFilter::creature_any();
+        let json_default = serde_json::to_string(&default_scope).unwrap();
+        assert_eq!(json_default, r#"{"CreatureOnly":{}}"#);
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json_default).unwrap(),
+            default_scope
+        );
+
+        // CreatureOnly with Controller scope preserves controller and round-trips.
+        let controller_scope =
+            DamageTargetFilter::creature_controlled_by(DamageTargetPlayerScope::Controller);
+        let json_controller = serde_json::to_string(&controller_scope).unwrap();
+        assert_eq!(
+            json_controller,
+            r#"{"CreatureOnly":{"controller":{"type":"Controller"}}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json_controller).unwrap(),
+            controller_scope
+        );
+
+        // CreatureOnly with Opponent scope preserves controller and round-trips.
+        let opponent_scope =
+            DamageTargetFilter::creature_controlled_by(DamageTargetPlayerScope::Opponent);
+        let json_opponent = serde_json::to_string(&opponent_scope).unwrap();
+        assert_eq!(
+            json_opponent,
+            r#"{"CreatureOnly":{"controller":{"type":"Opponent"}}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json_opponent).unwrap(),
+            opponent_scope
+        );
     }
 
     /// CR 106.6: `ManaSpendRestriction::is_coverage_supported` must classify each

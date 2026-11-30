@@ -1022,7 +1022,7 @@ fn interactive_leading_damage_continuation_is_ineligible_and_keeps_ordinary_sele
         .with_replacement_definition(
             ReplacementDefinition::new(ReplacementEvent::DamageDone)
                 .damage_modification(DamageModification::Minus { value: 1 })
-                .damage_target_filter(DamageTargetFilter::CreatureOnly)
+                .damage_target_filter(DamageTargetFilter::creature_any())
                 .execute(continuation),
         )
         .id();
@@ -1031,7 +1031,7 @@ fn interactive_leading_damage_continuation_is_ineligible_and_keeps_ordinary_sele
         .with_replacement_definition(
             ReplacementDefinition::new(ReplacementEvent::DamageDone)
                 .damage_modification(DamageModification::Double)
-                .damage_target_filter(DamageTargetFilter::CreatureOnly),
+                .damage_target_filter(DamageTargetFilter::creature_any()),
         );
     let target = scenario.add_creature(P0, "Damage target", 1, 10).id();
     let spell = scenario

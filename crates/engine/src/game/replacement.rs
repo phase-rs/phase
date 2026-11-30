@@ -8683,12 +8683,21 @@ fn matches_damage_target_filter(
                     })
             }
         },
-        DamageTargetFilter::CreatureOnly => match target {
+        // CR 109.5 + CR 614.1a + CR 120.3e: Creature recipient matches creatures,
+        // and checks the creature's controller against `controller` scope
+        // ("a creature you control" on Lashknife Barrier, "a creature an opponent controls").
+        DamageTargetFilter::CreatureOnly { controller } => match target {
             TargetRef::Player(_) => false,
-            TargetRef::Object(oid) => state
-                .objects
-                .get(oid)
-                .is_some_and(|obj| obj.card_types.core_types.contains(&CoreType::Creature)),
+            TargetRef::Object(oid) => state.objects.get(oid).is_some_and(|obj| {
+                obj.card_types.core_types.contains(&CoreType::Creature)
+                    && player_scope_matches(
+                        controller,
+                        obj.controller,
+                        repl_controller,
+                        repl_source,
+                        state,
+                    )
+            }),
         },
     }
 }
