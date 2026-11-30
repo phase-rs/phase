@@ -217,7 +217,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
     let WaitingFor::Priority { player } = state.waiting_for.clone() else {
         return Ok(state.waiting_for.clone());
     };
-    // CR 117.3c + CR 117.5: the active player holds the post-resolution
+    // CR 117.3b + CR 117.5: the active player holds the post-resolution
     // priority window; persist the seat across any construction prompt.
     triggers::preserve_trigger_construction_priority_recipient(state, player);
     // `run_post_action_pipeline_after_settlement_answer` scans from 0 with the

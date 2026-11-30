@@ -16,8 +16,9 @@
 //! Every named card below is the printed card, added from the curated card
 //! database through `add_real_card`; its printed cost is paid with basic lands.
 //! Textless fillers (vanilla creatures, library cards, basic lands) remain
-//! scenario builders. The opponent-chooses rows use the printed Misfortune
-//! ({1}{B}{R}{G}), added from the curated card database; no synthetic card
+//! scenario builders. The opponent-chooses rows use the printed Library of
+//! Lat-Nam ({4}{U}); only the dilemma flow and the first mode's delayed draw
+//! are asserted. It is added from the curated card database; no synthetic card
 //! remains here.
 
 use engine::database::card_db::CardDatabase;
@@ -29,7 +30,7 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{DelayedTriggerCondition, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
@@ -64,6 +65,24 @@ fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
+}
+
+/// CR 603.7: exactly one delayed trigger, controlled by `controller`, waits for
+/// the beginning of the next upkeep.
+fn assert_one_upkeep_delayed_trigger(runner: &GameRunner, controller: PlayerId) {
+    let triggers = &runner.state().delayed_triggers;
+    assert_eq!(triggers.len(), 1, "exactly one delayed trigger registered");
+    assert_eq!(
+        triggers[0].controller, controller,
+        "the card's controller owns the delayed trigger"
+    );
+    assert_eq!(
+        triggers[0].condition,
+        DelayedTriggerCondition::AtNextPhase {
+            phase: Phase::Upkeep
+        },
+        "the trigger fires at the beginning of the next upkeep"
+    );
 }
 
 /// P0's precombat main phase, five library cards per seat.
@@ -440,22 +459,23 @@ fn only_the_choosers_dilemma_abilities_trigger() {
 fn the_mode_chooser_faces_the_dilemma_not_the_caster() {
     let Some(db) = shared_card_db() else { return };
     let mut scenario = board();
-    let seven = add_seven(&mut scenario, P0, db);
+    add_seven(&mut scenario, P0, db);
     scenario.add_real_card(P1, "Obsidian Order Operative", Zone::Battlefield, db);
-    // Misfortune {1}{B}{R}{G}: one generic plus a black, a red and a green pip.
+    // Library of Lat-Nam {4}{U}: four generic plus one blue pip.
     for color in [
+        ManaColor::Blue,
+        ManaColor::White,
         ManaColor::Black,
         ManaColor::Red,
         ManaColor::Green,
-        ManaColor::Black,
     ] {
         scenario.add_basic_land(P0, color);
     }
-    let misfortune = scenario.add_real_card(P0, "Misfortune", Zone::Hand, db);
+    let library = scenario.add_real_card(P0, "Library of Lat-Nam", Zone::Hand, db);
     let mut runner = scenario.build();
     let hand = hand_len(&runner, P0);
     let (p0, p1) = (runner.life(P0), runner.life(P1));
-    cast(&mut runner, misfortune);
+    cast(&mut runner, library);
     let record = drive(
         &mut runner,
         Plan {
@@ -467,18 +487,14 @@ fn the_mode_chooser_faces_the_dilemma_not_the_caster() {
     assert_eq!(
         hand_len(&runner, P0),
         hand - 1,
-        "the cast left the hand; nothing drew"
+        "the cast left the hand; the delayed draw waits for the upkeep"
     );
     assert_eq!(
         (runner.life(P0), runner.life(P1)),
-        (p0 - 1 + 4, p1 + 1),
-        "the chooser's Operative drains P0, then the caster's first mode gains 4 life"
+        (p0 - 1, p1 + 1),
+        "the chooser's Operative drains P0; the card itself changes no life"
     );
-    assert_eq!(
-        plus_counters(&runner, seven),
-        1,
-        "the first mode's +1/+1 counter landed"
-    );
+    assert_one_upkeep_delayed_trigger(&runner, P0);
     assert_eq!(dilemmas(&runner, P0), 0);
     assert_eq!(dilemmas(&runner, P1), 1);
 }
@@ -3408,19 +3424,22 @@ fn two_triggers_in_one_batch_narrate_two_dilemmas() {
 fn the_narrated_dilemma_names_the_mode_chooser() {
     let Some(db) = shared_card_db() else { return };
     let mut scenario = board();
-    // Misfortune {1}{B}{R}{G}: one generic plus a black, a red and a green pip.
+    // Library of Lat-Nam {4}{U}: four generic plus one blue pip.
     for color in [
+        ManaColor::Blue,
+        ManaColor::White,
         ManaColor::Black,
         ManaColor::Red,
         ManaColor::Green,
-        ManaColor::Black,
     ] {
         scenario.add_basic_land(P0, color);
     }
-    let misfortune = scenario.add_real_card(P0, "Misfortune", Zone::Hand, db);
+    let library = scenario.add_real_card(P0, "Library of Lat-Nam", Zone::Hand, db);
     let mut runner = scenario.build();
+    let hand = hand_len(&runner, P0);
+    let (p0, p1) = (runner.life(P0), runner.life(P1));
     let mut log = Narration::default();
-    log.cast(&mut runner, misfortune);
+    log.cast(&mut runner, library);
     let record = drive_logged(
         &mut runner,
         Plan {
@@ -3432,6 +3451,17 @@ fn the_narrated_dilemma_names_the_mode_chooser() {
     assert_eq!(record.mode_choosers, vec![P1], "REACH: the opponent chose");
     assert_eq!(log.faces_a_dilemma(P1), 1);
     assert_eq!(log.faces_a_dilemma(P0), 0);
+    assert_eq!(
+        hand_len(&runner, P0),
+        hand - 1,
+        "the cast left the hand; the delayed draw waits for the upkeep"
+    );
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (p0, p1),
+        "the card itself changes no life"
+    );
+    assert_one_upkeep_delayed_trigger(&runner, P0);
 }
 
 /// N12 — CR 707.10 + CR 700.2g: a copy copies the modes and faces no dilemma,
@@ -3542,12 +3572,12 @@ fn officers(runner: &GameRunner) -> usize {
 }
 
 /// P0 (active) controls Seven of Nine and Captain Benjamin Sisko; P1 controls
-/// Leyline of Anticipation (so P1 may cast the sorcery on P0's turn), four
-/// basic lands and four mana in the pool, and holds Misfortune. P1 holds
-/// priority with an empty stack when the board is returned.
+/// Leyline of Anticipation (so P1 may cast the sorcery on P0's turn), five
+/// basic lands and five mana in the pool, and holds Library of Lat-Nam. P1
+/// holds priority with an empty stack when the board is returned.
 struct DepartingCaster {
     runner: GameRunner,
-    misfortune: ObjectId,
+    library: ObjectId,
 }
 
 fn departing_caster(db: &CardDatabase) -> DepartingCaster {
@@ -3565,24 +3595,26 @@ fn departing_caster(db: &CardDatabase) -> DepartingCaster {
     let seven = add_seven(&mut scenario, P0, db);
     let sisko = scenario.add_real_card(P0, "Captain Benjamin Sisko", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Leyline of Anticipation", Zone::Battlefield, db);
-    // Misfortune {1}{B}{R}{G}: one generic plus a black, a red and a green pip.
+    // Library of Lat-Nam {4}{U}: four generic plus one blue pip.
     for color in [
+        ManaColor::Blue,
+        ManaColor::White,
         ManaColor::Black,
         ManaColor::Red,
         ManaColor::Green,
-        ManaColor::Black,
     ] {
         scenario.add_basic_land(P1, color);
     }
-    let misfortune = scenario.add_real_card(P1, "Misfortune", Zone::Hand, db);
+    let library = scenario.add_real_card(P1, "Library of Lat-Nam", Zone::Hand, db);
     // The manual cast pays from the pool.
     scenario.with_mana_pool(
         P1,
         vec![
-            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
-            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
-            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
-            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
         ],
     );
     let mut runner = scenario.build();
@@ -3600,24 +3632,24 @@ fn departing_caster(db: &CardDatabase) -> DepartingCaster {
         runner.state().waiting_for
     );
     assert!(runner.state().stack.is_empty());
-    DepartingCaster { runner, misfortune }
+    DepartingCaster { runner, library }
 }
 
-/// P1 casts Misfortune; P0, the opponent chooser, is asked for the mode.
-fn cast_misfortune_to_the_mode_prompt(
+/// P1 casts Library of Lat-Nam; P0, the opponent chooser, is asked for the mode.
+fn cast_library_to_the_mode_prompt(
     runner: &mut GameRunner,
-    misfortune: ObjectId,
+    library: ObjectId,
     mode: CastPaymentMode,
 ) {
-    let card_id = runner.state().objects[&misfortune].card_id;
+    let card_id = runner.state().objects[&library].card_id;
     runner
         .act(GameAction::CastSpell {
-            object_id: misfortune,
+            object_id: library,
             card_id,
             targets: vec![],
             payment_mode: mode,
         })
-        .expect("P1 casts Misfortune");
+        .expect("P1 casts Library of Lat-Nam");
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -3635,7 +3667,7 @@ fn concede(runner: &mut GameRunner, player: PlayerId) {
     assert!(runner.state().players[player.0 as usize].is_eliminated);
 }
 
-fn only_the_announcement_is_on_the_stack(runner: &GameRunner, misfortune: ObjectId) {
+fn only_the_announcement_is_on_the_stack(runner: &GameRunner, library: ObjectId) {
     let sources: Vec<ObjectId> = runner
         .state()
         .stack
@@ -3644,7 +3676,7 @@ fn only_the_announcement_is_on_the_stack(runner: &GameRunner, misfortune: Object
         .collect();
     assert_eq!(
         sources,
-        vec![misfortune],
+        vec![library],
         "REACH: the stack holds only the announcement"
     );
 }
@@ -3661,25 +3693,25 @@ fn end_step_officers(runner: &mut GameRunner, expected: usize) {
     assert_eq!(officers(runner), expected);
 }
 
-/// F1-1 — P1 announces Misfortune, P0 chooses its first mode (+1/+1 counters
-/// and 4 life; faces a dilemma), P1 concedes while paying. The spell is gone
-/// (CR 800.4a), Seven of Nine drew exactly once for the dilemma, the abandoned
-/// mode never resolved, and P0's history still holds the dilemma it faced:
-/// Sisko reads it at P0's end step.
+/// F1-1 — P1 announces Library of Lat-Nam, P0 chooses its first mode (a draw
+/// at the next upkeep; faces a dilemma), P1 concedes while paying. The spell is
+/// gone (CR 800.4a), no delayed trigger is registered, Seven of Nine drew
+/// exactly once for the dilemma, and P0's history still holds the dilemma it
+/// faced: Sisko reads it at P0's end step.
 #[test]
 fn a_caster_who_concedes_while_paying_leaves_the_choosers_dilemma_in_the_history() {
     let Some(db) = shared_card_db() else { return };
     let DepartingCaster {
         mut runner,
-        misfortune,
+        library,
         ..
     } = departing_caster(db);
     let hand = hand_len(&runner, P0);
     let caster_life = runner.life(P1);
     let mut log = Narration::default();
-    cast_misfortune_to_the_mode_prompt(&mut runner, misfortune, CastPaymentMode::Manual);
+    cast_library_to_the_mode_prompt(&mut runner, library, CastPaymentMode::Manual);
     log.act(&mut runner, GameAction::SelectModes { indices: vec![0] })
-        .expect("P0 chooses the counter-and-life mode");
+        .expect("P0 chooses the delayed-draw mode");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "REACH: the cast is parked at its payment: {:?}",
@@ -3690,7 +3722,7 @@ fn a_caster_who_concedes_while_paying_leaves_the_choosers_dilemma_in_the_history
         0,
         "the history is written at placement"
     );
-    only_the_announcement_is_on_the_stack(&runner, misfortune);
+    only_the_announcement_is_on_the_stack(&runner, library);
 
     // The concession goes through the narration capture too, so the zero-narration
     // claim below covers the entries the concession itself publishes.
@@ -3708,11 +3740,7 @@ fn a_caster_who_concedes_while_paying_leaves_the_choosers_dilemma_in_the_history
     assert!(!runner.state().players[0].is_eliminated);
     assert!(!runner.state().players[2].is_eliminated);
     assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .all(|e| e.source_id != misfortune),
+        runner.state().stack.iter().all(|e| e.source_id != library),
         "CR 800.4a: the abandoned spell is off the stack"
     );
     assert_eq!(
@@ -3723,15 +3751,19 @@ fn a_caster_who_concedes_while_paying_leaves_the_choosers_dilemma_in_the_history
     assert_eq!(log.faces_a_dilemma(P0), 0, "no placement, no narration");
 
     drive(&mut runner, Plan::default());
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "the abandoned cast registered no delayed trigger"
+    );
     assert_eq!(
         hand_len(&runner, P0),
         hand + 1,
-        "Seven drew exactly once for the dilemma; the abandoned mode did not"
+        "Seven drew exactly once for the dilemma; the abandoned mode drew nothing"
     );
     assert_eq!(
         runner.life(P1),
         caster_life,
-        "the abandoned mode never resolved: the caster gained no 4 life"
+        "the abandoned card never resolved: the caster's life is unchanged"
     );
     assert_eq!(dilemmas(&runner, P0), 1, "recorded exactly once");
     end_step_officers(&mut runner, 1);
@@ -3745,11 +3777,11 @@ fn a_caster_who_concedes_before_the_mode_is_chosen_records_no_dilemma() {
     let Some(db) = shared_card_db() else { return };
     let DepartingCaster {
         mut runner,
-        misfortune,
+        library,
         ..
     } = departing_caster(db);
     let hand = hand_len(&runner, P0);
-    cast_misfortune_to_the_mode_prompt(&mut runner, misfortune, CastPaymentMode::Manual);
+    cast_library_to_the_mode_prompt(&mut runner, library, CastPaymentMode::Manual);
     concede(&mut runner, P1);
     drive(&mut runner, Plan::default());
     assert_eq!(dilemmas(&runner, P0), 0);
@@ -3765,13 +3797,13 @@ fn a_chooser_who_concedes_at_the_payment_prompt_leaves_the_cast_with_its_caster(
     let Some(db) = shared_card_db() else { return };
     let DepartingCaster {
         mut runner,
-        misfortune,
+        library,
         ..
     } = departing_caster(db);
-    cast_misfortune_to_the_mode_prompt(&mut runner, misfortune, CastPaymentMode::Manual);
+    cast_library_to_the_mode_prompt(&mut runner, library, CastPaymentMode::Manual);
     runner
         .act(GameAction::SelectModes { indices: vec![0] })
-        .expect("P0 chooses the counter-and-life mode");
+        .expect("P0 chooses the delayed-draw mode");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "REACH: the cast is parked at its payment: {:?}",
@@ -3780,11 +3812,7 @@ fn a_chooser_who_concedes_at_the_payment_prompt_leaves_the_cast_with_its_caster(
     concede(&mut runner, P0);
     assert!(!runner.state().players[1].is_eliminated);
     assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .any(|e| e.source_id == misfortune),
+        runner.state().stack.iter().any(|e| e.source_id == library),
         "the caster's announcement survives the chooser's departure"
     );
     assert!(
@@ -3802,19 +3830,15 @@ fn a_caster_who_concedes_after_placement_records_the_dilemma_once() {
     let Some(db) = shared_card_db() else { return };
     let DepartingCaster {
         mut runner,
-        misfortune,
+        library,
         ..
     } = departing_caster(db);
-    cast_misfortune_to_the_mode_prompt(&mut runner, misfortune, CastPaymentMode::Auto);
+    cast_library_to_the_mode_prompt(&mut runner, library, CastPaymentMode::Auto);
     runner
         .act(GameAction::SelectModes { indices: vec![0] })
-        .expect("P0 chooses the counter-and-life mode");
+        .expect("P0 chooses the delayed-draw mode");
     assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .any(|e| e.source_id == misfortune),
+        runner.state().stack.iter().any(|e| e.source_id == library),
         "REACH: the spell is on the stack: {:?}",
         runner.state().waiting_for
     );
@@ -3833,13 +3857,13 @@ fn a_bystander_conceding_during_the_announcement_still_records_one_dilemma() {
     let Some(db) = shared_card_db() else { return };
     let DepartingCaster {
         mut runner,
-        misfortune,
+        library,
         ..
     } = departing_caster(db);
-    cast_misfortune_to_the_mode_prompt(&mut runner, misfortune, CastPaymentMode::Manual);
+    cast_library_to_the_mode_prompt(&mut runner, library, CastPaymentMode::Manual);
     runner
         .act(GameAction::SelectModes { indices: vec![0] })
-        .expect("P0 chooses the counter-and-life mode");
+        .expect("P0 chooses the delayed-draw mode");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "REACH: the cast is parked at its payment: {:?}",
@@ -3851,17 +3875,14 @@ fn a_bystander_conceding_during_the_announcement_still_records_one_dilemma() {
         .act(GameAction::PassPriority)
         .expect("P1 finishes paying from the pool");
     assert!(
-        runner
-            .state()
-            .stack
-            .iter()
-            .any(|e| e.source_id == misfortune),
+        runner.state().stack.iter().any(|e| e.source_id == library),
         "REACH: the spell was placed: {:?}",
         runner.state().waiting_for
     );
     assert_eq!(dilemmas(&runner, P0), 1);
     drive(&mut runner, Plan::default());
     assert_eq!(dilemmas(&runner, P0), 1);
+    assert_one_upkeep_delayed_trigger(&runner, P1);
 }
 
 /// CR 117.3b + CR 117.5: P0 is the active player, and P1 casts Kogla and
