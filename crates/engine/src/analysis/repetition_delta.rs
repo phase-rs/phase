@@ -8914,26 +8914,6 @@ impl Mover<'_> {
         }
     }
 
-    /// Renames the renamed member, and moves every other identity by the operand rule.
-    fn object(&self, id: &mut ObjectId, own: Place) -> bool {
-        match self.renamed {
-            Some((from, to)) if *id == from.id() => {
-                *id = to.id();
-                true
-            }
-            _ => self
-                .drawn(
-                    SeqKey::Alloc(Allocator::Object),
-                    i128::from(id.0),
-                    own,
-                    false,
-                )
-                .and_then(|next| u64::try_from(next).ok())
-                .map(|next| id.0 = next)
-                .is_some(),
-        }
-    }
-
     /// Moves `record`'s identities and sequence readings; `false` when one cannot move.
     fn record(
         &self,
@@ -8951,23 +8931,22 @@ impl Mover<'_> {
                         .map(|next| *value = next)
                         .is_some()
                 }
-                Operand::Object(id, _) => self.object(id, own),
-                // An applied repetition has no measured offer to take; its targets move like any
-                // identity.
-                Operand::List(ListCarrier {
-                    order: ListOrder::Battlefield,
-                    list,
-                }) => {
-                    let mut listed = true;
-                    for at in 0..list.element_count() {
-                        list.element_operands(at, &mut |operand| {
-                            if let Operand::Object(id, _) = operand {
-                                listed &= self.object(id, own);
-                            }
-                        });
+                Operand::Object(id, _) => match self.renamed {
+                    Some((from, to)) if *id == from.id() => {
+                        *id = to.id();
+                        true
                     }
-                    listed
-                }
+                    _ => self
+                        .drawn(
+                            SeqKey::Alloc(Allocator::Object),
+                            i128::from(id.0),
+                            own,
+                            false,
+                        )
+                        .and_then(|next| u64::try_from(next).ok())
+                        .map(|next| id.0 = next)
+                        .is_some(),
+                },
                 Operand::Reading(subject, mut value) => match subject {
                     ReadingSubject::Sequence(sequence) => self
                         .drawn(SeqKey::Len(sequence), value.get(), own, false)
