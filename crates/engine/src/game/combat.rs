@@ -4092,7 +4092,7 @@ fn validate_blockers_core(
         for kw in &attacker.keywords {
             if let Keyword::Protection(target) = kw {
                 if crate::game::keywords::source_matches_protection_target(
-                    target, attacker, blocker,
+                    state, target, attacker, blocker,
                 ) {
                     return Err(format!(
                         "{blocker_id:?} cannot block {attacker_id:?} (protection)",
@@ -8751,7 +8751,9 @@ pub fn can_block_pair_with_precomputed(
     }
     for kw in &attacker.keywords {
         if let Keyword::Protection(target) = kw {
-            if crate::game::keywords::source_matches_protection_target(target, attacker, blocker) {
+            if crate::game::keywords::source_matches_protection_target(
+                state, target, attacker, blocker,
+            ) {
                 return false;
             }
         }
@@ -20121,12 +20123,12 @@ mod tests {
         let blue_obj = state.objects.get(&blue_source).unwrap();
         // Red source matches the chosen color → protection prevents it.
         assert!(
-            crate::game::keywords::protection_prevents_from(granted_obj, red_obj),
+            crate::game::keywords::protection_prevents_from(&state, granted_obj, red_obj),
             "protection from chosen color (red) should prevent a red source"
         );
         // Blue source differs → not prevented.
         assert!(
-            !crate::game::keywords::protection_prevents_from(granted_obj, blue_obj),
+            !crate::game::keywords::protection_prevents_from(&state, granted_obj, blue_obj),
             "protection from chosen color (red) should NOT prevent a blue source"
         );
     }
@@ -20218,13 +20220,13 @@ mod tests {
         let blue_obj = runner.state().objects.get(&blue_source).unwrap();
         // The chosen color (white) is now baked in → a white source is prevented.
         assert!(
-            crate::game::keywords::protection_prevents_from(granted_obj, white_obj),
+            crate::game::keywords::protection_prevents_from(runner.state(), granted_obj, white_obj),
             "after answering the color choice with White, the target must have \
              effective protection from white"
         );
         // An off-color (blue) source is unaffected.
         assert!(
-            !crate::game::keywords::protection_prevents_from(granted_obj, blue_obj),
+            !crate::game::keywords::protection_prevents_from(runner.state(), granted_obj, blue_obj),
             "protection from the chosen color (white) must NOT prevent a blue source"
         );
     }

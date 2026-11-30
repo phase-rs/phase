@@ -11391,6 +11391,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
                 fingerprint as u32
             )
         }
+        MatchedProtectionQuality::RingBearers => "protection from Ring-bearers".to_string(),
     }
 }
 
@@ -11547,6 +11548,7 @@ fn find_applicable_replacements_for_batch(
                                 *source_incarnation,
                             );
                             crate::game::keywords::all_preventing_protection_qualities(
+                                state,
                                 target_obj,
                                 source_ref,
                                 source_name.as_deref(),
@@ -28137,6 +28139,7 @@ mod tests {
             MatchedProtectionQuality::ChosenName(u64::MAX),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let rid = protection_replacement_id(quality);
             assert_eq!(
@@ -28169,6 +28172,17 @@ mod tests {
             }),
             None,
             "sentinel source with an out-of-range Color minor is foreign"
+        );
+        assert_eq!(
+            protection_quality_from_rid(ReplacementId {
+                source: ObjectId(
+                    crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_BASE
+                        + crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_COUNT,
+                ),
+                index: 0,
+            }),
+            None,
+            "the first source past the sentinel range is foreign"
         );
     }
 

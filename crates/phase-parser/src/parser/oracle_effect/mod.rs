@@ -31407,8 +31407,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
             static_abilities,
             ..
         } => {
-            *target = Some(TargetFilter::ParentTarget);
-            for static_def in static_abilities {
+            for static_def in static_abilities.iter_mut() {
                 if let Some(affected) = static_def.affected.as_mut() {
                     if matches!(
                         affected,
@@ -31417,6 +31416,24 @@ fn replace_target_with_parent(effect: &mut Effect) {
                         *affected = TargetFilter::ParentTarget;
                     }
                 }
+            }
+            // CR 608.2c: a clause whose every static names its own population
+            // ("Legendary creatures you control gain protection from each of
+            // that creature's colors" — Éowyn, Fearless Knight; "Creatures you
+            // control with counters on them gain vigilance and trample" —
+            // Synchronized Charge) applies to that population. Its anaphor sits
+            // inside a modification, not in the subject, and an outer
+            // `ParentTarget` would win `generic_effect_application_filter` and
+            // narrow the grant to the parent's object.
+            let names_own_population = !static_abilities.is_empty()
+                && static_abilities.iter().all(|static_def| {
+                    static_def.affected.as_ref().is_some_and(|affected| {
+                        !crate::types::ability::generic_effect_affected_uses_inherited_targets(affected)
+                            && !crate::types::ability::filter_refs_parent_target(affected)
+                    })
+                });
+            if !names_own_population {
+                *target = Some(TargetFilter::ParentTarget);
             }
         }
         Effect::CreateDelayedTrigger { effect, .. } => {
@@ -52180,6 +52197,9 @@ fn unsupported_search_result_guard(
     ctx: &ParseContext,
 ) -> Option<(String, ParsedEffectClause)> {
     adjacent_search_result_owners(clauses, ctx, None)?;
+    if search_result_reveal_guard(text, clauses, ctx).is_some() {
+        return None;
+    }
     let mut trial = ctx.clone_throwaway();
     let ClauseAst::Conditional {
         guard: ConditionalGuard::Unlowered(GuardReading::State),
@@ -52190,19 +52210,79 @@ fn unsupported_search_result_guard(
         return None;
     };
     let body = lower_clause_ast(*clause, &mut trial, &clause_text);
-    if !matches!(
+    if !is_search_result_delivery(&body) {
+        return None;
+    }
+    Some((clause_text, body))
+}
+
+// CR 608.2c: a guarded body that moves exactly the adjacent search's found
+// card (forwarded as the parent target) and nothing else.
+fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
+    matches!(
         body.effect,
         Effect::ChangeZone {
             target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
             ..
         }
-    ) || body.multi_target.is_some()
-        || body.sub_ability.is_some()
-        || is_ownership_candidate(GuardReading::State, &body)
-    {
+    ) && body.multi_target.is_none()
+        && body.sub_ability.is_none()
+        && !is_ownership_candidate(GuardReading::State, body)
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
+/// <deliver the found card>" directly after a search that reveals the card it finds.
+/// "This way" names that search's reveal, so the revealed card is the found card and
+/// the guard reads the delivery's own found-card target (Nazahn, Revered Bladesmith).
+///
+/// This recognizer declines unrecognized descriptions, non-revealing searches,
+/// multi-owner folds, non-delivery bodies, non-adjacent searches, and searches
+/// with intrinsic delivery. The existing `search_result_condition` refusal
+/// still applies when its own adjacency, guard, and delivery checks pass.
+fn search_result_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let owners = adjacent_search_result_owners(clauses, ctx, None)?;
+    let [owner] = owners.as_slice() else {
+        return None;
+    };
+    // CR 608.2c: `has_conditional_search_result_destination` has suppressed the
+    // search's intrinsic delivery, so the guarded put and its Otherwise are the
+    // search's only deliveries. An owner that still carries an intrinsic
+    // `SearchDestination` (the default Hand move, or a move read from a later
+    // sentence) keeps the refusal.
+    let owner_clause = clauses.iter().rev().find(|clause| clause.id == *owner)?;
+    if !matches!(
+        owner_clause.disposition,
+        ClauseDisposition::Emit {
+            intrinsic: None,
+            followup: None
+        }
+    ) {
         return None;
     }
-    Some((clause_text, body))
+    // CR 701.20a: the search itself reveals what it finds, either fused into the
+    // search or as the adjacent reveal continuation `adjacent_search_result_owners`
+    // already proved belongs to `owner`.
+    let reveals = matches!(
+        owner_clause.parsed.effect,
+        Effect::SearchLibrary { reveal: true, .. }
+    ) || matches!(
+        clauses.last().map(|clause| &clause.disposition),
+        Some(ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::SearchRevealResult)
+        })
+    );
+    if !reveals {
+        return None;
+    }
+    let (guard, body) = conditions::split_leading_conditional(text)?;
+    let condition = conditions::parse_you_reveal_this_way_condition(&guard)?;
+    let mut trial = ctx.clone_throwaway();
+    let delivery = lower_clause_ast(parse_clause_ast(&body, &mut trial), &mut trial, &body);
+    is_search_result_delivery(&delivery).then_some((condition, body))
 }
 
 /// Parse an effect chain into its IR. A thin wrapper around
@@ -54142,6 +54222,15 @@ fn parse_effect_chain_ir_body(
         // declare the target as slot 0.
         let (condition, text) = if condition.is_none() {
             match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+                Some((cond, body)) => (Some(cond), body),
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
+        let (condition, text) = if condition.is_none() {
+            match search_result_reveal_guard(&text, builder.clauses(), ctx) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
