@@ -195,7 +195,7 @@ pub(crate) fn parse_except_clause<'a>(
     parse_except_bodies(input, card_name, ctx, UnreadBody::Skip)
 }
 
-/// CR 707.9a: [`parse_except_clause`] for a caller that may only act on a
+/// CR 707.9: [`parse_except_clause`] for a caller that may only act on a
 /// fully read exception: declines when any body is unreadable, instead of
 /// skipping it.
 pub(crate) fn parse_except_clause_exact<'a>(
@@ -3575,6 +3575,8 @@ mod tests {
 
     /// The P/T-equal body must end where its quantity ends: an unread tail
     /// declines the body instead of dropping text.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
     #[test]
     fn pt_equal_to_quantity_requires_a_body_end() {
         let ctx = ParseContext::default();
@@ -3657,6 +3659,8 @@ mod tests {
 
     /// The exact clause parse declines a clause with any unreadable body, where
     /// the fail-soft parse keeps the readable ones.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
     #[test]
     fn exact_except_clause_declines_an_unreadable_body() {
         let input = ", except its color is blue and her name is ~";

@@ -527,6 +527,8 @@ mod tests {
     /// The copy continuation is fail-closed like the destroy one: a noun the
     /// choice doesn't imply, an exception body the grammar can't read, or
     /// another clause after it each leave the honest gap.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
     #[test]
     fn an_unsupported_copy_continuation_stays_a_gap() {
         for text in [
