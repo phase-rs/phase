@@ -1967,8 +1967,8 @@ fn parse_if_revealed_card_type_conditional(text: &str) -> Option<(AbilityConditi
 ///
 /// `guard` is the leading condition fragment as [`split_leading_conditional`]
 /// returns it ("If you reveal a card named Hammer of Nazahn this way"). The
-/// description is any type phrase the shared type-phrase reader consumes
-/// completely; the result tests the gated node's own object target.
+/// description must parse completely as a card filter. The result tests the
+/// gated node's own object target.
 pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<AbilityCondition> {
     let lower = guard.to_lowercase();
     let pair = TextPair::new(guard, &lower);
@@ -1993,9 +1993,72 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
         return None;
     }
     match &filter {
-        TargetFilter::Any => return None,
-        TargetFilter::Typed(typed) if *typed == TypedFilter::default() => return None,
-        _ => {}
+        TargetFilter::Typed(typed) => {
+            if *typed == TypedFilter::default() {
+                return None;
+            }
+        }
+        TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::HasChosenName => {}
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => return None,
     }
     Some(referent_condition(
         filter,
