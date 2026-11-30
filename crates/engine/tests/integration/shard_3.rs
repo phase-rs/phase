@@ -448,6 +448,7 @@ mod issue_11393_counter_placement_instructions;
 mod issue_11393_destroy_instruction_boundaries;
 mod issue_11393_discard_occurrences;
 mod issue_11393_reveal_resume_observers;
+mod issue_11470_scute_scaling_yield_loop_shortcut;
 mod issue_11503_frenetic_sliver;
 mod issue_1156_coin_of_mastery;
 mod issue_1202_prepared_spell_cast_timing;
