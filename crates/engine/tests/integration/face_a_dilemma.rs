@@ -4154,7 +4154,7 @@ fn an_active_casters_cast_trigger_returns_priority_to_the_caster() {
 }
 
 /// F5-NEG (resolution-time cast) — CR 117.3b + CR 603.3: P0 is active; P1 casts
-/// Violent Outburst (an instant) and cascades into Vexing Devil, a power-4
+/// Violent Outburst (an instant) and cascades into Frost Walker, a power-4
 /// creature, while the cascade trigger resolves. That creature cast during a
 /// resolution triggers P1's printed Sarkhan's Unsealing, whose "deals 4 damage
 /// to any target" opens a target prompt.
@@ -4176,7 +4176,7 @@ fn a_resolution_time_cast_does_not_carry_the_casters_priority() {
     }
     scenario.add_basic_land(P1, ManaColor::Green);
     let miss = scenario.add_real_card(P1, "Forest", Zone::Library, db);
-    let hit = scenario.add_real_card(P1, "Vexing Devil", Zone::Library, db);
+    let hit = scenario.add_real_card(P1, "Frost Walker", Zone::Library, db);
     let filler = scenario.add_real_card(P1, "Island", Zone::Library, db);
     let mut runner = scenario.build();
     runner.state_mut().players[P1.0 as usize].library = vec![miss, hit, filler].into();
@@ -4201,13 +4201,13 @@ fn a_resolution_time_cast_does_not_carry_the_casters_priority() {
             other => panic!("unexpected prompt before the cascade offer: {other:?}"),
         }
     }
-    assert!(offered, "REACH: cascade offers Vexing Devil");
+    assert!(offered, "REACH: cascade offers Frost Walker");
 
     runner
         .act(GameAction::CascadeChoice {
             choice: CastChoice::Cast,
         })
-        .expect("cast the cascaded Vexing Devil without paying its mana cost");
+        .expect("cast the cascaded Frost Walker without paying its mana cost");
 
     let mut prompted = false;
     for _ in 0..16 {

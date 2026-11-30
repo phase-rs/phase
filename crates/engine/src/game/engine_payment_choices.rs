@@ -344,6 +344,21 @@ pub(super) fn handle_opponent_may_choice(
     // recipient before the inner body mutates any carrier. The readiness flag
     // only classifies the resumed root.
     let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
+    // CR 603.3b + CR 608.2g: the terminal marker's `final_cast` names the Ripple
+    // hit the paused external `pending_cast` is paying for. Capture both before
+    // the inner body clears the cast carrier, so the arm below can prove the
+    // resumed cast is the one the terminal batch is still awaiting.
+    let final_cast = state
+        .pending_resolution_completion
+        .as_ref()
+        .and_then(|completion| completion.final_cast);
+    let resolution_cast = final_cast.filter(|id| {
+        state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| pending.object_id == *id)
+    });
+    let resolving_parent = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
@@ -385,6 +400,24 @@ pub(super) fn handle_opponent_may_choice(
                 events_before,
                 &wait,
             )?
+        } else if let (Some(cast), Some(completed_resolution)) = (resolution_cast, resolving_parent)
+        {
+            // CR 603.3b + CR 608.2g: a resolution-owned cast whose payment
+            // resumed on the old path is still the terminal Ripple batch's
+            // final cast. This arm replaces the base debug assertion for
+            // resolution casts: the marker above is the recognized owner.
+            if matches!(wait, WaitingFor::Priority { .. }) {
+                engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
+                    state,
+                    events,
+                    events_before,
+                    &wait,
+                    cast,
+                    completed_resolution,
+                )?
+            } else {
+                wait
+            }
         } else {
             // An announcement was in flight at entry, yet the completion
             // produced a `Priority` naming someone else. That is the anchor

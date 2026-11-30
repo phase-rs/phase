@@ -1,19 +1,26 @@
 //! CR 608.2g + CR 605.4a: a spell cast during a resolution is not an
 //! announcement completion for the settlement pass. When its payment pauses on
 //! an accepted triggered-mana occurrence's decision, the answering action
-//! resumes the payment on the old path: the settlement wrapper that places the
-//! announcer's triggers and hands the announcer priority is reserved for casts
-//! made from a priority window (CR 117.3c).
+//! resumes the payment on the old path: the announcement settlement wrapper
+//! that places the announcer's triggers and hands the announcer priority is
+//! reserved for casts made from a priority window (CR 117.3c). The terminal
+//! Ripple boundary is a separate settlement, proven by the two rows below.
 //!
 //! Thalia, Guardian of Thraben taxes Surging Flame's Ripple free cast by {1}
 //! (CR 702.60a + CR 118.9d). Paying that tax from a Mountain raises the Synthetic
 //! Opponent-May Observer's `OpponentMayChoice`, whose answer is the
 //! `engine_payment_choices` arm under test.
 //!
-//! Both rows here are `#[ignore]` witnesses of pre-existing gaps (CR 117.3b +
-//! CR 608.2g; CR 117.5 + CR 603.3b); no enabled row here discriminates the
-//! `!resolution_live` exclusion kept at the `OpponentMayChoice` call site. The
-//! exclusion is discriminated on the concession path by the cascade row in
+//! Both rows are enabled witnesses of the terminal-Ripple boundary this arm
+//! now implements (CR 603.3b + CR 608.2g). The `final_cast` marker on
+//! `pending_resolution_completion`, cross-checked against the paused external
+//! `pending_cast`, proves the resumed cast is the one the batch awaits; the
+//! settlement helper then places that cast's observers above both spells and
+//! hands the active player priority (CR 117.3b + CR 117.5). The first row
+//! proves the active player keeps priority; the second proves the batch is
+//! placed before that priority window opens. The `!resolution_live` exclusion
+//! at the `OpponentMayChoice` call site is discriminated separately, on the
+//! concession path, by the cascade row in
 //! `departure_completed_announcement_settlement`.
 //!
 //! The `ChooseManaColor` `ResolvingEffect` arm of `engine.rs` has no row here:
@@ -105,7 +112,7 @@ fn ripple_payment_scenario(caster: PlayerId) -> GameScenario {
     scenario
 }
 
-/// The original same-seat board, used only by the ignored timing witness.
+/// The original same-seat board, used by the trigger-placement witness.
 fn resolution_cast_paused_on_opponent_may(db: &'static CardDatabase) -> GameRunner {
     let mut scenario = ripple_payment_scenario(P0);
     scenario.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
@@ -188,15 +195,11 @@ fn answer_opponent_may(runner: &mut GameRunner) {
         .expect("P1 accepts the opponent-may mana body");
 }
 
-/// Witness of a pre-existing priority gap: answering the mana prompt resumes
-/// P1's cast during Ripple. Once Ripple resolves, P0 should receive priority
-/// (CR 608.2g + CR 117.3b), but the engine returns priority to P1 regardless
-/// of whether the opponent-may handler filters out resolution-owned casts.
-/// This row does not discriminate between those call-site choices.
-#[test]
-#[ignore = "engine gap: a resolution-owned cast by a non-active player returns Priority to that player instead of the active player (CR 117.3b + CR 608.2g)"]
-fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
-    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
+/// R1's board driven to P0's `OpponentMayChoice` over the mana body. Returns the
+/// runner and `(original spell, Ripple hit, Mountain, observer)`.
+fn nonactive_ripple_board_at_opponent_may(
+    db: &'static CardDatabase,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     let mut scenario = ripple_payment_scenario(P1);
     scenario.add_real_card(P0, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
     let mountain = scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
@@ -209,6 +212,18 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
         .act(GameAction::PassPriority)
         .expect("P0 passes to P1");
     drive_ripple_cast_to_payment(&mut runner, spell, P0);
+    (runner, spell, hit, mountain, observer)
+}
+
+/// CR 608.2g + CR 117.3b: answering the mana prompt resumes P1's cast during
+/// Ripple. Once the resolution completes the active player (P0) receives
+/// priority, not the non-active caster. The terminal `final_cast` marker names
+/// the Ripple hit this payment is completing, so the settlement wrapper runs
+/// for this resolution cast.
+#[test]
+fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
+    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
+    let (mut runner, spell, hit, mountain, observer) = nonactive_ripple_board_at_opponent_may(db);
 
     let state = runner.state();
     assert!(
@@ -245,6 +260,15 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
     assert_eq!(
         pending.object_id, hit,
         "REACH: payment is for the Ripple hit"
+    );
+    let completion = state
+        .pending_resolution_completion
+        .as_ref()
+        .expect("REACH: terminal Ripple marker");
+    assert_eq!(
+        completion.final_cast,
+        Some(hit),
+        "REACH: captured cast id is the Ripple hit"
     );
     assert_eq!(pending.ability.controller, P1, "REACH: P1 is the caster");
     let permission = pending
@@ -314,19 +338,48 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
     );
 }
 
-/// Separate same-seat rules witness, kept ignored because the engine does not
-/// meet it: CR 117.5 + CR 603.3b place every ability that triggered since the
-/// last priority (the active player's Ripple trigger, then the opponent's cast
-/// observer, in APNAP order) on the stack above both spells BEFORE the active
-/// player receives priority (CR 117.3b). The engine instead returns `Priority`
-/// to P0 with both trigger contexts still queued and places them on the next
-/// priority action. Remove the `ignore` when that boundary places them.
+/// CR 608.2g + CR 117.3b: declining the opponent-may mana body produces no
+/// mana, but the Mountain's R was already added, so the free cast still pays
+/// Thalia's tax and completes. The terminal Ripple settlement then hands the
+/// active player priority with both spells on the stack.
 #[test]
-#[ignore = "engine bug: Priority is returned with the free cast's triggers still queued (CR 117.5 + CR 603.3b)"]
+fn nonactive_ripple_cast_declined_mana_body_returns_active_priority() {
+    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
+    let (mut runner, spell, hit, _mountain, _observer) = nonactive_ripple_board_at_opponent_may(db);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P0 declines the opponent-may mana body");
+
+    let state = runner.state();
+    assert!(
+        state.pending_cast.is_none(),
+        "CR 608.2g: the free cast completed with the Mountain's already-added mana"
+    );
+    for (object_id, role) in [(spell, "original Flame"), (hit, "Ripple hit")] {
+        assert!(
+            state.stack.iter().any(|entry| entry.id == object_id),
+            "CR 608.2g: the {role} is still on the stack: {:?}",
+            state.stack
+        );
+    }
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "CR 608.2g + CR 117.3b: the active player keeps priority after a declined mana body, got {:?}",
+        state.waiting_for
+    );
+}
+
+/// CR 117.5 + CR 603.3b: every ability that triggered since the last priority
+/// (the active player's observers, then the opponent's cast observer, in APNAP
+/// order) is placed on the stack above both spells BEFORE the active player
+/// receives priority (CR 117.3b). The exact stack length (two spells plus two
+/// triggers) rejects a duplicate collection of the free cast's `SpellCast`.
+#[test]
 fn resolution_cast_triggers_are_placed_above_the_spells_before_priority() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
+    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
     let mut runner = resolution_cast_paused_on_opponent_may(db);
     answer_opponent_may(&mut runner);
 
@@ -334,6 +387,12 @@ fn resolution_cast_triggers_are_placed_above_the_spells_before_priority() {
         triggered_controllers(&runner),
         vec![P0, P1],
         "the cast triggers sit above the spells in APNAP order: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        4,
+        "two spells plus the two cast triggers, no duplicate collection: {:?}",
         runner.state().stack
     );
     let first_trigger = runner

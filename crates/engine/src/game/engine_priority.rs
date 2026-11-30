@@ -155,6 +155,92 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution(
     )
 }
 
+/// CR 603.3b + CR 608.2g: the post-announcement boundary for a terminal Ripple
+/// batch whose final free cast completed through an answered triggered-mana
+/// prompt. The reducer arm that answers that prompt returns its `ActionResult`
+/// directly, so the ordinary epilogue never runs and the marker would keep the
+/// batch queued while priority went to the non-active caster.
+///
+/// The marker's `final_cast` and the paused external `pending_cast` both name
+/// the cast, so this boundary runs only for the one cast the terminal batch
+/// awaits. Settling the marker collects that cast's `SpellCast` observers into
+/// the queued batch; the pipeline then places the whole batch above the spells
+/// and hands the active player priority (CR 117.3b + CR 117.5).
+pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+    wait: &WaitingFor,
+    cast_object: ObjectId,
+    completed_resolution: ObjectId,
+) -> Result<WaitingFor, EngineError> {
+    // CR 603.3b + CR 608.2g: the marker must still name this cast and the
+    // resolution carrier must still be the terminal batch's parent. Anything
+    // else is not this boundary, so keep the frame's wait untouched.
+    if !matches!(wait, WaitingFor::Priority { .. })
+        || state
+            .pending_resolution_completion
+            .as_ref()
+            .and_then(|completion| completion.final_cast)
+            != Some(cast_object)
+        || state.resolving_stack_entry.as_ref().map(|entry| entry.id) != Some(completed_resolution)
+    {
+        return Ok(wait.clone());
+    }
+    // CR 601.2i: the cast announced inside the resumed payment is this action's
+    // `SpellCast`; without that event there is no announcement to settle (a
+    // decline that reverses the cast never emits one).
+    let announced_here = (event_start..events.len()).any(|index| {
+        matches!(
+            &events[index],
+            GameEvent::SpellCast { object_id, .. } if *object_id == cast_object
+        )
+    });
+    if !announced_here {
+        return Ok(wait.clone());
+    }
+    // CR 603.2c: the answered action's announcement already claimed this
+    // `SpellCast`, so settle queues it once and this pass's scan skips it.
+    state.waiting_for = wait.clone();
+    if !settle_pending_resolution_completion(state, events) {
+        return Ok(state.waiting_for.clone());
+    }
+    // CR 608.2c: a carrier that did not settle keeps the terminal obligation
+    // installed; leave the wait for the ordinary settlement to finish it.
+    if state
+        .resolving_stack_entry
+        .as_ref()
+        .is_some_and(|entry| entry.id == completed_resolution)
+    {
+        return Ok(state.waiting_for.clone());
+    }
+    let WaitingFor::Priority { player } = state.waiting_for.clone() else {
+        return Ok(state.waiting_for.clone());
+    };
+    // CR 117.3c + CR 117.5: the active player holds the post-resolution
+    // priority window; persist the seat across any construction prompt.
+    triggers::preserve_trigger_construction_priority_recipient(state, player);
+    // `run_post_action_pipeline_after_settlement_answer` scans from 0 with the
+    // `ExcludesAnnouncedCasts` drain and no completed resolution, so it cannot
+    // select this action's announced-cast batch; call the core wrapper directly.
+    let produced = run_post_action_pipeline_from_with_policy(
+        state,
+        events,
+        event_start,
+        &WaitingFor::Priority { player },
+        false,
+        DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts,
+        Some(player),
+        SpellFinalPartBoundary::AtPassTop,
+        Some(event_start),
+        Some(completed_resolution),
+        None,
+    )?;
+    Ok(triggers::finish_trigger_construction_action(
+        state, events, produced,
+    ))
+}
+
 /// CR 117.3c + CR 117.5 + CR 605.4a: the settled-Priority convergence wrapper.
 ///
 /// The one caller family is a handler that returns its `ActionResult` directly,
