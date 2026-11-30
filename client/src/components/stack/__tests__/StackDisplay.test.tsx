@@ -463,3 +463,29 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 });
+
+it("splits mixed CMM 286 stack groups and keeps canonically equal groups together", () => {
+  const plain = { set_code: "cmm", collector_number: "286" };
+  const foil: CardPrinting = { ...plain, finish: { foil: "standard" } };
+  const previous = usePreferencesStore.getState().showOwnerPrintings;
+  usePreferencesStore.setState({ showOwnerPrintings: true });
+  try {
+    for (const [printings, expected] of [
+      [[plain, foil], [10, 11]],
+      [[plain, { ...plain, finish: "nonfoil" as const }], [10]],
+      [[foil, { ...foil }], [10]],
+    ] as const) {
+      const state = seed({ printings: [...printings], departed: true });
+      for (const detail of Object.values(state.derived!.stack_entry_details!)) {
+        detail.source_name = "Eternal Witness";
+        detail.printed_ref = { oracle_id: "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c", face_name: "Eternal Witness" };
+      }
+      const view = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expect(renderedIds().sort()).toEqual(expected);
+      view.unmount();
+    }
+  } finally {
+    cleanup();
+    usePreferencesStore.setState({ showOwnerPrintings: previous });
+  }
+});

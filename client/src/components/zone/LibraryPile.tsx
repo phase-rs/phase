@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -37,7 +38,7 @@ interface LibraryPileProps {
 
 function VisibleTopCard({ object }: { object: GameObject }) {
   const imageProps = objectImageProps(object);
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
     imageProps.cardName,
     {
       size: "normal",
@@ -61,7 +62,9 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   }
 
   return (
-    <img
+    <CardFoilImage
+      ownerFace={ownerFace}
+      foilObjectId={object.id}
       src={src}
       {...getCardImageSrcSetProps(src, rungs)}
       alt={object.name}

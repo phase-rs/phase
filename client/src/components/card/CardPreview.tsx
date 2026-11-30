@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
@@ -12,7 +13,7 @@ import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts"
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import type { SourcePrinting } from "../../hooks/useCardImage.ts";
+import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
 import type { ImageRungs } from "../../services/visualPacks/types.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
@@ -61,6 +62,8 @@ type CardPreviewArt =
       isRotated: boolean;
       isFlip: boolean;
       rungs?: ImageRungs;
+      ownerFace?: OwnerImageFace;
+      foilObjectId?: number;
       advanceFailedSource?(failedSrc: string): void;
       reload?(): void;
       cardArtFailed?: boolean;
@@ -471,6 +474,8 @@ function CardPreviewInner({
         isRotated: activeImage.isRotated,
         isFlip: activeImage.isFlip,
         rungs: activeImage.rungs,
+        ownerFace: activeImage.ownerFace,
+        foilObjectId: obj?.id,
         advanceFailedSource: activeImage.advanceFailedSource,
         reload: activeImage.reload,
         cardArtFailed: activeImage.cardArtFailed,
@@ -1058,7 +1063,9 @@ function MobilePreviewOverlay({
           // stays empty rather than flashing a skeleton over the board.
           null
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={art.ownerFace}
+            foilObjectId={art.foilObjectId}
             src={src}
             {...getCardImageSrcSetProps(src, art.rungs)}
             alt={cardName}
@@ -1118,7 +1125,9 @@ function MobilePreviewOverlay({
             // Still resolving: a skeleton, not the artless tile.
             <div className="absolute inset-0 animate-pulse bg-gray-700" />
           ) : (
-            <img
+            <CardFoilImage
+              ownerFace={art.ownerFace}
+              foilObjectId={art.foilObjectId}
               src={src}
               {...getCardImageSrcSetProps(src, art.rungs)}
               alt={cardName}
@@ -1311,7 +1320,9 @@ function CardImagePreview({
             <span className="text-sm font-medium text-gray-300">{cardName}</span>
           </div>
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={art.ownerFace}
+            foilObjectId={art.foilObjectId}
             src={src}
             {...getCardImageSrcSetProps(src, art.rungs)}
             alt={cardName}

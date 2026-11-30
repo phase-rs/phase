@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -123,11 +124,12 @@ function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card 
       exit={{ opacity: 0, y: -60 }}
       transition={{ delay: index * 0.03, duration: 0.25 }}
       style={{ marginLeft, zIndex: index, visibility: flightHidden ? "hidden" : undefined }}
+      className="relative"
       data-opponent-hand-card={id}
       data-hand-rotation={rotation}
       data-hand-arc={arcOffset}
     >
-      <OpponentCardThumbnail cardId={id} card={card} />
+      <OpponentCardThumbnail cardId={id} card={card} foilHidden={flightHidden} />
     </motion.div>
   );
 }
@@ -155,8 +157,8 @@ function HiddenOpponentCardThumbnail() {
   );
 }
 
-function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card: GameObject }) {
-  const { src, rungs, advanceFailedSource } = useCardImage(card.name, {
+function VisibleOpponentCardThumbnail({ cardId, card, foilHidden }: { cardId: ObjectId; card: GameObject; foilHidden: boolean }) {
+  const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(card.name, {
     size: "small",
     oracleId: card.printed_ref?.oracle_id,
     faceName: card.printed_ref?.face_name,
@@ -168,7 +170,10 @@ function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card
 
   if (src) {
     return (
-      <img
+      <CardFoilImage
+        ownerFace={ownerFace}
+        foilHidden={foilHidden}
+        foilObjectId={cardId}
         src={src}
         {...getCardImageSrcSetProps(src, rungs)}
         alt={card.name}
@@ -200,8 +205,8 @@ function VisibleOpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card
 }
 
 /** Renders a single opponent hand card — face or back, same sizing either way. */
-function OpponentCardThumbnail({ cardId, card }: { cardId: ObjectId; card: GameObject | null }) {
+function OpponentCardThumbnail({ cardId, card, foilHidden }: { cardId: ObjectId; card: GameObject | null; foilHidden: boolean }) {
   return card
-    ? <VisibleOpponentCardThumbnail cardId={cardId} card={card} />
+    ? <VisibleOpponentCardThumbnail cardId={cardId} card={card} foilHidden={foilHidden} />
     : <HiddenOpponentCardThumbnail />;
 }

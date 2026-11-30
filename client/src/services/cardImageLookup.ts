@@ -36,12 +36,24 @@ export function automaticArtCatalogVersion(printing: CardPrinting | null | undef
     : null;
 }
 
+export type DisplayFinish = "standard" | "etched" | "surge";
+
+export function displayFinish(printing: CardPrinting | null | undefined): DisplayFinish | undefined {
+  const finish: unknown = printing?.finish;
+  if (finish === "etched") return "etched";
+  if (!finish || typeof finish !== "object" || Array.isArray(finish)) return undefined;
+  const keys = Reflect.ownKeys(finish);
+  if (keys.length !== 1 || keys[0] !== "foil" || !("foil" in finish)) return undefined;
+  if (typeof finish.foil !== "string") return undefined;
+  return finish.foil === "surge" ? "surge" : "standard";
+}
+
 export function printingComparison(
   printing: CardPrinting | null | undefined,
   ref: PrintedRef | null | undefined,
 ) {
   return printing && ref
-    ? [printing.set_code, printing.collector_number, ref.oracle_id, ref.face_name, automaticArtCatalogVersion(printing)] as const
+    ? [printing.set_code, printing.collector_number, ref.oracle_id, ref.face_name, automaticArtCatalogVersion(printing), displayFinish(printing)] as const
     : null;
 }
 
@@ -221,6 +233,7 @@ export function objectImageProps(obj: GameObject) {
     oracleId,
     faceName,
     ...(ownerPrinting === undefined ? {} : { ownerPrinting }),
+    foilObjectId: obj.id,
     isToken,
     tokenFilters: isToken ? tokenFiltersForObject(obj) : undefined,
     tokenImageRef: isToken ? obj.token_image_ref : undefined,

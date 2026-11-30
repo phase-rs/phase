@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import type { CSSProperties } from "react";
 
 import { motion } from "framer-motion";
@@ -124,7 +125,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     sourceObj?.display_source === "Token" ? sourceObj.token_image_ref : details?.token_image_ref;
   const rowOwnerRef = details?.printed_ref ?? undefined;
 
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
     imageProps?.cardName ?? sourceName,
     {
     size: "normal",
@@ -280,7 +281,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Card image with explicit inline dimensions (Tailwind can't handle dynamic values) */}
       <div
         style={{ width: cardSize.width, height: cardSize.height }}
-        className={`overflow-hidden rounded-lg shadow-lg ${ringClass}`}
+        className={`relative overflow-hidden rounded-lg shadow-lg ${ringClass}`}
       >
         {isLoading ? (
           <div
@@ -298,7 +299,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             className="h-full w-full rounded-lg border border-gray-600"
           />
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={ownerFace}
+            foilHidden={flightHidden}
+            foilObjectId={entry.source_id ?? entry.id}
             src={src}
             {...getCardImageSrcSetProps(src, rungs)}
             alt={displaySourceName}
