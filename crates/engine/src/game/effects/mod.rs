@@ -656,7 +656,7 @@ pub fn matches_player_scope(
                     // `ResolvedAbility` (for `ability.targets`), which this
                     // generic scope predicate does not carry; the player_scope
                     // driver routes it through `speed_effects::players_for_filter`.
-                    PlayerFilter::TargetPlayer => false,
+                    PlayerFilter::TargetPlayer | PlayerFilter::DeclaredPlayers { .. } => false,
                     // CR 108.3 + CR 109.4: the parent-object-target OWNER anchor
                     // likewise requires `ability.targets` to resolve via
                     // `ability_utils::parent_target_owner`. Resolved in
@@ -14883,6 +14883,7 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. }
         // Turn/combat ledgers.
         | PlayerFilter::OpponentLostLife
@@ -17888,6 +17889,7 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => false,
         // CR 608.2c: ControlsCount carries a TargetFilter and a QuantityExpr
         // (count) that can reference the chain's tracked set. Recurse into both,
@@ -33870,7 +33872,8 @@ pub(crate) fn player_scope_members(
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::AnyOf { .. }
-        | PlayerFilter::TargetPlayer => {
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. } => {
             // CR 608.2c + CR 109.4 + CR 608.2h: these anchors are all
             // ability-target references — the `AllExcept` exclude anchor and the
             // direct `ParentObjectTargetController` / `ParentObjectTargetOwner`
@@ -36609,6 +36612,7 @@ fn scoped_player_matches_filter(
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ControlsCount { .. }
         | PlayerFilter::TrackedSetPossessor { .. }
         | PlayerFilter::PlayerAttribute { .. } => false,
