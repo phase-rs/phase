@@ -1,5 +1,5 @@
-import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { motion, Reorder } from "framer-motion";
+import { useCallback, useState, type ReactNode } from "react";
+import { motion, Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
@@ -10,7 +10,7 @@ import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
 import { ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
-import { CHOICE_CARD_IMAGE_CLASS } from "./shared";
+import { CHOICE_CARD_IMAGE_CLASS, useReorderCards } from "./shared";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
 type ArrangePlanarDeckTopChoice = Extract<
@@ -29,6 +29,73 @@ type RevealUntilBottomOrder = Extract<
   WaitingFor,
   { type: "RevealUntilBottomOrder" }
 >;
+
+function ReorderCardItem({
+  id,
+  index,
+  cardName,
+  move,
+  canMove,
+  children,
+}: {
+  id: ObjectId;
+  index: number;
+  cardName: string;
+  move: (from: number, to: number) => void;
+  canMove: (from: number, to: number) => boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation("game");
+  const dragControls = useDragControls();
+  return (
+    <Reorder.Item
+      as="div"
+      value={id}
+      dragListener={false}
+      dragControls={dragControls}
+      onPointerDown={(event) => {
+        // Like PlayerArea's MiddleRowCell, start drag through React rather
+        // than Framer's native listener. Buttons never start a drag session.
+        if (event.target instanceof Element && event.target.closest("button")) return;
+        dragControls.start(event);
+      }}
+      style={{ touchAction: "pan-y" }}
+      className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
+      whileDrag={{ scale: 1.05, zIndex: 20 }}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          move(index, index - 1);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          move(index, index + 1);
+        }
+      }}
+    >
+      {children}
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-label={t("cardChoice.reorder.moveEarlier", { card: cardName, position: index + 1 })}
+          disabled={!canMove(index, index - 1)}
+          onClick={() => move(index, index - 1)}
+          className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          {"←"}
+        </button>
+        <button
+          type="button"
+          aria-label={t("cardChoice.reorder.moveLater", { card: cardName, position: index + 1 })}
+          disabled={!canMove(index, index + 1)}
+          onClick={() => move(index, index + 1)}
+          className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          {"→"}
+        </button>
+      </div>
+    </Reorder.Item>
+  );
+}
 
 export function ReorderableTopChoice({
   cards,
@@ -52,7 +119,7 @@ export function ReorderableTopChoice({
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
-  const [order, setOrder] = useState<ObjectId[]>(cards);
+  const { order, setOrder, move, canMove } = useReorderCards(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
 
@@ -106,18 +173,19 @@ export function ReorderableTopChoice({
           layoutScroll
           className="mx-auto flex w-max items-center gap-2 px-1 py-2 lg:gap-3"
         >
-          {order.map((id) => {
+          {order.map((id, index) => {
           const obj = objects[id];
           if (!obj) return null;
           const isRest = restSet.has(id);
           const position = keepOrder.indexOf(id) + 1;
           return (
-            <Reorder.Item
+            <ReorderCardItem
               key={id}
-              as="div"
-              value={id}
-              className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
-              whileDrag={{ scale: 1.05, zIndex: 20 }}
+              id={id}
+              index={index}
+              cardName={obj.name}
+              move={move}
+              canMove={canMove}
             >
               <div
                 className={`relative rounded-lg ring-2 transition ${
@@ -146,7 +214,7 @@ export function ReorderableTopChoice({
               >
                 {isRest ? restLabel : keepLabel}
               </button>
-            </Reorder.Item>
+            </ReorderCardItem>
           );
         })}
         </Reorder.Group>
@@ -225,7 +293,7 @@ export function RippleBottomOrderModal({
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
-  const [order, setOrder] = useState<ObjectId[]>(data.cards);
+  const { order, setOrder, move, canMove } = useReorderCards(data.cards);
 
   if (!objects) return null;
 
@@ -255,12 +323,13 @@ export function RippleBottomOrderModal({
             const obj = objects[id];
             if (!obj) return null;
             return (
-              <Reorder.Item
+              <ReorderCardItem
                 key={id}
-                as="div"
-                value={id}
-                className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
-                whileDrag={{ scale: 1.05, zIndex: 20 }}
+                id={id}
+                index={index}
+                cardName={obj.name}
+                move={move}
+                canMove={canMove}
               >
                 <div
                   className="relative rounded-lg ring-2 ring-amber-400/70 transition hover:shadow-[0_0_16px_rgba(245,180,80,0.3)]"
@@ -275,7 +344,7 @@ export function RippleBottomOrderModal({
                     {index + 1}
                   </div>
                 </div>
-              </Reorder.Item>
+              </ReorderCardItem>
             );
           })}
         </Reorder.Group>
@@ -303,20 +372,7 @@ export function RevealUntilBottomOrderModal({
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
-  const [order, setOrder] = useState<ObjectId[]>(data.cards);
-
-  const move = useCallback(
-    (from: number, to: number) => {
-      if (to < 0 || to >= order.length) return;
-      setOrder((prev) => {
-        const next = [...prev];
-        const [item] = next.splice(from, 1);
-        next.splice(to, 0, item);
-        return next;
-      });
-    },
-    [order.length],
-  );
+  const { order, setOrder, move, canMove } = useReorderCards(data.cards);
 
   if (!objects) return null;
 
@@ -346,12 +402,13 @@ export function RevealUntilBottomOrderModal({
             const obj = objects[id];
             if (!obj) return null;
             return (
-              <Reorder.Item
+              <ReorderCardItem
                 key={id}
-                as="div"
-                value={id}
-                className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
-                whileDrag={{ scale: 1.05, zIndex: 20 }}
+                id={id}
+                index={index}
+                cardName={obj.name}
+                move={move}
+                canMove={canMove}
               >
                 <div
                   className="relative rounded-lg ring-2 ring-amber-400/70 transition hover:shadow-[0_0_16px_rgba(245,180,80,0.3)]"
@@ -366,35 +423,7 @@ export function RevealUntilBottomOrderModal({
                     {index + 1}
                   </div>
                 </div>
-                {order.length > 1 && (
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      aria-label={t("cardChoice.revealUntilBottom.moveLeft")}
-                      disabled={index === 0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        move(index, index - 1);
-                      }}
-                      className="rounded bg-slate-700/80 px-2 py-0.5 text-xs text-white transition hover:bg-slate-600 disabled:opacity-30"
-                    >
-                      ←
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t("cardChoice.revealUntilBottom.moveRight")}
-                      disabled={index === order.length - 1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        move(index, index + 1);
-                      }}
-                      className="rounded bg-slate-700/80 px-2 py-0.5 text-xs text-white transition hover:bg-slate-600 disabled:opacity-30"
-                    >
-                      →
-                    </button>
-                  </div>
-                )}
-              </Reorder.Item>
+              </ReorderCardItem>
             );
           })}
         </Reorder.Group>
@@ -717,36 +746,21 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
-  const [order, setOrder] = useState<ObjectId[]>(data.cards);
 
-  const handleConfirm = useCallback(() => {
-    dispatch({ type: "SelectCards", data: { cards: order } });
-  }, [dispatch, order]);
 
   // CR 401.4: an `order_only` prompt may reorder within a pile but must not
   // move a card across the top/bottom boundary — that partition belongs to
   // another player and is already spent.
   const boundaryIsLocked = data.scope === "order_only";
-  const canMove = useCallback(
-    (from: number, to: number) => {
-      if (to < 0 || to >= order.length) return false;
-      if (!boundaryIsLocked) return true;
-      return from < data.top_count === to < data.top_count;
-    },
-    [boundaryIsLocked, data.top_count, order.length],
+  const allowMove = useCallback(
+    (from: number, to: number) =>
+      !boundaryIsLocked || from < data.top_count === to < data.top_count,
+    [boundaryIsLocked, data.top_count],
   );
-  const move = useCallback(
-    (from: number, to: number) => {
-      if (!canMove(from, to)) return;
-      setOrder((current) => {
-        const next = [...current];
-        const [card] = next.splice(from, 1);
-        next.splice(to, 0, card);
-        return next;
-      });
-    },
-    [canMove],
-  );
+  const { order, setOrder, move, canMove } = useReorderCards(data.cards, allowMove);
+  const handleConfirm = useCallback(() => {
+    dispatch({ type: "SelectCards", data: { cards: order } });
+  }, [dispatch, order]);
   // CR 401.4: the same boundary the move buttons enforce, applied to DRAG.
   // A drag hands back a whole permutation rather than a (from, to) pair, so
   // the check is on the RESULT: during `order_only` the leading `top_count`
@@ -796,27 +810,14 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
             const obj = objects[id];
             if (!obj) return null;
             const goesOnTop = index < data.top_count;
-            const cardName = obj.name;
             return (
-              <Reorder.Item
+              <ReorderCardItem
                 key={id}
-                as="div"
-                value={id}
-                className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
-                whileDrag={{ scale: 1.05, zIndex: 20 }}
-                // Keyboard parity with drag: arrow keys move the focused card
-                // one slot earlier/later, which is what changes BOTH the
-                // partition (when the move crosses the `top_count` boundary)
-                // and the within-pile order.
-                onKeyDown={(event: ReactKeyboardEvent) => {
-                  if (event.key === "ArrowLeft") {
-                    event.preventDefault();
-                    move(index, index - 1);
-                  } else if (event.key === "ArrowRight") {
-                    event.preventDefault();
-                    move(index, index + 1);
-                  }
-                }}
+                id={id}
+                index={index}
+                cardName={obj.name}
+                move={move}
+                canMove={canMove}
               >
                 <div
                   className={`relative rounded-lg ring-2 transition ${
@@ -841,27 +842,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    aria-label={t("cardChoice.dig.moveEarlier", { card: cardName })}
-                    disabled={!canMove(index, index - 1)}
-                    onClick={() => move(index, index - 1)}
-                    className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
-                  >
-                    {"←"}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("cardChoice.dig.moveLater", { card: cardName })}
-                    disabled={!canMove(index, index + 1)}
-                    onClick={() => move(index, index + 1)}
-                    className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
-                  >
-                    {"→"}
-                  </button>
-                </div>
-              </Reorder.Item>
+              </ReorderCardItem>
             );
           })}
         </Reorder.Group>

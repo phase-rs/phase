@@ -1560,9 +1560,11 @@
       "badgeTop": "Oben {{order}}",
       "badgeBottom": "Unten",
       "hintSplit": "Zum Umsortieren ziehen · grüne Karten kommen nach oben (ganz links zuoberst), graue nach unten",
-      "moveEarlier": "{{card}} nach vorne verschieben",
-      "moveLater": "{{card}} nach hinten verschieben",
       "hintSplitOrderOnly": "Ziehen oder die Pfeiltasten nutzen, um innerhalb jedes Stapels umzusortieren · welche Karten nach oben kommen, hat ein anderer Spieler gewählt"
+    },
+    "reorder": {
+      "moveEarlier": "{{card}} an Position {{position}} nach vorne verschieben",
+      "moveLater": "{{card}} an Position {{position}} nach hinten verschieben"
     },
     "surveil": {
       "title": "Überwachen",
@@ -1974,9 +1976,7 @@
       "title": "Die restlichen Karten unter die Bibliothek legen",
       "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
       "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
-      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel",
-      "moveLeft": "Nach links verschieben",
-      "moveRight": "Nach rechts verschieben"
+      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
     },
     "heroEvent": {
       "chromeOverload": {
