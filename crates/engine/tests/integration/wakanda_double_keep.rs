@@ -81,7 +81,7 @@ fn counters_of(runner: &GameRunner, id: ObjectId) -> std::collections::HashMap<C
     runner.state().objects[&id].counters.clone()
 }
 
-/// CR 701.20e + CR 608.2c + CR 122.6: the full double-keep flow — first keep
+/// CR 701.20a + CR 608.2c + CR 122.6: the full double-keep flow — first keep
 /// to the battlefield WITH its indestructible counter, second keep to hand,
 /// rest to graveyard. THE REGRESSION ASSERTION is the second prompt: before
 /// the fix the first keep was overwritten, no second prompt was ever raised,

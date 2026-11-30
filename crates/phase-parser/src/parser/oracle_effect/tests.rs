@@ -45071,7 +45071,7 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
     }
 }
 
-/// CR 701.20e + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
+/// CR 701.20a + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
 /// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
 /// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with
 /// an indestructible counter and whose SECOND keep routes a permanent to hand,

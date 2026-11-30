@@ -6855,7 +6855,7 @@ pub(super) fn apply_clause_continuation(
                     // with a second keep, so it fails closed here.
                     let first_is_routed = matches!(destination, Some(dest) if *dest != Zone::Library)
                         && matches!(keep_count, Some(n) if *n > 0);
-                    // CR 107.1b: a dynamic second-keep count has no carrier
+                    // A dynamic second-keep count has no carrier
                     // (`DigSecondKeep` keeps only the fixed count — no printed
                     // second-keep clause needs more), so it fails closed rather
                     // than dropping the expression.

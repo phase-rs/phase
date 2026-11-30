@@ -10842,7 +10842,7 @@ impl BatchCompletion {
 /// single-keep dig (all but Wakanda Forever!'s shape).
 ///
 /// Counts and counters are already resolved (mirroring how `DigChoice`
-/// carries a resolved `keep_count: usize`): CR 608.2c fixes values as the
+/// carries a resolved `keep_count: usize`): CR 608.2h fixes values as the
 /// effect is applied, and the later completion site has no `ResolvedAbility`
 /// to resolve expressions against. `selectable_cards` is computed against the
 /// FULL looked-at pile at resolve time; the completion intersects it with the
