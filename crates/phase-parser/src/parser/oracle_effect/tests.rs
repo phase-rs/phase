@@ -69337,7 +69337,7 @@ fn frenetic_sliver_grants_one_gated_coin_with_owned_outcomes() {
     assert_eq!(
         flip_coin_nodes(&granted).len(),
         1,
-        "CR 705.2: one coin per resolution: {granted:#?}"
+        "CR 608.2c: one coin per resolution: {granted:#?}"
     );
     // CR 602.2a + CR 608.2c: the opening battlefield check gates the resolution.
     assert_eq!(granted.condition, Some(source_on_battlefield_gate()));

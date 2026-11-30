@@ -392,7 +392,7 @@ fn frenetic_sliver_won_flip_exiles_once_and_returns_at_end_step() {
     assert_eq!(
         coin_flips(&events),
         vec![W],
-        "CR 705.2: one coin per resolution"
+        "CR 608.2c: one coin per resolution"
     );
     assert_eq!(zone(&runner, sliver), Zone::Exile);
     assert_eq!(
@@ -426,7 +426,7 @@ fn frenetic_sliver_lost_flip_sacrifices_it() {
     assert_eq!(
         coin_flips(&events),
         vec![L],
-        "CR 705.2: one coin per resolution"
+        "CR 608.2c: one coin per resolution"
     );
     assert!(
         in_graveyard_of(&runner, P0, sliver),
@@ -633,7 +633,7 @@ fn goblin_archaeologist_one_flip_decides_both_outcomes() {
         pin_outcomes(&mut runner, &[outcome]);
         events.extend(resolve_stack(&mut runner));
 
-        assert_eq!(coin_flips(&events), vec![outcome], "CR 705.2: one coin");
+        assert_eq!(coin_flips(&events), vec![outcome], "CR 608.2c: one coin");
         if outcome == W {
             assert!(
                 in_graveyard_of(&runner, P1, artifact),
@@ -773,7 +773,7 @@ fn mijae_djinn_lost_flip_alone_removes_it_from_combat_and_taps_it() {
         assert_eq!(
             coin_flips(&events),
             vec![outcome],
-            "CR 705.2: one coin per resolution"
+            "CR 608.2c: one coin per resolution"
         );
         let tapped = runner.state().objects[&djinn].tapped;
         if outcome == W {
