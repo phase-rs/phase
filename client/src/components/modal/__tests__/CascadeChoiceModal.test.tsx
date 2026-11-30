@@ -217,4 +217,55 @@ describe("CascadeChoiceModal", () => {
       screen.getByText(/by paying its mana cost plus \{R\}\{R\} — mana of any type may be spent\./),
     ).toBeInTheDocument();
   });
+
+  // CR 608.2g + CR 118.9 (issue #778): a paid offer with a non-mana
+  // alternative cost names that cost instead of the mana cost, and no
+  // longer says the card is in a graveyard (Amped Raptor's card is exiled).
+  it("names a non-mana alternative cost instead of the mana cost", () => {
+    const renderOffer = (alternative_cost: GraveyardPaidCastOffer["alternative_cost"]) => {
+      setWaitingFor({
+        type: "CastOffer",
+        data: { player: 0, kind: graveyardPaidCast({ alternative_cost }) },
+      });
+      return render(<CascadeChoiceModal />);
+    };
+
+    let view = renderOffer({
+      type: "PayEnergy",
+      amount: { type: "Ref", qty: { type: "SelfManaValue" } },
+    });
+    expect(screen.getByText("Alternative Cost")).toBeInTheDocument();
+    expect(
+      screen.getByText("(paying energy equal to its mana value instead of its mana cost)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Cast Lightning Bolt by paying energy equal to its mana value rather than paying its mana cost. Or decline and leave it where it is.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("(leave it where it is)")).toBeInTheDocument();
+    expect(screen.queryByText(/graveyard/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("(pay its mana cost)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Cast Lightning Bolt/ }));
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "GraveyardPaidCastChoice",
+      data: { choice: { type: "Cast" } },
+    });
+    view.unmount();
+
+    view = renderOffer({
+      type: "Discard",
+      count: { type: "Fixed", value: 1 },
+    });
+    expect(screen.getByText("(discarding a card instead of its mana cost)")).toBeInTheDocument();
+    view.unmount();
+
+    renderOffer({
+      type: "PayLife",
+      amount: { type: "Ref", qty: { type: "SelfManaValue" } },
+    });
+    expect(
+      screen.getByText("(paying life equal to its mana value instead of its mana cost)"),
+    ).toBeInTheDocument();
+  });
 });

@@ -427,6 +427,9 @@ pub(crate) fn resolved_battlefield_object_ids(
         .extract_in_zone()
         .unwrap_or(crate::types::zones::Zone::Battlefield);
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+    let pile = crate::game::filter::scan_linked_pile(state, target, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     crate::game::targeting::zone_object_ids(state, zone)
         .into_iter()
         .filter(|id| crate::game::filter::matches_target_filter(state, *id, target, &ctx))
@@ -11880,10 +11883,13 @@ fn effect_fields_read_filter_population(
                         enters_with_modifications,
                         mana_spend_permission: _,
                         cast_cost_modifier: _,
+                        single_use_group: _,
+                        alt_ability_cost,
                     } => {
                         constraint.as_ref().is_some_and(has_cast_constraint)
                             || duration.as_ref().is_some_and(has_duration)
                             || has_pending_enters(enters_with_modifications)
+                            || alt_ability_cost.as_deref().is_some_and(has_cost)
                     }
                     CastingPermission::ExileWithAltAbilityCost {
                         cost,
@@ -11898,7 +11904,6 @@ fn effect_fields_read_filter_population(
                             || duration.as_ref().is_some_and(has_duration)
                     }
                     CastingPermission::AdventureCreature
-                    | CastingPermission::ExileWithEnergyCost
                     | CastingPermission::WarpExile { .. }
                     | CastingPermission::Plotted { .. }
                     | CastingPermission::Foretold { .. } => false,
@@ -18916,7 +18921,7 @@ fn when_you_do_mandatory_parent_did_nothing(
 ///   may play that card this turn") moves nothing (Cait Sith, Fortune Teller;
 ///   Hidetsugu, Devouring Chaos). Scoped to the direct reader: other consumers
 ///   after a permission node keep the established cleared ledger, because
-///   "cards exiled with this enchantment" readers (Court of Locthwain) would
+///   "cards exiled with this artifact" readers (Idol of Endurance) would
 ///   otherwise narrow to the current resolution's exile. Deliberately excludes
 ///   `CastFromZone`, which can also cast during resolution.
 /// - CR 121.1: a draw (putting the top card of a library into a hand) is not
@@ -18955,6 +18960,37 @@ fn keeps_this_way_ledger_for_following_head(ability: &ResolvedAbility) -> bool {
             ability.effect,
             Effect::GrantCastingPermission { .. } | Effect::Draw { .. }
         ) || is_this_way_head(ability.condition.as_ref()))
+}
+
+/// CR 608.2c: Whether this node is a characteristic-changing step applied to the
+/// object the preceding instruction just moved (a `GenericEffect` bound to
+/// `ParentTarget` — "put it onto the battlefield … It's a Borg artifact
+/// creature", the expansion of `assimilate`) and is directly followed by a
+/// "… this way" reader, including the negated "If you can't" form. The step is
+/// part of the moving instruction, not a separate instruction, so the reader's
+/// "this way" still names the move. The caller applies this only when the node
+/// moved no objects.
+fn moved_object_step_keeps_ledger_for_this_way_head(ability: &ResolvedAbility) -> bool {
+    let reads_this_way_ledger = |condition: &AbilityCondition| {
+        // "If you can't" is the negated form: unwrap one `Not` and ask the same question.
+        let unwrapped = if let AbilityCondition::Not { condition } = condition {
+            &**condition
+        } else {
+            condition
+        };
+        unwrapped.zone_changed_this_way_head().is_some()
+    };
+    matches!(
+        ability.effect,
+        Effect::GenericEffect {
+            target: Some(TargetFilter::ParentTarget),
+            ..
+        }
+    ) && ability
+        .sub_ability
+        .as_ref()
+        .and_then(|sub| sub.condition.as_ref())
+        .is_some_and(reads_this_way_ledger)
 }
 
 /// CR 603.12 + CR 701.9a: Effect kinds whose reflexive "when you do" needs an
@@ -29114,8 +29150,7 @@ fn resolve_chain_body(
         // an empty moving clause clears, and a nonmoving clause (Xathrid
         // Demon's "each opponent loses life ...") restores this ledger for the
         // fallback that follows. Every other non-moving node keeps the
-        // ordinary reset (Court of Locthwain's linked-exile permission,
-        // CR 406.6).
+        // ordinary reset (a linked-exile permission reader, CR 406.6).
         let ledger_before_fan_out = state.last_zone_changed_ids.clone();
         // CR 608.2f (F1): a gated bare-token fan-out resolves as one
         // simultaneous action (one compound event, one pipeline run), so a
@@ -31205,7 +31240,13 @@ fn resolve_chain_body(
     // member of the head's gated run) directly followed by a "this way" head
     // leaves the moving instruction's ledger in place for the head. A draw's
     // frame holds and restores that ledger across any replacement of its draws.
-    if !keeps_this_way_ledger_for_following_head(ability) {
+    // A step that only changes the object the preceding instruction moved (the
+    // expansion of `assimilate`) is part of that instruction and keeps the
+    // ledger too.
+    if !keeps_this_way_ledger_for_following_head(ability)
+        && !(zone_changed_ids.is_empty()
+            && moved_object_step_keeps_ledger_for_this_way_head(ability))
+    {
         state.last_zone_changed_ids = zone_changed_ids;
     }
     let linked_batch =
@@ -56412,6 +56453,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -56519,6 +56562,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -56599,6 +56644,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),
@@ -63773,6 +63820,8 @@ mod tests {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::Any,
                     grantee: Default::default(),
@@ -63799,6 +63848,8 @@ mod tests {
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::Any,
                     grantee: Default::default(),
@@ -65963,6 +66014,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -66106,18 +66158,21 @@ mod tests {
                         owner: PlayerId(0),
                         mana_value: 2,
                         incarnation: state.objects[&exiled_a].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: exiled_b,
                         owner: PlayerId(0),
                         mana_value: 3,
                         incarnation: state.objects[&exiled_b].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: exiled_c,
                         owner: PlayerId(1),
                         mana_value: 4,
                         incarnation: state.objects[&exiled_c].incarnation,
+                        supplier: None,
                     },
                 ],
                 ..crate::types::game_state::ZoneChangeRecord::test_minimal(
@@ -67521,6 +67576,7 @@ mod tests {
             source_id: source,
             exiled_id: land_card,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let token_rider = ResolvedAbility::new(
@@ -72345,7 +72401,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -72513,6 +72569,7 @@ mod tests {
             exiled_id: exiled,
             source_id: source,
             kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
     }
 
@@ -72538,7 +72595,7 @@ mod tests {
             "CR 305.2b: no land drop left, no offer"
         );
         let lingering =
-            play_instruction(source, Some(land), CastFromZoneDriver::LingeringPermission);
+            play_instruction(source, Some(land), CastFromZoneDriver::PER_OBJECT_LINGERING);
         assert!(
             !optional_effect_is_infeasible(&state, &lingering),
             "a lingering Play grant is not probed"
@@ -72701,7 +72758,7 @@ mod tests {
 
         // A lingering Play grant is always grantable and unprobed.
         let (state, source, _) = play_feasibility_board(Zone::Exile, false);
-        let lingering = play_instruction(source, None, CastFromZoneDriver::LingeringPermission);
+        let lingering = play_instruction(source, None, CastFromZoneDriver::PER_OBJECT_LINGERING);
         assert!(
             !optional_effect_is_infeasible(&state, &lingering),
             "a lingering Play grant with no link is not probed"
@@ -73044,7 +73101,7 @@ mod tests {
         for mode in [CardPlayMode::Cast, CardPlayMode::Play] {
             for driver in [
                 CastFromZoneDriver::DuringResolution,
-                CastFromZoneDriver::LingeringPermission,
+                CastFromZoneDriver::PER_OBJECT_LINGERING,
             ] {
                 let mut ability = ResolvedAbility::new(
                     Effect::CastFromZone {
@@ -73096,7 +73153,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -73593,7 +73650,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -73716,7 +73773,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,

@@ -256,6 +256,55 @@ fn source_intensity(
     .unwrap_or(0)
 }
 
+/// CR 400.7 + CR 608.2h + CR 113.7a + CR 603.10a + CR 122.1: the counter map of
+/// the source incarnation a resolving ability's counter read names, for an
+/// ability that carries no trigger projection — an activated ability announced
+/// for one object (CR 602.2a), or a reflexive/delayed body whose source has
+/// already left the battlefield (CR 603.10a). The LIVE object answers only while
+/// it is still that incarnation: every zone change bumps the incarnation
+/// (CR 400.7), so a source blinked in response ("put a counter on it, then if it
+/// has three or more ...") reads the object the ability was made for, never the
+/// later object at the same storage id. Once that incarnation has left, its EXIT
+/// last-known information answers (CR 608.2h: the game uses that object's last
+/// known information), the same authority `source_intensity` uses.
+///
+/// CR 400.7j: a source THIS resolution moved relatches to its new incarnation
+/// and is read live — the record is bound to `original_stamp`, so a stale stamp
+/// cannot ride it. `None` when the read carries no ability-borne incarnation or
+/// that incarnation left no record; the caller keeps the ordinary live/LKI read.
+fn ability_source_incarnation_counters<'s>(
+    state: &'s GameState,
+    ctx: &QuantityContext,
+    ability: Option<&ResolvedAbility>,
+) -> Option<&'s HashMap<CounterType, u32>> {
+    // Triggered provenance has its own exact-source read
+    // (`source_counters_lki_for_context`), including its latched fallback.
+    if ctx.trigger_source.is_some() {
+        return None;
+    }
+    let incarnation = ability.and_then(|ability| {
+        ability
+            .announced_source_incarnation
+            .or(ability.source_incarnation)
+    })?;
+    let live = state.objects.get(&ctx.source);
+    if let Some(object) = live.filter(|object| object.incarnation == incarnation) {
+        return Some(&object.counters);
+    }
+    // CR 400.7j: the ability's own resolution moved its source; the effect can
+    // still find the moved object for the rest of that resolution.
+    let is_relatched = state.resolution_source_relatch.is_some_and(|relatch| {
+        relatch.object_id == ctx.source
+            && relatch.original_stamp == incarnation
+            && live.is_some_and(|object| relatch.current_incarnation == object.incarnation)
+    });
+    if is_relatched {
+        return live.map(|object| &object.counters);
+    }
+    crate::game::filter::exit_lki_for_incarnation(state, ctx.source, incarnation)
+        .map(|lki| &lki.counters)
+}
+
 /// Returns a live source only when it is the exact observed trigger source.
 /// Non-triggered quantities retain their normal current-operation source read.
 fn source_object_for_context<'a>(
@@ -287,10 +336,11 @@ fn linked_exile_for_context(
     ctx.trigger_source
         .as_ref()
         .map(|source| {
-            // CR 607.2a + CR 400.7: the linked pile is the cards still in the exile zone
-            // as the objects the trigger latched; a card that left exile after the
-            // trigger latched its pile (a CR 610.3 return, for one) is not "the exiled
-            // card", including when another effect exiled it again.
+            // CR 607.2a + CR 400.7 + CR 608.2h: the linked pile (`linked_exile_pile`:
+            // the latched cards plus, while the bound incarnation is still current,
+            // cards it has exiled since) filtered to cards still in exile as the same
+            // objects; a card that left exile (a CR 610.3 return, for one) is not "the
+            // exiled card", including when another effect exiled it again.
             crate::game::players::linked_exile_pile(state, source)
                 .into_iter()
                 .filter(|linked| linked.is_still_exiled(state))
@@ -1610,7 +1660,6 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
         .is_none_or(duration_is_cast_stable_for_pre_cast);
     let payload_is_stable = match permission {
         CastingPermission::AdventureCreature
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => true,
@@ -4240,7 +4289,53 @@ pub(crate) fn resolve_mana_spent_to_cast_metric(
             )
         }
     };
-    Some(match metric {
+    Some(mana_spent_metric(
+        state,
+        metric,
+        filter_ctx,
+        spent_amount,
+        spent_colors,
+        source_snapshots,
+    ))
+}
+
+/// CR 602.2b + CR 601.2h: a metric over the resolving activation's own payment
+/// record. A copy carries no record (CR 707.10: it wasn't activated), nor does an
+/// activation that spent no mana; both read 0.
+fn resolve_activation_mana_spent_metric(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    metric: &CastManaSpentMetric,
+    filter_ctx: &FilterContext<'_>,
+) -> i32 {
+    let Some(payment) = ability.and_then(|ability| ability.noted_mana_payment.as_ref()) else {
+        return 0;
+    };
+    let mut colors = crate::types::mana::ColoredManaCount::default();
+    for mana_type in &payment.types {
+        colors.add_type(*mana_type);
+    }
+    mana_spent_metric(
+        state,
+        metric,
+        filter_ctx,
+        u32::try_from(payment.types.len()).unwrap_or(u32::MAX),
+        &colors,
+        &payment.mana_spent_source_snapshots,
+    )
+}
+
+/// CR 106.3 + CR 601.2h: one metric over a payment's amount, per-color tally and
+/// source snapshots — shared by cast and activation payments.
+fn mana_spent_metric(
+    state: &GameState,
+    metric: &CastManaSpentMetric,
+    filter_ctx: &FilterContext<'_>,
+    spent_amount: u32,
+    spent_colors: &crate::types::mana::ColoredManaCount,
+    source_snapshots: &[crate::types::game_state::ManaSpentSourceSnapshot],
+) -> i32 {
+    match metric {
         CastManaSpentMetric::Total => u32_to_i32_saturating(spent_amount),
         CastManaSpentMetric::DistinctColors => {
             usize_to_i32_saturating(spent_colors.distinct_colors())
@@ -4262,7 +4357,7 @@ pub(crate) fn resolve_mana_spent_to_cast_metric(
                 })
                 .count(),
         ),
-    })
+    }
 }
 
 /// Resolve a QuantityExpr with access to the ability's targets.
@@ -4946,6 +5041,9 @@ fn filter_population_anchor_ids(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Option<Vec<ObjectId>> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     let ids = match filter {
         TargetFilter::LastZoneChanged => state.last_zone_changed_ids.clone(),
         TargetFilter::TrackedSet { id } => tracked_set_object_ids(state, *id),
@@ -5049,6 +5147,9 @@ fn matching_object_ids_in_filter_universe(
     filter: &TargetFilter,
     filter_ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     if let TargetFilter::Not { filter: inner } = filter {
         let excluded: HashSet<ObjectId> =
             matching_object_ids_in_filter_universe(state, inner, filter_ctx)
@@ -5131,6 +5232,9 @@ pub(crate) fn object_count_matching_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     object_count_matching_candidate_ids(
         state,
         matching_object_ids_in_filter_universe(state, filter, filter_ctx),
@@ -5151,6 +5255,9 @@ pub(crate) fn object_count_matching_candidate_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
+    let filter_ctx = &filter_ctx.scoped_to(&pile);
     let mut seen = HashSet::new();
     let mut ids: Vec<ObjectId> = candidate_ids
         .into_iter()
@@ -5587,6 +5694,9 @@ fn resolve_ref(
                 std::collections::HashSet::new();
             // CR 108.2 + CR 109.1: distinct qualities among the cards in the
             // zone when the filter names cards; generic queries see every object.
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
             for id in zone_population_ids(state, zone, filter) {
                 // CR 400.3 + CR 109.5 + CR 108.4a: graveyard/hand/library
                 // membership is owner-scoped, not controller-scoped, so a
@@ -5985,6 +6095,10 @@ fn resolve_ref(
                             .with_granting_object(ctx.granting_object),
                     }
                     .with_pre_entry_battlefield(filter_ctx.pre_entry_battlefield);
+                    // CR 607.2a: a pile filter's direct `ExiledBySource`
+                    // membership reads the link store once per player's scan.
+                    let pile = crate::game::filter::scan_linked_pile(state, filter, &pctx);
+                    let pctx = pctx.scoped_to(&pile);
                     usize_to_i32_saturating(
                         zone_ids
                             .iter()
@@ -6010,6 +6124,9 @@ fn resolve_ref(
             let zone = filter
                 .extract_in_zone()
                 .unwrap_or(crate::types::zones::Zone::Battlefield);
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
             crate::game::targeting::zone_object_ids(state, zone)
                 .iter()
                 .filter_map(|&id| {
@@ -6636,6 +6753,16 @@ fn resolve_ref(
                         None
                     }
                 }),
+                // CR 602.2b: the payment record rides on the resolving
+                // activation, not on any object.
+                CastManaObjectScope::ResolvingActivation => {
+                    return resolve_activation_mana_spent_metric(
+                        state,
+                        ability,
+                        metric,
+                        &filter_ctx,
+                    );
+                }
             };
             cast_object
                 .and_then(|id| {
@@ -8877,16 +9004,25 @@ fn read_counters_on_scope<T>(
                 }
             }
         }
-        ObjectScope::Source
-        | ObjectScope::Anaphoric
+        ObjectScope::Source | ObjectScope::Anaphoric => {
+            // CR 400.7 + CR 608.2h + CR 113.7a + CR 603.10a + CR 122.1: a
+            // resolving ability's counter read names the source incarnation the
+            // ability belongs to, not whatever object now occupies the id.
+            if let Some(counters) = ability_source_incarnation_counters(state, &ctx, ability) {
+                return Some(read(counters));
+            }
+            read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
+        }
         // CR 120.1 + CR 608.2h: the per-iteration batch member's counters are
         // read via its live object, falling back to LKI (mirrors the
         // `Source`/`Anaphoric` live-with-LKI shape; `object_id_for_scope`
         // reads `ctx.damage_source`).
-        | ObjectScope::BatchSource => {
+        ObjectScope::BatchSource => {
             read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
         }
-        ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters)),
+        ObjectScope::RingBearer => {
+            object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters))
+        }
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| read(&snapshot.lki.counters)),
@@ -8948,9 +9084,7 @@ fn read_counters_on_scope<T>(
                 let departed = (!on_battlefield)
                     .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
                     .flatten();
-                departed
-                    .or_else(|| live.map(|obj| &obj.counters))
-                    .map(read)
+                departed.or_else(|| live.map(|obj| &obj.counters)).map(read)
             }),
         // CR 201.5a: the stamped granter; unbound, the symbol reads the ability's source (CR 113.7).
         ObjectScope::GrantingObject => read_counters_on_scope(
@@ -8963,13 +9097,11 @@ fn read_counters_on_scope<T>(
         ),
         // CR 400.7 + CR 608.2h + CR 122.2: the bound incarnation's counters; once it has
         // changed zones its counters ceased to exist, so only a resolution reads its LKI.
-        ObjectScope::SpecificObject { object } => read_specific_object(
-            state,
-            object,
-            ability,
-            &|o| Some(read(&o.counters)),
-            &|l| Some(read(&l.counters)),
-        ),
+        ObjectScope::SpecificObject { object } => {
+            read_specific_object(state, object, ability, &|o| Some(read(&o.counters)), &|l| {
+                Some(read(&l.counters))
+            })
+        }
         _ => object_for_scope(state, scope, ctx, targets).map(|obj| read(&obj.counters)),
     }
 }
@@ -19082,16 +19214,19 @@ mod tests {
             source_id: source,
             exiled_id: linked_artifact,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             source_id: source,
             exiled_id: linked_creature,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             source_id: other_source,
             exiled_id: unlinked,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -19142,6 +19277,7 @@ mod tests {
             source_id: source,
             exiled_id: linked,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -19197,6 +19333,7 @@ mod tests {
                 source_id: source,
                 exiled_id: id,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             linked_ids.push(id);
         }
@@ -19215,6 +19352,7 @@ mod tests {
             source_id: other_source,
             exiled_id: other_exiled,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -25394,6 +25532,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -25471,18 +25610,21 @@ mod tests {
                         owner: PlayerId(0),
                         mana_value: 2,
                         incarnation: state.objects[&exiled_a].incarnation,
+                        supplier: None,
                     },
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_b,
                         owner: PlayerId(0),
                         mana_value: 3,
                         incarnation: state.objects[&exiled_b].incarnation,
+                        supplier: None,
                     },
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_c,
                         owner: PlayerId(1),
                         mana_value: 4,
                         incarnation: state.objects[&exiled_c].incarnation,
+                        supplier: None,
                     },
                 ],
                 ..ZoneChangeRecord::test_minimal(source, Some(Zone::Battlefield), Zone::Graveyard)
@@ -25550,6 +25692,7 @@ mod tests {
                     owner: PlayerId(1),
                     mana_value: 0,
                     incarnation: state.objects[&exiled].incarnation,
+                    supplier: None,
                 }],
             }],
         );
@@ -28418,6 +28561,7 @@ mod tests {
                 source_id: source,
                 exiled_id: exiled,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -30835,7 +30979,7 @@ mod player_count_list_tests {
             .trigger_source_context
             .expect("the source snapshot carries a trigger context");
         trigger_source.linked_exile_snapshot =
-            vec![exiled_card_snapshot(&state, card).expect("the card is in exile")];
+            vec![exiled_card_snapshot(&state, card, None).expect("the card is in exile")];
         let mut ability = draw_ability(P0, source);
         ability.trigger_source = Some(trigger_source);
 
