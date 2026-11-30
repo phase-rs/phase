@@ -6278,6 +6278,13 @@ fn take_route(
     }) {
         return TakeRoute::Replay;
     }
+    // CR 111.1 + CR 732.2c: the mark mints one class of token, so a period that mints several is
+    // performed, or the classes past the first would never be delivered.
+    if frames.as_ref().is_some_and(|(before, after)| {
+        derived_fodder_classes(before, after).is_some_and(|classes| classes.len() > 1)
+    }) {
+        return TakeRoute::Replay;
+    }
     let growth = PeriodGrowth::derive(frames.as_ref(), proposal.proposer);
     if growth.collapse_is_replay(state, proposal) {
         TakeRoute::Replay
@@ -7038,10 +7045,10 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
     pairs
 }
 
-/// CR 111.3 / CR 707.2: the content class of the reproduced fodder, and the per-cycle count `k` of
-/// members the period reproduces — the battlefield objects `after` MINTED. `None`
-/// unless EVERY new battlefield object belongs to ONE class; `Some((class, k))` with `k >= 1`
-/// otherwise, and `None` for zero new objects. CR 111.3 is the authority for a created token's
+/// CR 111.3 / CR 707.2: the content classes of the reproduced fodder, each with the per-cycle count
+/// `k >= 1` of members the period reproduces — the battlefield objects `after` MINTED, grouped by
+/// class. `None` for zero new objects, or when a member refuses every class (below); a period that
+/// mints several classes yields one entry per class. CR 111.3 is the authority for a created token's
 /// copiable values, with a Saproling as its own example (CR 111.10 scopes PREDEFINED tokens).
 ///
 /// HOMOGENEITY IS A CONJUNCTION, and the second conjunct is not optional:
@@ -7070,7 +7077,6 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
 /// class that mint can reproduce, and publishing it as one is a promise the collapse cannot keep
 /// (CR 732.2a). What such an object is instead is the board cover's question, answered by
 /// `analysis::resource::certify_instructed_library_departure`.
-/// All reproduced fodder classes of one period, grouped by intrinsic copiable values and content.
 fn derived_fodder_classes(
     before: &GameState,
     after: &GameState,
@@ -7081,9 +7087,9 @@ fn derived_fodder_classes(
     }
     let mut classes: Vec<(crate::game::game_object::GameObject, u32)> = Vec::new();
     for id in &new_ids {
-        let Some(obj) = after.objects.get(id) else {
-            return None;
-        };
+        // Fail-closed on a partial resolve: an id in `after.battlefield` with no `after.objects`
+        // entry refuses every class rather than being skipped.
+        let obj = after.objects.get(id)?;
         if crate::game::transform::stored_double_face(obj).is_some() {
             return None;
         }
@@ -7097,10 +7103,10 @@ fn derived_fodder_classes(
             classes.push((obj.clone(), 1));
         }
     }
-    let total_counted: usize = classes.iter().map(|(_, k)| *k as usize).sum();
-    (total_counted == new_ids.len()).then_some(classes)
+    Some(classes)
 }
 
+/// [`derived_fodder_classes`] when the period minted exactly ONE class.
 fn derived_fodder_class(
     before: &GameState,
     after: &GameState,

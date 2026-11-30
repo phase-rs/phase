@@ -7016,7 +7016,10 @@ fn ability_definition_only_creates_tokens(
     }
     match &*ability.effect {
         Effect::Token { .. } => {}
-        Effect::CopyTokenOf { target, .. } if matches!(target, TargetFilter::SelfRef) => {}
+        Effect::CopyTokenOf {
+            target: TargetFilter::SelfRef,
+            ..
+        } => {}
         Effect::CreateTokenCopyFromPool { .. } => {}
         _ => return false,
     }
