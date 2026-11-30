@@ -1912,10 +1912,10 @@ mod tests {
 
     /// CR 121.3 + CR 121.3a: a `CantDraw` effect prohibits the choice, while an
     /// empty library and a replaced draw leave it available. The CantDraw leg's
-    /// hand-built object models Omen Machine and Maralen of the Mornsong, whose
-    /// printed static is exactly "Players can't draw cards."; the printed-card
-    /// rows are the Combustible Gearhulk (Narset) / Tell Me What You See
-    /// integration tests.
+    /// object is a synthetic source carrying only the static that Omen Machine's
+    /// and Maralen of the Mornsong's first line shares ("Players can't draw
+    /// cards."); it is not either card. The printed-card rows are the
+    /// Combustible Gearhulk (Narset) / Tell Me What You See integration tests.
     #[test]
     fn draw_choice_is_infeasible_only_for_a_draw_prohibition() {
         let mut state = GameState::new_two_player(42);
@@ -1923,7 +1923,7 @@ mod tests {
             &mut state,
             CardId(2),
             PlayerId(1),
-            "Omen Machine / Maralen of the Mornsong".to_string(),
+            "Synthetic draw prohibition source".to_string(),
             Zone::Battlefield,
         );
         state
