@@ -2822,8 +2822,8 @@ fn sisters_fight_prompt(
 /// F4b — CR 603.3d + CR 115.6 + CR 800.4a: Summon: Magus Sisters' chapter I
 /// "Fight! — This creature fights up to one target creature an opponent
 /// controls" draws the fight mode while P1 owns the only two opposing
-/// creatures. Two candidates keep the announcement interactive (a lone legal
-/// target is auto-selected with no prompt). P1 concedes at the target prompt,
+/// creatures. Two candidates keep the announcement interactive (the optional
+/// fight still prompts with one legal target). P1 concedes at the target prompt,
 /// so zero legal targets remain; an "up to one" declaration with none left
 /// announces no target and the ability still goes on the stack (CR 115.6),
 /// rather than being removed as unanswerable. Fails if the departure is

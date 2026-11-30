@@ -29,6 +29,18 @@
 //! `ManaPayment`, so that arm's `!resolution_live` guard cannot be discriminated
 //! from a cast made during a resolution.
 //!
+//! No printed card carries an opponent-owned optional mana-added trigger: a
+//! census of `data/card-data.json` (regenerated 2026-11-30) finds zero cards whose
+//! text lets an opponent add mana when mana is added or a permanent is tapped
+//! for mana. The nearest printed optional mana trigger is Snowfall ("Whenever an
+//! Island is tapped for mana, its controller may add an additional {U}. ..."),
+//! where the Island's controller — not an opponent — elects, so it reaches the
+//! optional-effect wrapper, not `handle_opponent_may_choice`. The rows below
+//! therefore use a clearly synthetic observer to reach the opponent-may prompt:
+//! they pin the engine's handling of the class (a resolution-owned terminal
+//! Ripple hit paused on an accepted triggered-mana occurrence), not a printed
+//! card.
+//!
 //! Printed cards use fixture faces verified against MTGJSON `AtomicCards.json`.
 //! The observers are synthetic and labelled as such.
 

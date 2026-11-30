@@ -27,15 +27,19 @@
 //! failed, so only the same-graveyard positive is kept.
 
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const LUXIOR_ORACLE: &str = "Equipped creature gets +1/+1 for each counter on Luxior, Ignited.\n[+1]: Attach this Equipment to up to one target creature you control.\n[\u{2212}2]: Equipped creature gets +2/+2 and gains double strike until end of turn.";
 
@@ -46,8 +50,6 @@ const STING_ORACLE: &str = "Flash\nWhen Sting enters, put a hone counter on Stin
 const ASSASSIN_GAUNTLET_ORACLE: &str = "When this Equipment enters, attach it to up to one target creature you control. Tap all creatures target opponent controls.\nEquipped creature gets +1/+1 and has \"Whenever this creature deals combat damage to a player, draw a card, then discard a card.\"\nEquip {2}";
 
 const HUNTERS_BOW_ORACLE: &str = "When this Equipment enters, attach it to target creature you control. That creature deals damage equal to its power to up to one target creature you don't control.\nEquipped creature has reach and ward {2}.\nEquip {1}";
-
-const NOVEL_NUNCHAKU_ORACLE: &str = "When this Equipment enters, attach it to target creature you control. When you do, equipped creature fights up to one target creature an opponent controls. (Each deals damage equal to its power to the other.)\nEquipped creature gets +1/+1 and has trample.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)";
 
 const SERENE_REMEMBRANCE_ORACLE: &str = "Shuffle Serene Remembrance and up to three target cards from a single graveyard into their owners' libraries.";
 
@@ -832,12 +834,14 @@ fn novel_nunchaku_without_a_legal_host_removes_the_trigger() {
     // CR 115.6 + CR 601.2c + CR 603.3d: mandatory host, no legal creature on the
     // board, so the enters trigger is removed; no Attach resolves and the "When
     // you do" reflexive fight never triggers.
+    let db = shared_card_db().expect("the integration card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let nunchaku = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
     grant_priority(&mut runner, P0);
     let declined = runner.cast(nunchaku).resolve();
@@ -867,10 +871,11 @@ fn novel_nunchaku_without_a_legal_host_removes_the_trigger() {
     // trigger is on the stack (it may still be declined for want of a target).
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let nunchaku = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
     let mine = scenario.add_creature(P0, "Chosen Host", 3, 3).id();
     let mut chosen_runner = scenario.build();
     grant_priority(&mut chosen_runner, P0);
@@ -894,12 +899,14 @@ fn novel_nunchaku_reflexive_fight_still_prompts_with_a_legal_opponent() {
     // so the first `TriggerTargetSelection` would already be the reflexive
     // fight and the host prompt this test drives would never appear. Two legal
     // hosts make the host slot a real choice (CR 601.2c announcement).
+    let db = shared_card_db().expect("the integration card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let nunchaku = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
     let host = scenario.add_creature(P0, "Chosen Host", 3, 3).id();
     let second_host = scenario.add_creature(P0, "Second Host", 2, 2).id();
     let opponent = scenario.add_creature(P1, "Opposing Creature", 2, 2).id();
