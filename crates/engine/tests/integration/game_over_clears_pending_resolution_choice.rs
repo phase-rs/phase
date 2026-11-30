@@ -1632,8 +1632,8 @@ fn a_mandatory_loop_draw_retires_the_final_parts_replacement_choice() {
 /// CR 104.3a + CR 614.1a: the resolution's own optional sacrifice, paid
 /// by its controller, is paused on its second move by P0's Graveyard Warden; P1
 /// concedes. The parked cursor and its replacement choice go with the finished
-/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and an
-/// empty stack.
+/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and the
+/// resolving spell stays on the stack.
 #[test]
 fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() {
     let (mut runner, _first, second, life_before) =
@@ -2438,10 +2438,10 @@ fn nonterminal_concession_preserves_a_queued_miracle_offer() {
 }
 
 /// CR 104.1: Divination draws a miracle, then Laboratory Maniac replaces its
-/// empty-library second draw with a win. Its queued offer must retire even
-/// when the spell's carrier has already completed.
+/// empty-library second draw with a win. Its queued offer must retire, and the
+/// unfinished spell's carrier retires with it while Divination stays on the stack.
 #[test]
-fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
+fn an_effect_win_retires_a_miracle_offer_before_the_spell_finishes() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let miracle = add_miracle_to_library(&mut scenario);
