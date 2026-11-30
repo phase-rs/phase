@@ -5186,7 +5186,7 @@ pub(crate) fn find_continuous_predicate_start(lower: &str) -> Option<usize> {
 /// creatures you control `) consume the `you control` controller anchor before
 /// the predicate, so a trailing "but don't own" qualifier would otherwise be
 /// silently dropped from the affected filter. Returns the
-/// `FilterProp::Owned { Opponent }` property ("controller doesn't own it") and
+/// negation of `FilterProp::Owned { You }` and
 /// the remaining predicate text when the qualifier is present. The companion
 /// "but don't own" handling in `parse_type_phrase_folding` covers the full-subject path
 /// (Laughing Jasper Flint's "Creatures you control but don't own are
@@ -5201,8 +5201,10 @@ pub(crate) fn strip_negated_ownership_qualifier(after_prefix: &str) -> Option<(F
     ] {
         if let Ok((rest, _)) = tag::<_, _, VE>(qualifier).parse(after_prefix) {
             return Some((
-                FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    }),
                 },
                 rest,
             ));

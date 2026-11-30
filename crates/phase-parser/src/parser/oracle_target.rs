@@ -9748,35 +9748,33 @@ fn parse_ownership_or_controller_suffix(
         });
         return own_ctrl_offset + "you own".len();
     }
-    // CR 108.3 + CR 109.4: bare "you don't own"/"you do not own" — negated
-    // ownership with no "but" lead (distinct from the "but don't own" block in
-    // `parse_type_phrase_folding`, which requires a controller already set). Placed after
-    // the affirmative "you own"/"you own and control" arms ("you own" is not a
-    // prefix of "you don't own", so no shadowing) and before the anaphoric
-    // subject×action block. `Owned { Opponent }` is runtime-evaluated as
-    // owner != controller (filter.rs), i.e. "you don't own it". Does NOT set
-    // *controller — ownership is independent of control; for "you control N
-    // permanents you don't own" the controller is supplied upstream by
-    // `inject_controller_you`. (Agent of Treachery #3304.)
+    // CR 108.3 + CR 102.3: "you don't own" includes teammate-owned cards.
+    // Ownership leaves the independent controller axis untouched.
     if let Ok((rest, _)) = alt((
         tag::<_, _, OracleError<'_>>("you don't own"),
         tag::<_, _, OracleError<'_>>("you do not own"),
     ))
     .parse(own_ctrl)
     {
-        properties.push(FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        properties.push(FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
         });
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
-    // CR 108.3: "an opponent owns" — the card belongs to an opponent, used by Eldrazi Processors.
-    for phrase in ["an opponent owns", "opponents own"] {
-        if tag::<_, _, OracleError<'_>>(phrase).parse(own_ctrl).is_ok() {
-            properties.push(FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            });
-            return own_ctrl_offset + phrase.len();
-        }
+    // CR 108.3 + CR 102.2 + CR 102.3: Ownership by an opponent is independent of control.
+    if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("an opponent owns"),
+        tag("your opponents own"),
+        tag("opponents own"),
+    ))
+    .parse(own_ctrl)
+    {
+        properties.push(FilterProp::Owned {
+            controller: ControllerRef::Opponent,
+        });
+        return text.len() - rest.len();
     }
     // CR 108.3 + CR 109.4: anaphoric ownership suffix, composed as subject ×
     // action so the whole class is one combinator rather than a per-phrase tag.
@@ -10669,6 +10667,148 @@ pub(crate) fn parse_whose_controller_suffix(text: &str) -> Option<(FilterProp, u
     ))
 }
 
+/// CR 115.1 + CR 701.3a + CR 303.4b: is this parsed referent phrase a real
+/// OBJECT host filter? `TargetFilter::Any` is the target grammar's fallback for
+/// an unrecognized phrase and an all-empty `Typed` carries no information — either
+/// would widen the clause to "attached to anything", so both fail closed.
+///
+/// The player axis is object-incompatible by construction: `game::filter`'s
+/// `attached_to_host_filter` resolves `Host` against battlefield HOSTS, so a
+/// player filter (`Player`, a controller/owner projection, `PlayerMatching`, …)
+/// can never match there and would make the whole clause inert while coverage
+/// reports it supported. Every player read therefore declines, including a
+/// mixed `Or`/`And` leg (`Or[Typed(Creature), Player]`).
+pub(crate) fn is_object_host_filter(filter: &TargetFilter) -> bool {
+    if super::oracle_effect::player_filter_as_controller_ref(filter).is_some()
+        || is_player_axis_filter(filter)
+    {
+        return false;
+    }
+    match filter {
+        TargetFilter::Any => false,
+        TargetFilter::Typed(tf) => {
+            !(tf.type_filters.is_empty() && tf.properties.is_empty() && tf.controller.is_none())
+        }
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            !filters.is_empty() && filters.iter().all(is_object_host_filter)
+        }
+        _ => true,
+    }
+}
+
+/// CR 303.4b + CR 701.3a + CR 109.5: the player-axis reads of [`TargetFilter`] —
+/// every variant that resolves to a player (or a player-and-permanents set)
+/// rather than to a battlefield object, plus [`TargetFilter::Not`] and the
+/// boolean combinators that can hide one. `Player`-typed `Typed` filters and the
+/// controller references already caught by
+/// `super::oracle_effect::player_filter_as_controller_ref` are checked there; this match names
+/// the remaining player projections explicitly so a new player variant cannot be
+/// admitted silently by `is_object_host_filter`'s `_ => true` object fallback.
+pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        // CR 508.1b + CR 601.2c: "the attacked player or planeswalker" can name
+        // a player, so it is not a plain object host filter — fail closed here
+        // rather than admitting it through the object default.
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::Owner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => true,
+        TargetFilter::Not { filter } => is_player_axis_filter(filter),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(is_player_axis_filter)
+        }
+        // Every remaining variant denotes an OBJECT (or a resolution-local
+        // object reference), never a player. Listed exhaustively: a new
+        // player-axis variant must fail to compile here instead of falling to
+        // `is_object_host_filter`'s object default and being admitted as a Host
+        // (the inert-green failure this gate exists to prevent).
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(_)
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. } => false,
+    }
+}
+
+/// CR 303.4b + CR 701.3a: an indefinite type phrase describes a class of
+/// attached-to objects. Contextual and player referents use their own grammar.
+fn parse_descriptive_attachment_host<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    let (phrase, _) = alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))
+        .parse(input)
+        .ok()?;
+    if !starts_with_type_phrase_lead(phrase) {
+        return None;
+    }
+
+    // Leave punctuation, conjunctions and subsequent relative clauses to
+    // the enclosing grammar.
+    let (_, head) = take_till::<_, _, OracleError<'_>>(|c: char| matches!(c, ',' | '.'))
+        .parse(phrase)
+        .ok()?;
+    let end = nom_primitives::scan_at_word_boundaries_with_offset(head, |input| {
+        alt((tag("and "), tag("that "), tag("that's "))).parse(input)
+    })
+    .map_or(head.len(), |(offset, _, _)| offset);
+    let end = head[..end].trim_end().len();
+    let (filter, rest) =
+        parse_type_phrase_folding_with_ctx(&phrase[..end], &mut ctx.clone_throwaway());
+    (matches!(filter, TargetFilter::Typed(_)) && is_object_host_filter(&filter))
+        .then(|| (filter, &phrase[end - rest.len()..]))
+}
+
 /// Parse "that [verb phrase]" relative clause suffix on target noun phrases.
 ///
 /// Handles multiple pattern classes:
@@ -10691,6 +10831,34 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     let ctx = ctx.unwrap_or(&default_ctx);
     let trimmed = text.trim_start();
     let leading_ws = text.len() - trimmed.len();
+
+    // CR 303.4b + CR 701.3a: "that's attached to a creature" tests the
+    // object the attachment is on, independently of the attachment's type.
+    if let Some(((filter, rest), negated)) =
+        parse_relative_clause_intro(trimmed).and_then(|(after_intro, _, negated)| {
+            let (after_relation, _) = tag::<_, _, OracleError<'_>>("attached to ")
+                .parse(after_intro)
+                .ok()?;
+            Some((
+                parse_descriptive_attachment_host(after_relation, ctx)?,
+                negated,
+            ))
+        })
+    {
+        let prop = FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(filter),
+            },
+        };
+        let prop = if negated {
+            FilterProp::Not {
+                prop: Box::new(prop),
+            }
+        } else {
+            prop
+        };
+        return Some((vec![prop], text.len() - rest.len()));
+    }
 
     // CR 303.4b + CR 301.5a: "that's enchanted or equipped" / "that's enchanted" /
     // "that's equipped" — relative clause attaching an attachment-presence
@@ -13020,6 +13188,101 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn pr_a_opponent_ownership_suffix_preserves_zone_and_control_axes() {
+        for subject in ["an opponent owns", "your opponents own", "opponents own"] {
+            let phrase = format!("card {subject} in exile");
+            let (filter, rest) = parse_type_phrase_folding(&phrase);
+            assert_eq!(rest, "", "{phrase}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("expected a typed filter for {phrase}, got {filter:?}");
+            };
+            assert_eq!(typed.controller, None);
+            assert!(typed.properties.contains(&FilterProp::Owned {
+                controller: ControllerRef::Opponent,
+            }));
+            assert_eq!(
+                TargetFilter::Typed(typed).extract_in_zone(),
+                Some(Zone::Exile)
+            );
+        }
+    }
+
+    #[test]
+    fn pr_a_descriptive_attachment_host_and_clause_boundaries() {
+        let expected = FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            },
+        };
+        for intro in ["that's", "that is", "that are", "that isn't"] {
+            for tail in ["", ",", ".", " and artifact", " that is tapped"] {
+                let phrase = format!(" {intro} attached to a creature{tail}");
+                let (props, consumed) = parse_that_clause_suffix(&phrase, None).expect(&phrase);
+                let property = if intro == "that isn't" {
+                    FilterProp::Not {
+                        prop: Box::new(expected.clone()),
+                    }
+                } else {
+                    expected.clone()
+                };
+                assert_eq!(props, vec![property]);
+                assert_eq!(&phrase[consumed..], tail);
+            }
+        }
+        for referent in [
+            "it",
+            "that creature",
+            "the creature",
+            "~",
+            "enchanted creature",
+            "equipped creature",
+            "a player",
+            "an opponent",
+        ] {
+            let phrase = format!("that's attached to {referent}");
+            assert!(
+                parse_that_clause_suffix(&phrase, None).is_none(),
+                "{phrase}"
+            );
+        }
+        let (filter, rest) =
+            parse_type_phrase_folding("Aura you control that's attached to a creature");
+        assert_eq!(rest, "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a typed Aura filter, got {filter:?}");
+        };
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(typed.properties.contains(&expected));
+    }
+
+    #[test]
+    fn pr_a_aura_graft_keeps_attachment_host_in_the_announcement() {
+        let parsed = super::super::oracle::parse_oracle_text(
+            "Gain control of target Aura that's attached to a permanent. Attach it to another permanent it can enchant.",
+            "Aura Graft",
+            &[],
+            &["Instant".to_owned()],
+            &[],
+        );
+        let gain_control = parsed
+            .abilities
+            .iter()
+            .find_map(|ability| match ability.effect.as_ref() {
+                crate::types::ability::Effect::GainControl { target } => Some(target),
+                _ => None,
+            })
+            .expect("Aura Graft must gain control");
+        let TargetFilter::Typed(typed) = gain_control else {
+            panic!("expected a typed Aura filter, got {gain_control:?}");
+        };
+        assert!(typed.properties.contains(&FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
+            },
+        }));
+    }
 
     const CHAIN_STATES: [ChainPriorPublishers; 3] = [
         ChainPriorPublishers::Absent,
@@ -26246,15 +26509,10 @@ mod tests {
         }
     }
 
-    /// CR 108.3 + CR 109.4: bare "permanents you don't own" — the new
-    /// negated-ownership suffix in `parse_ownership_or_controller_suffix`. With
-    /// no controller and no "but" lead it pushes `Owned { Opponent }` directly
-    /// onto a single `Typed` filter (runtime: owner != controller, i.e. "you
-    /// don't own it"). Distinct from the "but don't own" `And[Typed, Not(..)]`
-    /// shape below, which is left UNCHANGED — proving the bare arm is additive.
-    /// (Agent of Treachery #3304.)
+    /// CR 108.3 + CR 102.3: the bare negated ownership clause includes
+    /// cards owned by your teammates and by opponents.
     #[test]
-    fn parse_type_phrase_permanents_you_dont_own_pushes_owned_opponent() {
+    fn parse_type_phrase_permanents_you_dont_own_negates_owned_you() {
         for text in ["permanents you don't own", "permanents you do not own"] {
             let (filter, rest) = parse_type_phrase_folding(text);
             assert_eq!(rest, "", "fully consumed for {text:?}");
@@ -26262,10 +26520,12 @@ mod tests {
                 panic!("expected single Typed filter for {text:?}, got {filter:?}");
             };
             assert!(
-                tf.properties.contains(&FilterProp::Owned {
-                    controller: ControllerRef::Opponent
+                tf.properties.contains(&FilterProp::Not {
+                    prop: Box::new(FilterProp::Owned {
+                        controller: ControllerRef::You
+                    }),
                 }),
-                "{text:?} must push Owned{{Opponent}}, got {:?}",
+                "{text:?} must negate Owned{{You}}, got {:?}",
                 tf.properties
             );
             // Ownership is independent of control: the bare suffix must NOT pin

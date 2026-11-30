@@ -14435,10 +14435,12 @@ mod tests {
                 "controller pinned to You via inject_controller_you for {text:?}"
             );
             assert!(
-                tf.properties.contains(&FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
+                tf.properties.contains(&FilterProp::Not {
+                    prop: Box::new(FilterProp::Owned {
+                        controller: ControllerRef::You
+                    }),
                 }),
-                "filter must carry Owned{{Opponent}} (\"you don't own it\") for {text:?}, \
+                "filter must negate Owned{{You}} (\"you don't own it\") for {text:?}, \
                  got {:?}",
                 tf.properties
             );

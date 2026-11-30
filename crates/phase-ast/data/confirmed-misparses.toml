@@ -130,7 +130,7 @@ face = [
   { key = "atraxa, grand unifier", class = "wrong_object", clauses = ["For each card type, you may put a card of that type from among the revealed cards into your hand.", "Put the rest on the bottom of your library in a random order."] },
   { key = "atreus, impulsive son", class = "dropped_qualifier", clauses = ["Partner—Father & son"] },
   { key = "atris, oracle of half-truths", class = "missing_effect", clauses = ["When Atris enters, target opponent looks at the top three cards of your library and separates them into a face-down pile and a face-up pile.", "Put one pile into your hand and the other into your graveyard."] },
-  { key = "aura graft", class = "dropped_qualifier", clauses = ["Gain control of target Aura that's attached to a permanent.", "Attach it to another permanent it can enchant."] },
+  { key = "aura graft", class = "dropped_qualifier", clauses = ["Attach it to another permanent it can enchant."] },
   { key = "aurelia's vindicator", class = "target_wrong", clauses = ["When this creature is turned face up, exile up to X other target creatures from the battlefield and/or creature cards from graveyards."] },
   { key = "aurelia, exemplar of justice", class = "missing_effect", clauses = ["Until end of turn, that creature gets +2/+0", "gains trample if it's red"] },
   { key = "auriok replica", class = "dropped_qualifier", clauses = ["{W}, Sacrifice this creature: Prevent all damage a source of your choice would deal to you this turn."] },
