@@ -9756,11 +9756,7 @@ fn parse_ownership_or_controller_suffix(
     ))
     .parse(own_ctrl)
     {
-        properties.push(FilterProp::Not {
-            prop: Box::new(FilterProp::Owned {
-                controller: ControllerRef::You,
-            }),
-        });
+        properties.push(super::oracle_util::not_owned_by(ControllerRef::You));
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
     // CR 108.3 + CR 102.2 + CR 102.3: Ownership by an opponent is independent of control.

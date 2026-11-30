@@ -24,10 +24,30 @@ fn sages_reverie_counts_aura_attachments_for_draw_and_live_pump() {
     let land = scenario.add_land(P0, "Forest").id();
     let mut auras = Vec::new();
     for (owner, name, text, host) in [
-        (P0, "Creature Aura", "Enchant creature", creature),
-        (P0, "Permanent Aura", "Enchant permanent", creature),
-        (P1, "Opponent Aura", "Enchant creature", creature),
-        (P0, "Land Aura", "Enchant land", land),
+        (
+            P0,
+            "Holy Strength",
+            "Enchant creature\nEnchanted creature gets +1/+2.",
+            creature,
+        ),
+        (
+            P0,
+            "Indestructibility",
+            "Enchant permanent\nEnchanted permanent has indestructible. (Effects that say \"destroy\" don't destroy that permanent. A creature with indestructible can't be destroyed by damage.)",
+            creature,
+        ),
+        (
+            P1,
+            "Pacifism",
+            "Enchant creature\nEnchanted creature can't attack or block.",
+            creature,
+        ),
+        (
+            P0,
+            "Wild Growth",
+            "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.",
+            land,
+        ),
     ] {
         let aura = scenario
             .add_enchantment_from_oracle(owner, name, text)

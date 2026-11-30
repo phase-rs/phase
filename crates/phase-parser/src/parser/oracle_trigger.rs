@@ -138,7 +138,7 @@ fn filter_references_self(filter: &TargetFilter) -> bool {
 }
 
 /// CR 108.3 + CR 109.5: "Whenever you cast a spell you don't own" — the spell's
-/// owner is an opponent even though its controller on the stack is you.
+/// owner differs from the trigger source's controller.
 fn strip_spell_not_owned_qualifier(payload: &str) -> (&str, bool) {
     let mut parser = alt((
         terminated(
@@ -23329,7 +23329,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             };
             let filter = with_spell_designation(filter, designation);
             let filter = if spell_not_owned_by_you {
-                with_owner_scope(filter, ControllerRef::Opponent)
+                conjoin_filter_property(
+                    filter,
+                    super::oracle_util::not_owned_by(ControllerRef::You),
+                )
             } else {
                 filter
             };
@@ -23346,7 +23349,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         };
         let filter = with_spell_designation(filter, designation);
         let filter = if spell_not_owned_by_you {
-            with_owner_scope(filter, ControllerRef::Opponent)
+            conjoin_filter_property(filter, super::oracle_util::not_owned_by(ControllerRef::You))
         } else {
             filter
         };

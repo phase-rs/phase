@@ -999,6 +999,75 @@ fn teammate_cast(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId, tar
     teammate_cast_finish(runner, caster, target);
 }
 
+/// CR 112.2 + CR 603.2: the spell's owner stays the same when a teammate
+/// casts it, so Nita triggers when her controller casts the exiled spell.
+#[test]
+fn nita_triggers_for_teammate_owned_spell_and_skips_own_spell() {
+    use engine::game::casting::can_cast_object_now;
+    use engine::types::ability::TargetRef;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = team_turn_board();
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let nita = scenario.add_real_card(P0, "Nita, Forum Conciliator", Zone::Battlefield, db);
+    let spelljack = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Spelljack",
+            true,
+            "Counter target spell. If that spell is countered this way, exile it instead of putting it into its owner's graveyard. You may play it without paying its mana cost for as long as it remains exiled. (If it has X in its mana cost, X is 0.)",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue; 3],
+        })
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let target = scenario.add_vanilla(P2, 0, 8);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    teammate_cast(&mut runner, P1, bolt, TargetRef::Object(target));
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    teammate_cast(&mut runner, P0, spelljack, TargetRef::Object(bolt));
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Stack);
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "casting the controller's own Spelljack must leave only the two spells"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+
+    let exiled_bolt = &runner.state().objects[&bolt];
+    assert_eq!(exiled_bolt.zone, Zone::Exile);
+    assert_eq!(exiled_bolt.owner, P1);
+    assert!(can_cast_object_now(runner.state(), P0, bolt));
+    let outcome = runner.cast(bolt).target_object(target).resolve();
+    outcome.assert_zone(&[bolt], Zone::Graveyard);
+    outcome.assert_stack_size(0);
+    outcome.assert_power_toughness(nita, 3, 4);
+}
+
 /// VM-S1 (F3/D2.2): a teammate's direct auto-pass stores under the teammate's
 /// own key, and the boundary runner consumes the teammate's own pass. CR
 /// 805.5b: per-seat decision bookkeeping on a shared team turn.

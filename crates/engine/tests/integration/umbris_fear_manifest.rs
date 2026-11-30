@@ -10,7 +10,7 @@ const UMBRIS: &str = "Umbris gets +1/+1 for each card your opponents own in exil
 
 fn add_umbris(scenario: &mut GameScenario) -> ObjectId {
     scenario
-        .add_creature_from_oracle(P0, "Umbris, Fear Manifest", 5, 5, UMBRIS)
+        .add_creature_from_oracle(P0, "Umbris, Fear Manifest", 1, 1, UMBRIS)
         .as_legendary()
         .with_subtypes(vec!["Nightmare", "Horror"])
         .with_mana_cost(ManaCost::Cost {
@@ -47,7 +47,7 @@ fn umbris_counts_all_opponents_cards_in_exile_regardless_of_exiler() {
             state.objects[&umbris].power,
             state.objects[&umbris].toughness
         ),
-        (Some(8), Some(8))
+        (Some(4), Some(4))
     );
 }
 
@@ -67,6 +67,6 @@ fn umbris_excludes_teammate_owned_cards_in_exile() {
             state.objects[&umbris].power,
             state.objects[&umbris].toughness
         ),
-        (Some(6), Some(6))
+        (Some(2), Some(2))
     );
 }

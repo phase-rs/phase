@@ -5201,11 +5201,7 @@ pub(crate) fn strip_negated_ownership_qualifier(after_prefix: &str) -> Option<(F
     ] {
         if let Ok((rest, _)) = tag::<_, _, VE>(qualifier).parse(after_prefix) {
             return Some((
-                FilterProp::Not {
-                    prop: Box::new(FilterProp::Owned {
-                        controller: ControllerRef::You,
-                    }),
-                },
+                crate::parser::oracle_util::not_owned_by(ControllerRef::You),
                 rest,
             ));
         }
