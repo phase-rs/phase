@@ -164,7 +164,11 @@ fn stack_discards(state: &GameState) -> Vec<ObserverContext> {
     contexts
 }
 
-fn order_observer_if_offered(runner: &mut GameRunner, player: PlayerId, source: ObjectId) {
+fn order_observer_if_offered(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    source: ObjectId,
+) -> Vec<GameEvent> {
     if let WaitingFor::OrderTriggers {
         player: chooser,
         triggers,
@@ -179,8 +183,9 @@ fn order_observer_if_offered(runner: &mut GameRunner, player: PlayerId, source: 
             [source; 2],
             "this order must concern the two occurrences of the same printed observer"
         );
-        act(runner, GameAction::OrderTriggers { order: vec![0, 1] });
+        return act(runner, GameAction::OrderTriggers { order: vec![0, 1] });
     }
+    Vec::new()
 }
 
 fn resolve_observers(
@@ -236,7 +241,31 @@ fn resolve_observers(
 fn drastic_revelation_two_discard_instructions_fire_tinybones_twice() {
     let mut game =
         resolve_drastic_revelation(&[("Island", Zone::Graveyard), ("Mountain", Zone::Graveyard)]);
-    order_observer_if_offered(&mut game.runner, P0, game.tinybones);
+    game.events.extend(order_observer_if_offered(
+        &mut game.runner,
+        P0,
+        game.tinybones,
+    ));
+    let resolved = game
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == game.spell))
+        .expect("Drastic Revelation must finish resolving");
+    // CR 603.3: each Tinybones trigger waits for the next priority boundary.
+    for entry in &game.runner.state().stack {
+        let pushes: Vec<_> = game
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| matches!(event, GameEvent::StackPushed { object_id } if *object_id == entry.id))
+            .map(|(position, _)| position)
+            .collect();
+        assert!(
+            matches!(pushes.as_slice(), [position] if *position > resolved),
+            "Tinybones entry {:?} must be pushed once after Drastic Revelation resolves, got {pushes:?} with resolution at {resolved}",
+            entry.id,
+        );
+    }
     let placed = stack_discards(game.runner.state());
     let effects = resolve_observers(&mut game.runner, None);
 
@@ -271,7 +300,9 @@ fn drastic_revelation_empty_old_hand_only_fires_tinybones_for_the_random_discard
 
 struct DrasticResolution {
     runner: GameRunner,
+    spell: ObjectId,
     tinybones: ObjectId,
+    events: Vec<GameEvent>,
     first: Vec<Discard>,
     second: Vec<Discard>,
 }
@@ -383,7 +414,9 @@ fn resolve_drastic_revelation(old_cards: &[(&str, Zone)]) -> DrasticResolution {
 
     DrasticResolution {
         runner,
+        spell,
         tinybones,
+        events,
         first,
         second,
     }
@@ -712,7 +745,17 @@ fn finish_opponent_discards(mut board: OpponentDiscards, before_pause: &[GameEve
     assert!(runner.state().pending_discard_batch.is_none());
     assert!(runner.state().resolving_stack_entry.is_none());
     order_observer_if_offered(runner, P0, tinybones);
-    let placed = stack_discards(runner.state());
+    let mut placed = placed_discards(runner.state());
+    assert_eq!(
+        placed
+            .iter()
+            .filter(|(_, _, causes)| causes.as_slice() == [land_report])
+            .map(|(_, controller, _)| *controller)
+            .collect::<Vec<_>>(),
+        [P0, P1],
+        "the first-discard triggers must be placed bottom to top in APNAP order"
+    );
+    placed.sort_unstable();
     let effects = resolve_observers(runner, None);
 
     let mut expected_prefix = vec![
@@ -903,13 +946,23 @@ fn mind_rot_delivers_one_tinybones_group_and_two_grimoire_singletons() {
     assert!(runner.state().pending_replacement.is_none());
     assert!(runner.state().pending_discard_batch.is_none());
     order_observer_if_offered(&mut runner, P0, grimoire);
+    let mut placed = placed_discards(runner.state());
+    assert_eq!(
+        placed
+            .iter()
+            .map(|(_, controller, _)| *controller)
+            .collect::<Vec<_>>(),
+        [P0, P0, P1],
+        "discard triggers must be placed bottom to top in APNAP order"
+    );
+    placed.sort_unstable();
     let mut expected = [
         (tinybones, P1, reports.to_vec()),
         (grimoire, P0, vec![reports[0]]),
         (grimoire, P0, vec![reports[1]]),
     ];
     expected.sort_unstable();
-    assert_eq!(stack_discards(runner.state()), expected);
+    assert_eq!(placed, expected);
     let effects = resolve_observers(&mut runner, Some((grimoire, P0)));
     assert_eq!(
         tinybones_hits(&effects, tinybones),
