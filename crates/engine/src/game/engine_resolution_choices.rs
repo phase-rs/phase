@@ -6000,14 +6000,15 @@ pub(super) fn handle_resolution_choice(
                 state.private_look_ids.clear();
                 state.private_look_player = None;
                 set_priority(state, player);
-                if decline_runs_continuation {
-                    super::engine::resume_pending_continuation_if_priority(state, events)
-                        .expect("a settled reveal choice must resume its continuation");
-                } else {
+                if !decline_runs_continuation {
                     let _ = state
                         .clear_active_ability_continuation_or_batch_delivery_child()
                         .expect("declined reveal cannot clear a buried continuation");
                 }
+                // CR 117.3b: finish the resolution before granting priority,
+                // including when declining skips the optional continuation.
+                super::engine::resume_pending_continuation_if_priority(state, events)
+                    .expect("a settled reveal choice must resume its continuation");
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     state.waiting_for.clone(),
                 ));

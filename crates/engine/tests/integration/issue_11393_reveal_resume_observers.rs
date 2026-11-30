@@ -1505,7 +1505,10 @@ fn oildeep_empty_private_selection_keeps_the_hand_and_both_draw_tops() {
     );
     assert_oildeep_declined(&board, &declined);
 
-    // Observe the public priority handoff while keeping all declined effects absent.
+    // CR 117.3b: this priority boundary is already settled and can be saved.
+    assert_settled(&board.runner);
+    board.runner = round_trip_checkpoint(&board.runner, "oildeep-declined-priority");
+    assert_oildeep_declined(&board, &[]);
     let pass = act(&mut board.runner, GameAction::PassPriority);
     assert_eq!(
         board.runner.state().waiting_for,
