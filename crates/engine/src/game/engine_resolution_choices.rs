@@ -693,6 +693,7 @@ fn settle_copy_chosen_selection_after_departure(
     // The walk re-offered the live pool, prompted the next chooser, or paused the
     // copy on a replacement choice: that prompt still stands.
     if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        retain_triggers_of_resumed_span(state, events, base);
         return Ok(DepartureSettlement::NotSettled);
     }
     resume_departure_instructions_and_collect_span(state, events, base)?;

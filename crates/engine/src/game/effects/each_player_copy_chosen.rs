@@ -160,6 +160,12 @@ pub(crate) fn advance_to_next_player(
         let player = players_left[0];
         let rest: Vec<PlayerId> = players_left[1..].to_vec();
 
+        // CR 102.1 + CR 800.4a: a queued chooser may have left the game.
+        if !players::is_alive(state, player) {
+            players_left = rest;
+            continue;
+        }
+
         let eligible = params.eligible_objects(state, player);
 
         // CR 101.3: a player with no eligible object does nothing — skip.
