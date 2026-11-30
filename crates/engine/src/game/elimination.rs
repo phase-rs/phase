@@ -406,6 +406,42 @@ pub(crate) enum DepartureTriggers {
     CollectedByDeparture,
 }
 
+/// CR 800.1 + CR 800.4a: what a player's leaving the game does to the game's
+/// objects. Chosen once per departure batch by [`ObjectDeparture::for_game`];
+/// every step that moves, removes, reveals or re-controls an object because a
+/// player left consults it, so a game applies one policy to all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectDeparture {
+    /// CR 800.4a, in a multiplayer game (CR 800.1), which can continue after a
+    /// player leaves (CR 800.4): the leaver's face-down conspiracies are
+    /// revealed (CR 702.106e), the objects they own leave the game (with the
+    /// planar handoff of CR 901.10 and the end of the Archenemy subsystem),
+    /// effects giving them control of objects end, stack objects they control
+    /// that are not cards cease to exist, and what they still control is exiled.
+    LeaveTheGame,
+    /// CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a: in a game that began with
+    /// two players, a player's leaving ends the game, and "a game ends
+    /// immediately" (CR 104.1). CR 800.4a is a multiplayer rule, so none of its
+    /// steps run: every object of every zone stays where it was, under the
+    /// control it had, when the game ended. The face-down conspiracies are
+    /// revealed once, by the end-of-game reveal (CR 702.106e).
+    StayWhereTheGameEnded,
+}
+
+impl ObjectDeparture {
+    fn for_game(state: &GameState) -> Self {
+        // CR 800.1: "A multiplayer game is a game that begins with more than two
+        // players." `state.players` keeps every seat the game began with,
+        // departed ones included, so a game that began with three players keeps
+        // the CR 800.4a departure when it is down to two.
+        if state.players.len() > 2 {
+            Self::LeaveTheGame
+        } else {
+            Self::StayWhereTheGameEnded
+        }
+    }
+}
+
 /// What a departure leaves owed to its caller: the surviving resolution's tail
 /// (CR 117.2e), and, on a route where the caller collects, the look-back
 /// collection of the departure's own triggers.
@@ -665,8 +701,12 @@ pub(crate) fn eliminate_players(
     let mut looked_back_observers = (!leaving_set.is_empty())
         .then(|| super::triggers::ImmediatelyBeforeObservers::latch(state));
 
+    let object_departure = ObjectDeparture::for_game(state);
     for &(player, _) in &leaving {
-        leave_nodes.push((player, do_eliminate(state, player, &leaving_set, events)));
+        leave_nodes.push((
+            player,
+            do_eliminate(state, player, &leaving_set, object_departure, events),
+        ));
     }
 
     if leaving.is_empty() {
@@ -678,20 +718,34 @@ pub(crate) fn eliminate_players(
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
     let departure_end = events.len();
 
-    // CR 800.4a: after ALL owned-exiles, end control effects the leaving players
-    // control and exile anything still under a leaver's control. Runs ONCE over
-    // the full `leaving_set` — the retain+sweep scope is what makes a co-leaver's
-    // steal of a survivor's object revert instead of being over-exiled.
-    end_control_effects_for_leaving_players(state, &leaving_set, pre_elimination_monarch, events);
+    match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            // CR 800.4a: after ALL owned-exiles, end control effects the leaving
+            // players control and exile anything still under a leaver's control.
+            // Runs ONCE over the full `leaving_set` — the retain+sweep scope is
+            // what makes a co-leaver's steal of a survivor's object revert
+            // instead of being over-exiled.
+            end_control_effects_for_leaving_players(
+                state,
+                &leaving_set,
+                pre_elimination_monarch,
+                events,
+            );
 
-    // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
-    // player controlled any objects on the stack not represented by cards, those
-    // objects cease to exist. Then, if there are any objects still controlled by
-    // that player, those objects are exiled." Both run AFTER the first two steps
-    // — the owned-object exiles inside `do_eliminate` and the control-effect end
-    // directly above — which is why this cannot live in `do_eliminate`.
-    remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
-    retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
+            // CR 800.4a, third and fourth steps, in the rule's own order: "Then,
+            // if that player controlled any objects on the stack not represented
+            // by cards, those objects cease to exist. Then, if there are any
+            // objects still controlled by that player, those objects are exiled."
+            // Both run AFTER the first two steps — the owned-object exiles inside
+            // `do_eliminate` and the control-effect end directly above — which is
+            // why this cannot live in `do_eliminate`.
+            remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+            retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
+        }
+        // CR 800.1 + CR 104.1: the departure ended a two-player game. No control
+        // effect ends and nothing leaves the stack or the battlefield.
+        ObjectDeparture::StayWhereTheGameEnded => {}
+    }
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -1675,21 +1729,10 @@ fn exile_owned_objects_on_player_left_game(
                 && !state.battlefield.contains(id)
         })
         .collect();
-    // CR 800.4 + CR 104.1 (issue #11477): in a two-player game, a player leaving
-    // ends the game immediately (CR 104.1). CR 800.4a's departure sweep is a
-    // multiplayer continuation rule ("Unlike two-player games, multiplayer games
-    // can continue after one or more players have left the game", CR 800.4) and
-    // does not dismantle the terminal board state of a two-player game. Battlefield
-    // permanents remain on the battlefield for post-game review, while non-battlefield
-    // zones (hand, library, graveyard, command, stack) are swept.
-    let battlefield_objects: Box<dyn Iterator<Item = crate::types::identifiers::ObjectId>> =
-        if state.players.len() <= 2 {
-            Box::new(std::iter::empty())
-        } else {
-            Box::new(state.battlefield.iter().copied())
-        };
-
-    let mut to_exile: Vec<_> = battlefield_objects
+    let mut to_exile: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
         .chain(
             non_battlefield_zones
                 .into_iter()
@@ -1852,14 +1895,6 @@ fn end_control_effects_for_leaving_players(
     // every object whose control TCE was pruned. evaluate_layers is pure (no events).
     super::layers::mark_layers_full(state);
     super::layers::evaluate_layers(state);
-
-    // CR 800.4 + CR 104.1 (issue #11477): in a two-player game, a player leaving
-    // ends the game immediately (CR 104.1). CR 800.4a's departure sweep is a
-    // multiplayer continuation rule and does not dismantle the terminal board state
-    // of a two-player game, so step 4 does not exile battlefield permanents.
-    if state.players.len() <= 2 {
-        return;
-    }
 
     // CR 800.4a: "if there are any objects still controlled by that player, those
     // objects are exiled" — e.g. an object whose base_controller reverted to a
@@ -2160,10 +2195,18 @@ fn do_eliminate(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) -> RulesExecutionNodeRef {
-    let planar_handoff =
-        crate::game::planechase::prepare_player_left_game_handoff(state, player, leaving_set);
+    // CR 901.10 (which defers to CR 800.4a): the planar controller's handoff
+    // rides the leaver's objects leaving the game, so it happens only when they
+    // do.
+    let planar_handoff = match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            crate::game::planechase::prepare_player_left_game_handoff(state, player, leaving_set)
+        }
+        ObjectDeparture::StayWhereTheGameEnded => None,
+    };
     // CR 603.10 + CR 800.4a: the post-event authority their objects hold, read
     // while the player is still in the game (a departed owner's sources no
     // longer function), for the logical owners their departure interrupts.
@@ -2514,20 +2557,27 @@ fn do_eliminate(
         let _ = state.take_active_spell_resolution();
     }
 
-    // CR 702.106e: first reveal the leaving player's face-down conspiracies to
-    // all players, while they are still in the command zone. This runs even when
-    // the departure ends a two-player game: "At the end of each game, all
-    // face-down conspiracy cards must be revealed to all players."
-    super::conspiracy::reveal_face_down_conspiracies(state, player, events);
-    // CR 800.4a: All objects the player owns leave the game (exiled). Route each
-    // through the zone pipeline under the `PlayerLeftGame` exempt cause — "This
-    // is not a state-based action", and no replacement effect applies to a
-    // player leaving the game, so the consult is skipped while the
-    // unconditional primitive guards still run (PLAN §3).
-    // In two-player games (CR 104.1 vs CR 800.4), battlefield permanents remain
-    // on the battlefield for post-game review, while non-battlefield zones are swept.
-    exile_owned_objects_on_player_left_game(state, player, events);
-    crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
+    match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            // CR 702.106e: first reveal the leaving player's face-down
+            // conspiracies to all players, while they are still in the command
+            // zone.
+            super::conspiracy::reveal_face_down_conspiracies(state, player, events);
+            // CR 800.4a: All objects the player owns leave the game (exiled).
+            // Route each through the zone pipeline under the `PlayerLeftGame`
+            // exempt cause — "This is not a state-based action", and no
+            // replacement effect applies to a player leaving the game, so the
+            // consult is skipped while the unconditional primitive guards still
+            // run (PLAN §3).
+            exile_owned_objects_on_player_left_game(state, player, events);
+            crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
+        }
+        // CR 800.1 + CR 104.1: the departure ends a two-player game, so the
+        // leaver's objects stay in every zone they were in. Their face-down
+        // conspiracies stay in the command zone, and the end-of-game reveal
+        // (CR 702.106e, `end_game`) reveals them once with everyone else's.
+        ObjectDeparture::StayWhereTheGameEnded => {}
+    }
 
     state.auto_pass.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
@@ -2643,8 +2693,10 @@ fn do_eliminate(
     // The archenemy is unique (CR 904.2a), so there is no reassignment — unlike the
     // planar controller. Scheme cards are owned by the archenemy and are locked to
     // the command zone (CR 314.2), so they are dropped as bookkeeping here rather
-    // than routed through the normal owner-leaves zone pipeline.
-    if state.archenemy == Some(player) {
+    // than routed through the normal owner-leaves zone pipeline. CR 800.1: it is
+    // part of the multiplayer departure, so a game that ends with two players
+    // keeps its schemes where they were.
+    if object_departure == ObjectDeparture::LeaveTheGame && state.archenemy == Some(player) {
         state.archenemy = None;
         state.scheme_deck.clear();
         let scheme_ids: Vec<crate::types::identifiers::ObjectId> = state
@@ -5135,10 +5187,10 @@ mod tests {
         assert!(state.exile.contains(&id));
     }
 
-    /// CR 800.4 + CR 104.1 (issue #11477): In a two-player game, a player's
-    /// departure ends the game immediately. CR 800.4a's departure sweep is a
-    /// multiplayer continuation rule and does not run when the game ends, so
-    /// the post-game board review retains the loser's permanents on the battlefield.
+    /// CR 800.1 + CR 104.2a + CR 104.1 (issue #11477): in a game that began with
+    /// two players, a player's departure ends the game, and CR 800.4a (a
+    /// multiplayer rule) does not run, so the loser's permanents stay on the
+    /// battlefield the game ended with.
     #[test]
     fn two_player_elimination_preserves_loser_battlefield_permanents() {
         let mut state = setup_two_player();
@@ -5177,9 +5229,9 @@ mod tests {
         assert!(state.battlefield.contains(&p0_bear));
     }
 
-    /// CR 800.4 + CR 104.1 + CR 104.4a (issue #11477): When both players lose
-    /// simultaneously in a two-player game (draw), both players' permanents remain
-    /// on the battlefield for post-game review rather than being wiped into exile.
+    /// CR 800.1 + CR 104.4a + CR 104.1 (issue #11477): when both players of a
+    /// two-player game lose simultaneously, the game is a draw and both players'
+    /// permanents stay on the battlefield the game ended with.
     #[test]
     fn two_player_simultaneous_loss_preserves_battlefield_permanents() {
         let mut state = setup_two_player();
@@ -5217,8 +5269,9 @@ mod tests {
         assert!(!state.exile.contains(&p0_bear) && !state.exile.contains(&p1_bear));
     }
 
-    /// CR 800.4 + CR 104.1 + CR 104.3a (issue #11477): A concession in a two-player
-    /// game ends the game immediately and preserves the conceding player's battlefield.
+    /// CR 800.1 + CR 104.3a + CR 104.1 (issue #11477): a concession in a
+    /// two-player game ends it, and the conceding player's permanents stay on
+    /// the battlefield.
     #[test]
     fn two_player_concession_preserves_battlefield_permanents() {
         let mut state = setup_two_player();
@@ -5240,6 +5293,144 @@ mod tests {
         ));
         assert!(state.battlefield.contains(&p1_bear));
         assert!(!state.exile.contains(&p1_bear));
+    }
+
+    /// CR 800.1 + CR 104.1 (issue #11477): a departure that ends a two-player
+    /// game runs none of CR 800.4a's steps, in any zone. The leaver's cards stay
+    /// in their hand, library, graveyard, exile and command zone; their spell
+    /// stays on the stack; and the effect giving them control of the winner's
+    /// creature (Act of Treason: "Gain control of target creature until end of
+    /// turn.") does not end, so that creature stays under the leaver's control.
+    ///
+    /// REVERT-FAILING: running any CR 800.4a step in a duel moves one of these
+    /// objects or reverts the stolen creature to its owner.
+    #[test]
+    fn two_player_departure_runs_no_cr800_4a_step_in_any_zone() {
+        use crate::types::ability::{ContinuousModification, Duration, TargetFilter};
+
+        let mut state = setup_two_player();
+        let leaver = PlayerId(1);
+        let winner = PlayerId(0);
+        let owned: Vec<(ObjectId, Zone)> = [
+            Zone::Battlefield,
+            Zone::Hand,
+            Zone::Library,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Command,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, zone)| {
+            let id = create_object(
+                &mut state,
+                CardId(10 + index as u64),
+                leaver,
+                format!("Leaver {zone:?} Card"),
+                zone,
+            );
+            (id, zone)
+        })
+        .collect();
+        let spell = create_object(
+            &mut state,
+            CardId(20),
+            leaver,
+            "Leaver Spell".to_string(),
+            Zone::Stack,
+        );
+        state.stack.push_back(StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: leaver,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(20),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let stolen = create_object(
+            &mut state,
+            CardId(30),
+            winner,
+            "Winner's Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state.add_transient_continuous_effect(
+            stolen,
+            leaver,
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificObject { id: stolen },
+            vec![ContinuousModification::ChangeController],
+            None,
+        );
+        super::super::layers::mark_layers_full(&mut state);
+        super::super::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            state.objects[&stolen].controller, leaver,
+            "reach: the leaver controls the winner's creature"
+        );
+        let control_effects = state.transient_continuous_effects.len();
+
+        concede(&mut state, leaver);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        for (id, zone) in owned {
+            assert_eq!(
+                state.objects[&id].zone, zone,
+                "the leaver's {zone:?} card stays where the game ended"
+            );
+        }
+        assert!(state.battlefield.contains(&stolen));
+        assert!(state.stack.iter().any(|entry| entry.id == spell));
+        assert_eq!(state.objects[&spell].zone, Zone::Stack);
+        assert_eq!(
+            state.transient_continuous_effects.len(),
+            control_effects,
+            "no control effect ends"
+        );
+        assert_eq!(
+            state.objects[&stolen].controller, leaver,
+            "the stolen creature stays under the control it had when the game ended"
+        );
+    }
+
+    /// CR 800.1 + CR 800.4a: a game that began with three players is a
+    /// multiplayer game to its end, so the departure that leaves one player
+    /// standing still takes the leaver's objects out of the game.
+    #[test]
+    fn multiplayer_final_departure_still_runs_cr800_4a() {
+        let mut state = setup_three_player();
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let mut events = Vec::new();
+        eliminate_player(&mut state, PlayerId(2), LossReason::Conceded, &mut events);
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: two players remain after the first departure"
+        );
+
+        eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(!state.battlefield.contains(&bear));
+        assert!(state.exile.contains(&bear));
     }
 
     #[test]

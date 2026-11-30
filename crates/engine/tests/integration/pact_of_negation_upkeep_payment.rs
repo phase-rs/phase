@@ -260,9 +260,15 @@ fn pact_of_negation_loses_the_game_when_upkeep_cost_goes_unpaid() {
         "P0 must lose the game when the deferred {{3}}{{U}}{{U}} cost goes unpaid, got {:?}",
         runner.state().waiting_for
     );
-    // CR 800.4a: losing P0 leaves the game, so every card P0 owns — including
-    // the already-resolved Pact in its graveyard — leaves the game as well.
-    assert_eq!(runner.state().objects[&pact].zone, Zone::Exile);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) },
+        "CR 104.2a: P1 wins once P0 has left the two-player game"
+    );
+    // CR 800.1 + CR 104.1: P0's loss ends this two-player game, so CR 800.4a
+    // (a multiplayer rule) moves none of P0's cards: the resolved Pact stays in
+    // P0's graveyard.
+    assert_eq!(runner.state().objects[&pact].zone, Zone::Graveyard);
     assert!(runner.state().delayed_triggers.is_empty());
 }
 
