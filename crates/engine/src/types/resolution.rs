@@ -5786,6 +5786,22 @@ impl ResolutionStack {
         let mut direct_choice_count = 0;
         let mut buried_direct_choice = None;
         for (index, frame) in self.frames.iter().enumerate() {
+            if let ResolutionFrame::RepeatFor(repeat) = frame {
+                if repeat.staged_copies.as_ref().is_some_and(|copies| {
+                    repeat.total_iterations != repeat.tracked_members.len()
+                        || repeat.next_iteration > repeat.total_iterations
+                        || copies.len() > repeat.next_iteration
+                        || !matches!(
+                            repeat.ability.effect,
+                            crate::types::ability::Effect::CopySpell { .. }
+                        )
+                }) {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy batch cursor or template".into(),
+                    });
+                }
+            }
             // CR 603.2c: an owner with no linked component child above it has
             // been handed everything it collected before a departure, so each
             // such record names one of its own occurrences. (A linked child's
@@ -12213,6 +12229,7 @@ mod tests {
                 next_iteration: 0,
                 total_iterations: 0,
                 order_fixed: None,
+                staged_copies: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());

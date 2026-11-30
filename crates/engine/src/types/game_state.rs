@@ -4569,7 +4569,7 @@ mod player_scope_tail_serde_tests {
 /// Drained by `drain_pending_continuation` after the per-iteration
 /// `pending_continuation` chain fully drains. Each resumed iteration may
 /// itself pause and re-stash this struct (recursive drive).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRepeatIteration {
     pub ability: Box<crate::types::ability::ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4595,6 +4595,17 @@ pub struct PendingRepeatIteration {
         alias = "copy_order_fixed"
     )]
     pub order_fixed: Option<usize>,
+    /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_copies: Option<Vec<StagedSpellCopy>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StagedSpellCopy {
+    pub(crate) entry: StackEntry,
+    pub(crate) object: Option<Box<GameObject>>,
+    pub(crate) original_id: ObjectId,
+    pub(crate) copied_trigger_firing: Option<TriggerFiring>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -39025,6 +39036,18 @@ impl GameState {
     /// stack top.
     pub fn active_repeat_for(&self) -> Option<&PendingRepeatIteration> {
         self.resolution_stack.active_repeat_for()
+    }
+
+    /// CR 707.10c + CR 702.16b: targets are chosen using the copy's source
+    /// characteristics before it enters the stack. Only source reads use
+    /// this projection; zone membership and target enumeration stay live.
+    pub(crate) fn targeting_source_object(&self, source_id: ObjectId) -> Option<&GameObject> {
+        self.objects.get(&source_id).or_else(|| {
+            let copy = self.active_repeat_for()?.staged_copies.as_ref()?.last()?;
+            copy.object
+                .as_deref()
+                .filter(|object| object.id == source_id)
+        })
     }
 
     /// Mutably accesses only the active repeat-for iteration frame.
@@ -76109,6 +76132,7 @@ mod restored_exact_attack_authority_tests {
                     next_iteration: 0,
                     total_iterations: 1,
                     order_fixed: None,
+                    staged_copies: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),

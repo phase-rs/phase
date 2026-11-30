@@ -3,7 +3,8 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, MemberOrderPurpose, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::keywords::{Keyword, ProtectionTarget};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 
 const DISPLAY: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
@@ -17,7 +18,9 @@ struct Board {
     bolt: ObjectId,
     shock: ObjectId,
     creature: ObjectId,
+    silver_knight: ObjectId,
     counters: [ObjectId; 2],
+    bell: ObjectId,
 }
 
 fn spell(
@@ -91,6 +94,20 @@ fn board(with_staff: bool) -> Board {
         )
     });
     let creature = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+    let silver_knight = scenario
+        .add_creature(P1, "Silver Knight", 2, 2)
+        .from_oracle_text_with_keywords(
+            &["first strike", "protection"],
+            "First strike, protection from red",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White; 2],
+            generic: 0,
+        })
+        .id();
+    let bell = scenario
+        .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
+        .id();
     if with_staff {
         scenario.add_artifact_from_oracle(P0, "Twinning Staff", STAFF);
     }
@@ -109,7 +126,9 @@ fn board(with_staff: bool) -> Board {
         bolt,
         shock,
         creature,
+        silver_knight,
         counters,
+        bell,
     }
 }
 
@@ -129,6 +148,20 @@ fn cast_display(
     eligible: &[ObjectId],
     selected: &[ObjectId],
 ) {
+    begin_display(runner, display, eligible);
+    runner
+        .act(GameAction::SelectTargets {
+            targets: selected.iter().copied().map(TargetRef::Object).collect(),
+        })
+        .expect("announce Display of Power's targets");
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.id),
+        Some(display)
+    );
+    assert_priority(runner);
+}
+
+fn begin_display(runner: &mut GameRunner, display: ObjectId, eligible: &[ObjectId]) {
     let card_id = runner.state().objects[&display].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -157,16 +190,6 @@ fn cast_display(
             .iter()
             .all(|id| slot.legal_targets.contains(&TargetRef::Object(*id))));
     }
-    runner
-        .act(GameAction::SelectTargets {
-            targets: selected.iter().copied().map(TargetRef::Object).collect(),
-        })
-        .expect("announce Display of Power's targets");
-    assert_eq!(
-        runner.state().stack.last().map(|entry| entry.id),
-        Some(display)
-    );
-    assert_priority(runner);
 }
 
 fn resolve_display(runner: &mut GameRunner, display: ObjectId) {
@@ -380,4 +403,175 @@ fn twinning_staff_adds_one_copy_per_selected_source() {
         ],
     );
     finish(&mut b.runner);
+}
+
+#[test]
+fn announcement_rejects_duplicate_spells_and_activated_abilities() {
+    let mut b = board(false);
+    b.runner.cast(b.divination).commit();
+    b.runner.cast(b.bolt).target_player(P1).commit();
+    b.runner
+        .act(GameAction::ActivateAbility {
+            source_id: b.bell,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Ghoulcaller's Bell");
+    let entry = b
+        .runner
+        .state()
+        .stack
+        .back()
+        .expect("Bell ability on stack");
+    assert!(matches!(
+        entry.kind,
+        engine::types::game_state::StackEntryKind::ActivatedAbility { .. }
+    ));
+    let bell_ability = entry.id;
+
+    begin_display(&mut b.runner, b.display, &[b.divination, b.bolt]);
+    // CR 115.3 + CR 601.2c: one spell per target, and only spells qualify.
+    for invalid in [[b.bolt, b.bolt], [b.bolt, bell_ability]] {
+        assert!(b
+            .runner
+            .act(GameAction::SelectTargets {
+                targets: invalid.into_iter().map(TargetRef::Object).collect(),
+            })
+            .is_err());
+        assert!(matches!(
+            b.runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+    }
+    b.runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(b.bolt), TargetRef::Object(b.divination)],
+        })
+        .expect("two distinct instant or sorcery spells are legal targets");
+    assert_priority(&b.runner);
+    assert_eq!(
+        b.runner.state().stack.back().map(|entry| entry.id),
+        Some(b.display)
+    );
+}
+
+fn check_staged_copy_retarget(restore: bool) {
+    let mut b = board(false);
+    cast_originals(&mut b);
+    let counter = b.counters[0];
+    b.runner.cast(counter).target_object(b.divination).commit();
+    cast_display(
+        &mut b.runner,
+        b.display,
+        &[b.divination, b.bolt, b.shock, counter],
+        &[counter, b.bolt],
+    );
+    resolve_display(&mut b.runner, b.display);
+    choose_copy(&mut b.runner, &[b.bolt, counter], b.bolt);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: bolt_copy,
+        ref target_slots,
+        ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected Lightning Bolt copy retarget");
+    };
+    // CR 702.16b: the copy's red color still excludes Silver Knight.
+    assert!(b.runner.state().objects[&b.silver_knight]
+        .keywords
+        .contains(&Keyword::Protection(ProtectionTarget::Color(
+            ManaColor::Red
+        ),),));
+    assert!(target_slots[0]
+        .legal_alternatives
+        .contains(&TargetRef::Player(P0)));
+    assert!(!target_slots[0]
+        .legal_alternatives
+        .contains(&TargetRef::Object(b.silver_knight)));
+    retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
+    if restore {
+        let saved = serde_json::to_string(b.runner.state()).expect("serialize staged copies");
+        b.runner = GameRunner::from_state(
+            serde_json::from_str(&saved).expect("restore the pending Counterspell copy prompt"),
+        );
+    }
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: counter_copy,
+        ref target_slots,
+        can_keep_rest,
+        ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected Counterspell copy retarget");
+    };
+    let [slot] = target_slots.as_slice() else {
+        panic!("Counterspell has one target");
+    };
+    assert_eq!(slot.current, Some(TargetRef::Object(b.divination)));
+    assert!(can_keep_rest);
+    assert!(slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(b.shock)));
+    // CR 608.2f + CR 707.10c: neither copy is on the stack while targets are chosen.
+    assert!(copies(&b.runner).is_empty());
+    assert!(!slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(bolt_copy)));
+    assert!(b
+        .runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bolt_copy)),
+        })
+        .is_err());
+
+    let target = if restore {
+        retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
+        b.divination
+    } else {
+        retarget(
+            &mut b.runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(b.shock)),
+            },
+        );
+        b.shock
+    };
+    // CR 405.3: publish the complete batch in the selected bottom-to-top order.
+    assert_priority(&b.runner);
+    assert_eq!(
+        b.runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [
+            b.divination,
+            b.bolt,
+            b.shock,
+            counter,
+            bolt_copy,
+            counter_copy
+        ],
+    );
+    assert_eq!(
+        copies(&b.runner),
+        [
+            ("Lightning Bolt", vec![TargetRef::Object(b.creature)]),
+            ("Counterspell", vec![TargetRef::Object(target)]),
+        ],
+    );
+    finish(&mut b.runner);
+}
+
+#[test]
+fn counterspell_copy_cannot_target_a_sibling_bolt_copy() {
+    check_staged_copy_retarget(false);
+}
+
+#[test]
+fn staged_copies_survive_restoring_a_retarget_prompt() {
+    check_staged_copy_retarget(true);
 }

@@ -2181,7 +2181,7 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     // `source_controller`, mirroring the plain-hexproof arm above; CR 702.11e's
     // IgnoreHexproof carve-out is creature-scoped and does not apply here.
     if crate::game::players::is_opponent(state, player_id, source_controller) {
-        if let Some(source_obj) = state.objects.get(&source_id) {
+        if let Some(source_obj) = state.targeting_source_object(source_id) {
             if player_has_hexproof_from(state, player_id, source_obj) {
                 return true;
             }
@@ -2221,7 +2221,7 @@ pub fn player_protection_from_with_source_name(
     player_protection_from_object_with_source_name(
         state,
         player_id,
-        source.and_then(|id| state.objects.get(&id)),
+        source.and_then(|id| state.targeting_source_object(id)),
         source_name,
     )
 }

@@ -59,8 +59,13 @@ pub(crate) enum CopyWalkStep {
     Complete(Vec<RetargetPick>),
 }
 
-fn copy_stack_index(state: &GameState, copy_id: ObjectId) -> Option<usize> {
-    state.stack.iter().position(|entry| entry.id == copy_id)
+/// Only the latest staged entry can own the active retarget walk.
+pub(crate) fn staged_copy(
+    state: &GameState,
+    copy_id: ObjectId,
+) -> Option<&crate::types::game_state::StackEntry> {
+    let copy = state.active_repeat_for()?.staged_copies.as_ref()?.last()?;
+    (copy.entry.id == copy_id).then_some(&copy.entry)
 }
 
 /// The copy's spell ability. `Err` when the copy is no longer on the stack;
@@ -120,7 +125,9 @@ pub(crate) fn copy_retarget_search(
     state: &GameState,
     copy_id: ObjectId,
 ) -> Option<RetargetSearch<'_>> {
-    RetargetSearch::for_stack_entry(state, copy_stack_index(state, copy_id)?)
+    let entry = staged_copy(state, copy_id)
+        .or_else(|| state.stack.iter().find(|entry| entry.id == copy_id))?;
+    RetargetSearch::for_entry(state, entry)
 }
 
 /// Build the prompt (or completion) for `walk` with decided prefix `picks`.
@@ -621,9 +628,9 @@ pub(crate) fn walk_of(waiting_for: &WaitingFor) -> Option<(CopyWalk, Vec<Retarge
     ))
 }
 
-/// CR 707.10c: open the "may choose new targets" walk for a copy already on
-/// the stack. Returns whether a prompt was armed: `false` when the copy has no
-/// addressed position (B5: the chain census, not the root's `targets`, decides).
+/// CR 707.10c: open the "may choose new targets" walk for a live or staged
+/// copy. Returns whether a prompt was armed, using the chain's addressed
+/// positions to determine whether the copy has targets.
 pub(crate) fn open_copy_retarget_walk(
     state: &mut GameState,
     player: PlayerId,
@@ -707,9 +714,11 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
         paradigm_remaining_offers: paradigm_remaining_offers.clone(),
         mode,
     };
-    if copy_ability(state, walk.copy_id).is_err() {
+    if copy_ability(state, walk.copy_id).is_err()
+        && !(mode == CopyChoiceMode::Retarget && staged_copy(state, walk.copy_id).is_some())
+    {
         return Err(malformed(format!(
-            "copy target walk names {:?}, which is not a copy on the stack",
+            "copy target walk names {:?}, which is neither a live nor an active staged copy",
             walk.copy_id
         )));
     }

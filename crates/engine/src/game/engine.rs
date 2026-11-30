@@ -11351,9 +11351,9 @@ pub(crate) fn advance_copy_walk(
 
 /// CR 707.10c: Finalize a `CopyRetarget` walk — write the validated copy
 /// ability (the retarget validator's result, or the production announcement
-/// assignment) back onto the copy's stack entry, emit `EffectResolved`, hand
-/// priority back to the chooser, and drain any pending continuation queued
-/// during resolution.
+/// assignment) back to the entry. A staged copy resumes its batch, which
+/// publishes the copy and completion together. A live copy completes here
+/// and resumes any pending continuation.
 fn finalize_copy_walk(
     state: &mut GameState,
     walk: &effects::copy_choice::CopyWalk,
@@ -11363,6 +11363,25 @@ fn finalize_copy_walk(
     // CR 707.10c + CR 115.7d + CR 115.7e: the final set is checked as a whole
     // before anything is written; a violation rejects the submission atomically.
     let post = effects::copy_choice::finalized_copy_ability(state, walk, picks)?;
+    if walk.mode == crate::types::game_state::CopyChoiceMode::Retarget
+        && effects::copy_choice::staged_copy(state, walk.copy_id).is_some()
+    {
+        let entry = &mut state
+            .active_repeat_for_mut()
+            .and_then(|frame| frame.staged_copies.as_mut())
+            .and_then(|copies| copies.last_mut())
+            .expect("active staged copy")
+            .entry;
+        if let Some((post, ability)) = post.zip(entry.ability_mut()) {
+            *ability = post;
+        }
+        state.waiting_for = WaitingFor::Priority {
+            player: walk.player,
+        };
+        state.priority_player = walk.player;
+        return resume_pending_continuation_if_priority(state, events);
+    }
+
     if let Some((post, ability)) = post.zip(
         state
             .stack
@@ -18360,8 +18379,6 @@ fn check_debug_action_access(state: &GameState, actor: PlayerId) -> Result<(), E
 /// (`validate_retarget_submission`), independent of who submits it.
 #[derive(Clone, Copy)]
 pub(crate) struct RetargetProposal<'a> {
-    pub(crate) stack_entry_index: usize,
-    pub(crate) stack_entry_id: Option<ObjectId>,
     pub(crate) scope: &'a RetargetScope,
     pub(crate) current_targets: &'a [TargetRef],
     pub(crate) slots: &'a [RetargetSlotAddress],
@@ -18394,21 +18411,23 @@ fn apply_retarget(
 ) -> Result<WaitingFor, EngineError> {
     let player = submission.player;
     let stack_entry_index = submission.stack_entry_index;
-    if submission.stack_entry_id.is_some_and(|expected| {
-        state
-            .stack
-            .get(stack_entry_index)
-            .is_none_or(|entry| entry.id != expected)
-    }) {
+    let Some(entry) = state.stack.get(stack_entry_index) else {
+        return Err(EngineError::InvalidAction(
+            "Invalid stack entry index for retargeting".into(),
+        ));
+    };
+    if submission
+        .stack_entry_id
+        .is_some_and(|expected| entry.id != expected)
+    {
         return Err(EngineError::InvalidAction(
             "Retarget prompt no longer refers to the selected stack entry".into(),
         ));
     }
     let mutated = validate_retarget_submission(
         state,
+        entry,
         &RetargetProposal {
-            stack_entry_index,
-            stack_entry_id: submission.stack_entry_id,
             scope: submission.scope,
             current_targets: submission.current_targets,
             slots: submission.slots,
@@ -18580,11 +18599,10 @@ fn apply_choose_objects_selection(
 /// response is offered that the reducer would reject.
 pub(crate) fn validate_retarget_submission(
     state: &GameState,
+    entry: &StackEntry,
     proposal: &RetargetProposal<'_>,
-) -> Result<crate::types::ability::ResolvedAbility, EngineError> {
+) -> Result<ResolvedAbility, EngineError> {
     let RetargetProposal {
-        stack_entry_index,
-        stack_entry_id,
         scope,
         current_targets,
         slots,
@@ -18592,17 +18610,6 @@ pub(crate) fn validate_retarget_submission(
         legal_new_targets,
         new_targets,
     } = *proposal;
-
-    let Some(entry) = state.stack.get(stack_entry_index) else {
-        return Err(EngineError::InvalidAction(
-            "Invalid stack entry index for retargeting".to_string(),
-        ));
-    };
-    if stack_entry_id.is_some_and(|expected| entry.id != expected) {
-        return Err(EngineError::InvalidAction(
-            "Retarget prompt no longer refers to the selected stack entry".to_string(),
-        ));
-    }
     let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
         state, entry,
     ));
@@ -18647,20 +18654,14 @@ pub(crate) fn validate_retarget_submission(
     let effective_pools: &[Vec<TargetRef>] = if !slot_pools.is_empty() {
         slot_pools
     } else {
-        derived_pools = match state
-            .stack
-            .get(stack_entry_index)
-            .and_then(|entry| entry.ability().map(|ability| (entry, ability)))
-        {
-            Some((entry, stack_ability)) => {
-                crate::game::effects::change_targets::derive_slot_pools(
-                    state,
-                    entry,
-                    stack_ability,
-                    &derived,
-                    trigger_context,
-                )
-            }
+        derived_pools = match entry.ability() {
+            Some(stack_ability) => crate::game::effects::change_targets::derive_slot_pools(
+                state,
+                entry,
+                stack_ability,
+                &derived,
+                trigger_context,
+            ),
             None => Vec::new(),
         };
         // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review finding
@@ -18893,11 +18894,8 @@ pub(crate) fn validate_retarget_submission(
     // LEGAL before must still be legal, and every CHANGED slot whose filter
     // reads another declared slot must be legal for the edited referent. A
     // slot ALREADY illegal stays accepted (CR 115.7d first clause).
-    let pool_controller = crate::game::effects::change_targets::retarget_pool_controller(
-        state,
-        &state.stack[stack_entry_index],
-        &mutated,
-    );
+    let pool_controller =
+        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     let changed = |j: usize| {
         derived.get(j).is_some_and(|binding| {
             written

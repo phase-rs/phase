@@ -396,7 +396,11 @@ fn source_projection_name<'a>(
                 .unwrap_or(latched.lki.name.as_str())
             }
         })
-        .or_else(|| state.objects.get(&source_id).map(|obj| obj.name.as_str()))
+        .or_else(|| {
+            state
+                .targeting_source_object(source_id)
+                .map(|obj| obj.name.as_str())
+        })
         .or_else(|| {
             state
                 .lki_by_incarnation
@@ -4958,8 +4962,7 @@ impl<'a> BattlefieldTargetingSource<'a> {
             controller,
             stack_ability_controller: None,
             characteristics: state
-                .objects
-                .get(&id)
+                .targeting_source_object(id)
                 .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
             name,
             ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
