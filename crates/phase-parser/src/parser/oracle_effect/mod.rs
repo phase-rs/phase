@@ -68077,7 +68077,7 @@ mod token_population_walk_tests {
         assert!(is_stop(&token_tail), "a Token tail stops the walk too");
     }
 
-    /// Decision 3 (CR 111.1 + CR 608.2c): a folded token list with an attached
+    /// CR 111.1 + CR 608.2c: a folded token list with an attached
     /// member is not a "those tokens" producer. Real card: The Companion of
     /// the Wilds ("When The Companion of the Wilds enters the battlefield,
     /// create a Food token, a 1/1 black Rat creature token with "This creature

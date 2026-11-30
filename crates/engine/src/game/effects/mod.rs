@@ -43414,13 +43414,13 @@ mod tests {
     /// node between the instruction and the reader (a non-token node or
     /// another token instruction, whatever the link) ends it, and a token
     /// that itself iterates a population is the consumer.
-    /// Synthetic chain: no printed card has this shape (Step 0.5 census at
-    /// c6dd3d842: the only Token nodes followed by a tracked-set reader are
-    /// Liberated Livestock's and Culmination of Studies', both with the reader
-    /// as the Token node's direct sub); nearest printed card Liberated
-    /// Livestock (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior
-    /// pinned is the absence of the removed multi-node path, so no printed
-    /// card's behavior rests on the fixture.
+    /// Synthetic chain: no printed card has this shape (in the card data, the
+    /// only Token nodes followed by a tracked-set reader are Liberated
+    /// Livestock's and Culmination of Studies', both with the reader as the
+    /// Token node's direct sub); nearest printed card Liberated Livestock
+    /// (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior pinned is
+    /// adjacency (a creation's population reaches only its direct sub), so no
+    /// printed card's behavior rests on the fixture.
     #[test]
     fn token_run_consumer_is_the_adjacent_population_reader() {
         let consumer = livestock_consumer_node(TrackedSetId(0));
@@ -43493,19 +43493,19 @@ mod tests {
         crate::game::quantity::object_count_matching_ids(state, filter, &ctx, consumer.source_id)
     }
 
-    /// U2-u3: CR 608.2c — the run head rewrites the sentinel on every outcome,
+    /// U2-u3: CR 608.2c — the token instruction rewrites the sentinel on every outcome,
     /// an empty and a paused creation included, so the consumer never falls
     /// back to the chain's set or an earlier resolution's
     /// (`targeting::resolve_tracked_set_id`'s ladder); a delivered head's set
     /// holds the ledger. A Token head whose consumer is already bound changes
     /// nothing.
-    /// Synthetic chain: no printed card has this shape (Step 0.5 census at
-    /// c6dd3d842: the only Token nodes followed by a tracked-set reader are
-    /// Liberated Livestock's and Culmination of Studies', both with the reader
-    /// as the Token node's direct sub); nearest printed card Liberated
-    /// Livestock (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior
-    /// pinned is the absence of the removed multi-node path, so no printed
-    /// card's behavior rests on the fixture.
+    /// Synthetic chain: no printed card has this shape (in the card data, the
+    /// only Token nodes followed by a tracked-set reader are Liberated
+    /// Livestock's and Culmination of Studies', both with the reader as the
+    /// Token node's direct sub); nearest printed card Liberated Livestock
+    /// (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior pinned is
+    /// adjacency (a creation's population reaches only its direct sub), so no
+    /// printed card's behavior rests on the fixture.
     #[test]
     fn token_run_head_never_leaves_the_sentinel_unbound() {
         let run = chain_of(
@@ -43589,13 +43589,13 @@ mod tests {
     /// U2-u4: CR 608.2c — the resume join adds the ledger only to a bound
     /// population at the parked head itself (the consumer of the paused
     /// creation); a parked chain headed by a Token node joins nothing.
-    /// Synthetic chain: no printed card has this shape (Step 0.5 census at
-    /// c6dd3d842: the only Token nodes followed by a tracked-set reader are
-    /// Liberated Livestock's and Culmination of Studies', both with the reader
-    /// as the Token node's direct sub); nearest printed card Liberated
-    /// Livestock (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior
-    /// pinned is the absence of the removed multi-node path, so no printed
-    /// card's behavior rests on the fixture.
+    /// Synthetic chain: no printed card has this shape (in the card data, the
+    /// only Token nodes followed by a tracked-set reader are Liberated
+    /// Livestock's and Culmination of Studies', both with the reader as the
+    /// Token node's direct sub); nearest printed card Liberated Livestock
+    /// (`LIVESTOCK_TEXT`, verbatim Oracle), CR 608.2c. The behavior pinned is
+    /// adjacency (a creation's population reaches only its direct sub), so no
+    /// printed card's behavior rests on the fixture.
     #[test]
     fn token_population_join_reads_only_a_bound_run() {
         let mut state = GameState::new_two_player(42);
