@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { motion, Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { create } from "zustand";
 
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
@@ -160,6 +161,10 @@ export function ReorderableTopChoice({
 
 type LibraryArrangementChoice = Extract<WaitingFor, { type: "LibraryTopArrangement" }>;
 
+// A concession can replace the modal and rotate the interaction ID while the
+// previous response is pending. Scope the lock to the game's arrangement flow.
+const usePendingLibraryArrangements = create<ReadonlySet<number>>(() => new Set());
+
 export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
@@ -172,8 +177,8 @@ export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementC
   const [arrangements, setArrangements] = useState(() =>
     data.sets.map(({ holder, cards }) => ({ holder, top: cards, bottom: [] as ObjectId[] })),
   );
-  const submissionInFlight = useRef(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const session = useGameStore((s) => s.gameSessionGeneration);
+  const isSubmitting = usePendingLibraryArrangements((pending) => pending.has(session));
 
   function reorder(holder: number, pile: "top" | "bottom", order: ObjectId[]) {
     setArrangements((current) =>
@@ -194,16 +199,19 @@ export function LibraryTopArrangementModal({ data }: { data: LibraryArrangementC
   }
 
   function confirm() {
-    if (submissionInFlight.current) return;
+    const pending = usePendingLibraryArrangements.getState();
+    if (pending.has(session)) return;
     if (interactionId) {
-      submissionInFlight.current = true;
-      setIsSubmitting(true);
+      usePendingLibraryArrangements.setState(new Set(pending).add(session), true);
       void dispatchInteraction({
         interactionId,
         response: { type: "libraryTopArrangement", data: { arrangements } },
       }).catch(() => undefined).finally(() => {
-        submissionInFlight.current = false;
-        setIsSubmitting(false);
+        usePendingLibraryArrangements.setState((current) => {
+          const remaining = new Set(current);
+          remaining.delete(session);
+          return remaining;
+        }, true);
       });
     } else {
       void dispatch({ type: "ArrangeLibraryTop", data: { arrangements } });
