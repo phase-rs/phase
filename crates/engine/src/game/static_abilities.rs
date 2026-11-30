@@ -337,6 +337,14 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
         StaticMode::UntapsDuringEachOtherPlayersUntapStep,
         handle_rule_mod,
     );
+    // CR 504.1 + CR 113.6: DrawsDuringEachOpponentsDrawStep — draw during each
+    // opponent's draw step (Teferi, Who Slows the Sunset emblem). Runtime
+    // enforcement is in turns.rs::execute_draw, which queues opponents in APNAP
+    // order to draw during the draw step's turn-based action.
+    registry.insert(
+        StaticMode::DrawsDuringEachOpponentsDrawStep,
+        handle_rule_mod,
+    );
 
     // CR 614.1d: Zone-based restriction handlers.
     // Enforcement happens in zones.rs (CantEnterBattlefieldFrom) and casting.rs (CantCastFrom),

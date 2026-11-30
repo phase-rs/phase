@@ -2689,6 +2689,13 @@ pub enum StaticMode {
     /// player's normal untap, scanning the battlefield for this variant on
     /// permanents whose controller != active_player.
     UntapsDuringEachOtherPlayersUntapStep,
+    /// CR 504.1 + CR 113.6: Continuous static that causes the player (its
+    /// controller) to draw a card during each opponent's draw step.
+    /// Canonical card: Teferi, Who Slows the Sunset emblem ("You draw a card
+    /// during each opponent's draw step.").
+    /// Runtime: `turns::execute_draw` queues opponents in APNAP order after the
+    /// active player/team to draw during the draw step's turn-based action.
+    DrawsDuringEachOpponentsDrawStep,
     /// CR 502.3: "Players can't untap more than `max` `filter` during their
     /// untap steps." A continuous restriction on the untap turn-based action:
     /// while any source with this static is on the battlefield, the active
@@ -2891,6 +2898,7 @@ pub enum StaticModeKind {
     CanBlockShadow,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
+    DrawsDuringEachOpponentsDrawStep,
     MaxUntapPerType,
     EntersWithAdditionalCounters,
     CountersCantBeRemoved,
@@ -3073,6 +3081,9 @@ impl StaticMode {
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
             }
+            StaticMode::DrawsDuringEachOpponentsDrawStep => {
+                StaticModeKind::DrawsDuringEachOpponentsDrawStep
+            }
             StaticMode::MaxUntapPerType { .. } => StaticModeKind::MaxUntapPerType,
             StaticMode::EntersWithAdditionalCounters { .. } => {
                 StaticModeKind::EntersWithAdditionalCounters
@@ -3219,6 +3230,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOpponentsDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3608,6 +3620,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOpponentsDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -4096,6 +4109,9 @@ impl fmt::Display for StaticMode {
             StaticMode::AssignNoCombatDamage => write!(f, "AssignNoCombatDamage"),
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
+            }
+            StaticMode::DrawsDuringEachOpponentsDrawStep => {
+                write!(f, "DrawsDuringEachOpponentsDrawStep")
             }
             // CR 502.3: Debug format, one-way (mirrors BlockRestriction). The
             // `filter` carries a TargetFilter, so no from_str reconstruction.
@@ -4642,6 +4658,7 @@ impl FromStr for StaticMode {
             "UntapsDuringEachOtherPlayersUntapStep" => {
                 StaticMode::UntapsDuringEachOtherPlayersUntapStep
             }
+            "DrawsDuringEachOpponentsDrawStep" => StaticMode::DrawsDuringEachOpponentsDrawStep,
             // CR 701.38d: "While voting, you may vote an additional time."
             "GrantsExtraVote" => StaticMode::GrantsExtraVote,
             // CR 701.55c: "If an opponent would face a villainous choice, they
@@ -5353,6 +5370,14 @@ mod tests {
         assert_eq!(
             StaticMode::GrantsExtraVillainousChoice.to_string(),
             "GrantsExtraVillainousChoice"
+        );
+        assert_eq!(
+            StaticMode::from_str("DrawsDuringEachOpponentsDrawStep").unwrap(),
+            StaticMode::DrawsDuringEachOpponentsDrawStep
+        );
+        assert_eq!(
+            StaticMode::DrawsDuringEachOpponentsDrawStep.to_string(),
+            "DrawsDuringEachOpponentsDrawStep"
         );
     }
 

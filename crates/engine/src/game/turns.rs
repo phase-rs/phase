@@ -3187,8 +3187,9 @@ fn execute_seedborn_statics(state: &mut GameState, events: &mut Vec<GameEvent>, 
 
     // Collect (source_id, source_controller, affected_filter) tuples up-front
     // so we don't borrow `state` mutably while iterating statics.
+    // CR 114.4: `game_active_statics` admits battlefield permanents plus command-zone emblems.
     let seedborn_pulls: Vec<(ObjectId, PlayerId, TargetFilter)> =
-        super::functioning_abilities::battlefield_active_statics(state)
+        super::functioning_abilities::game_active_statics(state)
             .filter(|(_, def)| {
                 matches!(def.mode, StaticMode::UntapsDuringEachOtherPlayersUntapStep)
             })
@@ -3298,6 +3299,25 @@ pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Optio
             state
                 .pending_team_draw_step
                 .extend(super::players::teammates(state, state.active_player));
+        }
+
+        // CR 504.1 + CR 101.4 + CR 113.6: Continuous statics granting draws during
+        // an opponent's draw step (Teferi, Who Slows the Sunset emblem).
+        // Evaluated in APNAP order after the active team's turn-based draws.
+        let active_player = state.active_player;
+        for player in super::players::apnap_order(state) {
+            if !super::players::is_opponent(state, player, active_player) {
+                continue;
+            }
+            let draw_count = super::functioning_abilities::game_active_statics(state)
+                .filter(|(obj, def)| {
+                    obj.controller == player
+                        && matches!(def.mode, StaticMode::DrawsDuringEachOpponentsDrawStep)
+                })
+                .count();
+            for _ in 0..draw_count {
+                state.pending_team_draw_step.push(player);
+            }
         }
     }
     drain_pending_team_draw_step(state, events)

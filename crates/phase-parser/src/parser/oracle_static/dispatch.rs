@@ -323,15 +323,51 @@ fn parse_each_other_players_untap_step_suffix(input: &str) -> OracleResult<'_, (
         (),
         all_consuming((
             space1,
-            alt((
-                tag("during each other player's untap step"),
-                tag("during each other player\u{2019}s untap step"),
-            )),
+            tag("during each "),
+            alt((tag("other player"), tag("opponent"))),
+            alt((tag("'s"), tag("\u{2019}s"))),
+            tag(" untap step"),
             opt(tag(".")),
             space0,
         )),
     )
     .parse(input)
+}
+
+fn parse_draws_during_each_opponents_draw_step_nom(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("you draw a card during each opponent"),
+            alt((tag("'s"), tag("\u{2019}s"))),
+            tag(" draw step"),
+            opt(tag(".")),
+            space0,
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 504.1 + CR 113.6: Single authority for the opponent draw step static —
+/// "you draw a card during each opponent's draw step" (Teferi, Who Slows the Sunset emblem).
+/// Runtime integration lives in `turns::execute_draw`.
+fn parse_draws_during_each_opponents_draw_step(
+    tp: &TextPair<'_>,
+    description: &str,
+) -> Option<StaticDefinition> {
+    if nom_on_lower(
+        tp.original,
+        tp.lower,
+        parse_draws_during_each_opponents_draw_step_nom,
+    )
+    .is_some()
+    {
+        return Some(
+            StaticDefinition::new(StaticMode::DrawsDuringEachOpponentsDrawStep)
+                .description(description.to_string()),
+        );
+    }
+    None
 }
 
 /// CR 502.3 + CR 611.3a: Single authority for the Seedborn-class untap static —
@@ -1508,6 +1544,14 @@ pub(crate) fn parse_static_line_inner(
     // single authority `parse_untaps_during_each_other_players_untap_step`.
     // Runtime integration lives in `turns::execute_seedborn_statics`.
     if let Some(def) = parse_untaps_during_each_other_players_untap_step(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- Opponent draw step statics ---
+    // CR 504.1 + CR 113.6: "you draw a card during each opponent's draw step"
+    // (Teferi, Who Slows the Sunset emblem).
+    // Runtime integration lives in `turns::execute_draw`.
+    if let Some(def) = parse_draws_during_each_opponents_draw_step(&tp, &text) {
         return Some(def);
     }
 

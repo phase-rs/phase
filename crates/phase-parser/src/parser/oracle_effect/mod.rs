@@ -38960,9 +38960,41 @@ fn declare_emblem_static_zones(statics: &mut [StaticDefinition]) {
     }
 }
 
+fn parse_quoted_emblem_clause(input: &str) -> OracleResult<'_, &str> {
+    delimited(
+        alt((tag("\""), tag("\u{201c}"))),
+        take_till(|c| c == '"' || c == '\u{201d}'),
+        alt((tag("\""), tag("\u{201d}"))),
+    )
+    .parse(input)
+}
+
+fn parse_quoted_emblem_clauses_separator(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (space0, alt((tag(", and"), tag(","), tag("and"))), space1),
+    )
+    .parse(input)
+}
+
+fn parse_emblem_quoted_clauses(input: &str) -> OracleResult<'_, Vec<&str>> {
+    all_consuming((
+        space0,
+        separated_list1(
+            parse_quoted_emblem_clauses_separator,
+            parse_quoted_emblem_clause,
+        ),
+        opt(tag(".")),
+        space0,
+    ))
+    .parse(input)
+    .map(|(rem, (_, clauses, _, _))| (rem, clauses))
+}
+
 /// CR 114.1: Parse emblem creation from Oracle text.
 /// Handles both full form "you get an emblem with \"[text]\"" and
 /// subject-stripped form "get an emblem with \"[text]\"".
+/// Multi-ability emblems may define multiple quoted sibling clauses ("...\" and \"...\"").
 fn try_parse_emblem_creation(lower: &str, original: &str) -> Option<Effect> {
     // Use nom to strip the prefix and get original-case remainder
     let (_, rest) = nom_on_lower(original, lower, |i| {
@@ -38973,74 +39005,90 @@ fn try_parse_emblem_creation(lower: &str, original: &str) -> Option<Effect> {
         .parse(i)
     })?;
 
-    // Remove only the emblem's OUTER quote wrapper, then promote any nested
-    // single-quoted granted ability to double quotes so the standard grant
-    // parsers recognise it (Koth of the Hammer's "Mountains you control have
-    // '{T}: ~ deals 1 damage to any target.'").
-    let body = strip_balanced_outer_quotes(rest);
-    let promoted = crate::parser::oracle_static::promote_nested_ability_quotes(body);
-    let inner = promoted.trim().trim_end_matches('.').trim();
+    let clauses: Vec<&str> = if let Ok((_, extracted)) = parse_emblem_quoted_clauses(rest.trim()) {
+        extracted
+    } else {
+        vec![rest]
+    };
 
-    if inner.is_empty() {
+    let mut all_statics: Vec<StaticDefinition> = Vec::new();
+    let mut all_triggers: Vec<TriggerDefinition> = Vec::new();
+
+    for clause in clauses {
+        // Remove only the emblem's OUTER quote wrapper, then promote any nested
+        // single-quoted granted ability to double quotes so the standard grant
+        // parsers recognise it (Koth of the Hammer's "Mountains you control have
+        // '{T}: ~ deals 1 damage to any target.'").
+        let body = strip_balanced_outer_quotes(clause);
+        let promoted = crate::parser::oracle_static::promote_nested_ability_quotes(body);
+        let inner = promoted.trim().trim_end_matches('.').trim();
+
+        if inner.is_empty() {
+            continue;
+        }
+
+        // CR 113.1c + CR 114.4: An emblem's ability may be a triggered ability
+        // ("Whenever ...", "At the beginning of ...") or a static ability.
+        // Try the triggered-ability parser first; fall through
+        // to the static-ability parser only if `parse_trigger_lines` does not
+        // recognise a trigger phrase (returns `TriggerMode::Unknown`). Both
+        // detectors ARE the parsers — no string heuristics.
+        let trig_defs = super::oracle_trigger::parse_trigger_lines(inner, "~");
+        let all_known = !trig_defs.is_empty()
+            && trig_defs
+                .iter()
+                .all(|t| !matches!(t.mode, TriggerMode::Unknown(_)) && t.execute.is_some());
+        if all_known {
+            // CR 114.4: An emblem's triggers function in the command zone, so the
+            // `collect_matching_triggers` zone guard must admit them. Declare
+            // `trigger_zones = [Zone::Command]` explicitly (the default empty
+            // vector is interpreted as battlefield-only by the scanner).
+            let mut triggers: Vec<TriggerDefinition> = trig_defs
+                .into_iter()
+                .map(|t| t.trigger_zones(vec![Zone::Command]))
+                .collect();
+            // CR 114: retain the emblem's granted rules text so the display layer
+            // can show "what it does" in the emblem tooltip. Attach to the first
+            // trigger only — the joined display text would otherwise repeat the
+            // clause for multi-trigger emblems.
+            if let Some(first) = triggers.first_mut() {
+                first.description = Some(inner.to_string());
+            }
+            all_triggers.extend(triggers);
+            continue;
+        }
+
+        // Try to parse the emblem text as one or more static ability lines.
+        // CR 604.1 + CR 114.4: a compound emblem body ("… you can't lose the game
+        // and your opponents can't win the game" — Gideon of the Trials) defines
+        // several statics at once; `parse_static_line_multi` emits them all and
+        // internally falls back to the single-def parser for simple bodies. An
+        // empty result routes to an explicit `emblem_creation` failure below,
+        // so an unparseable body stays a visible coverage gap. Every emblem static
+        // then declares the command zone as its zone of function (CR 114.4).
+        let mut static_defs = super::oracle_static::parse_static_line_multi(inner);
+        if !static_defs.is_empty() {
+            declare_emblem_static_zones(&mut static_defs);
+            // CR 114: retain the emblem's granted rules text for the display
+            // tooltip on the first def only, mirroring the trigger branch.
+            if let Some(first) = static_defs.first_mut() {
+                first.description = Some(inner.to_string());
+            }
+            all_statics.extend(static_defs);
+            continue;
+        }
+
         return Some(Effect::unimplemented("emblem_creation", original));
     }
 
-    // CR 113.1c + CR 114.4: An emblem's ability may be a triggered ability
-    // ("Whenever ...", "At the beginning of ...") or a static ability.
-    // Try the triggered-ability parser first; fall through
-    // to the static-ability parser only if `parse_trigger_lines` does not
-    // recognise a trigger phrase (returns `TriggerMode::Unknown`). Both
-    // detectors ARE the parsers — no string heuristics.
-    let trig_defs = super::oracle_trigger::parse_trigger_lines(inner, "~");
-    let all_known = !trig_defs.is_empty()
-        && trig_defs
-            .iter()
-            .all(|t| !matches!(t.mode, TriggerMode::Unknown(_)));
-    if all_known {
-        // CR 114.4: An emblem's triggers function in the command zone, so the
-        // `collect_matching_triggers` zone guard must admit them. Declare
-        // `trigger_zones = [Zone::Command]` explicitly (the default empty
-        // vector is interpreted as battlefield-only by the scanner).
-        let mut triggers: Vec<TriggerDefinition> = trig_defs
-            .into_iter()
-            .map(|t| t.trigger_zones(vec![Zone::Command]))
-            .collect();
-        // CR 114: retain the emblem's granted rules text so the display layer
-        // can show "what it does" in the emblem tooltip. Attach to the first
-        // trigger only — the joined display text would otherwise repeat the
-        // clause for multi-trigger emblems.
-        if let Some(first) = triggers.first_mut() {
-            first.description = Some(inner.to_string());
-        }
-        return Some(Effect::CreateEmblem {
-            statics: Vec::new(),
-            triggers,
-        });
+    if all_statics.is_empty() && all_triggers.is_empty() {
+        return Some(Effect::unimplemented("emblem_creation", original));
     }
 
-    // Try to parse the emblem text as one or more static ability lines.
-    // CR 604.1 + CR 114.4: a compound emblem body ("… you can't lose the game
-    // and your opponents can't win the game" — Gideon of the Trials) defines
-    // several statics at once; `parse_static_line_multi` emits them all and
-    // internally falls back to the single-def parser for simple bodies. An
-    // empty result routes to an explicit `emblem_creation` failure below,
-    // so an unparseable body stays a visible coverage gap. Every emblem static
-    // then declares the command zone as its zone of function (CR 114.4).
-    let mut static_defs = super::oracle_static::parse_static_line_multi(inner);
-    if !static_defs.is_empty() {
-        declare_emblem_static_zones(&mut static_defs);
-        // CR 114: retain the emblem's granted rules text for the display
-        // tooltip on the first def only, mirroring the trigger branch.
-        if let Some(first) = static_defs.first_mut() {
-            first.description = Some(inner.to_string());
-        }
-        Some(Effect::CreateEmblem {
-            statics: static_defs,
-            triggers: Vec::new(),
-        })
-    } else {
-        Some(Effect::unimplemented("emblem_creation", original))
-    }
+    Some(Effect::CreateEmblem {
+        statics: all_statics,
+        triggers: all_triggers,
+    })
 }
 
 /// Digital-only Alchemy (no CR entry): parse one-time-boon creation from
