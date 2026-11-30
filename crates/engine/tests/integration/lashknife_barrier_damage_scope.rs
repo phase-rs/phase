@@ -235,3 +235,75 @@ fn lashknife_barrier_does_not_reduce_player_damage() {
         "CR 614.1a: 3 damage to player P0 is NOT reduced (20 -> 17)"
     );
 }
+
+const ISENGARD_UNLEASHED_ORACLE: &str =
+    "Damage can't be prevented this turn. If a source you control would deal damage this turn to an opponent or a permanent an opponent controls, it deals triple that damage instead.";
+
+const GOLDNIGHT_CASTIGATOR_ORACLE: &str =
+    "Flying, haste\nIf a source would deal damage to this creature, it deals double that damage to this creature instead.\nIf a source would deal damage to you, it deals double that damage to you instead.";
+
+/// CR 614.1a + CR 514.2: Isengard Unleashed triples damage to an opponent or permanent an opponent controls,
+/// but damage dealt to the caster is NOT tripled.
+#[test]
+fn isengard_unleashed_triples_opponent_damage_not_caster() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let isengard = scenario
+        .add_spell_to_hand_from_oracle(P0, "Isengard Unleashed", true, ISENGARD_UNLEASHED_ORACLE)
+        .id();
+    let bolt_opponent = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
+        .id();
+    let bolt_caster = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+
+    // Resolve Isengard Unleashed
+    runner.cast(isengard).resolve();
+
+    // Bolt to opponent: 3 * 3 = 9 damage
+    runner.cast(bolt_opponent).target_player(P1).resolve();
+    assert_eq!(
+        runner.life(P1),
+        11,
+        "CR 614.1a: Bolt to opponent must deal triple damage (3 -> 9)"
+    );
+
+    // Bolt to caster: unaffected by opponent recipient filter -> deals 3 damage (20 -> 17)
+    runner.cast(bolt_caster).target_player(P0).resolve();
+    assert_eq!(
+        runner.life(P0),
+        17,
+        "CR 614.1a: Bolt to caster must NOT be tripled (deals 3, not 9)"
+    );
+}
+
+/// CR 120.3e + CR 614.1a: Goldnight Castigator's self-recipient damage doubler
+/// doubles damage dealt to itself.
+#[test]
+fn goldnight_castigator_doubles_damage_to_itself() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let goldnight = scenario
+        .add_creature(P0, "Goldnight Castigator", 4, 9)
+        .from_oracle_text_with_keywords(&["Flying", "Haste"], GOLDNIGHT_CASTIGATOR_ORACLE)
+        .id();
+
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+
+    runner.cast(bolt).target_object(goldnight).resolve();
+
+    let obj = runner.state().objects.get(&goldnight).unwrap();
+    assert_eq!(
+        obj.damage_marked, 6,
+        "CR 120.3e + CR 614.1a: 3 damage from Bolt to Goldnight Castigator is doubled to 6"
+    );
+}

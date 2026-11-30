@@ -9802,62 +9802,55 @@ fn parse_fixed_damage_threshold_replacement(
 /// either a player or combined recipient (`Option<DamageTargetFilter>`) or an object
 /// recipient (`Option<TargetFilter>` attached to `valid_card`). An unscoped antecedent
 /// (e.g. Neriv) returns `(None, None)`.
+/// CR 614.1a: Extract a typed object recipient (e.g. "a creature you control" on Lashknife
+/// Barrier, "this creature" / `~` on Goldnight Castigator, "a planeswalker") from the
+/// damage modification antecedent clause.
+fn parse_damage_modification_object_recipient(working_lower: &str) -> Option<TargetFilter> {
+    [
+        "would deal noncombat damage this turn to ",
+        "would deal combat damage this turn to ",
+        "would deal damage this turn to ",
+        "would deal noncombat damage to ",
+        "would deal combat damage to ",
+        "would deal damage to ",
+        "would deal to ",
+        "dealt to ",
+    ]
+    .into_iter()
+    .find_map(|prefix| {
+        nom_primitives::scan_at_word_boundaries(working_lower, |input| {
+            let (after_to, _) = tag::<_, _, OracleError<'_>>(prefix).parse(input)?;
+            let (rest, filter) = parse_damage_recipient_object(after_to)?;
+            let (rest, _) = parse_damage_modification_recipient_terminator(rest)?;
+            Ok((rest, filter))
+        })
+    })
+}
+
+/// CR 614.1a: Extract the damage modification recipient from the antecedent clause:
+/// either a player or combined recipient (`Option<DamageTargetFilter>`) or an object
+/// recipient (`Option<TargetFilter>` attached to `valid_card`). An unscoped antecedent
+/// (e.g. Neriv, Furnace of Rath) returns `(None, None)`.
 fn parse_damage_modification_recipient(
     norm_lower: &str,
-) -> Option<(Option<DamageTargetFilter>, Option<TargetFilter>)> {
-    type E<'a> = OracleError<'a>;
-    let (after_verb, _) = (take_until::<_, _, E<'_>>("would deal "), tag("would deal "))
-        .parse(norm_lower)
-        .ok()?;
-    let (after_noun, _) = (
-        opt(alt((tag::<_, _, E<'_>>("noncombat "), tag("combat ")))),
-        tag("damage"),
-    )
-        .parse(after_verb)
-        .ok()?;
-    let after_noun_trimmed = after_noun.trim_start();
-    if !after_noun_trimmed.starts_with("to ") {
-        return Some((None, None));
-    }
-
-    let (_, recipient_text) = alt((
-        terminated(take_until::<_, _, E<'_>>(" while "), peek(tag(" while "))),
-        terminated(take_until::<_, _, E<'_>>(","), peek(tag(","))),
-    ))
-    .parse(after_noun_trimmed)
-    .ok()?;
-
-    let recipient_text = recipient_text.trim();
-
-    let player_or_combined = all_consuming(parse_damage_target_phrase)
-        .parse(recipient_text)
-        .ok()
-        .and_then(|(_, filter)| match filter {
-            DamageTargetFilter::Player { .. } => Some(Some(filter)),
-            DamageTargetFilter::PlayerOrPermanentsControlledBy {
-                player: DamageTargetPlayerScope::Any,
-                permanent_type: None,
-                ..
-            } => {
-                // CR 615.1a: "to a permanent or player" is the universal domain -> None on def (unrestricted)
-                Some(None)
+) -> (Option<DamageTargetFilter>, Option<TargetFilter>) {
+    if let Some(object_filter) = parse_damage_modification_object_recipient(norm_lower) {
+        match object_filter {
+            TargetFilter::SelfRef => return (None, Some(TargetFilter::SelfRef)),
+            TargetFilter::Typed(ref typed) => {
+                // If the object filter is a bare unqualified creature with no controller qualification,
+                // keep the existing DamageTargetFilter::CreatureOnly representation.
+                if typed == &TypedFilter::creature() {
+                    return (Some(DamageTargetFilter::CreatureOnly), None);
+                }
+                return (None, Some(object_filter));
             }
-            DamageTargetFilter::PlayerOrPermanentsControlledBy { .. } => Some(Some(filter)),
-            DamageTargetFilter::CreatureOnly => None,
-        });
-
-    if let Some(target_filter) = player_or_combined {
-        Some((target_filter, None))
-    } else {
-        // CR 614.1a: Object recipient ("a creature you control" on Lashknife Barrier)
-        // lowers to `TargetFilter` on `valid_card` via `parse_type_phrase_folding`.
-        let (type_phrase, _) = tag::<_, _, E<'_>>("to ").parse(recipient_text).ok()?;
-        let (recipient, rest) = parse_type_phrase_folding(type_phrase.trim());
-        if !rest.trim().is_empty() || matches!(recipient, TargetFilter::Any) {
-            return None;
+            _ => return (None, Some(object_filter)),
         }
-        Some((None, Some(recipient)))
     }
+
+    let target_filter = parse_damage_target_filter(norm_lower);
+    (target_filter, None)
 }
 
 /// CR 614.1a: Parse damage boost/reduction replacement effects.
@@ -9879,7 +9872,7 @@ fn parse_damage_modification_replacement(
     let combat_scope = scan_combat_scope(norm_lower);
 
     // --- 4. Extract recipient ---
-    let (damage_target_filter, object_recipient) = parse_damage_modification_recipient(norm_lower)?;
+    let (damage_target_filter, object_recipient) = parse_damage_modification_recipient(norm_lower);
 
     let mut def = ReplacementDefinition::new(ReplacementEvent::DamageDone)
         .damage_modification(modification)
@@ -16847,7 +16840,8 @@ fn parse_damage_recipient_valid_card_filter(working_lower: &str) -> Option<Targe
 /// preserving ownership for downstream replacement parsing. A trailing "by <source>" clause
 /// (Light of Sanction's "...by sources you control") also ends the recipient: the source
 /// extractor reads it and fails closed when it cannot.
-fn parse_damage_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
+/// CR 514.2 / CR 615.1a: Optional duration window trailing a damage recipient.
+fn parse_damage_recipient_duration(input: &str) -> OracleResult<'_, ()> {
     let (input, _) = multispace0.parse(input)?;
     let (input, _) = opt(alt((
         tag::<_, _, OracleError<'_>>("this combat"),
@@ -16856,7 +16850,34 @@ fn parse_damage_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
     )))
     .parse(input)?;
     let (input, _) = multispace0.parse(input)?;
+    Ok((input, ()))
+}
 
+/// CR 614.1a: Terminates a damage modification recipient clause.
+/// Followed by optional duration window, then comma or `while` condition.
+fn parse_damage_modification_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = parse_damage_recipient_duration(input)?;
+    alt((
+        value(
+            (),
+            all_consuming(terminated(
+                opt(tag::<_, _, OracleError<'_>>(".")),
+                multispace0,
+            )),
+        ),
+        value(
+            (),
+            peek(alt((
+                tag::<_, _, OracleError<'_>>(" while "),
+                tag::<_, _, OracleError<'_>>(","),
+            ))),
+        ),
+    ))
+    .parse(input)
+}
+
+fn parse_damage_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = parse_damage_recipient_duration(input)?;
     alt((
         value(
             (),
@@ -31078,6 +31099,107 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         assert_eq!(def.damage_target_filter, None);
         let (expected_filter, _) = parse_type_phrase_folding("a creature you control");
         assert_eq!(def.valid_card, Some(expected_filter));
+    }
+
+    /// Damage-modification recipients can be followed by a duration clause.
+    /// Keep player and universal recipient handling on the established parser
+    /// path while object recipients use `valid_card`.
+    #[test]
+    fn damage_modification_recipient_keeps_trailing_duration() {
+        let goblin_goliath = "If a source you control would deal damage to an opponent this turn, it deals double that damage to that player instead.";
+        let lower = goblin_goliath.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, goblin_goliath)
+            .expect("Goblin Goliath damage replacement must parse");
+        assert_eq!(
+            definition.damage_target_filter,
+            Some(damage_target_opponent())
+        );
+        assert!(definition.valid_card.is_none());
+
+        for text in [
+            "If a source you control would deal noncombat damage to a permanent or player this turn, it deals that much damage plus X instead.",
+            "If a red source you control would deal damage to a permanent or player this turn, it deals that much damage plus 2 to that permanent or player instead.",
+        ] {
+            let lower = text.to_lowercase();
+            let definition = parse_damage_modification_replacement(&lower, text)
+                .expect("universal damage replacement with duration must parse");
+            assert!(definition.damage_target_filter.is_none());
+            assert!(definition.valid_card.is_none());
+        }
+    }
+
+    #[test]
+    fn damage_modification_object_recipient_uses_typed_filter() {
+        let text = "If a source would deal damage to a planeswalker, it deals that much damage minus 1 to that planeswalker instead.";
+        let lower = text.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, text)
+            .expect("planeswalker damage replacement must parse");
+
+        assert!(definition.damage_target_filter.is_none());
+        assert!(matches!(
+            definition.valid_card,
+            Some(TargetFilter::Typed(ref filter))
+                if filter.type_filters.contains(&TypeFilter::Planeswalker)
+        ));
+
+        // Goldnight Castigator: self recipient "to this creature" normalized to "to ~"
+        let goldnight =
+            "If a source would deal damage to ~, it deals double that damage to ~ instead.";
+        let lower = goldnight.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, goldnight)
+            .expect("Goldnight Castigator replacement must parse");
+        assert_eq!(
+            definition.damage_modification,
+            Some(DamageModification::Double)
+        );
+        assert!(definition.damage_target_filter.is_none());
+        assert_eq!(definition.valid_card, Some(TargetFilter::SelfRef));
+
+        // Blind Fury: creature recipient followed by "this turn"
+        let blind_fury = "If a creature would deal combat damage to a creature this turn, it deals double that damage to that creature instead.";
+        let lower = blind_fury.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, blind_fury)
+            .expect("Blind Fury replacement must parse");
+        assert_eq!(
+            definition.damage_modification,
+            Some(DamageModification::Double)
+        );
+        assert_eq!(definition.combat_scope, Some(CombatDamageScope::CombatOnly));
+        assert_eq!(
+            definition.damage_target_filter,
+            Some(DamageTargetFilter::CreatureOnly)
+        );
+        assert!(definition.valid_card.is_none());
+
+        // Isengard Unleashed: "damage this turn to an opponent or a permanent an opponent controls"
+        let isengard = "If a source you control would deal damage this turn to an opponent or a permanent an opponent controls, it deals triple that damage instead.";
+        let lower = isengard.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, isengard)
+            .expect("Isengard Unleashed replacement must parse");
+        assert_eq!(
+            definition.damage_modification,
+            Some(DamageModification::Triple)
+        );
+        assert_eq!(
+            definition.damage_target_filter,
+            Some(damage_target_opponent_or_permanents())
+        );
+        assert!(definition.valid_card.is_none());
+
+        // Curse of Bloodletting: "to enchanted player ... to that player instead"
+        let curse = "If a source would deal damage to enchanted player, it deals double that damage to that player instead.";
+        let lower = curse.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, curse)
+            .expect("Curse of Bloodletting replacement must parse");
+        assert_eq!(
+            definition.damage_modification,
+            Some(DamageModification::Double)
+        );
+        assert_eq!(
+            definition.damage_target_filter,
+            Some(damage_target_any_player())
+        );
+        assert!(definition.valid_card.is_none());
     }
 
     #[test]
