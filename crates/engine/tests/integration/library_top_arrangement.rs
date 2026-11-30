@@ -172,6 +172,10 @@ fn controlled_chooser_uses_a_typed_interaction_and_old_capability_is_retired() {
     assert!(submit_interaction(state, P1, answer).is_err());
 }
 
+/// CR 115.1: an announced opponent names the one library arranged, in a
+/// three-player game. Synthetic fixture: no printed card arranges "target
+/// opponent's library" this way; the nearest printed card is Ransack ("target
+/// player's library"), whose text is reused here with the opponent restriction.
 #[test]
 fn library_arrangement_uses_the_announced_opponent() {
     let mut scenario = GameScenario::new_n_player(3, 42);
