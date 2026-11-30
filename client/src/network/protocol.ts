@@ -109,6 +109,14 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  * seat or adopts reconnect state.
  *
  * Record incompatible changes: `node scripts/protocol-versions.mjs bump game --reason "description"`.
+ * Registry history: `protocol/changes/aa76d51e-f680-4177-b2d5-bda243c9e8bb.json`
+ * selects wire only. P2P action/interaction requests and their state_update,
+ * state_withheld, action_noop, action_rejected and action_failed completions
+ * carry requestId, echoed only to the submitting session. Id-less publications
+ * cannot settle a stamped submission. Exact-match first contact rejects older
+ * peers that cannot echo requestId. Current versions are registry-generated;
+ * the numbered introductions below are historical, not new bump allocations.
+ *
  * Historical introductions:
  *  141 — game_setup and state_update carry GameState whose effects carry
  *       Effect::FlipCoins { flips, .. } in place of FlipCoin, FlipCoins { count }
@@ -769,14 +777,14 @@ export type P2PMessage = P2PAuthorityWire & (
       events: GameEvent[];
       playerNames?: Record<number, string>;
     } & LegalActionsWire)
-  | { type: "action"; senderPlayerId: number; action: GameAction }
+  | { type: "action"; senderPlayerId: number; action: GameAction; requestId?: number }
   /** One click in the running Eye to Eye / Mouth to Mouth contest. No `senderPlayerId`
    *  and no timestamp: the host reads the seat from the authenticated connection and
    *  stamps the instant on its own clock, so a guest can claim neither. `contest` is
    *  the engine-authored identity of the contest the click was made in, so a frame
    *  delayed from an earlier contest is never counted in a later one. */
   | { type: "contest_click"; contest: number; seq: number }
-  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission }
+  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission; requestId?: number }
   | { type: "preview_mana_payment"; requestId: number; action: GameAction }
   /** Carries the request VERBATIM. No `senderPlayerId`: the host reads the
    *  seat from the authenticated connection, exactly as `preview_mana_payment`
@@ -785,6 +793,8 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "preview_interaction"; request: InteractionPreviewRequest }
   | ({
       type: "state_update";
+      /** Echoed only to the session whose command this publication answers. */
+      requestId?: number;
       revision?: number;
       state: GameState;
       events: GameEvent[];
@@ -798,10 +808,10 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "state_ack"; revision: number }
   /** Host → guest: the host applied this revision for the recipient but could
    * not send it; it answers a pending action as applied. */
-  | { type: "state_withheld"; revision: number }
-  | { type: "action_rejected"; rejection: ActionRejection }
-  | { type: "action_failed"; message: string }
-  | { type: "action_noop" }
+  | { type: "state_withheld"; revision: number; requestId?: number }
+  | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
+  | { type: "action_failed"; message: string; requestId?: number }
+  | { type: "action_noop"; requestId?: number }
   | { type: "mana_payment_preview"; requestId: number; sourceIds: ObjectId[] }
   | { type: "mana_payment_preview_rejected"; requestId: number; rejection: ActionRejection }
   | { type: "mana_payment_preview_failed"; requestId: number; message: string }
