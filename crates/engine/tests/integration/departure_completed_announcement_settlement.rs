@@ -1754,6 +1754,16 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
 /// Synthetic cast observer for rows that need a non-targetable watcher: Kaervek's
 /// printed trigger shape, with a fictional name and "this creature" as the
 /// subject so no real card is given text or keywords it does not have.
+///
+/// Census (`data/card-data.json`, run 2026-11-30 at HEAD c151f24): no printed
+/// card combines hexproof with an "Whenever an opponent casts a spell, ... deals
+/// damage equal to that spell's mana value to any target" observer. Kaervek the
+/// Merciless is the only card whose trigger is both an opponent-cast spell
+/// trigger and that mana-value damage to any target; it has no hexproof and is
+/// a legal target of the declaration, which is why the row needs a hexproof
+/// carrier. (Witchstalker is the only hexproof card with any opponent-cast
+/// trigger at all, and its trigger is an untargeted, color-restricted +1/+1
+/// counter, so it cannot stand in either.)
 const FICTIONAL_CAST_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, this creature deals damage equal to that spell's mana value to any target.";
 const MANABARBS_ORACLE: &str =
     "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
@@ -1882,7 +1892,12 @@ fn r2_a_departure_completed_spell_owes_the_non_active_caster_the_seat() {
     // Synthetic observer: a clearly fictional name carrying Kaervek's printed
     // trigger shape, plus hexproof so it is never a legal target of the
     // declaration (otherwise P1's concession cannot empty the walk). No real
-    // card is given text or keywords it does not have.
+    // card is given text or keywords it does not have. No printed card supplies
+    // this combination: a census of `data/card-data.json` (2026-11-30, this
+    // head) finds no card with hexproof and this mana-value-damage observer;
+    // Kaervek the Merciless has the trigger shape but no hexproof (so it is a
+    // legal declaration target), and the only hexproof opponent-cast watcher,
+    // Witchstalker, has an untargeted +1/+1-counter trigger.
     let kaervek = scenario
         .add_creature_from_oracle(
             P0,

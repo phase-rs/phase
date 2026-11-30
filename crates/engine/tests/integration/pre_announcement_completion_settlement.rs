@@ -11,7 +11,10 @@
 //! trigger is the observable that the completion's placement happened; the
 //! durable trigger-construction recipient is where the owed seat is carried.
 //!
-//! Oracle text below is verbatim from `data/mtgjson/AtomicCards.json`.
+//! Every card used below is a printed card with its printed Oracle text, added
+//! through `add_real_card` from the shared card database (Kaervek the Merciless
+//! and Mulldrifter in E1; Dragonlair Spider, Mogg Sentry, Vedalken Orrery and
+//! Mulldrifter in E2).
 //! The completion-side drain opens Kaervek's target prompt with no recipient
 //! installed for the caster; the settlement's recipient is what carries the
 //! caster's owed seat.
@@ -179,16 +182,13 @@ fn e1_evoke_variant_completion_owes_the_non_active_caster_priority() {
     );
 }
 
-/// Synthetic untargeted cast observers with different effects: two of them,
-/// controlled by the same player, raise the CR 603.3b ordering prompt when one
-/// cast triggers both (identical triggers are not worth ordering).
-const GAIN_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, you gain 1 life.";
-const DRAIN_OBSERVER_ORACLE: &str =
-    "Whenever an opponent casts a spell, each opponent loses 1 life.";
-
 /// E2 (non-active announcer, pre-announcement prompt answer opens the ordering
 /// prompt): P1 casts Mulldrifter through the evoke `AlternativeCastChoice`
-/// while P0 controls two synthetic untargeted cast observers.
+/// while P0 controls two printed untargeted cast observers — Dragonlair Spider
+/// ("Reach / Whenever an opponent casts a spell, create a 1/1 green Insect
+/// creature token.") and Mogg Sentry ("Whenever an opponent casts a spell, this
+/// creature gets +2/+2 until end of turn."). Their different effects keep the
+/// two triggers from being identical, so the ordering prompt is worth raising.
 ///
 /// CR 603.3b: the one cast triggers both, so P0 orders them. CR 117.3c: P1 had
 /// priority when casting, so P1 is the announcer and is owed priority once the
@@ -202,12 +202,8 @@ fn e2_pre_announcement_answer_that_opens_an_order_prompt_keeps_the_announcer() {
     };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let first = scenario
-        .add_enchantment_from_oracle(P0, "Synthetic Cast Observer A", GAIN_OBSERVER_ORACLE)
-        .id();
-    let second = scenario
-        .add_enchantment_from_oracle(P0, "Synthetic Cast Observer B", DRAIN_OBSERVER_ORACLE)
-        .id();
+    let first = scenario.add_real_card(P0, "Dragonlair Spider", Zone::Battlefield, db);
+    let second = scenario.add_real_card(P0, "Mogg Sentry", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
     let mulldrifter = scenario.add_real_card(P1, "Mulldrifter", Zone::Hand, db);
     for _ in 0..5 {
@@ -215,10 +211,10 @@ fn e2_pre_announcement_answer_that_opens_an_order_prompt_keeps_the_announcer() {
     }
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    for (label, id) in [("A", first), ("B", second)] {
+    for (name, id) in [("Dragonlair Spider", first), ("Mogg Sentry", second)] {
         assert!(
             !runner.state().objects[&id].trigger_definitions.is_empty(),
-            "REACH: observer {label}'s cast trigger parsed from its Oracle text"
+            "REACH: {name}'s cast trigger parsed from its Oracle text"
         );
     }
 
