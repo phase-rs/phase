@@ -730,6 +730,7 @@ function useCommanderDraftCompatibility({
     unavailable: currentState?.status === "error"
       || (currentState?.status === "resolved" && result?.selected_format_compatible == null),
     colorDistribution: result?.color_distribution ?? [],
+    commanderColorIdentity: result?.commander_color_identity ?? [],
   };
 }
 
@@ -1282,6 +1283,7 @@ function ControlledDeckBuilder({
                 onRemoveCompanion={handleRemoveCompanion}
                 onCardHover={setHoveredCard}
                 formatValidationReasons={compatibility.reasons}
+                commanderColorIdentity={compatibility.commanderColorIdentity}
               />
               {compatibility.unavailable && (
                 <p role="alert" className="text-xs text-amber-300/80">
@@ -1820,6 +1822,7 @@ function WorkspaceDeckBuilder({
         onRemoveCompanion={handleRemoveCompanion}
         onCardHover={handleHover}
         formatValidationReasons={compatibility.reasons}
+        commanderColorIdentity={compatibility.commanderColorIdentity}
       />
       {compatibility.unavailable && (
         <p role="alert" className="text-xs text-amber-300/80">

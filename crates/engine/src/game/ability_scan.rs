@@ -116,7 +116,8 @@ use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlay
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
-    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionTarget, WardCost,
+    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
+    WardCost,
 };
 use crate::types::statics::{CastFrequency, StaticMode};
 use crate::types::triggers::AttackTargetFilter;
@@ -6573,6 +6574,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::AttachedTo { to: AttachmentReferent::DeclaredTarget { .. } }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
@@ -8338,6 +8340,10 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
             scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
         }
         ProtectionTarget::FromPlayer(player) => scan_controller_ref(player),
+        // CR 608.2h: the referent is read once, when the effect is applied.
+        ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(referent)) => {
+            scan_target_filter(referent, FilterReadContext::SnapshotOrEvent, mode)
+        }
         ProtectionTarget::Color(_)
         | ProtectionTarget::CardType(_)
         | ProtectionTarget::Quality(_)
@@ -8347,7 +8353,11 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::ChosenPlayer
         | ProtectionTarget::Everything
-        | ProtectionTarget::EachColor(_) => Axes::NONE,
+        | ProtectionTarget::RingBearers
+        | ProtectionTarget::EachColor(
+            ProtectionColorSet::OutsideCommanderColorIdentity
+            | ProtectionColorSet::AmongPermanentsYouControl,
+        ) => Axes::NONE,
     }
 }
 

@@ -2256,9 +2256,16 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     let effect_for_parse_lower = effect_for_parse.to_lowercase();
     // CR 115.1d: Record root-level optional-target phrasing for the shared
     // trigger-chain lowerer. Clause-level multi-target extraction carries the
-    // richer per-clause form when a chain has one.
-    let has_up_to = scan_contains(&effect_for_parse_lower, "up to one")
-        || scan_contains(&effect_for_parse_lower, "any number of target");
+    // richer per-clause form when a chain has one. CR 115.6: only a quantifier
+    // on the body's first target phrase makes the root's target declinable;
+    // Rakdos Firewheeler's "target opponent and … up to one target creature"
+    // keeps its opponent target mandatory.
+    let has_up_to = (scan_contains(&effect_for_parse_lower, "up to one")
+        || scan_contains(&effect_for_parse_lower, "any number of target"))
+        && crate::parser::oracle_effect::lower::first_target_optional_count(
+            &effect_for_parse_lower,
+        )
+        .is_some();
     // CR 101.1 + CR 608.2b: set only by the plain effect-chain branch below, the one
     // body shape the override sentence is printed on; every other body keeps the
     // sentence in its text (strict failure).
