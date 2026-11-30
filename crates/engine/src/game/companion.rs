@@ -17,6 +17,7 @@ use crate::types::player::{CompanionInfo, PlayerId};
 use crate::types::zones::Zone;
 
 use super::casting::{self, SpecialActionManaPayment};
+use super::deck_validation::companion_fits_commander_identity;
 use super::engine::{EngineError, PriorityPrincipal};
 use super::zones;
 
@@ -260,15 +261,18 @@ fn commander_allows_companion(
     {
         return false;
     }
-    let commander_colors: HashSet<_> = commanders
+    // CR 903.11a + CR 903.4b: a companion must fit the commanders' color identity, which
+    // includes a color a commander chose before the game begins. The starting deck fixes that
+    // choice first (CR 903.5c), so a companion that needs a chosen color fits only when one
+    // choice covers it and the starting deck together. Construction validation, the pre-game
+    // offer and response revalidation all ask this, and `load_decks` latches the choice by the
+    // same rule.
+    let commander_faces: Vec<(&CardFace, u32)> = commanders
         .iter()
-        .flat_map(|entry| entry.card.color_identity.iter().copied())
+        .map(|entry| (&entry.card, entry.count))
         .collect();
-    companion
-        .card
-        .color_identity
-        .iter()
-        .all(|color| commander_colors.contains(color))
+    let starting_faces = starting_deck.iter().map(|entry| (&entry.card, entry.count));
+    companion_fits_commander_identity(&commander_faces, starting_faces, &companion.card)
 }
 
 /// Tests one candidate against a complete starting deck. This is the shared

@@ -19,7 +19,7 @@ use crate::parser::swallow_evidence::UnitEvidence;
 use crate::types::ability::extract_target_filter_from_effect;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::CardPlayMode::{Cast, Play};
-use crate::types::ability::CastFromZoneDriver::{DuringResolution, LingeringPermission};
+use crate::types::ability::CastFromZoneDriver::DuringResolution;
 use crate::types::ability::{
     AbilityUseTally, ActivationRestriction, AttachSelection, AttachmentKind, AttachmentReferent,
     CardSelectionMode, CastCostModifier, CastManaObjectScope, CastManaSpentMetric, ChooseOneOfKind,
@@ -24340,13 +24340,9 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::DealDamage` is one segment of a damage compound; a declined
-    // segment would inherit the PREVIOUS segment's player target through
-    // `inherited_parent_occurrences` (which gates only object targets on an
-    // independent slot), so the "creature or planeswalker" recipient would
-    // silently become the parent's "target opponent" (Rakdos Firewheeler,
-    // Burning Sun's Avatar, Ravager of the Fells, Dragonspark Reactor, Chandra,
-    // Pyromaster, Soul of Shandalar, Trick Shot, Conduct Electricity).
+    // CR 115.6 + CR 601.2c: a damage segment keeps its own "up to one" count;
+    // a declined segment inherits nothing from the previous segment
+    // (`inherited_parent_occurrences`).
     let damage_text = "2 damage to up to one target creature or planeswalker";
     let damage = Effect::DealDamage {
         amount: QuantityExpr::Fixed { value: 2 },
@@ -24356,10 +24352,6 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
     };
     assert_eq!(
         extract_optional_target_multi_target(damage_text, &damage),
-        None
-    );
-    assert_eq!(
-        extract_optional_target_multi_target(damage_text, &destroy_stand_in()),
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
@@ -24935,55 +24927,112 @@ fn reasonable_doubt_suspect_recovers_up_to_one() {
     );
 }
 
+/// CR 115.6: a trigger's later "up to one" governs only its own target
+/// phrase; Blue Dragon's first target stays mandatory.
 #[test]
-fn excluded_damage_continuations_keep_base_behavior() {
-    // Residual (labelled, not a spec claim): a declined DAMAGE continuation
-    // inherits the previous segment's PLAYER target — `inherited_parent_occurrences`
-    // gates only object targets on `has_independent_target_slot` — so the second
-    // segment would deal its damage to the first segment's opponent. The
-    // detector excludes `Effect::DealDamage`; every row parses both segments
-    // with no "up to N" spec on either. Follow-up: gate the player arm on
-    // `!has_independent_target_slot`, then lift the exclusion.
-    for (name, text, types) in [
+fn later_up_to_one_leaves_the_trigger_root_target_mandatory() {
+    let parsed = parse_card(
+        "Flying\nLightning Breath \u{2014} When this creature enters, until your next turn, target creature an opponent controls gets -3/-0, up to one other target creature gets -2/-0, and up to one other target creature gets -1/-0.",
+        "Blue Dragon",
+        &["Flying"],
+        &["Creature"],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("one trigger: {parsed:?}");
+    };
+    let root = trigger.execute.as_deref().expect("trigger body");
+    assert!(!root.optional_targeting, "{root:#?}");
+    assert_eq!(root.multi_target, None, "{root:#?}");
+}
+
+/// CR 115.3 + CR 601.2c: Drakuseth's "each of up to two other targets" is a
+/// targeted damage segment of zero to two targets other than the first.
+#[test]
+fn drakuseth_other_targets_segment_is_targeted() {
+    let parsed = parse_card(
+        "Flying\nWhenever Drakuseth attacks, Drakuseth deals 4 damage to any target and 3 damage to each of up to two other targets.",
+        "Drakuseth, Maw of Flames",
+        &["Flying"],
+        &["Creature"],
+    );
+    let defs = all_ability_defs(&parsed);
+    assert!(
+        defs.iter().all(|def| !matches!(
+            def.effect.as_ref(),
+            Effect::DamageAll { .. } | Effect::Unimplemented { .. }
+        )),
+        "{defs:#?}"
+    );
+    let second = defs
+        .iter()
+        .find_map(|def| {
+            let sub = def.sub_ability.as_deref()?;
+            matches!(def.effect.as_ref(), Effect::DealDamage { .. })
+                .then_some(sub)
+                .filter(|sub| matches!(sub.effect.as_ref(), Effect::DealDamage { .. }))
+        })
+        .expect("a second damage segment");
+    assert_eq!(second.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+    assert_eq!(
+        second.effect.target_filter(),
+        Some(&TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::OtherThanEarlierTargets])
+        ))
+    );
+}
+
+/// CR 115.6 + CR 601.2c: in "N damage to <target> and M damage to up to one
+/// target <Y>", only the second segment carries the optional count.
+#[test]
+fn damage_compound_second_segment_takes_up_to_one() {
+    for (name, text, types, stamped) in [
         (
             "Rakdos Firewheeler",
             "When this creature enters, it deals 2 damage to target opponent and 2 damage to up to one target creature or planeswalker.",
             &["Creature"][..],
+            true,
         ),
         (
             "Burning Sun's Avatar",
             "When this creature enters, it deals 3 damage to target opponent or planeswalker and 3 damage to up to one target creature.",
             &["Creature"][..],
+            true,
         ),
         (
             "Conduct Electricity",
             "Conduct Electricity deals 6 damage to target creature and 2 damage to up to one target creature token.",
             &["Instant"][..],
+            true,
         ),
         (
             "Trick Shot",
             "Trick Shot deals 6 damage to target creature and 2 damage to up to one other target creature token.",
             &["Instant"][..],
+            true,
         ),
         (
             "Soul of Shandalar",
             "First strike\n{3}{R}{R}: This creature deals 3 damage to target player or planeswalker and 3 damage to up to one target creature that player or that planeswalker's controller controls.\n{3}{R}{R}, Exile this card from your graveyard: It deals 3 damage to target player or planeswalker and 3 damage to up to one target creature that player or that planeswalker's controller controls.",
             &["Creature"][..],
+            false,
         ),
         (
             "Dragonspark Reactor",
             "Whenever this artifact or another artifact you control enters, put a charge counter on this artifact.\n{4}, Sacrifice this artifact: It deals damage equal to the number of charge counters on it to target player and that much damage to up to one target creature.",
             &["Artifact"][..],
+            true,
         ),
         (
             "Chandra, Pyromaster",
             "[+1]: Chandra deals 1 damage to target player or planeswalker and 1 damage to up to one target creature that player or that planeswalker's controller controls. That creature can't block this turn.\n[0]: Exile the top card of your library. You may play it this turn.\n[\u{2212}7]: Exile the top ten cards of your library. Choose an instant or sorcery card exiled this way and copy it three times. You may cast the copies without paying their mana costs.",
             &["Planeswalker"][..],
+            false,
         ),
         (
             "Ravager of the Fells",
             "Trample\nWhenever this creature transforms into Ravager of the Fells, it deals 2 damage to target opponent or planeswalker and 2 damage to up to one target creature that player or that planeswalker's controller controls.\nAt the beginning of each upkeep, if a player cast two or more spells last turn, transform this creature.",
             &["Creature"][..],
+            false,
         ),
     ] {
         let parsed = parse_card(text, name, &[], types);
@@ -24994,8 +25043,24 @@ fn excluded_damage_continuations_keep_base_behavior() {
             .filter(|def| matches!(def.effect.as_ref(), Effect::DealDamage { .. }))
             .collect();
         assert!(damages.len() >= 2, "{name}: both segments: {defs:#?}");
+        let compounds: Vec<_> = damages
+            .iter()
+            .filter_map(|first| {
+                let second = first.sub_ability.as_deref()?;
+                matches!(second.effect.as_ref(), Effect::DealDamage { .. }).then_some((first, second))
+            })
+            .collect();
+        assert!(!compounds.is_empty(), "{name}: {defs:#?}");
+        // The "that player or that planeswalker's controller controls"
+        // recipients (Soul of Shandalar, Chandra, Pyromaster, Ravager of the
+        // Fells) are parsed by a route that drops that qualifier; they keep a
+        // mandatory target until that route is fixed.
+        let expected = stamped.then(|| MultiTargetSpec::fixed(0, 1));
+        for (first, second) in compounds {
+            assert_eq!(first.multi_target, None, "{name}: {first:#?}");
+            assert_eq!(second.multi_target, expected, "{name}: {second:#?}");
+        }
         for damage in damages {
-            assert_eq!(damage.multi_target, None, "{name}: {damage:#?}");
             assert!(
                 chain_defs(damage)
                     .iter()
@@ -45089,7 +45154,9 @@ fn emry_this_turn_grant_stays_lingering_not_during_resolution() {
         matches!(
             &*cast.effect,
             Effect::CastFromZone {
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -60388,11 +60455,15 @@ fn infamous_cruelclaw_exile_until_chains_discard_alt_cast() {
         .sub_ability
         .as_ref()
         .expect("cast sub-ability must chain after exile-until");
-    assert!(cast.optional);
+    // CR 608.2g: the paid cast happens while the ability resolves, and its
+    // accept/decline offer is the printed "may", so the clause is not wrapped in
+    // a second optional prompt (the Conduit of Worlds shape).
+    assert!(!cast.optional);
     let Effect::CastFromZone {
         target,
         without_paying_mana_cost,
         alt_ability_cost,
+        driver,
         ..
     } = &*cast.effect
     else {
@@ -60400,6 +60471,7 @@ fn infamous_cruelclaw_exile_until_chains_discard_alt_cast() {
     };
     assert_eq!(*target, TargetFilter::ParentTarget);
     assert!(!*without_paying_mana_cost);
+    assert_eq!(*driver, DuringResolution);
     assert!(
         matches!(
             alt_ability_cost,
@@ -60440,6 +60512,47 @@ fn exile_until_chains_pay_life_alt_cast_for_spell_mana_value_wording() {
             })
         ),
         "expected pay-life alt cost, got {alt_ability_cost:?}"
+    );
+}
+
+/// CR 608.2g + CR 118.9 + CR 107.14: Amped Raptor's "you may cast that card by
+/// paying an amount of {E} equal to its mana value rather than paying its mana
+/// cost" is a paid cast made while the ability resolves, not a lasting grant.
+#[test]
+fn exile_until_chains_pay_energy_alt_cast_during_resolution() {
+    let def = parse_effect_chain(
+        "Exile cards from the top of your library until you exile a nonland card. \
+             You may cast that card by paying an amount of {E} equal to its mana value \
+             rather than paying its mana cost.",
+        AbilityKind::Spell,
+    );
+    let cast = def
+        .sub_ability
+        .as_ref()
+        .expect("cast sub-ability must chain after exile-until");
+    assert!(!cast.optional, "the paid offer is the printed \"may\"");
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        alt_ability_cost,
+        duration,
+        driver,
+        ..
+    } = &*cast.effect
+    else {
+        panic!("expected CastFromZone sub-ability, got {:?}", cast.effect);
+    };
+    assert_eq!(*target, TargetFilter::ParentTarget);
+    assert!(!*without_paying_mana_cost);
+    assert_eq!(*duration, None);
+    assert_eq!(*driver, DuringResolution);
+    assert_eq!(
+        *alt_ability_cost,
+        Some(AbilityCost::PayEnergy {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::SelfManaValue,
+            },
+        })
     );
 }
 
@@ -61663,13 +61776,13 @@ fn from_among_batch_cast_driver_refuses_an_unrepresentable_cap_on_every_axis() {
     );
     assert_eq!(
         lowering_without_stated_duration(Cast, true, durational_ok),
-        FromAmongBatchLowering::Driver(LingeringPermission),
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::PER_OBJECT_LINGERING),
         "reach guard: a stated duration over an UNBOUNDED batch must still keep \
          the lingering grant"
     );
     assert_eq!(
         lowering_without_stated_duration(Cast, false, paid_ok),
-        FromAmongBatchLowering::Driver(LingeringPermission),
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::PER_OBJECT_LINGERING),
         "reach guard: a paid UNBOUNDED batch cast must still keep the lingering grant"
     );
 
@@ -62021,7 +62134,7 @@ fn from_among_batch_cast_driver_refuses_a_representable_cap_no_mechanism_can_car
     ] {
         assert_eq!(
             lowering_without_stated_duration(mode, without_paying, rest),
-            FromAmongBatchLowering::Driver(LingeringPermission),
+            FromAmongBatchLowering::Driver(CastFromZoneDriver::PER_OBJECT_LINGERING),
             "reach guard ({label}): an unbounded head on this axis must still \
              build the lingering grant"
         );
@@ -62114,7 +62227,7 @@ fn a_stated_duration_promotes_a_paid_cap_of_one_to_a_single_use_grant() {
     // cap decision and not "any paid duration-bearing clause now promotes".
     assert_eq!(
         lowering_with_stated_duration(Cast, false, "spells from among those cards"),
-        FromAmongBatchLowering::Driver(LingeringPermission),
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::PER_OBJECT_LINGERING),
         "reach guard: an unbounded paid batch keeps the per-object lingering grant"
     );
 }
@@ -62192,16 +62305,39 @@ fn cast_mechanism_bound_pairing_table_is_exact() {
         ..Default::default()
     };
 
-    // Lingering permissions have no shared budget: unbounded only.
+    let per_object = CastMechanism::LingeringPermission {
+        budget: LingeringCastBudget::PerObject,
+    };
     assert_eq!(
-        CastFromZoneDriver::for_batch_bounds(CastMechanism::LingeringPermission, unbounded),
-        Some(LingeringPermission)
+        CastFromZoneDriver::for_batch_bounds(per_object, unbounded),
+        Some(CastFromZoneDriver::PER_OBJECT_LINGERING)
     );
     for bounded in [one, two, budget] {
         assert_eq!(
-            CastFromZoneDriver::for_batch_bounds(CastMechanism::LingeringPermission, bounded),
+            CastFromZoneDriver::for_batch_bounds(per_object, bounded),
             None,
-            "lingering permissions cannot carry {bounded:?}"
+            "per-object permissions cannot carry {bounded:?}"
+        );
+    }
+
+    let shared = CastMechanism::LingeringPermission {
+        budget: LingeringCastBudget::SharedSingleCast,
+    };
+    assert_eq!(
+        CastFromZoneDriver::for_batch_bounds(shared, one),
+        Some(CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        })
+    );
+    let one_with_mv = ResolutionCastWindow {
+        max_total_mv: Some(10),
+        ..one
+    };
+    for rejected in [unbounded, two, budget, one_with_mv] {
+        assert_eq!(
+            CastFromZoneDriver::for_batch_bounds(shared, rejected),
+            None,
+            "the grant-scoped budget cannot carry {rejected:?}"
         );
     }
 
@@ -62214,7 +62350,7 @@ fn cast_mechanism_bound_pairing_table_is_exact() {
         ),
         (
             CastMechanism::ResolutionTimePrivateZonePick,
-            LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
         ),
     ] {
         assert_eq!(
@@ -62248,10 +62384,9 @@ fn cast_mechanism_bound_pairing_table_is_exact() {
 /// resolution-scoped window back to a lingering permission — correctly, because
 /// the controller then casts at a later priority window. What was NOT correct is
 /// that the degrade silently discarded whatever bound the window carried.
-/// `with_lingering_duration` is now expressed as
-/// `for_batch_bounds(LingeringPermission, …)`, so it refuses exactly when the
-/// selection side does, and its `Option` return is what forces each of the three
-/// seams to face the refusal.
+/// `with_lingering_duration` calls `for_batch_bounds` with the `PerObject`
+/// budget, so it refuses when that budget cannot enforce the bound. Its
+/// `Option` return forces each of the three seams to handle the refusal.
 #[test]
 fn duration_reconciliation_refuses_a_bound_the_lingering_grant_cannot_carry() {
     use crate::types::ability::ResolutionCastWindow;
@@ -62262,21 +62397,23 @@ fn duration_reconciliation_refuses_a_bound_the_lingering_grant_cannot_carry() {
             bounds: ResolutionCastWindow::UNBOUNDED,
         }
         .with_lingering_duration(),
-        Some(LingeringPermission),
+        Some(CastFromZoneDriver::PER_OBJECT_LINGERING),
         "reach guard: an unbounded window must still degrade to the lingering grant"
     );
-    // The two single-card mechanisms carry no batch bound, so neither can refuse
-    // — but the during-resolution one still DEGRADES: CR 608.2g + CR 117.1a, a
-    // cast that happens as the ability resolves has no later priority window,
-    // which is exactly what a stated lifetime claims.
+    // A single during-resolution cast has no later priority window, so it
+    // degrades to a per-object grant. Already-lingering grants keep their budgets.
     assert_eq!(
         CastFromZoneDriver::DuringResolution.with_lingering_duration(),
-        Some(LingeringPermission)
+        Some(CastFromZoneDriver::PER_OBJECT_LINGERING)
     );
     assert_eq!(
-        LingeringPermission.with_lingering_duration(),
-        Some(LingeringPermission)
+        CastFromZoneDriver::PER_OBJECT_LINGERING.with_lingering_duration(),
+        Some(CastFromZoneDriver::PER_OBJECT_LINGERING)
     );
+    let shared = CastFromZoneDriver::LingeringPermission {
+        budget: LingeringCastBudget::SharedSingleCast,
+    };
+    assert_eq!(shared.with_lingering_duration(), Some(shared));
 
     for bounds in [
         ResolutionCastWindow {
@@ -62324,7 +62461,9 @@ fn leading_duration_over_a_capped_window_refuses() {
         matches!(
             &control,
             Effect::CastFromZone {
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 duration: Some(Duration::UntilEndOfTurn),
                 ..
             }
@@ -62356,7 +62495,9 @@ fn trailing_duration_over_a_capped_window_refuses() {
         matches!(
             &control,
             Effect::CastFromZone {
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -62439,7 +62580,9 @@ fn from_among_plural_head_nouns_are_unbounded_including_lands() {
             &effect,
             Effect::CastFromZone {
                 mode: CardPlayMode::Play,
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -63033,7 +63176,7 @@ fn per_opponent_graveyard_free_cast_uses_paired_fanout_and_exile_rider() {
         panic!("expected typed CastFromZone, got {:?}", def.effect);
     };
     assert!(*without_paying_mana_cost);
-    assert_eq!(*driver, CastFromZoneDriver::DuringResolution);
+    assert_eq!(*driver, DuringResolution);
     let TargetFilter::Or { filters } = target else {
         panic!("expected instant-or-sorcery graveyard target, got {target:?}");
     };
@@ -70226,27 +70369,45 @@ fn filter_cast_driver_authority_is_duration_blind() {
     assert_eq!(d(Cast, false, true, true, false), DuringResolution);
     // Colossal Dreadmaw / Form of the Mulldrifter / Sen Triplets: full-cost
     // hand cast (durational or not) -> standing grant.
-    assert_eq!(d(Cast, false, false, true, false), LingeringPermission);
+    assert_eq!(
+        d(Cast, false, false, true, false),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
     // Tasha: non-hand free pool, no chosen card.
-    assert_eq!(d(Cast, true, false, false, false), LingeringPermission);
+    assert_eq!(
+        d(Cast, true, false, false, false),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
     // Expertise cycle / Brain in a Jar / Twinning Glass: hand free.
     assert_eq!(d(Cast, true, false, true, false), DuringResolution);
     // Xander's Pact: exile-origin alt cost — hand gate, not duration.
-    assert_eq!(d(Cast, false, true, false, false), LingeringPermission);
+    assert_eq!(
+        d(Cast, false, true, false, false),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
     // CR 305.1 land plays have no during-resolution mechanism.
-    assert_eq!(d(Play, true, false, true, false), LingeringPermission);
+    assert_eq!(
+        d(Play, true, false, true, false),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
     // Ogre Battlecaster / Helmut Zemo / Toshiro Umezawa: ONE chosen graveyard
     // card at its printed cost is cast as the ability resolves (CR 608.2g).
     assert_eq!(d(Cast, false, false, false, true), DuringResolution);
     // Memory Plunder / Torrential Gearhulk: the free chosen graveyard card is
     // routed by the resolver's own shape guard; the driver is not changed for
     // it here.
-    assert_eq!(d(Cast, true, false, false, true), LingeringPermission);
+    assert_eq!(
+        d(Cast, true, false, false, true),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
     // A stated lifetime ("this turn") is stamped afterwards and degrades the
     // driver; that seam is `with_lingering_duration`, not this authority.
     // An alternative cost on a chosen graveyard card is not the printed-cost
     // form.
-    assert_eq!(d(Cast, false, true, false, true), LingeringPermission);
+    assert_eq!(
+        d(Cast, false, true, false, true),
+        CastFromZoneDriver::PER_OBJECT_LINGERING
+    );
 }
 
 /// CR 608.2g (issue #8775): the printed-cost "you may cast target … card from
@@ -70275,7 +70436,7 @@ fn a_paid_chosen_graveyard_cast_is_lowered_as_a_during_resolution_cast() {
     // A stated lifetime is a later priority window (CR 611.2a).
     assert_eq!(
         driver_of("You may cast target creature card from your graveyard this turn."),
-        LingeringPermission
+        CastFromZoneDriver::PER_OBJECT_LINGERING
     );
 }
 
@@ -75297,6 +75458,297 @@ fn assimilate_without_a_card_or_permanent_operand_stays_unimplemented() {
     );
 }
 
+/// CR 607.2a + CR 608.2d: the linked-exile `assimilate` form (Borg Cube,
+/// Assimilation Assessor) lowers to the same move-then-retype chain as the
+/// graveyard form, choosing its card from the source's "exiled with" pool while
+/// the ability resolves (no stack target).
+#[test]
+fn assimilate_a_creature_card_exiled_with_it_lowers_to_linked_exile_pick() {
+    const BORG_CUBE: &str = "Affinity for artifact creatures\n\
+         Whenever this Spacecraft enters or attacks, assimilate a creature card exiled with it. \
+         If you can't, exile up to one target creature. (To assimilate a card, put it onto the \
+         battlefield under your control with a +1/+1 counter. It's a Borg artifact creature and \
+         loses all other creature types.)\n\
+         Station\n\
+         12+ | Artifact creatures you control have flying.";
+    let parsed = parse_oracle_text(
+        BORG_CUBE,
+        "Borg Cube",
+        &["Affinity".to_string(), "Station".to_string()],
+        &["Artifact".to_string()],
+        &["Spacecraft".to_string()],
+    );
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("the enters-or-attacks trigger must carry an execute body");
+    assert!(
+        !ability_chain_has_unimplemented(execute),
+        "the linked-exile assimilate must lower with no residual Unimplemented node: {execute:#?}"
+    );
+    let Effect::ChangeZone {
+        origin,
+        destination,
+        enters_under,
+        target,
+        enter_with_counters,
+        ..
+    } = &*execute.effect
+    else {
+        panic!(
+            "assimilate must lower to a ChangeZone head, got {:#?}",
+            execute.effect
+        );
+    };
+    assert_eq!(*origin, Some(Zone::Exile));
+    assert_eq!(*destination, Zone::Battlefield);
+    assert_eq!(*enters_under, Some(ControllerRef::You));
+    assert_eq!(
+        *enter_with_counters,
+        vec![(
+            crate::types::counter::CounterType::Plus1Plus1,
+            QuantityExpr::Fixed { value: 1 }
+        )]
+    );
+    let TargetFilter::And { filters } = target else {
+        panic!("expected a creature-card AND linked-exile filter, got {target:#?}");
+    };
+    assert!(
+        filters.contains(&TargetFilter::ExiledBySource),
+        "{filters:#?}"
+    );
+    assert_eq!(
+        execute.target_choice_timing,
+        TargetChoiceTiming::Resolution,
+        "CR 608.2d: an untargeted pick from the linked pool is made at resolution"
+    );
+    let retype = execute
+        .sub_ability
+        .as_deref()
+        .expect("the retype continuation must be a direct child");
+    assert!(matches!(
+        &*retype.effect,
+        Effect::GenericEffect {
+            duration: Some(Duration::Permanent),
+            ..
+        }
+    ));
+
+    // The "If you can't" fallback: exile up to one target creature, gated on the
+    // assimilate having moved nothing.
+    let mut node = Some(execute);
+    let mut fallback = None;
+    while let Some(def) = node {
+        if matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        ) {
+            fallback = Some(def);
+        }
+        node = def.sub_ability.as_deref();
+    }
+    let fallback = fallback.expect("the If-you-can't exile must be chained");
+    assert!(
+        fallback.condition.is_some(),
+        "the fallback exile must be conditioned on the assimilate failing"
+    );
+
+    // Assimilation Assessor: the attack-only sibling of the same phrase.
+    const ASSESSOR: &str = "When this creature enters, exile target opponent's graveyard.\n\
+         Whenever this creature attacks, assimilate a creature card exiled with it. (Put it onto \
+         the battlefield under your control with a +1/+1 counter. It's a Borg artifact creature \
+         and loses all other creature types.)";
+    let parsed = parse_oracle_text(
+        ASSESSOR,
+        "Assimilation Assessor",
+        &[],
+        &["Artifact".to_string(), "Creature".to_string()],
+        &["Borg".to_string()],
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        2,
+        "Assimilation Assessor must parse its enters and attacks triggers"
+    );
+    for trigger in &parsed.triggers {
+        let execute = trigger.execute.as_deref().expect("execute body");
+        assert!(
+            !ability_chain_has_unimplemented(execute),
+            "Assimilation Assessor must lower fully: {execute:#?}"
+        );
+    }
+    assert!(
+        parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .any(|execute| matches!(
+                &*execute.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Exile),
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            )),
+        "the Assessor attack trigger must lower to the linked-exile ChangeZone shape"
+    );
+}
+
+/// CR 608.2c + CR 611.2a: the `CastFromZone` of an ability chain, if any.
+fn cast_from_zone_in_chain(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if matches!(*ability.effect, Effect::CastFromZone { .. }) {
+        return Some(ability);
+    }
+    ability
+        .sub_ability
+        .as_deref()
+        .and_then(cast_from_zone_in_chain)
+}
+
+/// CR 608.2c + CR 611.2a + CR 607.2a: a NORMAL-COST grant of "until end of turn,
+/// you may cast a [creature] spell from among cards exiled with [this object]"
+/// prints a cap of one cast over a persistent linked pile and states a duration,
+/// so its grant shares one budget (`SharedSingleCast`) and its "may" stays inside
+/// the grant rather than becoming an accept/decline prompt (Serpent's Soul-Jar).
+/// A FREE grant ("without paying its mana cost") keeps the per-object permission,
+/// unchanged from the base: the engine cannot elect between it and a pile card's
+/// own cast-from-exile permission, so its printed cap stays
+/// unenforced. A plural clause, or one stating no duration (Jeleva, Nephalia's
+/// Scourge), also keeps the per-object permission.
+#[test]
+fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
+    let window = |def: &AbilityDefinition| {
+        let found = cast_from_zone_in_chain(def).expect("a CastFromZone in the chain");
+        let Effect::CastFromZone { driver, .. } = &*found.effect else {
+            unreachable!("matched above");
+        };
+        (*driver, found.optional)
+    };
+    let shared = CastFromZoneDriver::LingeringPermission {
+        budget: LingeringCastBudget::SharedSingleCast,
+    };
+
+    // Court of Locthwain: the third sentence, behind the monarch condition. It is
+    // FREE, so it keeps the per-object permission unchanged from the base even
+    // though it states a duration: only a normal-cost grant is promoted to the
+    // shared budget (a free grant cannot be capped because the engine offers no
+    // election between it and a pile card's own cast-from-exile permission).
+    let court = parse_oracle_text(
+        "When this enchantment enters, you become the monarch.\n\
+         At the beginning of your upkeep, exile the top card of target opponent's library. You may \
+         play that card for as long as it remains exiled, and mana of any type can be spent to \
+         cast it. If you're the monarch, until end of turn, you may cast a spell from among cards \
+         exiled with this enchantment without paying its mana cost.",
+        "Court of Locthwain",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let (driver, optional) = court
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| cast_from_zone_in_chain(execute).is_some())
+        .map(window)
+        .expect("Court's upkeep trigger casts from linked exile");
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "a free grant is not budgeted, unchanged from the base"
+    );
+    assert!(
+        !optional,
+        "the grant's own accept lives in the cast, not a prompt"
+    );
+
+    // Idol of Endurance: the activated form, free. Per-object as on the base: a
+    // FREE grant is deliberately NOT budgeted — the engine cannot offer the
+    // election between the grant and a pile card's own cast-from-exile permission,
+    // so its printed cap stays unenforced, unchanged from the base.
+    // This pins the pre-existing behaviour, not its rules correctness.
+    let idol = parse_oracle_text(
+        "When this artifact enters, exile all creature cards with mana value 3 or less from \
+         your graveyard until this artifact leaves the battlefield.\n\
+         {1}{W}, {T}: Until end of turn, you may cast a creature spell from among cards exiled \
+         with this artifact without paying its mana cost.",
+        "Idol of Endurance",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let def = idol
+        .abilities
+        .iter()
+        .find(|ability| cast_from_zone_in_chain(ability).is_some())
+        .expect("Idol's activated ability casts from linked exile");
+    assert_eq!(
+        window(def),
+        (CastFromZoneDriver::PER_OBJECT_LINGERING, false)
+    );
+
+    // Serpent's Soul-Jar: the paid, normal-cost form — the one shape promoted to
+    // the shared budget.
+    let jar = parse_oracle_text(
+        "Whenever an Elf you control dies, exile it.\n\
+         {T}, Pay 2 life: Until end of turn, you may cast a creature spell from among cards \
+         exiled with this artifact.",
+        "Serpent's Soul-Jar",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let def = jar
+        .abilities
+        .iter()
+        .find(|ability| cast_from_zone_in_chain(ability).is_some())
+        .expect("Soul-Jar's activated ability casts from linked exile");
+    assert_eq!(window(def), (shared, false));
+
+    // No stated duration (Jeleva's attack trigger): the per-object permission stays.
+    let jeleva = parse_oracle_text(
+        "Flying\n\
+         When Jeleva enters, each player exiles the top X cards of their library, where X is the \
+         amount of mana spent to cast Jeleva.\n\
+         Whenever Jeleva attacks, you may cast an instant or sorcery spell from among cards \
+         exiled with Jeleva without paying its mana cost.",
+        "Jeleva, Nephalia's Scourge",
+        &[],
+        &["Creature".to_string()],
+        &["Vampire".to_string(), "Wizard".to_string()],
+    );
+    let (driver, _) = jeleva
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| cast_from_zone_in_chain(execute).is_some())
+        .map(window)
+        .expect("Jeleva's attack trigger casts from linked exile");
+    assert_eq!(driver, CastFromZoneDriver::PER_OBJECT_LINGERING);
+
+    // No stated duration (Kaho's activated ability, kaho_minamo_historian_linked_exile.rs):
+    // the per-object permission stays, so its behaviour is the base one.
+    let kaho = parse_oracle_text(
+        "When Kaho enters, search your library for up to three instant cards, exile them, then \
+         shuffle.\n\
+         {X}, {T}: You may cast a spell with mana value X from among cards exiled with Kaho \
+         without paying its mana cost.",
+        "Kaho, Minamo Historian",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let (driver, _) = kaho
+        .abilities
+        .iter()
+        .find(|ability| cast_from_zone_in_chain(ability).is_some())
+        .map(window)
+        .expect("Kaho's activated ability casts from linked exile");
+    assert_eq!(driver, CastFromZoneDriver::PER_OBJECT_LINGERING);
+}
+
 /// The exile-until "the rest" cleanup (`And { ExiledBySource, DistinctFrom
 /// { ParentTarget } }`, every-card count) at the end of `ability`'s sub chain.
 fn assert_last_sub_is_exile_until_rest_bottom(ability: &AbilityDefinition) {
@@ -76279,6 +76731,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
@@ -80046,7 +80499,8 @@ fn a_free_cast_grant_with_a_stated_lifetime_is_a_lingering_permission() {
             "{name}: the printed lifetime must reach the effect's own duration slot"
         );
         assert_eq!(
-            *driver, LingeringPermission,
+            *driver,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "{name}: CR 611.2a — a stated lifetime means the permission is exercised at a later \
              priority window, so the mechanism is the lingering grant"
         );
@@ -85102,7 +85556,7 @@ fn refuse_cast_cost_modifier_on_unsupported_driver_spares_only_the_lingering_dri
         cast_cost_modifier: Some(CastCostModifier::reduce(ManaCost::generic(2))),
     };
 
-    let mut kept = cast_from_zone(LingeringPermission);
+    let mut kept = cast_from_zone(CastFromZoneDriver::PER_OBJECT_LINGERING);
     refuse_cast_cost_modifier_on_unsupported_driver(&mut kept);
     assert!(
         matches!(
@@ -90428,7 +90882,9 @@ fn cast_a_type_list_card_exiled_with_self_is_a_resolution_cast_of_the_linked_poo
             &*lingering.effect,
             Effect::CastFromZone {
                 target: TargetFilter::And { filters },
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 duration: Some(_),
                 ..
             } if filters.contains(&TargetFilter::ExiledBySource)
@@ -90459,7 +90915,9 @@ fn cast_a_type_list_card_exiled_with_self_is_a_resolution_cast_of_the_linked_poo
             &*raphael.effect,
             Effect::CastFromZone {
                 target: TargetFilter::And { filters },
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             } if filters.contains(&TargetFilter::ExiledBySource)
         ),
@@ -105078,7 +105536,9 @@ fn durational_and_batch_play_forms_keep_their_drivers() {
             &*cast.effect,
             Effect::CastFromZone {
                 mode: Play,
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -105094,7 +105554,9 @@ fn durational_and_batch_play_forms_keep_their_drivers() {
             Effect::CastFromZone {
                 mode: Play,
                 duration: Some(Duration::UntilEndOfTurn),
-                driver: LingeringPermission,
+                driver: CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
                 ..
             }
         ),
@@ -112087,6 +112549,52 @@ fn mill_cast_from_among_them_preserves_explicit_graveyard_casts() {
         };
         assert_eq!(target.extract_in_zone(), Some(Zone::Graveyard), "{name}");
     }
+}
+
+/// SHAPE — CR 608.2c + CR 611.2a: Kang's "During that turn, power-up abilities
+/// can't be activated" carries the singular granted-turn anaphor on `Duration`
+/// (`turn: None`), not a player-untap marker. The engine binds the minted turn
+/// id at resolution (`add_restriction::fill_runtime_fields`).
+#[test]
+fn kang_power_up_prohibition_carries_the_granted_turn_anaphor() {
+    use crate::types::ability::{
+        AbilityKind, AbilityTag, Duration, Effect, GameRestriction, ProhibitedActivity,
+    };
+
+    let def = parse_effect_chain(
+        "Take an extra turn after this one. During that turn, power-up abilities can't be activated.",
+        AbilityKind::Activated,
+    );
+    assert!(
+        matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }),
+        "the extra-turn instruction is the chain head: {:?}",
+        def.effect
+    );
+    let prohibition = def
+        .sub_ability
+        .as_deref()
+        .expect("the prohibition follows the extra-turn instruction");
+    assert_eq!(
+        prohibition.duration,
+        Some(Duration::UntilEndOfGrantedTurn { turn: None }),
+        "the anaphor must remain unbound until resolution"
+    );
+    let Effect::AddRestriction { restriction } = prohibition.effect.as_ref() else {
+        panic!("expected AddRestriction, got {:?}", prohibition.effect);
+    };
+    let GameRestriction::ProhibitActivity { activity, .. } = restriction else {
+        panic!("expected ProhibitActivity, got {restriction:?}");
+    };
+    assert!(
+        matches!(
+            activity,
+            ProhibitedActivity::ActivateAbilities {
+                only_tag: Some(AbilityTag::PowerUp),
+                ..
+            }
+        ),
+        "expected the power-up-tagged activation prohibition, got {activity:?}"
+    );
 }
 
 #[test]

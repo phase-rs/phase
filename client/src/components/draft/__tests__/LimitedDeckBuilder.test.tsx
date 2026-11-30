@@ -1777,6 +1777,40 @@ describe("LimitedDeckBuilder — CR 903.3 commander designation", () => {
     expect(submitSpy).not.toHaveBeenCalled();
   });
 
+  it("lights the engine's commander identity in the panel, not the cached printed one", async () => {
+    // CR 903.4b: the panel shows the commanders' identity as the engine reports it, a pre-game
+    // chosen color included. The cache says Vehicle Commander is black and the engine answers
+    // green, so only green is lit.
+    onlyVehicleIsEligible();
+    compatibilityHarness.cardDataCache.set("Vehicle Commander", {
+      name: "Vehicle Commander",
+      cmc: 4,
+      color_identity: ["B"],
+    });
+    compatibilityHarness.evaluate.mockImplementation(async () => ({
+      ...compatibleResult(),
+      commander_color_identity: ["Green"],
+    }));
+    render(
+      <LimitedDeckBuilder
+        view={COMMANDER_VIEW}
+        mainDeck={SIXTY_CARD_DECK}
+        landCounts={NO_LANDS}
+        onAddToDeck={() => {}}
+        onRemoveFromDeck={() => {}}
+        onSetLandCount={() => {}}
+        onSubmitDeck={() => {}}
+        showSuggestions={false}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Vehicle Commander" }));
+    await waitFor(() =>
+      expect(commanderPanelScope().getByText("G")).toHaveClass("bg-green-600"),
+    );
+    expect(commanderPanelScope().getByText("B")).toHaveClass("bg-gray-800", "text-gray-600");
+  });
+
   it.each([
     [
       "pending",

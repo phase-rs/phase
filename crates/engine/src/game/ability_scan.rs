@@ -116,7 +116,8 @@ use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlay
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
-    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionTarget, WardCost,
+    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
+    WardCost,
 };
 use crate::types::statics::{CastFrequency, StaticMode};
 use crate::types::triggers::AttackTargetFilter;
@@ -2952,7 +2953,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
 /// permission is compared with. Its caller consults only `history` and `that_player`.
 fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Axes<'_> {
     match permission {
-        CastingPermission::AdventureCreature | CastingPermission::ExileWithEnergyCost => Axes::NONE,
+        CastingPermission::AdventureCreature => Axes::NONE,
         CastingPermission::WarpExile {
             castable_after_turn: _,
         }
@@ -2976,12 +2977,17 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             enters_with_modifications,
             mana_spend_permission: _,
             cast_cost_modifier: _,
+            single_use_group: _,
+            alt_ability_cost,
         } => {
             let mut acc = Axes {
                 history: HistoryReads::ALL,
                 ..Axes::NONE
             }
             .or(scan_pending_enters(enters_with_modifications, mode));
+            if let Some(cost) = alt_ability_cost {
+                acc = acc.or(scan_ability_cost(cost, mode));
+            }
             if let Some(constraint) = constraint {
                 acc = acc.or(scan_cast_permission_constraint(constraint, mode));
             }
@@ -6568,6 +6574,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::AttachedTo { to: AttachmentReferent::DeclaredTarget { .. } }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
@@ -8332,6 +8339,10 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
             scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
         }
         ProtectionTarget::FromPlayer(player) => scan_controller_ref(player),
+        // CR 608.2h: the referent is read once, when the effect is applied.
+        ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(referent)) => {
+            scan_target_filter(referent, FilterReadContext::SnapshotOrEvent, mode)
+        }
         ProtectionTarget::Color(_)
         | ProtectionTarget::CardType(_)
         | ProtectionTarget::Quality(_)
@@ -8341,7 +8352,11 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::ChosenPlayer
         | ProtectionTarget::Everything
-        | ProtectionTarget::EachColor(_) => Axes::NONE,
+        | ProtectionTarget::RingBearers
+        | ProtectionTarget::EachColor(
+            ProtectionColorSet::OutsideCommanderColorIdentity
+            | ProtectionColorSet::AmongPermanentsYouControl,
+        ) => Axes::NONE,
     }
 }
 

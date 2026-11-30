@@ -296,7 +296,6 @@ fn redact_casting_permission_cleanup_authority(
         match permission {
             crate::types::ability::CastingPermission::AdventureCreature
             | crate::types::ability::CastingPermission::PlayFromExile { .. }
-            | crate::types::ability::CastingPermission::ExileWithEnergyCost
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
             | crate::types::ability::CastingPermission::Plotted { .. }
@@ -2243,7 +2242,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .objects
         .iter()
         .filter(|(id, obj)| {
-            !hidden_zone_change_ids.contains(id) && !obj.mana_spent_source_snapshots.is_empty()
+            !hidden_zone_change_ids.contains(id)
+                && !(obj.mana_spent_source_snapshots.is_empty()
+                    && obj
+                        .mana_spent_to_activate
+                        .mana_spent_source_snapshots
+                        .is_empty())
         })
         .map(|(id, _)| *id)
         .collect();
@@ -2251,6 +2255,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         if let Some(obj) = filtered.objects.get_mut(&id) {
             redact_payment_source_snapshots(
                 &mut obj.mana_spent_source_snapshots,
+                &hidden_zone_change_ids,
+            );
+            // CR 602.2b: the activation-payment latch names its sources too.
+            redact_payment_source_snapshots(
+                &mut obj.mana_spent_to_activate.mana_spent_source_snapshots,
                 &hidden_zone_change_ids,
             );
         }
@@ -5095,8 +5104,9 @@ fn redact_record_payment(
 }
 
 /// A resolved ability latches its source's payment snapshots and linked-exile members in
-/// `trigger_source`; blank only the hidden-source payment entries and zero only the hidden
-/// linked-exile members' mana values, across the whole sub/else chain.
+/// `trigger_source`, and an activation its own payment's sources in `noted_mana_payment`;
+/// blank only the hidden-source payment entries and zero only the hidden linked-exile
+/// members' mana values, across the whole sub/else chain.
 fn redact_ability_payment(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
@@ -5109,6 +5119,9 @@ fn redact_ability_payment(
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
+    }
+    if let Some(noted) = ability.noted_mana_payment.as_mut() {
+        redact_payment_source_snapshots(&mut noted.mana_spent_source_snapshots, hidden_ids);
     }
     for (_, child) in ability.child_links_mut() {
         redact_ability_payment(child, hidden_ids);
@@ -5137,6 +5150,9 @@ fn ability_payment_names_hidden_source(
         .trigger_source
         .as_ref()
         .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
+        || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
+            payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
+        })
         || ability
             .child_links()
             .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids))
@@ -5796,6 +5812,7 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
         owner: _,
         mana_value,
         incarnation: _,
+        supplier: _,
     } = member;
     *mana_value = 0;
 }
@@ -5917,6 +5934,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
         tapped: _,
         is_suspected: _,
         was_prepared: _,
+        ring_bearer_of: _,
         attachments,
         produceable_mana_types,
         intensity,
@@ -6696,12 +6714,14 @@ mod tests {
                         owner,
                         mana_value: 4,
                         incarnation: state.objects[&secret].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: public_member,
                         owner,
                         mana_value: 3,
                         incarnation: state.objects[&public_member].incarnation,
+                        supplier: None,
                     },
                 ],
             }],
@@ -8301,6 +8321,7 @@ mod tests {
                 lookers: std::collections::BTreeSet::from([owner]),
                 source_incarnation: 0,
             },
+            supplier: None,
         });
         vec![
             LinkedExileSnapshot {
@@ -8308,12 +8329,14 @@ mod tests {
                 owner,
                 mana_value: 4,
                 incarnation: state.objects[&hidden].incarnation,
+                supplier: None,
             },
             LinkedExileSnapshot {
                 exiled_id: public,
                 owner,
                 mana_value: 3,
                 incarnation: state.objects[&public].incarnation,
+                supplier: None,
             },
         ]
     }
@@ -8342,6 +8365,7 @@ mod tests {
                             owner: raw_member.owner,
                             mana_value: 0,
                             incarnation: raw_member.incarnation,
+                            supplier: None,
                         },
                         "{label} {path}: the hidden member keeps id and owner, loses its mana value"
                     );
@@ -16683,6 +16707,8 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             }];
             (state, id)
         };
@@ -17245,6 +17271,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         }
     }
 
@@ -17591,6 +17619,7 @@ mod tests {
                 cast_transformed: false,
                 additional_cost: None,
                 cleanup: offer_cleanup,
+                alternative_cost: None,
             },
         };
         let before = serde_json::to_value(&state).unwrap();

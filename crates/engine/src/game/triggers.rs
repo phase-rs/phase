@@ -13021,6 +13021,67 @@ pub(crate) fn claim_trigger_event_occurrences(
     state.consumed_before_priority_trigger_events.extend(claims);
 }
 
+/// CR 608.2c + CR 603.2c: the discards delivered by this completed
+/// instruction form one occurrence for ordinary triggers. Queue them before
+/// another instruction can discard. CR 603.3 + CR 603.3b: placement
+/// remains at the priority boundary. Delayed collectors can still see
+/// the raw reports.
+pub(crate) fn collect_completed_hand_discard(
+    state: &mut GameState,
+    events: &[GameEvent],
+    instruction_start: usize,
+    positions: &[usize],
+) {
+    if positions.is_empty()
+        || triggered_mana_sidecar_owns_local_collection(state)
+        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            instruction_start,
+            events.len(),
+        )
+    {
+        return;
+    }
+
+    let unclaimed = unclaimed_trigger_events_from(
+        events,
+        0,
+        TriggerCollectionRequester::Ordinary,
+        &state.consumed_before_priority_trigger_events,
+    );
+    if !positions
+        .iter()
+        .all(|position| unclaimed.positions.binary_search(position).is_ok())
+    {
+        return;
+    }
+
+    // A first-discard limit is consumed during collection. An earlier or
+    // interleaved discard still owed to the action scan must keep its order.
+    let is_next_discard_group = unclaimed
+        .positions
+        .iter()
+        .copied()
+        .filter(|&position| matches!(events[position], GameEvent::Discarded { .. }))
+        .take(positions.len())
+        .eq(positions.iter().copied());
+    if !is_next_discard_group {
+        return;
+    }
+
+    let scan: Vec<_> = positions
+        .iter()
+        .map(|&position| events[position].clone())
+        .collect();
+    collect_triggers_into_deferred(state, &scan);
+    claim_trigger_event_occurrences(
+        state,
+        events,
+        positions.iter().copied(),
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+    );
+}
+
 /// Collect `events`' triggers into the queue stamped `origin`: a priority
 /// boundary's own batch, or an SBA batch parked behind a choice.
 ///
@@ -17773,6 +17834,7 @@ fn latched_property_kind(
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
@@ -19650,6 +19712,9 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
                 },
                 // CR 400.7: the source object, which both readers carry.
                 CastManaObjectScope::SelfObject => false,
+                // CR 602.2b: the payment record rides on the activation itself,
+                // which neither reader carries.
+                CastManaObjectScope::ResolvingActivation => true,
                 // CR 603.2: the spell named by the matched event.
                 CastManaObjectScope::TriggeringSpell => match reader {
                     // Resolved from the matched event itself.
@@ -20430,6 +20495,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::Modified
         | FilterProp::IsSaddled
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::EnchantedBy
         | FilterProp::EquippedBy
         | FilterProp::ToughnessGTPower
@@ -33454,6 +33520,7 @@ pub mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -42058,6 +42125,7 @@ pub mod tests {
                 source_id: skyclave,
                 exiled_id: exiled,
                 kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -46281,7 +46349,7 @@ pub mod tests {
             alt_ability_cost: None,
             constraint: None,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
@@ -46315,7 +46383,7 @@ pub mod tests {
             alt_ability_cost: None,
             constraint: None,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,

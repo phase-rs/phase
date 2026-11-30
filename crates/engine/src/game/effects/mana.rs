@@ -1233,6 +1233,9 @@ pub(crate) fn distinct_colors_among_permanents(
     let zone = filter
         .extract_in_zone()
         .unwrap_or(crate::types::zones::Zone::Battlefield);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+    let filter_ctx = filter_ctx.scoped_to(&pile);
     distinct_colors(
         crate::game::targeting::zone_object_ids(state, zone)
             .iter()
@@ -1527,6 +1530,7 @@ mod tests {
             exiled_id: exiled,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let options = exiled_color_options(&state, LinkedExileScope::ThisObject, source);
@@ -1570,6 +1574,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -4045,6 +4050,7 @@ mod tests {
                 source_id: lens,
                 exiled_id: imprinted,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             let ability_index =
                 crate::game::casting::activated_ability_definitions(runner.state(), chamber)

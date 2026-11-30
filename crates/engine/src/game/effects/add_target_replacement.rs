@@ -341,7 +341,10 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::SharedCardTypes { .. } => true,
         QuantityRef::ManaSpentToCast { scope, .. } => match scope {
             CastManaObjectScope::SelfObject => true,
-            CastManaObjectScope::TriggeringSpell | CastManaObjectScope::AbilityTarget => false,
+            // CR 602.2b: an activation's own payment is read while it resolves.
+            CastManaObjectScope::TriggeringSpell
+            | CastManaObjectScope::AbilityTarget
+            | CastManaObjectScope::ResolvingActivation => false,
         },
         QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }

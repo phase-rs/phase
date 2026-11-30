@@ -6464,7 +6464,6 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
         CastingPermission::AdventureCreature
         | CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. } => None,
     };
     let relation = |state: &GameState, object: &GameObject| {
@@ -24962,6 +24961,7 @@ mod tests {
             exiled_id: oid,
             source_id: link_host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         oid
     }
@@ -27001,6 +27001,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -27092,6 +27093,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -27686,6 +27688,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
