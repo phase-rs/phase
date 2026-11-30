@@ -390,8 +390,12 @@ fn source_projection_characteristics<'a>(
     target_ctx: &'a super::filter::FilterContext,
     source_id: ObjectId,
 ) -> ProtectionSourceRef<'a> {
+    // A trigger's provenance describes its gameplay source only when it names
+    // the same object: a one-time boon keeps its creator's provenance but is
+    // source-less at gameplay (`ObjectId(0)`, `effects::create_boon`).
     match target_ctx
         .trigger_source
+        .filter(|source| source.identity.reference.object_id == source_id)
         .map(|source| source.source_read(state))
     {
         Some(crate::types::game_state::TriggerSourceRead::ExactLive(obj)) => {
