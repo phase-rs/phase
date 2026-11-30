@@ -36,24 +36,27 @@ fn setup(active: PlayerId) -> (GameRunner, ObjectId, ObjectId) {
 }
 
 /// Pass priority until the beginning-of-combat trigger resolves, answering the
-/// optional draw with `accept`.
-fn drive_trigger(runner: &mut GameRunner, accept: bool) {
+/// optional draw with `accept`. Returns the number of `OptionalEffectChoice` prompts observed.
+fn drive_trigger(runner: &mut GameRunner, accept: bool) -> usize {
+    let mut prompts = 0;
     for _ in 0..40 {
         match runner.state().waiting_for.clone() {
             WaitingFor::OptionalEffectChoice { .. } => {
+                prompts += 1;
                 runner
                     .act(GameAction::DecideOptionalEffect { accept })
                     .expect("optional decision accepted");
             }
             WaitingFor::Priority { .. } => {
                 if runner.state().phase == Phase::BeginCombat && runner.state().stack.is_empty() {
-                    return;
+                    return prompts;
                 }
                 runner.act(GameAction::PassPriority).expect("pass");
             }
-            _ => return,
+            other => panic!("unexpected waiting_for during drive_trigger: {other:?}"),
         }
     }
+    panic!("drive_trigger timed out before trigger completed resolution");
 }
 
 /// Legal attack targets the production declare-attackers prompt offers `creature`
@@ -78,7 +81,8 @@ fn peace_counters(runner: &GameRunner, peace: ObjectId) -> u32 {
 
 fn check(active: PlayerId) {
     let (mut runner, peace, creature) = setup(active);
-    drive_trigger(&mut runner, true);
+    let prompts = drive_trigger(&mut runner, true);
+    assert_eq!(prompts, 1, "exactly one optional draw prompt observed");
     assert_eq!(runner.state().phase, Phase::BeginCombat, "reach guard");
     assert_eq!(peace_counters(&runner, peace), 1, "draw accepted: counter");
 
@@ -101,7 +105,8 @@ fn opponent_who_draws_cannot_attack() {
 #[test]
 fn declining_the_draw_leaves_attacks_legal() {
     let (mut runner, peace, creature) = setup(P1);
-    drive_trigger(&mut runner, false);
+    let prompts = drive_trigger(&mut runner, false);
+    assert_eq!(prompts, 1, "exactly one optional draw prompt observed");
     assert_eq!(runner.state().phase, Phase::BeginCombat, "reach guard");
     assert_eq!(peace_counters(&runner, peace), 0);
     assert!(!legal_targets(&runner, creature).is_empty());

@@ -326,6 +326,7 @@ fn opponent_library_bottom_order_prompts_owner_and_applies_submitted_order() {
 
     let ability = ResolvedAbility::new(
         Effect::ChangeZoneAll {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
             origin: Some(Zone::Library),
             destination: Zone::Library,
             target: TargetFilter::LastRevealed,
@@ -333,6 +334,7 @@ fn opponent_library_bottom_order_prompts_owner_and_applies_submitted_order() {
             enter_tapped: EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),

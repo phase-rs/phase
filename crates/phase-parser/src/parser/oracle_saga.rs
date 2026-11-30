@@ -2,7 +2,11 @@ use std::collections::HashSet;
 
 use crate::parser::oracle_nom::error::OracleError;
 use nom::branch::alt;
-use nom::bytes::complete::tag;
+use nom::bytes::complete::{tag, take_while1};
+use nom::character::complete::{space0, space1};
+use nom::combinator::{all_consuming, opt, verify};
+use nom::multi::separated_list1;
+use nom::sequence::{delimited, preceded};
 use nom::Parser;
 
 use crate::types::ability::{
@@ -14,7 +18,8 @@ use crate::types::replacements::ReplacementEvent;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
-use super::oracle_effect::parse_effect_chain;
+use super::oracle_effect::parse_effect_chain_with_provenance;
+use super::oracle_ir::history_provenance::Lowered;
 use super::oracle_ir::replacement::ReplacementIr;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_util::strip_reminder_text;
@@ -23,6 +28,7 @@ use super::oracle_util::strip_reminder_text;
 ///
 /// Delegates to the shared `nom_primitives::parse_roman_numeral` combinator,
 /// but requires the entire input to be a roman numeral (no trailing non-roman text).
+#[cfg(test)]
 pub(crate) fn parse_roman_numeral(s: &str) -> Option<u32> {
     let (rest, val) = nom_primitives::parse_roman_numeral(s).ok()?;
     // The original function required the entire string to be a roman numeral.
@@ -43,16 +49,53 @@ pub(crate) fn parse_chapter_line(line: &str) -> Option<(Vec<u32>, String)> {
     // Split the line around the first chapter-separator (em dash preferred, hyphen fallback).
     let (prefix, effect) = split_on_chapter_separator(line)?;
 
-    let nums: Vec<u32> = prefix
-        .split(',')
-        .filter_map(|part| parse_roman_numeral(part.trim()))
-        .collect();
-
-    if nums.is_empty() {
-        return None;
-    }
+    let nums = parse_chapter_prefix(prefix)?;
 
     Some((nums, strip_chapter_title(effect.trim()).to_string()))
+}
+
+/// Parse the source-text prefix of a Saga chapter header.
+///
+/// Plain and comma-separated numeral headers are the historical form. Newer
+/// cards may put a mixed-case Title Case chapter label after one numeral (for
+/// example, `I Denial`), but that label must be structurally distinguishable
+/// from ordinary prose such as `I LOVE Squirrels!`.
+fn parse_chapter_prefix(prefix: &str) -> Option<Vec<u32>> {
+    let prefix = prefix.trim();
+    let mut numeral_list = all_consuming(separated_list1(
+        delimited(space0, tag(","), space0),
+        nom_primitives::parse_roman_numeral,
+    ));
+    if let Ok((_, nums)) = numeral_list.parse(prefix) {
+        return Some(nums);
+    }
+
+    let mut labeled_numeral = all_consuming((
+        nom_primitives::parse_roman_numeral,
+        opt(preceded(space1, parse_title_case_label)),
+    ));
+    let (_, (num, _)) = labeled_numeral.parse(prefix).ok()?;
+    Some(vec![num])
+}
+
+/// Parse a title-case label word. A word must start uppercase and continue in
+/// lowercase, so all-uppercase prose cannot be mistaken for a chapter label.
+fn parse_title_case_word(input: &str) -> crate::parser::oracle_nom::error::OracleResult<'_, &str> {
+    verify(
+        take_while1(|c: char| c.is_ascii_alphabetic()),
+        |word: &str| {
+            word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && word.chars().skip(1).any(|c| c.is_ascii_lowercase())
+                && word.chars().skip(1).all(|c| c.is_ascii_lowercase())
+        },
+    )
+    .parse(input)
+}
+
+fn parse_title_case_label(
+    input: &str,
+) -> crate::parser::oracle_nom::error::OracleResult<'_, Vec<&str>> {
+    separated_list1(space1, parse_title_case_word).parse(input)
 }
 
 /// Split a chapter line on its first chapter-separator (em dash `" — "` or hyphen
@@ -128,7 +171,7 @@ fn is_chapter_body_continuation(line: &str) -> bool {
 /// Return shape of [`parse_saga_chapters`]: source-line-tagged chapter triggers,
 /// the `(line, ETB replacement)` pair, and the set of consumed line indices.
 type SagaChaptersParse = (
-    Vec<(usize, TriggerDefinition)>,
+    Vec<(usize, Lowered<TriggerDefinition>)>,
     (usize, ReplacementIr),
     HashSet<usize>,
 );
@@ -179,37 +222,46 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
             // parsing would mis-split the opener and leave the outcome clauses
             // Unimplemented. Try it first, mirroring the spell-line dispatch in
             // `oracle.rs`.
-            let mut execute =
-                match crate::parser::oracle_vote::parse_vote_block(effect_text, AbilityKind::Spell)
-                {
-                    Some(vote_def) => vote_def,
-                    // CR 700.2 + CR 700.2b: a chapter whose body is a modal
-                    // head followed by a bulleted option list ("Choose one —
-                    // • … • …", Life of Toshiro Umezawa I/II; "Choose one at
-                    // random —", Summon: Magus Sisters I/II/III) is a MODAL
-                    // triggered ability — a chapter ability is a triggered
-                    // ability (CR 714.2b), and its controller chooses the
-                    // mode(s) as it goes on the stack. The bullet lines were
-                    // space-joined into this body by the continuation branch
-                    // above, so the option list arrives inline; chain parsing
-                    // would execute every bullet sequentially instead of one
-                    // chosen mode. Try it before `parse_effect_chain`, mirroring
-                    // the vote dispatch directly above.
-                    //
-                    // CR 714.2 + CR 714.2b: the modes are a triggered ability's
-                    // body, so they parse in trigger context, as the trigger
-                    // modal path's modes do. The chapter head establishes no
-                    // self-reference host or event-object antecedent, so every
-                    // other context field stays at its default.
-                    None => crate::parser::oracle_modal::try_parse_inline_modal_ability(
-                        effect_text,
-                        &crate::parser::oracle_ir::context::ParseContext {
-                            in_trigger: true,
-                            ..Default::default()
-                        },
-                    )
-                    .unwrap_or_else(|| parse_effect_chain(effect_text, AbilityKind::Spell)),
-                };
+            let history;
+            let mut execute = match crate::parser::oracle_vote::parse_vote_block_with_provenance(
+                effect_text,
+                AbilityKind::Spell,
+            ) {
+                Some(lowered) => {
+                    history = lowered.history;
+                    lowered.value
+                }
+                // CR 700.2 + CR 700.2b: a chapter whose body is a modal
+                // head followed by a bulleted option list ("Choose one —
+                // • … • …", Life of Toshiro Umezawa I/II; "Choose one at
+                // random —", Summon: Magus Sisters I/II/III) is a MODAL
+                // triggered ability — a chapter ability is a triggered
+                // ability (CR 714.2b), and its controller chooses the
+                // mode(s) as it goes on the stack. The bullet lines were
+                // space-joined into this body by the continuation branch
+                // above, so the option list arrives inline; chain parsing
+                // would execute every bullet sequentially instead of one
+                // chosen mode. Try it before `parse_effect_chain`, mirroring
+                // the vote dispatch directly above.
+                //
+                // CR 714.2 + CR 714.2b: the modes are a triggered ability's
+                // body, so they parse in trigger context, as the trigger
+                // modal path's modes do. The chapter head establishes no
+                // self-reference host or event-object antecedent, so every
+                // other context field stays at its default.
+                None => {
+                    let lowered = crate::parser::oracle_modal::try_parse_inline_modal_ability_with_provenance(
+                    effect_text,
+                    &crate::parser::oracle_ir::context::ParseContext {
+                        in_trigger: true,
+                        ..Default::default()
+                    },
+                )
+                    .unwrap_or_else(|| parse_effect_chain_with_provenance(effect_text, AbilityKind::Spell));
+                    history = lowered.history;
+                    lowered.value
+                }
+            };
             // CR 611.2a + CR 714.2b: A chapter ability that grants an ability with no
             // explicit duration in its Oracle text creates a continuous effect that
             // lasts until the end of the game. The general-purpose `try_parse_gain_quoted_ability`
@@ -242,7 +294,13 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
             if optional {
                 trigger = trigger.optional();
             }
-            triggers.push((*line_idx, trigger));
+            triggers.push((
+                *line_idx,
+                Lowered {
+                    value: trigger,
+                    history,
+                },
+            ));
         }
     }
 
@@ -464,6 +522,26 @@ fn apply_duration_free_lifetime(effect: &mut Effect) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn multiline_reminder_view_keeps_chapter_indices_and_following_rules() {
+        let oracle = "(As this Saga enters and after your draw\nstep, add a lore counter. Sacrifice after III.)\nI — Draw two cards, then discard two cards.\nII — Return up to one target artifact, instant, or sorcery card from your graveyard to your hand.\nIII — Choose up to two target cards in graveyards. The owners of those cards shuffle them into their libraries.";
+        let view = super::super::oracle_util::mask_multiline_reminder_text(oracle);
+        let lines: Vec<_> = view.lines().collect();
+        let (chapters, _, consumed) = parse_saga_chapters(&lines, "Those Old Scientists");
+        assert_eq!(
+            chapters.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+        assert_eq!(consumed, HashSet::from([2, 3, 4]));
+        let view = super::super::oracle_util::mask_multiline_reminder_text("(Nested (reminder)\ntext)\nI — Choose one —\n• Draw a card.\n• You gain 2 life.\nFlying");
+        let lines: Vec<_> = view.lines().collect();
+        let (chapters, _, consumed) = parse_saga_chapters(&lines, "Modal chapter fixture");
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].0, 2);
+        assert!(consumed.contains(&3) && consumed.contains(&4));
+        assert!(!consumed.contains(&5));
+    }
+
     /// u4-c2 test shim: map the source-line-tagged preprocessor return back to the
     /// bare-def shape the existing assertions read.
     fn saga_test_chapters(
@@ -476,7 +554,7 @@ mod tests {
     ) {
         let (triggers, (_, etb), consumed) = parse_saga_chapters(lines, name);
         (
-            triggers.into_iter().map(|(_, t)| t).collect(),
+            triggers.into_iter().map(|(_, t)| t.value).collect(),
             etb.definition,
             consumed,
         )
@@ -929,6 +1007,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_chapter_line_labeled_single_numeral() {
+        for (line, expected_num, expected_effect) in [
+            (
+                "I Denial — Until your next turn, noncreature spells cost {2} more to cast.",
+                1,
+                "Until your next turn, noncreature spells cost {2} more to cast.",
+            ),
+            (
+                "V Acceptance — The next spell you cast has epic.",
+                5,
+                "The next spell you cast has epic.",
+            ),
+        ] {
+            let (nums, effect) = parse_chapter_line(line).unwrap();
+            assert_eq!(nums, vec![expected_num], "{line}");
+            assert_eq!(effect, expected_effect, "{line}");
+        }
+
+        assert!(parse_chapter_line(
+            "I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."
+        )
+        .is_none());
+    }
+
+    #[test]
     fn parse_chapter_line_multi() {
         let (nums, effect) = parse_chapter_line("I, II — Target creature gets +2/+0.").unwrap();
         assert_eq!(nums, vec![1, 2]);
@@ -1066,7 +1169,91 @@ mod tests {
         assert!(is_saga_chapter("VI — Something"));
         assert!(is_saga_chapter("VII — Something"));
         assert!(is_saga_chapter("i — something"));
+        assert!(is_saga_chapter(
+            "I Denial — Until your next turn, noncreature spells cost {2} more to cast."
+        ));
+        assert!(!is_saga_chapter("I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."));
         assert!(!is_saga_chapter("Draw a card."));
+    }
+
+    /// CR 714.2b: each printed chapter numeral creates a triggered chapter
+    /// ability. The real Five Stages of Grief text uses labeled single-numeral
+    /// headers; the full document must keep those bodies on the Saga trigger
+    /// path, including the durations and Food continuation.
+    #[test]
+    fn the_five_stages_of_grief_labeled_chapters_parse_as_triggers() {
+        use std::ops::ControlFlow;
+
+        let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after V.)\n\
+            I Denial — Until your next turn, noncreature spells cost {2} more to cast.\n\
+            II Anger — Goad target creature.\n\
+            III Bargaining — Each player sacrifices an artifact, enchantment, or token.\n\
+            IV Depression — Target creature loses all abilities until your next turn. Create a Food token.\n\
+            V Acceptance — The next spell you cast has epic.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            "The Five Stages of Grief",
+            &[],
+            &["Enchantment".to_string()],
+            &["Saga".to_string()],
+        );
+
+        let mut chapters = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.saga_chapter)
+            .collect::<Vec<_>>();
+        chapters.sort_unstable();
+        assert_eq!(chapters, vec![1, 2, 3, 4, 5]);
+        assert!(parsed.statics.is_empty(), "chapter labels became statics");
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "labeled chapter text was swallowed: {:?}",
+            parsed.parse_warnings
+        );
+
+        let chapter = |number| {
+            parsed
+                .triggers
+                .iter()
+                .find(|trigger| trigger.saga_chapter == Some(number))
+                .and_then(|trigger| trigger.execute.as_deref())
+                .unwrap_or_else(|| panic!("chapter {number} has an execute body"))
+        };
+        assert!(matches!(
+            chapter(1).duration,
+            Some(Duration::UntilNextTurnOf { .. })
+        ));
+        assert!(matches!(
+            chapter(4).duration,
+            Some(Duration::UntilNextTurnOf { .. })
+        ));
+
+        let effects_for = |number| {
+            let mut effects = Vec::new();
+            let execute = chapter(number);
+            let _ = crate::types::ability_visit::visit_ability_def(execute, &mut |effect| {
+                effects.push(effect.clone());
+                ControlFlow::Continue(())
+            });
+            effects
+        };
+        for number in [2, 3, 4] {
+            let effects = effects_for(number);
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| !matches!(effect, Effect::Unimplemented { .. })),
+                "supported chapter {number} contains an unimplemented fallback: {effects:#?}"
+            );
+        }
+        let effects = effects_for(4);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Token { name, .. } if name == "Food")),
+            "chapter IV must create a Food token: {effects:#?}"
+        );
     }
 
     /// CR 611.2a + CR 714.2b: Urza's Saga chapter I grants the Saga an activated
@@ -1381,10 +1568,11 @@ mod tests {
     /// A later clause that isn't a duration-free grant to the Saga keeps exactly
     /// what the effect-chain parser produced. The Kang Dynasty III's "can't be
     /// blocked this turn" stays end-of-turn. World War Hulk III's "it gains
-    /// trample" is the second conjunct of a leading "Until end of turn,", which the
-    /// parser leaves duration-less and the GenericEffect resolver's end-of-turn
-    /// fallback expires (effects/effect.rs), so promoting it would make the
-    /// trample outlast the turn.
+    /// trample" is the second conjunct of a leading "Until end of turn," — since
+    /// #7962 the sentence's window is stamped onto that conjunct explicitly on BOTH
+    /// carriers (`oracle_effect::assembly`), instead of the resolver's end-of-turn
+    /// fallback supplying it; promoting it would make the trample outlast the turn
+    /// either way, so this row pins the value the chapter actually carries.
     #[test]
     fn chapter_leaves_a_later_grant_to_another_object_as_parsed() {
         for (body, expected) in [
@@ -1394,7 +1582,7 @@ mod tests {
             ),
             (
                 "Choose target creature you control. Until end of turn, double its power and toughness and it gains trample.",
-                None,
+                Some(Duration::UntilEndOfTurn),
             ),
         ] {
             let line = format!("III \u{2014} {body}");
@@ -1528,11 +1716,10 @@ mod tests {
     /// clause. World War Hulk III's "… and it gains trample" continues a clause
     /// stating "Until end of turn" and is left as parsed (the end-of-turn
     /// fallback expires it); with no stated duration in the instruction it
-    /// continues, the same grant lasts until the end of the game. The parser
-    /// gives no such continuation a governing-duration-free shape today (a
-    /// dependent token grant carries `Permanent` from the effect-chain parser),
-    /// so the second case is built from Hulk's own chain with the leading
-    /// duration removed.
+    /// continues, the same grant lasts until the end of the game. A parsed
+    /// continuation under a stated window now carries that window on BOTH carriers
+    /// (#7962), so the second case is built from Hulk's own chain with the sentence
+    /// window removed from the governing clause AND from the grant.
     #[test]
     fn a_continuation_grant_to_other_objects_follows_its_governing_duration() {
         let lines = vec![
@@ -1561,19 +1748,29 @@ mod tests {
             "reach: a continuation"
         );
         assert!(
-            matches!(&*grant.effect, Effect::GenericEffect { duration: None, static_abilities, .. }
+            matches!(&*grant.effect, Effect::GenericEffect { duration: Some(Duration::UntilEndOfTurn), static_abilities, .. }
                 if static_abilities.iter().all(|def| def.affected.is_some()
                     && !matches!(def.affected, Some(TargetFilter::SelfRef)))),
-            "reach: a duration-free grant to another object, got {:?}",
+            "reach: a sentence-governed grant to another object, got {:?}",
             grant.effect
         );
 
         let mut ungoverned = parsed.clone();
-        ungoverned
+        let governing = ungoverned
             .sub_ability
             .as_deref_mut()
-            .expect("the doubling clause")
-            .duration = None;
+            .expect("the doubling clause");
+        governing.duration = None;
+        // #7962: the sentence's window also reaches the GRANT's own carrier AND its
+        // embedded effect field, so the "nothing states a duration" case this row
+        // builds must clear both — otherwise the chapter promotion correctly reads a
+        // state this row did not intend to build.
+        if let Some(grant) = governing.sub_ability.as_deref_mut() {
+            grant.duration = None;
+            if let Effect::GenericEffect { duration, .. } = grant.effect.as_mut() {
+                *duration = None;
+            }
+        }
         promote_grant_duration_for_chapter(&mut ungoverned);
         let grant = ungoverned
             .sub_ability

@@ -10,7 +10,7 @@ use super::ability_utils::{
     record_modal_mode_choices, selected_mode_labels, target_constraints_from_modal,
     validate_modal_indices,
 };
-use super::engine::EngineError;
+use super::engine::{finish_trigger_construction_at_priority_boundary, EngineError};
 use super::engine_stack;
 use super::triggers;
 use super::{casting, casting_costs, priority};
@@ -57,9 +57,7 @@ pub(super) fn handle_ability_mode_choice(
     // is never finalized as a no-op entry, and no mode usage is recorded.
     if activated_ability_index.is_none() && indices.is_empty() {
         let produced = remove_modal_trigger_with_no_mode(state, player, events);
-        return Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ));
+        return finish_trigger_construction_at_priority_boundary(state, events, produced);
     }
 
     // CR 400.7 + CR 700.2: record against the same incarnation the prompt's
@@ -109,12 +107,13 @@ pub(super) fn handle_ability_mode_choice(
                 modal,
                 mode_abilities,
                 indices,
+                // CR 603.3c: the `SelectModes` action seam finishes this
+                // construction, so it owns the span it emits (ConstructionSpanOwner::Finisher).
+                span_owner: triggers::ConstructionSpanOwner::Finisher,
             },
             events,
         )?;
-        Ok(triggers::finish_trigger_construction_action(
-            state, events, produced,
-        ))
+        finish_trigger_construction_at_priority_boundary(state, events, produced)
     }?;
 
     Ok(waiting_for)
@@ -142,8 +141,14 @@ fn remove_modal_trigger_with_no_mode(
     events: &mut Vec<GameEvent>,
 ) -> WaitingFor {
     super::engine::drop_mid_construction_pending_trigger(state);
-    triggers::drain_deferred_triggers_after_trigger_construction(state, events)
-        .unwrap_or(WaitingFor::Priority { player })
+    // CR 603.2c: reached only from the `SelectModes` action arm, so the drain's
+    // windows run on the action buffer and their ranges are claimed.
+    triggers::drain_on_action_buffer(
+        state,
+        events,
+        triggers::drain_deferred_triggers_after_trigger_construction,
+    )
+    .unwrap_or(WaitingFor::Priority { player })
 }
 
 struct ActivatedModeChoice {
@@ -422,6 +427,9 @@ fn route_activated_modes(
             pending_x.target_constraints = target_constraints;
             pending_x.distribute = mode_distribute.clone();
             pending_x.deferred_target_selection = true;
+            if casting_costs::activation_has_announced_tap_count(cost) {
+                pending_x.activation_residual = ActivationResidual::XMana;
+            }
             let mut chosen_modes = indices.clone();
             chosen_modes.sort_unstable();
             pending_x.chosen_modes = chosen_modes;
@@ -557,6 +565,8 @@ struct TriggeredModeChoice {
     /// labels build from the same state as the slots (Finding 4).
     mode_abilities: Vec<crate::types::ability::AbilityDefinition>,
     indices: Vec<usize>,
+    /// CR 603.2c: who collects the span this construction's finisher emits.
+    span_owner: triggers::ConstructionSpanOwner,
 }
 
 /// CR 700.2b (override) + CR 701.9b (analogous): Complete a modal *triggered*
@@ -614,6 +624,10 @@ pub(super) fn resolve_random_modal_trigger(
             modal,
             mode_abilities,
             indices,
+            // CR 603.3c + CR 700.2b: the random mode is chosen inside the
+            // dispatch window, whose range collection owns the span and whose
+            // dispatcher places the queue (ConstructionSpanOwner::EnclosingWindow).
+            span_owner: triggers::ConstructionSpanOwner::EnclosingWindow,
         },
         events,
     )?;
@@ -642,9 +656,7 @@ fn carry_trigger_provenance(
     if let Some(origin) = &pending.may_trigger_origin {
         chosen.set_may_trigger_origin_recursive(origin.clone());
     }
-    if let Some(player) = pending.scoped_player {
-        chosen.set_scoped_player_recursive(player);
-    }
+    chosen.carry_player_binding_recursive(pending);
     if let Some(x) = pending.chosen_x {
         chosen.set_chosen_x_recursive(x);
     }
@@ -703,6 +715,7 @@ fn handle_triggered_mode_choice(
         modal,
         mode_abilities,
         indices,
+        span_owner,
     } = choice;
 
     let mut trigger = state
@@ -813,12 +826,13 @@ fn handle_triggered_mode_choice(
             // reverted at this call site.
             let mut resolved = trigger.ability.clone();
             assign_selected_slots_in_chain(state, &mut resolved, &targets)?;
-            // CR 113.2c + CR 603.2 + CR 603.3b: `finalize_trigger_target_selection`
-            // already drains the deferred-trigger queue and surfaces the next
-            // WaitingFor if a sibling trigger needs input; use that result
-            // instead of falling through to Priority below.
+            // CR 113.2c + CR 603.2 + CR 603.3b: under `ConstructionSpanOwner::Finisher`,
+            // `finalize_trigger_target_selection` drains the deferred-trigger queue and
+            // surfaces the next WaitingFor if a sibling trigger needs input; under
+            // `EnclosingWindow` it does not drain (the enclosing dispatcher's end-of-batch
+            // drain places the queue). Use its result instead of falling through to Priority below.
             return Ok(engine_stack::finalize_trigger_target_selection(
-                state, trigger, resolved, events,
+                state, trigger, resolved, events, span_owner,
             ));
         } else {
             // CR 601.2c + CR 603.3d: Mode chosen but target choice still
@@ -911,17 +925,28 @@ fn handle_triggered_mode_choice(
             return Ok(WaitingFor::Priority { player });
         }
         priority::clear_priority_passes(state);
-        // CR 113.2c + CR 603.2 + CR 603.3b: Drain siblings deferred behind this
-        // modal trigger so each independent instance reaches the stack
-        // (issue #416).
         debug_assert!(
             !triggers::is_pending_trigger_construction_active(state),
             "deferred-trigger drain entered with construction still active",
         );
-        if let Some(waiting_for) =
-            triggers::drain_deferred_triggers_after_trigger_construction(state, events)
-        {
-            return Ok(waiting_for);
+        match span_owner {
+            // CR 113.2c + CR 603.2 + CR 603.3b: Drain siblings deferred behind
+            // this modal trigger so each independent instance reaches the stack
+            // (issue #416). CR 603.2c: the windows of that drain run on the
+            // action buffer, so their ranges are claimed.
+            triggers::ConstructionSpanOwner::Finisher => {
+                if let Some(waiting_for) = triggers::drain_on_action_buffer(
+                    state,
+                    events,
+                    triggers::drain_deferred_triggers_after_trigger_construction,
+                ) {
+                    return Ok(waiting_for);
+                }
+            }
+            // CR 603.3b: inside a dispatch window, the enclosing dispatcher's
+            // end-of-batch drain places the queue after the batch's remaining
+            // siblings; no nested window runs inside this one.
+            triggers::ConstructionSpanOwner::EnclosingWindow => {}
         }
     }
 
