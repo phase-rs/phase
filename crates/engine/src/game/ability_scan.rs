@@ -2323,7 +2323,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::VentureIntoDungeon => Axes::NONE,
         Effect::VentureInto { dungeon: _ } => Axes::NONE,
         Effect::TakeTheInitiative => Axes::NONE,
-        Effect::ArrangeLibraryTop { .. } | Effect::ArrangePlanarDeckTop { .. } => Axes::NONE,
+        Effect::ArrangeLibraryTop { count, holder } => {
+            scan_quantity_expr(count, mode).or(scan_target_filter(holder, target_ctx, mode))
+        }
+        Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
+            scan_quantity_expr(count, mode).or(scan_quantity_expr(keep_on_top, mode))
+        }
         Effect::Planeswalk => Axes::NONE,
         Effect::AbandonScheme => Axes::NONE,
         // CR 701.32b: re-firing reads only the event-context scheme referent
@@ -13732,6 +13737,40 @@ mod tests {
             effect_census_role(&effect),
             CensusRole::Relax(RelaxReason::BoundedOrNoPopulation)
         );
+    }
+
+    #[test]
+    fn arrangement_scan_reads_counts_and_library_holder_independently() {
+        let fixed = QuantityExpr::Fixed { value: 1 };
+        let life = QuantityRef::LifeTotal {
+            player: PlayerScope::Controller,
+        };
+        let dynamic = QuantityExpr::Ref { qty: life.clone() };
+        let matching = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::PlayerAttribute {
+                relation: crate::types::ability::PlayerRelation::All,
+                attr: Box::new(life),
+                comparator: Comparator::GT,
+                value: Box::new(fixed.clone()),
+            }),
+        };
+        let library = |count, holder| Effect::ArrangeLibraryTop { count, holder };
+        let planar = |count, keep_on_top| Effect::ArrangePlanarDeckTop { count, keep_on_top };
+
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            for effect in [
+                library(dynamic.clone(), TargetFilter::Controller),
+                library(fixed.clone(), matching.clone()),
+                planar(dynamic.clone(), fixed.clone()),
+                planar(fixed.clone(), dynamic.clone()),
+            ] {
+                assert!(scan_effect(&effect, mode).projected, "{effect:?}");
+            }
+            assert!(
+                !scan_effect(&library(fixed.clone(), TargetFilter::Controller), mode).projected
+            );
+            assert!(!scan_effect(&planar(fixed.clone(), fixed.clone()), mode).projected);
+        }
     }
 
     // ---- Axis 3: projected-resource readers (must classify TRUE) ----

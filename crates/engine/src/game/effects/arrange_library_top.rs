@@ -17,15 +17,73 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         TargetFilter::PlayerMatching { player } => {
             player_scope_members(state, player, ability, players::apnap_order(state))
         }
-        filter if filter.is_context_ref() || matches!(filter, TargetFilter::Player) => {
-            resolve_effect_player_ref(state, ability, filter)
+        TargetFilter::Player
+        | TargetFilter::Typed(_)
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::Owner
+        | TargetFilter::OriginalController
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::ChoiceAssignment { .. } => {
+            resolve_effect_player_ref(state, ability, holder)
                 .into_iter()
                 .collect()
         }
-        // A restricted announced-player slot (such as target opponent).
-        _ => resolve_effect_player_ref(state, ability, &TargetFilter::Player)
+        TargetFilter::Opponent => resolve_effect_player_ref(state, ability, &TargetFilter::Player)
             .into_iter()
             .collect(),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSource
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::OriginalSource
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::AllPlayers => Vec::new(),
     };
     let mut storage = std::collections::HashSet::new();
     let sets: Vec<_> = holders

@@ -5428,9 +5428,10 @@ fn rw_effect(
             p.merge(rw_quantity_expr(count));
             (p, None)
         }
-        Effect::ArrangeLibraryTop { count, .. } => {
+        Effect::ArrangeLibraryTop { count, holder } => {
             let mut p = ext_write(StateKind::HandLibrary);
             p.merge(rw_quantity_expr(count));
+            p.merge(rw_target_filter(holder));
             (p, None)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {

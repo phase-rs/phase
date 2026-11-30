@@ -3612,6 +3612,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 d.push(("position".into(), format!("{position:?}")));
             }
         }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            d.push(("count".into(), fmt_quantity(count)));
+            d.push(("holder".into(), fmt_target(holder)));
+        }
         Effect::Scry { count, .. } | Effect::Surveil { count, .. } => {
             d.push(("count".into(), fmt_quantity(count)));
         }
@@ -4871,7 +4875,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
-        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -16393,6 +16396,21 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_arrangement_details_report_count_and_holder() {
+        let details = effect_details(&Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 5 },
+            holder: TargetFilter::Player,
+        });
+        assert_eq!(
+            details,
+            [
+                ("count".to_owned(), "5".to_owned()),
+                ("holder".to_owned(), "player".to_owned()),
+            ],
+        );
+    }
+
     #[test]
     fn sacrifice_details_report_entire_referent_only() {
         use crate::types::ability::SacrificeSelection;

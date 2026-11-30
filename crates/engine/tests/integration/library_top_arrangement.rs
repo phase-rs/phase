@@ -173,6 +173,36 @@ fn controlled_chooser_uses_a_typed_interaction_and_old_capability_is_retired() {
 }
 
 #[test]
+fn library_arrangement_uses_the_announced_opponent() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P1, &["Other opponent"])
+        .with_library_top(P2, &["Announced opponent"]);
+    let oracle = RANSACK.replace("target player's library", "target opponent's library");
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Opponent Arrangement", false, &oracle)
+        .id();
+    let mut runner = scenario.build();
+    let cards = library(&runner, P2);
+
+    runner.cast(spell).target_player(P2).resolve();
+    assert_eq!(
+        prompt(&runner.state().waiting_for, P0),
+        &[LibraryTopSet {
+            holder: P2,
+            cards: cards.clone()
+        }],
+    );
+    runner.act(arrange(P2, &cards, &[])).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+}
+
+#[test]
 fn engine_ai_candidate_is_a_legal_cross_player_partition() {
     let (mut runner, original) = ransack_prompt();
     let candidates = engine::ai_support::validated_candidate_actions(runner.state());

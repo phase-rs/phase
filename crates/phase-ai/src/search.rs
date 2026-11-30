@@ -4662,12 +4662,11 @@ pub(crate) fn deterministic_choice(
             .cloned();
     }
 
-    if let WaitingFor::LibraryTopArrangement { chooser, sets } = &state.waiting_for {
-        return Some(engine::ai_support::library_top_arrangement_action(
-            *chooser,
-            sets,
-            |_, id| intrinsic_value(state, id),
-        ));
+    if matches!(state.waiting_for, WaitingFor::LibraryTopArrangement { .. }) {
+        return actions
+            .iter()
+            .find(|action| matches!(action, GameAction::ArrangeLibraryTop { .. }))
+            .cloned();
     }
 
     if actions.len() == 1 {
@@ -17827,40 +17826,77 @@ mod tests {
         park_forced_sacrifice_count(state, cards, 1);
     }
 
-    /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
-    /// and a 1/1 MV-2 creature. Returns `(state, land, creature)`.
     #[test]
-    fn library_arrangement_fast_path_uses_the_looked_at_cards() {
-        let mut scenario = engine::game::scenario::GameScenario::new();
+    fn library_arrangement_chooser_returns_the_engine_issued_order() {
         let player = PlayerId(0);
         let holder = PlayerId(1);
-        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
-        scenario.with_library_top(holder, &["One", "Two", "Untouched"]);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let creature = scenario
+            .add_creature_to_library_top(holder, "Low Mana Large Creature", 4, 4)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        let expensive = scenario
+            .add_spell_to_library_top(holder, "High Mana Sorcery", false)
+            .with_mana_cost(ManaCost::generic(5))
+            .id();
         let spell = scenario.add_spell_to_hand_from_oracle(
             player, "Ransack", false,
             "Look at the top five cards of target player's library. Put any number of them on the bottom of that library in any order and the rest on top of the library in any order.",
         ).id();
         let mut runner = scenario.build();
         runner.cast(spell).target_player(holder).resolve();
-        let WaitingFor::LibraryTopArrangement { sets, .. } = &runner.state().waiting_for else {
+        let state = runner.state();
+        let WaitingFor::LibraryTopArrangement { chooser, sets } = &state.waiting_for else {
             panic!("Ransack must reach an arrangement prompt");
         };
-        let looked_at = sets[0].cards.clone();
-        let action = deterministic_choice(runner.state(), player, &AiConfig::default(), &[], None)
-            .expect("library arrangement has a deterministic decision");
-        let GameAction::ArrangeLibraryTop { arrangements } = &action else {
+        assert_eq!(*chooser, player);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].holder, holder);
+        assert_eq!(sets[0].cards.len(), 2);
+
+        let contract = test_contract(state);
+        let [candidate] = contract.candidates.as_slice() else {
+            panic!("expected one issued arrangement candidate");
+        };
+        let GameAction::ArrangeLibraryTop { arrangements } = &candidate.action else {
             panic!("expected the arrangement action");
         };
-        assert_eq!(arrangements[0].holder, holder);
-        assert!(arrangements[0]
-            .bottom
-            .iter()
-            .all(|id| looked_at.contains(id)));
-        runner
-            .act(action)
-            .expect("deterministic action must be legal");
+        assert_eq!(arrangements[0].top, [creature]);
+        assert_eq!(arrangements[0].bottom, [expensive]);
+        let intrinsic_order =
+            engine::ai_support::library_top_arrangement_action(player, sets, |_, id| {
+                intrinsic_value(state, id)
+            });
+        assert!(!contract.contains_action(state, &intrinsic_order));
+
+        assert_eq!(
+            deterministic_choice(
+                state,
+                player,
+                &AiConfig::default(),
+                std::slice::from_ref(&candidate.action),
+                None,
+            ),
+            Some(candidate.action.clone()),
+        );
+        let action = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("the AI must answer with an issued arrangement");
+        assert_eq!(action, candidate.action);
+        assert!(contract.contains_action(state, &action));
+        runner.act(action).expect("issued arrangement must resolve");
+        assert_eq!(runner.state().library_of(holder).front(), Some(&creature));
+        assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
     }
 
+    /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
+    /// and a 1/1 MV-2 creature. Returns `(state, land, creature)`.
     fn forced_sacrifice_state() -> (GameState, ObjectId, ObjectId) {
         let mut state = commander_discard_state();
         let ai = PlayerId(0);
