@@ -24294,10 +24294,17 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
     assert!(extract_optional_target_multi_target(attach_text, &destroy_stand_in()).is_some());
 
     // `Effect::CopySpell` copies ONE object; a zero-target decline would copy
-    // the top of the stack instead (Display of Power).
+    // the top of the stack instead. Display of Power's "copy any number of
+    // target … spells" lowers to a target declaration plus a per-target copy
+    // instead, so the detector is exercised on the bare effect here.
     let copy_text = "Copy any number of target instant and/or sorcery spells.";
-    let copy = parse_effect(copy_text);
-    assert!(matches!(copy, Effect::CopySpell { .. }), "{copy:?}");
+    let copy = Effect::CopySpell {
+        target: parse_target("target instant and/or sorcery spells").0,
+        retarget: CopyRetargetPermission::KeepOriginalTargets,
+        copier: None,
+        additional_modifications: Vec::new(),
+        starting_loyalty_from_casualty_sacrifice: false,
+    };
     assert_eq!(extract_optional_target_multi_target(copy_text, &copy), None);
     assert_eq!(
         extract_optional_target_multi_target(copy_text, &destroy_stand_in()),
