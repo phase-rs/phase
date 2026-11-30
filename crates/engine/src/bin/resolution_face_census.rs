@@ -42,7 +42,7 @@ discover-exile-le6|Exile|typed Not(Land)|resulting spell MV <= 6|Free/Auto|singl
 ripple-library|Library|printed-name equality plus typed Not(Land)|none|Free/Auto|single|ordinary
 target-free-any-origin|Hand,Exile,Graveyard,Library|Any exact target|none|Free/Auto|single|ordinary
 target-free-transformed-control|Exile|Any exact target|none|Free/Auto|single|cast_transformed
-target-alt-hand-2u|Hand|Any exact hand pick|none|AlternativeMana {2}{U}/Auto|single|ordinary
+target-alt-hand-2u|Hand|Any exact hand pick|none|Alternative {2}{U}/Auto|single|ordinary
 target-paid-normal|Hand,Exile,Graveyard,Library|typed Not(Land) exact target|none|FullCost normal/Manual|single|ordinary
 target-paid-any-type|Hand,Exile,Graveyard,Library|typed Not(Land) exact target|none|FullCost AnyTypeOrColor/Manual|single|ordinary
 window-hand-graveyard-is6|Hand,Graveyard|Or(Instant,Sorcery)|remaining total MV 6|Free/Auto|empty;2|ordinary
@@ -2689,6 +2689,7 @@ mod tests {
                 delayed_trigger_receipts: Vec::new(),
                 indicated_action: None,
             },
+            alternative_cost: None,
         };
         let positive = vec![
             CastOfferKind::Adventure {

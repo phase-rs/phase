@@ -10870,6 +10870,124 @@ fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     }
 }
 
+/// CR 601.2a + CR 601.2f + CR 709.3a: an alternative cost that reads the spell's
+/// own mana value ("pay life equal to its mana value", "an amount of {E} equal to
+/// its mana value") is a fixed amount once the spell is proposed: the card is on
+/// the stack then, so a split card is only its chosen half. The engine keeps the
+/// card in its origin zone until the cast finalizes, where `SelfManaValue` would
+/// read the combined off-stack value (CR 709.4b), so the amount is bound to
+/// `spell_mana_value` here, the same way an announced X is bound above.
+pub(crate) fn concretize_spell_mana_value_cost(
+    cost: &AbilityCost,
+    spell_mana_value: u32,
+) -> AbilityCost {
+    let bind = |amount: &QuantityExpr| bind_spell_mana_value(amount, spell_mana_value);
+    // Only the life and energy amounts a printed "equal to its mana value"
+    // alternative cost uses are bound; every other cost keeps its shape, listed
+    // so a new cost variant has to decide.
+    match cost {
+        AbilityCost::PayLife { amount } => AbilityCost::PayLife {
+            amount: bind(amount),
+        },
+        AbilityCost::PayEnergy { amount } => AbilityCost::PayEnergy {
+            amount: bind(amount),
+        },
+        AbilityCost::Composite { costs } => AbilityCost::Composite {
+            costs: costs
+                .iter()
+                .map(|cost| concretize_spell_mana_value_cost(cost, spell_mana_value))
+                .collect(),
+        },
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => cost.clone(),
+    }
+}
+
+/// `SelfManaValue` anywhere in `amount` becomes `spell_mana_value`
+/// ([`concretize_spell_mana_value_cost`]).
+fn bind_spell_mana_value(amount: &QuantityExpr, spell_mana_value: u32) -> QuantityExpr {
+    let bind = |inner: &QuantityExpr| Box::new(bind_spell_mana_value(inner, spell_mana_value));
+    let bind_all = |exprs: &[QuantityExpr]| {
+        exprs
+            .iter()
+            .map(|expr| bind_spell_mana_value(expr, spell_mana_value))
+            .collect()
+    };
+    match amount {
+        QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        } => QuantityExpr::Fixed {
+            value: i32::try_from(spell_mana_value).unwrap_or(i32::MAX),
+        },
+        QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => amount.clone(),
+        QuantityExpr::DivideRounded {
+            inner,
+            divisor,
+            rounding,
+        } => QuantityExpr::DivideRounded {
+            inner: bind(inner),
+            divisor: *divisor,
+            rounding: *rounding,
+        },
+        QuantityExpr::Offset { inner, offset } => QuantityExpr::Offset {
+            inner: bind(inner),
+            offset: *offset,
+        },
+        QuantityExpr::ClampMin { inner, minimum } => QuantityExpr::ClampMin {
+            inner: bind(inner),
+            minimum: *minimum,
+        },
+        QuantityExpr::Multiply { factor, inner } => QuantityExpr::Multiply {
+            factor: *factor,
+            inner: bind(inner),
+        },
+        QuantityExpr::Sum { exprs } => QuantityExpr::Sum {
+            exprs: bind_all(exprs),
+        },
+        QuantityExpr::UpTo { max } => QuantityExpr::UpTo { max: bind(max) },
+        QuantityExpr::Power { base, exponent } => QuantityExpr::Power {
+            base: *base,
+            exponent: bind(exponent),
+        },
+        QuantityExpr::Difference { left, right } => QuantityExpr::Difference {
+            left: bind(left),
+            right: bind(right),
+        },
+        QuantityExpr::Max { exprs } => QuantityExpr::Max {
+            exprs: bind_all(exprs),
+        },
+    }
+}
+
 /// Final step: create stack entry and record activation.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_ability_entry(
@@ -11082,6 +11200,23 @@ pub(super) fn finish_pending_cast_cost_or_pay(
         // `begin_deferred_target_selection` clears the deferral, and the
         // authority's own pendings never defer targets, so each cast meets the
         // tail once, here or in the authority.
+        //
+        // CR 118.9 + CR 118.9d: the elected alternative cost is owed here too
+        // (Amped Raptor's energy on a kicker spell), from the same source the
+        // authority reads.
+        if let Some(alt_cost) = cast_alternative_ability_cost(
+            state,
+            player,
+            pending.object_id,
+            &pending.ability,
+            pending.casting_variant,
+            pending.casting_permission_index,
+        ) {
+            pending.alternative_cost_election =
+                crate::types::game_state::SpellAlternativeCostElection::Accepted;
+            pending.ability.context.alternative_mana_cost_paid = true;
+            return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
+        }
         let residual = cast_variant_cost_residual(
             state,
             player,
@@ -11606,9 +11741,73 @@ pub(super) fn committed_required_cast_cost(
     }
 }
 
+/// CR 118.9 + CR 601.2f + CR 709.3a: the non-mana alternative cost this cast
+/// pays instead of its mana cost — the top-of-library latch (Bolas's Citadel)
+/// or the elected permission's — with an amount that reads the spell's mana
+/// value bound to the proposed spell. The one source both cost routes read: the
+/// authority in `check_additional_cost_or_pay_with_kept_cost`, and the
+/// declaration tail of a cast that declared its additional costs before its
+/// targets.
+fn cast_alternative_ability_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    ability: &ResolvedAbility,
+    casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
+) -> Option<AbilityCost> {
+    let cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
+        latch.alt_cost.clone()
+    } else {
+        elected_cast_alternative_ability_cost(
+            state,
+            player,
+            object_id,
+            casting_variant,
+            casting_permission_index,
+        )
+    }?;
+    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
+    Some(state.objects.get(&object_id).map_or(cost.clone(), |obj| {
+        concretize_spell_mana_value_cost(
+            &cost,
+            obj.spell_mana_value_with_announced_x(
+                casting_variant == CastingVariant::Fuse,
+                ability.chosen_x.unwrap_or(0),
+            ),
+        )
+    }))
+}
+
+/// CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
+/// Citadel's life) is owed with the cast's other costs, so it rides the
+/// declaration tail as the cast's residual, after a matching Defiler's offer.
+/// An alternative with a mana part keeps its direct payment.
+fn pay_elected_alternative_ability_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    alt_cost: AbilityCost,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
+    if alt_mana_part.is_none() && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. }) {
+        return continue_cost_declarations(
+            state,
+            player,
+            pending,
+            Some(alt_cost),
+            DeclarationExit::Finish,
+            events,
+        );
+    }
+    pay_additional_cost(state, player, alt_cost, pending, events)
+}
+
 /// CR 118.9 + CR 401.5 + CR 601.2a: Active alternative ability cost granted by an
-/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile) or on
-/// the top of the library (Bolas's Citadel). Single-authority extraction for the
+/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile), by
+/// the elected during-resolution permission in any zone, or on the top of the
+/// library (Bolas's Citadel). Single-authority extraction for the
 /// additional-cost authority.
 pub(super) fn elected_cast_alternative_ability_cost(
     state: &GameState,
@@ -11618,9 +11817,21 @@ pub(super) fn elected_cast_alternative_ability_cost(
     casting_permission_index: Option<CastingPermissionIndex>,
 ) -> Option<AbilityCost> {
     let obj = state.objects.get(&object_id)?;
+    let selected_permission = casting_permission_index
+        .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
+    // CR 118.9 + CR 608.2g: a cast made while the granting ability resolves,
+    // paying a non-mana alternative cost. The offer admits a card in exile, a
+    // graveyard, a hand or a library, and the permission's mana cost is zero
+    // wherever it is, so the cost is read for every zone.
+    if let Some(crate::types::ability::CastingPermission::ExileWithAltCost {
+        alt_ability_cost: Some(cost),
+        granted_to,
+        ..
+    }) = selected_permission
+    {
+        return (granted_to.is_none() || *granted_to == Some(player)).then(|| (**cost).clone());
+    }
     if obj.zone == Zone::Exile {
-        let selected_permission = casting_permission_index
-            .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
         selected_permission
             .into_iter()
             .find_map(|p| match p {
@@ -12125,17 +12336,14 @@ fn check_additional_cost_or_pay_with_kept_cost(
     // (Bolas's Citadel). Paid before additional costs; queued keyword costs and
     // required additional costs (e.g. Entwine) are attached to `pending` so they
     // are collected and paid on the alternative cost per CR 118.9d.
-    let alt_ability_cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
-        latch.alt_cost.clone()
-    } else {
-        elected_cast_alternative_ability_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-            casting_permission_index,
-        )
-    };
+    let alt_ability_cost = cast_alternative_ability_cost(
+        state,
+        player,
+        object_id,
+        &ability,
+        casting_variant,
+        casting_permission_index,
+    );
     if let Some(alt_cost) = alt_ability_cost {
         let mut pending = pending_cast_keeping(
             object_id,
@@ -12167,24 +12375,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             pending.deferred_required_additional_cost =
                 required_cost_from_additional(deferred_required.clone());
         }
-        // CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
-        // Citadel's life) is owed with the cast's other costs, so it rides the
-        // declaration tail as the cast's residual, after a matching Defiler's
-        // offer. An alternative with a mana part keeps its direct payment.
-        let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
-        if alt_mana_part.is_none()
-            && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. })
-        {
-            return continue_cost_declarations(
-                state,
-                player,
-                pending,
-                Some(alt_cost),
-                DeclarationExit::Finish,
-                events,
-            );
-        }
-        return pay_additional_cost(state, player, alt_cost, pending, events);
+        return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
     }
 
     // CR 118.9d + CR 601.2f: the cast variant's non-mana residual is part of the
@@ -12883,9 +13074,6 @@ fn encode_declaration_exit(
 /// when the cast is paying it; `None` otherwise. The mana sub-cost, if any, was
 /// already substituted as the spell's mana cost upstream.
 ///
-/// - CR 107.14: casting from exile for energy (`ExileWithEnergyCost`) pays {E}
-///   equal to the card's mana value (CR 202.3d + CR 709.4b: a split card off the
-///   stack has its combined mana value).
 /// - CR 702.81a: Retrace's land discard.
 /// - CR 702.133a: Jump-start's discard.
 /// - A card's own compound alternative cost (`alternative_cost_residual`),
@@ -12900,23 +13088,6 @@ fn cast_variant_cost_residual(
     casting_variant: CastingVariant,
     alternative_cost_keyword: Option<&crate::types::keywords::Keyword>,
 ) -> Result<Option<AbilityCost>, EngineError> {
-    let energy_mv = state.objects.get(&object_id).and_then(|obj| {
-        (obj.zone == Zone::Exile
-            && obj.casting_permissions.iter().any(|p| {
-                matches!(
-                    p,
-                    crate::types::ability::CastingPermission::ExileWithEnergyCost
-                )
-            }))
-        .then(|| obj.effective_mana_value())
-    });
-    if let Some(energy_mv) = energy_mv {
-        return Ok(Some(AbilityCost::PayEnergy {
-            amount: QuantityExpr::Fixed {
-                value: energy_mv as i32,
-            },
-        }));
-    }
     match casting_variant {
         CastingVariant::Retrace => return Ok(Some(retrace_discard_land_cost())),
         CastingVariant::JumpStart => return Ok(Some(jumpstart_discard_card_cost())),
@@ -17271,6 +17442,34 @@ fn finalize_cast_with_phyrexian_choices_inner(
         })
     });
 
+    // CR 608.2c + CR 611.2a: the shared cast budget of an `ExileWithAltCost` grant
+    // ("you may cast a creature spell from among cards exiled with this artifact"
+    // — Serpent's Soul-Jar), read from the elected permission before the move drops
+    // it, like the `PlayFromExile` group above.
+    //
+    // CR 118.9a + CR 601.2a: a cast whose own independent alternative cost
+    // (the face-down {3}, Evoke, Bestow, ...) elects no cost slot is still
+    // admitted through a normal-cost grant's zone authority; that authority is
+    // what the shared budget is charged to. It feeds ONLY this group lookup —
+    // cost preparation and every other reader keep `casting_permission_index`.
+    let budget_permission_index = casting_permission_index.or_else(|| {
+        state.objects.get(&object_id).and_then(|obj| {
+            super::casting::selected_rider_zone_authority_permission_index(
+                state,
+                obj,
+                player,
+                Some(casting_variant),
+            )
+        })
+    });
+    let single_use_alt_cost_group =
+        super::casting::selected_exile_alt_cost_permission_single_use_group(
+            state,
+            object_id,
+            player,
+            budget_permission_index,
+        );
+
     // CR 614.1a + CR 608.2n + CR 400.7 / CR 113.6e: Capture the `CastFromZone`
     // grant's graveyard-redirect destination BEFORE the Exile→Stack move. For an
     // exile-origin cast (a card "exiled with it" then cast — Kylox's Voltstrider),
@@ -17734,7 +17933,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // every other card still in the tracked set so the remaining exiled cards
     // can no longer be cast (Chandra, Hope's Beacon +1: "an instant or sorcery
     // spell" — one total).
-    if let Some(group) = single_use_play_group {
+    if let Some(group) = single_use_play_group.or(single_use_alt_cost_group) {
         super::casting::consume_single_use_play_from_exile(state, group);
     }
 
@@ -17909,24 +18108,32 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         .expect("object present above")
         .casting_permissions[index]
         .clone();
-    let (constraint, cast_transformed, cleanup, mana_spend_permission, granted_to) =
-        match permission {
-            CastingPermission::ExileWithAltCost {
-                constraint,
-                cast_transformed,
-                resolution_cleanup: Some(cleanup),
-                mana_spend_permission,
-                granted_to,
-                ..
-            } => (
-                constraint,
-                cast_transformed,
-                cleanup,
-                mana_spend_permission,
-                granted_to,
-            ),
-            _ => unreachable!("position() already filtered to this variant"),
-        };
+    let (
+        constraint,
+        cast_transformed,
+        cleanup,
+        mana_spend_permission,
+        granted_to,
+        alt_ability_cost,
+    ) = match permission {
+        CastingPermission::ExileWithAltCost {
+            constraint,
+            cast_transformed,
+            resolution_cleanup: Some(cleanup),
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+            ..
+        } => (
+            constraint,
+            cast_transformed,
+            cleanup,
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+        ),
+        _ => unreachable!("position() already filtered to this variant"),
+    };
 
     // CR 702.85a / CR 701.57a: evaluate the resulting-MV gate carried on the
     // permission (`< source_mv` for Cascade, `<= N` for Discover).
@@ -17961,12 +18168,26 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         // a sibling permission into the elected slot. Normal zone-exit cleanup
         // removes the neutral entry when the spell leaves exile for the stack.
         let cleanup_for_pending_cancel = cleanup.clone();
+        // CR 118.9 + CR 118.9a: a cast paying a non-mana alternative cost (Amped
+        // Raptor's energy) keeps that shape, zero mana and the alternative cost
+        // itself, so the re-homed entry still says what this cast paid.
+        // Otherwise `SelfManaCost` is the card's own printed cost, a
+        // normal-payment shape.
+        let (cost, cost_provenance) = if alt_ability_cost.is_some() {
+            (
+                crate::types::mana::ManaCost::zero(),
+                crate::types::ability::ExileGrantCostProvenance::Alternative,
+            )
+        } else {
+            (
+                crate::types::mana::ManaCost::SelfManaCost,
+                crate::types::ability::ExileGrantCostProvenance::NormalCost,
+            )
+        };
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
-                cost: crate::types::mana::ManaCost::SelfManaCost,
-                // CR 609.4b + CR 118.9a: `SelfManaCost` is the card's own
-                // printed cost — a normal-payment shape, not an alternative.
-                cost_provenance: crate::types::ability::ExileGrantCostProvenance::NormalCost,
+                cost,
+                cost_provenance,
                 cast_transformed: false,
                 constraint: None,
                 granted_to,
@@ -17979,6 +18200,8 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost,
             };
         }
         let waiting_for = handle_resolution_cast_success(
@@ -31924,6 +32147,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             (state, hit, vec![miss_a, miss_b])
@@ -32053,6 +32278,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -32137,6 +32364,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -32188,6 +32417,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -32248,6 +32479,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32266,6 +32499,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -32318,6 +32553,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             state.players[0].mana_pool.add(ManaUnit {
                 color: ManaType::Colorless,
@@ -32390,6 +32627,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32428,6 +32667,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -32501,6 +32742,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32519,6 +32762,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 

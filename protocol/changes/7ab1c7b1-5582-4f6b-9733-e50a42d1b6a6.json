@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CopyChooseScope gains Any (a copy pick from a chosen set whoever controls it). It is serialized in ability ASTs and in the EachPlayerCopyChosenSelection prompt, and older peers cannot decode it."
+}
