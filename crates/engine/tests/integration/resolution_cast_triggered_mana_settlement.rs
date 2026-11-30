@@ -10,10 +10,11 @@
 //! Opponent-May Observer's `OpponentMayChoice`, whose answer is the
 //! `engine_payment_choices` arm under test.
 //!
-//! The enabled row separates the caster (P1) from the active player (P0) to
-//! distinguish resolution completion (CR 608.2g + CR 117.3b) from announcement
-//! settlement. It pins only P0 priority and two spells after the answer. The
-//! `#[ignore]` witness uses a P0 cast and checks the separate trigger timing.
+//! Both rows here are `#[ignore]` witnesses of pre-existing gaps (CR 117.3b +
+//! CR 608.2g; CR 117.5 + CR 603.3b); no enabled row here discriminates the
+//! `!resolution_live` exclusion kept at the `OpponentMayChoice` call site. The
+//! exclusion is discriminated on the concession path by the cascade row in
+//! `departure_completed_announcement_settlement`.
 //!
 //! The `ChooseManaColor` `ResolvingEffect` arm of `engine.rs` has no row here:
 //! a cast payment never reaches it with a `Priority` wait. Automatic payment

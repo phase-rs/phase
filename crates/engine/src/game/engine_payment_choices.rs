@@ -340,9 +340,10 @@ pub(super) fn handle_opponent_may_choice(
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let events_before = events.len();
-    // Capture the in-flight announcement's recipient before the inner body
-    // mutates any carrier. The readiness flag only classifies the resumed root.
-    let announcement_recipient = state.announcement_in_flight_recipient();
+    // CR 117.3c + CR 605.4a + CR 608.2g: capture the announcement's priority
+    // recipient before the inner body mutates any carrier. The readiness flag
+    // only classifies the resumed root.
+    let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
