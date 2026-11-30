@@ -565,7 +565,9 @@ fn prepare_scoped_group(
     for player in accepted.iter().copied() {
         let mut scoped = template.clone();
         scoped.optional = false;
-        scoped.set_original_controller_recursive(template.controller);
+        scoped.set_original_controller_recursive(
+            template.original_controller.unwrap_or(template.controller),
+        );
         scoped.set_controller_recursive(player);
         scoped.set_scoped_player_recursive(player);
         prepared_group.push((
@@ -1004,7 +1006,7 @@ pub(crate) fn shuffle_then_place(
         )
         .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
     }
-    // CR 101.4: Apply the placements in APNAP order. In a shared pile the
+    // CR 608.2f: Apply the placements in APNAP order. In a shared pile the
     // last searcher placing a card on top leaves their card uppermost.
     let to_place: Vec<_> = participants
         .into_iter()

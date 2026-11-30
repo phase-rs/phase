@@ -31304,6 +31304,7 @@ fn cant_search_library_ashiok() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31319,6 +31320,7 @@ fn cant_search_library_controller_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Controller,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31333,6 +31335,7 @@ fn cant_search_library_mindlock_orb_players() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31346,6 +31349,7 @@ fn cant_search_library_each_player_may_not_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31360,6 +31364,7 @@ fn cant_search_library_opponents_form() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 
@@ -31369,6 +31374,7 @@ fn cant_search_library_opponents_form() {
         each.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }

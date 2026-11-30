@@ -12887,7 +12887,7 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::proposed_event::ReplacementId;
     use crate::types::replacements::ReplacementEvent;
-    use crate::types::statics::{ProhibitionScope, StaticMode};
+    use crate::types::statics::{ProhibitionScope, SearchProhibitionSubject, StaticMode};
     use crate::types::zones::EtbTapState;
 
     use crate::game::scenario::{GameScenario, P0};
@@ -15407,6 +15407,7 @@ mod tests {
             .static_definitions
             .push(StaticDefinition::new(StaticMode::CantSearchLibrary {
                 cause: ProhibitionScope::Opponents,
+                subject: SearchProhibitionSubject::Searcher,
             }));
         let graveyard_card = create_object(
             &mut muzzled,
@@ -15531,6 +15532,7 @@ mod tests {
             .static_definitions
             .push(StaticDefinition::new(StaticMode::CantSearchLibrary {
                 cause: ProhibitionScope::Opponents,
+                subject: SearchProhibitionSubject::Searcher,
             }));
 
         effects::scoped_library_search::start(

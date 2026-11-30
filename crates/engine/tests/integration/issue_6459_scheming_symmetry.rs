@@ -757,3 +757,70 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
         );
     }
 }
+
+fn assert_search_prohibition(
+    permanent: &str,
+    permanent_controller: PlayerId,
+    expected_searchers: &[PlayerId],
+) {
+    let mut scenario = scenario();
+    let (spell, swamp) = add_spell(&mut scenario);
+    add_card(
+        &mut scenario,
+        permanent_controller,
+        permanent,
+        Zone::Battlefield,
+    );
+    for seat in [P0, P1] {
+        add_library(&mut scenario, seat);
+    }
+    let mut runner = scenario.build();
+    let picks = [P0, P1].map(|seat| runner.state().library_of(seat)[1]);
+    tap_land(&mut runner, swamp);
+
+    let mut events = runner
+        .cast(spell)
+        .target_players(&[P1, P0])
+        .resolve()
+        .events()
+        .to_vec();
+    for &seat in expected_searchers {
+        assert_search(&runner, seat);
+        events.extend(answer(&mut runner, picks[seat.0 as usize]));
+    }
+
+    // CR 609.3: The spell still shuffles a library whose search was prohibited.
+    assert_eq!(shuffled_seats(&events), [P0, P1]);
+    let receipts = receipts(&runner);
+    assert_eq!(receipts.len(), 2);
+    for (receipt, (seat, pick)) in receipts.iter().zip([P0, P1].into_iter().zip(picks)) {
+        assert_eq!(receipt.player, seat);
+        if expected_searchers.contains(&seat) {
+            assert_eq!(receipt.excluded, [pick]);
+            assert_eq!(runner.state().library_of(seat).front(), Some(&pick));
+        } else {
+            assert!(receipt.excluded.is_empty());
+            let library = runner.state().library_of(seat);
+            assert!(library
+                .iter()
+                .copied()
+                .eq(receipt.resulting_order.iter().copied()));
+        }
+    }
+    assert_spell_completion(&runner, spell, &events);
+}
+
+#[test]
+fn scheming_symmetry_prohibition_casters_ashiok_allows_both_searches() {
+    assert_search_prohibition("Ashiok, Dream Render", P0, &[P0, P1]);
+}
+
+#[test]
+fn scheming_symmetry_prohibition_opponents_ashiok_stops_only_caster() {
+    assert_search_prohibition("Ashiok, Dream Render", P1, &[P1]);
+}
+
+#[test]
+fn scheming_symmetry_prohibition_casters_stranglehold_stops_only_opponent() {
+    assert_search_prohibition("Stranglehold", P0, &[P0]);
+}
