@@ -65,38 +65,41 @@ fn trick_shot_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
             ManaType::Colorless,
         ]),
     );
-    let giant = scenario
-        .add_creature(P1, "Seven-toughness creature", 7, 7)
-        .id();
-    let token = scenario.add_creature(P1, "Soldier", 3, 3).id();
+    let brontodon = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+    // CR 111.1: a token copy of a printed creature; no printed card puts a
+    // creature token onto the battlefield without other effects here.
+    let token = scenario.add_creature(P1, "Craw Wurm", 6, 4).id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Trick Shot", true, TRICK_SHOT)
         .with_mana_cost(parse_mtgjson_mana_cost("{4}{R}"))
         .id();
     let mut runner = scenario.build();
     runner.state_mut().objects.get_mut(&token).unwrap().is_token = true;
-    (runner, giant, token, spell)
+    (runner, brontodon, token, spell)
 }
 
 #[test]
 fn trick_shot_hits_the_token_it_chose() {
-    let (mut runner, giant, token, spell) = trick_shot_board();
-    runner.cast(spell).target_objects(&[giant, token]).commit();
+    let (mut runner, brontodon, token, spell) = trick_shot_board();
+    runner
+        .cast(spell)
+        .target_objects(&[brontodon, token])
+        .commit();
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    assert_eq!(runner.state().objects[&giant].damage_marked, 6);
+    assert_eq!(runner.state().objects[&brontodon].damage_marked, 6);
     assert_eq!(runner.state().objects[&token].damage_marked, 2);
 }
 
 #[test]
 fn trick_shot_with_no_second_target_damages_only_the_first() {
-    let (mut runner, giant, token, spell) = trick_shot_board();
+    let (mut runner, brontodon, token, spell) = trick_shot_board();
     // The builder answers the optional second slot with no target once its
     // listed objects run out.
-    runner.cast(spell).target_object(giant).commit();
+    runner.cast(spell).target_object(brontodon).commit();
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    assert_eq!(runner.state().objects[&giant].damage_marked, 6);
+    assert_eq!(runner.state().objects[&brontodon].damage_marked, 6);
     assert_eq!(runner.state().objects[&token].damage_marked, 0);
 }
 
@@ -163,43 +166,43 @@ fn drakuseth_attacks(
         .with_subtypes(vec!["Dragon"])
         .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
         .id();
-    let wurm = scenario.add_creature(P1, "Craw Wurm", 6, 6).id();
-    let giant = scenario.add_creature(P1, "Hill Giant", 4, 4).id();
+    let first = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+    let second = scenario.add_creature(P1, "Craw Wurm", 6, 4).id();
     let mut runner = scenario.build();
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
         .unwrap();
-    answer_targets(&mut runner, &answers(wurm, giant));
+    answer_targets(&mut runner, &answers(first, second));
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    (runner, wurm, giant)
+    (runner, first, second)
 }
 
 /// CR 115.3 + CR 601.2c: 4 to one target, then 3 to each of up to two other
 /// targets.
 #[test]
 fn drakuseth_damages_up_to_two_other_targets() {
-    let (runner, wurm, giant) = drakuseth_attacks(|wurm, giant| {
+    let (runner, first, second) = drakuseth_attacks(|first, second| {
         vec![
             Some(TargetRef::Player(P1)),
-            Some(TargetRef::Object(wurm)),
-            Some(TargetRef::Object(giant)),
+            Some(TargetRef::Object(first)),
+            Some(TargetRef::Object(second)),
         ]
     });
     assert_eq!(runner.state().players[1].life, 20 - 4);
-    assert_eq!(runner.state().objects[&wurm].damage_marked, 3);
-    assert_eq!(runner.state().objects[&giant].damage_marked, 3);
+    assert_eq!(runner.state().objects[&first].damage_marked, 3);
+    assert_eq!(runner.state().objects[&second].damage_marked, 3);
 }
 
 /// With no other targets, only the first target is dealt damage.
 #[test]
 fn drakuseth_with_no_other_targets_damages_only_the_first() {
-    let (runner, wurm, giant) =
-        drakuseth_attacks(|wurm, _| vec![Some(TargetRef::Object(wurm)), None]);
+    let (runner, first, second) =
+        drakuseth_attacks(|first, _| vec![Some(TargetRef::Object(first)), None]);
     assert_eq!(runner.state().players[1].life, 20);
-    assert_eq!(runner.state().objects[&wurm].damage_marked, 4);
-    assert_eq!(runner.state().objects[&giant].damage_marked, 0);
+    assert_eq!(runner.state().objects[&first].damage_marked, 4);
+    assert_eq!(runner.state().objects[&second].damage_marked, 0);
 }
 
 /// CR 115.3: "other" — the first target can't be chosen again.
@@ -213,16 +216,16 @@ fn drakuseth_other_targets_exclude_the_first_target() {
         .with_subtypes(vec!["Dragon"])
         .from_oracle_text_with_keywords(&["Flying"], DRAKUSETH)
         .id();
-    let wurm = scenario.add_creature(P1, "Craw Wurm", 6, 6).id();
+    let brontodon = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
     let mut runner = scenario.build();
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(drakuseth, AttackTarget::Player(P1))])
         .unwrap();
-    answer_targets(&mut runner, &[Some(TargetRef::Object(wurm))]);
+    answer_targets(&mut runner, &[Some(TargetRef::Object(brontodon))]);
     assert!(runner
         .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(wurm)),
+            target: Some(TargetRef::Object(brontodon)),
         })
         .is_err());
 }
