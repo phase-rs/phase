@@ -19,18 +19,21 @@
 //! are never legal targets of a "target creature" declaration.
 //!
 //! Oracle text below is verbatim from `data/card-data.json`.
+//!
+//! R17b companion guard for construction-time target assignment:
+//! `cargo test -p phase-engine --test integration_4 -- luxior_ignited_zero_target_attach`.
 
 use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, Effect, TargetRef};
+use engine::types::ability::{AbilityCost, CastingPermission, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreFinalization,
-    StackEntryKind, WaitingFor,
+    CastOfferKind, CastPaymentMode, PendingCast, PersistedGameState, PersistedRestoreFinalization,
+    StackEntry, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -3243,4 +3246,406 @@ fn h3k_a_cast_trigger_parked_behind_the_pause_is_placed_above_the_spell() {
             "the observer's trigger sits above the spell"
         );
     }
+}
+
+fn pass_until_prompt(runner: &mut GameRunner, is_expected: impl Fn(&WaitingFor) -> bool) {
+    for _ in 0..8 {
+        let waiting = &runner.state().waiting_for;
+        if is_expected(waiting) {
+            return;
+        }
+        assert!(
+            matches!(waiting, WaitingFor::Priority { .. }),
+            "REACH: unexpected wait before the prompt: {waiting:?}"
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority toward the prompt");
+    }
+    panic!(
+        "REACH: prompt not reached: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn assert_p1_departed(runner: &GameRunner) {
+    let state = runner.state();
+    assert!(state.players[P1.0 as usize].is_eliminated);
+    assert_eq!(state.players.iter().filter(|p| !p.is_eliminated).count(), 2);
+    assert!(state.game_end.is_none());
+}
+
+fn deathmark_board(db: &CardDatabase) -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Forest", Zone::Library, db);
+        }
+    }
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    scenario.add_real_card(P0, "Ivory Mask", Zone::Battlefield, db);
+    let deathmark = scenario.add_real_card(P0, "Necron Deathmark", Zone::Hand, db);
+    (scenario, deathmark)
+}
+
+fn assert_deathmark_first_slot(
+    runner: &GameRunner,
+    deathmark: ObjectId,
+    mill_targets: &[TargetRef],
+) -> ObjectId {
+    let state = runner.state();
+    assert_eq!(state.objects[&deathmark].zone, Zone::Battlefield);
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        source_id,
+        target_slots,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "REACH: expected Deathmark's trigger prompt: {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*source_id, Some(deathmark));
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_eq!(target_slots.len(), 2);
+    assert!(target_slots[0].optional);
+    assert_eq!(
+        selection.current_legal_targets,
+        [TargetRef::Object(deathmark)]
+    );
+    assert!(!target_slots[1].optional);
+    let legal = &target_slots[1].legal_targets;
+    assert_eq!(legal.len(), mill_targets.len());
+    assert!(mill_targets.iter().all(|target| legal.contains(target)));
+
+    let pending = state
+        .pending_trigger
+        .as_ref()
+        .expect("live Deathmark trigger");
+    assert_eq!(pending.source_id, deathmark);
+    assert_eq!(pending.controller, P0);
+    assert!(matches!(
+        &pending.trigger_event,
+        Some(GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. })
+            if *object_id == deathmark
+    ));
+    let entry = state
+        .stack
+        .back()
+        .expect("in-construction trigger on stack");
+    assert_eq!(state.pending_trigger_entry, Some(entry.id));
+    assert_eq!(entry.source_id, pending.source_id);
+    assert_eq!(entry.controller, pending.controller);
+    assert!(matches!(
+        &entry.kind,
+        StackEntryKind::TriggeredAbility { trigger_event, .. }
+            if trigger_event == &pending.trigger_event
+    ));
+    entry.id
+}
+
+fn cast_until_deathmark_prompt(
+    runner: &mut GameRunner,
+    deathmark: ObjectId,
+    mill_targets: &[TargetRef],
+) -> ObjectId {
+    assert_priority(runner, P0);
+    cast_spell(runner, deathmark, CastPaymentMode::Auto);
+    pass_until_prompt(runner, |waiting| {
+        matches!(waiting, WaitingFor::TriggerTargetSelection { .. })
+    });
+    assert_deathmark_first_slot(runner, deathmark, mill_targets)
+}
+
+/// D1 (base-red discriminator): CR 702.18a + CR 702.11c exclude the two
+/// surviving players. CR 601.2c + CR 603.3d remove the trigger despite its
+/// optional creature slot.
+#[test]
+fn deathmark_loses_its_required_player_target_after_departure() {
+    let db = shared_card_db().expect("printed Deathmark fixtures");
+    let (mut scenario, deathmark) = deathmark_board(db);
+    scenario.add_real_card(P2, "Leyline of Sanctity", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let entry = cast_until_deathmark_prompt(&mut runner, deathmark, &[TargetRef::Player(P1)]);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes before either target declaration");
+
+    assert_p1_departed(&runner);
+    let state = runner.state();
+    assert!(
+        state.stack.iter().all(|candidate| candidate.id != entry),
+        "CR 603.3d: remove Deathmark's unfinished entry when its required player slot has no legal target"
+    );
+    assert!(state.pending_trigger_entry.is_none());
+    assert!(state.pending_trigger.is_none());
+    assert_priority(&runner, P0);
+    for player in [P0, P2] {
+        assert_eq!(state.library_of(player).len(), 4);
+        assert!(state.players[player.0 as usize].graveyard.is_empty());
+    }
+}
+
+fn decline_creature_and_mill(
+    runner: &mut GameRunner,
+    entry_id: ObjectId,
+    deathmark: ObjectId,
+    mill_target: PlayerId,
+) {
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("decline Deathmark's optional creature declaration");
+    let WaitingFor::TriggerTargetSelection {
+        player, selection, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("REACH: declining the creature must leave the required player prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(selection.selected_slots, [None]);
+    assert_eq!(
+        selection.current_legal_targets,
+        [TargetRef::Player(mill_target)]
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(mill_target)),
+        })
+        .expect("announce the required mill target");
+
+    let entry = runner
+        .state()
+        .stack
+        .back()
+        .expect("completed Deathmark trigger");
+    assert_eq!(entry.id, entry_id);
+    let ability = entry.ability().expect("Deathmark's on-stack ability");
+    assert!(ability.targets.is_empty(), "no creature was declared");
+    let mill = ability
+        .sub_ability
+        .as_ref()
+        .expect("the mandatory mill clause");
+    assert_eq!(mill.targets, [TargetRef::Player(mill_target)]);
+    assert_priority(runner, P0);
+    resolve_stack(runner);
+    assert_priority(runner, P0);
+    // CR 701.17a: the named player mills three and the unchosen creature survives.
+    let state = runner.state();
+    assert_eq!(state.library_of(mill_target).len(), 1);
+    assert_eq!(state.players[mill_target.0 as usize].graveyard.len(), 3);
+    assert_eq!(state.objects[&deathmark].zone, Zone::Battlefield);
+}
+
+/// D1+ (base-green over-fix guard): CR 601.2c + CR 603.3d + CR 800.4a require
+/// the same entry to remain under construction if a legal player still exists.
+/// The rebuilt cursor is at slot 0 with both slots present; declining the
+/// creature must expose slot 1, where P0 explicitly chooses the remaining player.
+#[test]
+fn deathmark_rebuilds_its_required_player_slot_after_departure() {
+    let db = shared_card_db().expect("printed Deathmark fixtures");
+    let (scenario, deathmark) = deathmark_board(db);
+    let mut runner = scenario.build();
+    let entry = cast_until_deathmark_prompt(
+        &mut runner,
+        deathmark,
+        &[TargetRef::Player(P1), TargetRef::Player(P2)],
+    );
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while P2 is still a legal mill target");
+    assert_p1_departed(&runner);
+    assert_eq!(
+        assert_deathmark_first_slot(&runner, deathmark, &[TargetRef::Player(P2)]),
+        entry
+    );
+    decline_creature_and_mill(&mut runner, entry, deathmark, P2);
+
+    // Intact reference: the protected players remain ineligible, so P1 mills.
+    let (mut scenario, deathmark) = deathmark_board(db);
+    scenario.add_real_card(P2, "Leyline of Sanctity", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let entry = cast_until_deathmark_prompt(&mut runner, deathmark, &[TargetRef::Player(P1)]);
+    decline_creature_and_mill(&mut runner, entry, deathmark, P1);
+}
+
+fn pillar_board(db: &CardDatabase) -> (GameScenario, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    (scenario, pillar, bears)
+}
+
+fn assert_pie_target_prompt(runner: &GameRunner, pie: ObjectId, bears: ObjectId) -> &PendingCast {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "REACH: expected Pie's target prompt: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    assert_eq!(pending_cast.object_id, pie);
+    assert_eq!(pending_cast.ability.controller, P2);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_eq!(target_slots.len(), 1);
+    assert!(target_slots[0].optional);
+    assert_eq!(selection.current_legal_targets, [TargetRef::Object(bears)]);
+    pending_cast
+}
+
+fn assert_p2_spell_entry(entry: &StackEntry, spell: ObjectId) {
+    assert_eq!(entry.id, spell);
+    assert_eq!(entry.controller, P2);
+    assert!(matches!(&entry.kind, StackEntryKind::Spell { .. }));
+}
+
+fn assert_pillar_entry(entry: &StackEntry, pillar: ObjectId, spell: ObjectId) {
+    assert_eq!(entry.source_id, pillar);
+    assert_eq!(entry.controller, P0);
+    assert!(
+        matches!(
+            &entry.kind,
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                trigger_event: Some(GameEvent::SpellCast { object_id, controller: P2, .. }),
+                ..
+            } if *source_id == pillar && *object_id == spell
+        ),
+        "Pillar entry must be caused by {spell:?}: {entry:?}"
+    );
+}
+
+/// A1: CR 101.4 + CR 603.3b put P0's Pillar trigger below P2's cascade. When
+/// concession completes the hit's cast, CR 608.2g resumes cascade rather than
+/// granting P2 priority. CR 117.5 places the new observer before P0 gets the
+/// seat under CR 117.3b.
+#[test]
+fn concession_finishing_a_cascaded_cast_does_not_hand_the_caster_priority() {
+    let db = shared_card_db().expect("printed cascade and Pillar fixtures");
+    let (mut scenario, pillar, bears) = pillar_board(db);
+    for color in [ManaColor::Red, ManaColor::Red, ManaColor::Green] {
+        scenario.add_basic_land(P2, color);
+    }
+    let outburst = scenario.add_real_card(P2, "Violent Outburst", Zone::Hand, db);
+    let pie = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    assert_priority(&runner, P0);
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, outburst, CastPaymentMode::Auto);
+    pass_until_prompt(&mut runner, |waiting| {
+        matches!(waiting, WaitingFor::CastOffer { .. })
+    });
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P2,
+                kind: CastOfferKind::Cascade { hit_card, source_id, .. },
+            } if *hit_card == pie && *source_id == outburst
+        ),
+        "REACH: P2's Outburst offers Pie through cascade"
+    );
+    let stack = &runner.state().stack;
+    assert_eq!(
+        stack.len(),
+        2,
+        "REACH: cascade resolved above the first Pillar trigger"
+    );
+    assert_p2_spell_entry(&stack[0], outburst);
+    assert_pillar_entry(&stack[1], pillar, outburst);
+    let first_pillar = stack[1].id;
+
+    runner
+        .act(GameAction::CascadeChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("cast the cascade hit without paying its mana cost");
+    let pending = assert_pie_target_prompt(&runner, pie, bears);
+    assert_eq!(pending.origin_zone, Zone::Exile);
+    let permission = pending
+        .casting_permission_index
+        .expect("Pie retains its elected permission");
+    assert!(
+        matches!(
+            runner.state().objects[&pie].casting_permissions.get(permission.0),
+            Some(CastingPermission::ExileWithAltCost {
+                granted_to: Some(P2),
+                resolution_cleanup: Some(cleanup),
+                ..
+            }) if cleanup.source_id == outburst && cleanup.exiled_misses.is_empty()
+        ),
+        "REACH: Pie's elected cast permission still carries Outburst's cascade cleanup"
+    );
+    assert!(runner.state().resolving_stack_entry.is_some());
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the cascaded cast announces targets");
+
+    assert_p1_departed(&runner);
+    let stack = &runner.state().stack;
+    assert_eq!(
+        stack.len(),
+        4,
+        "Outburst, its observer, Pie, and Pie's observer"
+    );
+    assert_p2_spell_entry(&stack[0], outburst);
+    assert_eq!(stack[1].id, first_pillar);
+    assert_pillar_entry(&stack[1], pillar, outburst);
+    assert_p2_spell_entry(&stack[2], pie);
+    assert_stack_entry_has_no_targets(&runner, pie);
+    assert_ne!(stack[3].id, first_pillar);
+    assert_pillar_entry(&stack[3], pillar, pie);
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert_priority(&runner, P0);
+}
+
+/// A2 (ordinary-cast control): CR 117.3c + CR 117.5 hand P2 the seat after
+/// placing the one cast observer, because the cast began from P2's priority.
+#[test]
+fn concession_finishing_an_ordinary_cast_returns_the_caster_priority() {
+    let db = shared_card_db().expect("printed Pie and Pillar fixtures");
+    let (mut scenario, pillar, bears) = pillar_board(db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::White);
+    }
+    let pie = scenario.add_real_card(P2, "A Good Day to Pie", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    assert_priority(&runner, P0);
+    pass_to(&mut runner, P2);
+    cast_spell(&mut runner, pie, CastPaymentMode::Auto);
+    let pending = assert_pie_target_prompt(&runner, pie, bears);
+    assert_eq!(pending.origin_zone, Zone::Hand);
+    assert!(pending.casting_permission_index.is_none());
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during the ordinary target declaration");
+
+    assert_p1_departed(&runner);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "Pie and one Pillar cast observer");
+    assert_p2_spell_entry(&stack[0], pie);
+    assert_stack_entry_has_no_targets(&runner, pie);
+    assert_pillar_entry(&stack[1], pillar, pie);
+    assert_priority(&runner, P2);
 }

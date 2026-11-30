@@ -12,10 +12,11 @@
 //! mana-added observer then pauses that payment on `OpponentMayChoice`, whose
 //! answer is the `engine_payment_choices` arm under test.
 //!
-//! Honesty note: the active row pins only the floor (2 spells,
-//! `Priority { P0 }`). It does not discriminate the `!resolution_live` guard,
-//! which has no discriminating row; the `#[ignore]` witness carries the rules
-//! question.
+//! The active row pins only the floor (2 spells, `Priority { P0 }`). It does
+//! not discriminate the shared resolution exclusion in the `OpponentMayChoice`
+//! arm. `concession_finishing_a_cascaded_cast_does_not_hand_the_caster_priority`
+//! exercises that exclusion through `Concede`, not through the mana decision.
+//! The `#[ignore]` witness carries the separate trigger-timing question.
 //!
 //! The `ChooseManaColor` `ResolvingEffect` arm of `engine.rs` has no row here:
 //! a cast payment never reaches it with a `Priority` wait. Automatic payment
@@ -187,11 +188,10 @@ fn answer_opponent_may(runner: &mut GameRunner) {
 /// resolution finishes the active player keeps priority (CR 117.3b) with both
 /// spells still on the stack.
 ///
-/// This row pins only that floor (2 spells, `Priority { P0 }`). It does NOT
-/// discriminate the arm's `!resolution_live` guard: with the guard dropped the
-/// answer is routed through the announcement settlement and still ends at
-/// `Priority { P0 }` with two spells on the stack, so this row passes either
-/// way. The guard has no discriminating row.
+/// This row pins only that floor (2 spells, `Priority { P0 }`). Without the
+/// shared resolution exclusion the answer would use announcement settlement,
+/// but P0 is both the caster and the active player. This row cannot distinguish
+/// the two routes.
 ///
 /// Whether the cast triggers are placed *before* that priority is the rules
 /// question the ignored witness below carries.

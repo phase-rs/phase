@@ -314,14 +314,11 @@ pub(super) fn handle_trigger_target_selection_select_targets(
 /// [`complete_trigger_target_selection_inner`] and keeps its own caller's
 /// wait).
 ///
-/// Re-establishes the firing event context because the assignment recomputes
-/// target-spec legality; an empty selection for a zero-target-permitting
-/// ability declares nothing without running the assignment walk; consumes the
-/// pending carrier only after assignment succeeds (a failed assignment leaves
-/// state recoverable, as the `ChooseTarget` walk does); and finalizes the stack
-/// entry through [`finalize_trigger_target_selection`] with `AtModeChoice` — a
-/// modal trigger's dilemma was already faced and matched when its modes were
-/// announced, so only the history record is owed here.
+/// Re-establishes the firing event context and assigns the whole chain before
+/// consuming the pending carrier. A failed assignment leaves construction
+/// recoverable. Finalizes the entry with `AtModeChoice`: a modal trigger's
+/// dilemma already matched its observers at mode choice, so placement records
+/// only the history.
 pub(super) fn complete_trigger_target_selection(
     state: &mut GameState,
     selected_slots: &[Option<TargetRef>],
@@ -364,21 +361,9 @@ pub(super) fn complete_trigger_target_selection_inner(
         &pending_trigger_events,
         pending_match_count,
     );
-    // CR 115.6 + CR 603.3d: a departure sweep can complete a min-0 ("up to
-    // one") declaration that lost every legal target by announcing no target.
-    // There is no slot to assign, and the required-slot guards in the
-    // assignment walk model only `optional_targeting`, not a min-0
-    // `multi_target` ("fights up to one target creature", Summon: Magus
-    // Sisters). The trigger's target record was started when its stack entry
-    // was pushed, so it already declares nothing; skip the walk and go
-    // straight to placement, which records the dilemma faced at the mode
-    // choice exactly once.
-    let no_targets_to_assign = selected_slots.is_empty() && ability.targeting_is_optional();
-    let assign_result = if no_targets_to_assign {
-        Ok(())
-    } else {
-        assign_selected_slots_in_chain(state, &mut ability, selected_slots)
-    };
+    // CR 601.2c + CR 603.3d + CR 115.6: an empty declaration is legal only if
+    // every link can be assigned without a target.
+    let assign_result = assign_selected_slots_in_chain(state, &mut ability, selected_slots);
     super::triggers::restore_trigger_event_context(state, context_snapshot);
     assign_result?;
     let trigger = state

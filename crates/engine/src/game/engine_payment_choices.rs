@@ -340,14 +340,10 @@ pub(super) fn handle_opponent_may_choice(
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let events_before = events.len();
-    // CR 117.3c + CR 605.4a: the announcement this action continues, captured
-    // before the inner body mutates any carrier. This is the only authority
-    // that decides whether the resumed wait belongs to an announcement; the
-    // readiness flag only classifies the resumed root.
-    let announcement_recipient = state.announcement_in_flight_recipient();
-    // CR 608.2g: a cast made during a resolution is not an announcement
-    // completion for this settlement and keeps the old path.
-    let resolution_live = super::casting::announcement_resolution_live(state, &state.waiting_for);
+    // CR 117.3c + CR 605.4a + CR 608.2g: capture the announcement's priority
+    // recipient before the inner body mutates any carrier. The readiness flag
+    // only classifies the resumed root.
+    let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
@@ -367,9 +363,7 @@ pub(super) fn handle_opponent_may_choice(
         // flight settles that announcement: SBAs, then its triggers, then that
         // player's priority. Any other root keeps its existing convergence.
         let announcement_owed = match &wait {
-            WaitingFor::Priority { player }
-                if !resolution_live && announcement_recipient == Some(*player) =>
-            {
+            WaitingFor::Priority { player } if announcement_recipient == Some(*player) => {
                 Some(*player)
             }
             _ => None,
@@ -397,9 +391,7 @@ pub(super) fn handle_opponent_may_choice(
             // defect the settlement wrapper exists to catch; "no announcement
             // in flight" is the only expected way here.
             debug_assert!(
-                resolution_live
-                    || announcement_recipient.is_none()
-                    || !matches!(&wait, WaitingFor::Priority { .. }),
+                announcement_recipient.is_none() || !matches!(&wait, WaitingFor::Priority { .. }),
                 "an announcement in flight ({announcement_recipient:?}) produced a Priority naming another player: {wait:?}",
             );
             wait

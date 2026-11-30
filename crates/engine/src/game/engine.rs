@@ -12639,9 +12639,7 @@ fn apply_action(
         // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
         // captured before the departure mutates any carrier. A resolution-time
         // cast never owed it in the first place.
-        let departure_owed = state
-            .announcement_in_flight_recipient()
-            .filter(|_| !casting::announcement_resolution_live(state, &state.waiting_for));
+        let departure_owed = casting::priority_announcement_in_flight_recipient(state);
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
         // completed before the first prompt) is not re-executed under the
@@ -13162,10 +13160,9 @@ fn announcement_started_now_controller(
     stack: &im::Vector<StackEntry>,
     stack_len_before: usize,
     pre_action_play_window: PreActionPlayWindow,
-    resolution_live: bool,
 ) -> Option<PlayerId> {
     let started_here = pre_action_play_window.holds_priority()
-        || (pre_action_play_window.chooses_play_before_announcement && !resolution_live);
+        || pre_action_play_window.chooses_play_before_announcement;
     if !started_here {
         return None;
     }
@@ -15022,12 +15019,7 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer.or(announcement_started_now_controller(
-                        &state.stack,
-                        stack_len_before,
-                        pre_action_play_window,
-                        resolution_live,
-                    )),
+                    pre_announcer,
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -15428,12 +15420,7 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer.or(announcement_started_now_controller(
-                        &state.stack,
-                        stack_len_before,
-                        pre_action_play_window,
-                        resolution_live,
-                    )),
+                    pre_announcer,
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -16015,12 +16002,7 @@ fn apply_non_priority_pass_action(
                 {
                     super::triggers::retain_announcement_recipient_across_order_prompt(
                         state,
-                        pre_announcer.or(announcement_started_now_controller(
-                            &state.stack,
-                            stack_len_before,
-                            pre_action_play_window,
-                            resolution_live,
-                        )),
+                        pre_announcer,
                         &wf,
                     );
                     return Ok(ActionResult::applied(events, order_wf));
@@ -16060,12 +16042,7 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer.or(announcement_started_now_controller(
-                        &state.stack,
-                        stack_len_before,
-                        pre_action_play_window,
-                        resolution_live,
-                    )),
+                    pre_announcer,
                     &waiting_for,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -16131,12 +16108,7 @@ fn apply_non_priority_pass_action(
             {
                 super::triggers::retain_announcement_recipient_across_order_prompt(
                     state,
-                    pre_announcer.or(announcement_started_now_controller(
-                        &state.stack,
-                        stack_len_before,
-                        pre_action_play_window,
-                        resolution_live,
-                    )),
+                    pre_announcer,
                     &wf,
                 );
                 return Ok(ActionResult::applied(events, order_wf));
@@ -18439,14 +18411,18 @@ fn apply_non_priority_pass_action(
         // with no `PendingCast`; they are "started here" only when the answer
         // appends the announcement's own entry. A resolution-owned prompt is
         // excluded (CR 608.2g), and a land face pushes nothing.
-        let started_now_controller = announcement_started_now_controller(
-            &state.stack,
-            stack_len_before,
-            pre_action_play_window,
-            resolution_live,
-        );
-        let announcer = pre_announcer.or(started_now_controller);
-        let owed = if announcer.is_some() && !resolution_live {
+        let announcer = if !resolution_live {
+            pre_announcer.or_else(|| {
+                announcement_started_now_controller(
+                    &state.stack,
+                    stack_len_before,
+                    pre_action_play_window,
+                )
+            })
+        } else {
+            None
+        };
+        let owed = if announcer.is_some() {
             match &waiting_for {
                 WaitingFor::Priority { player } => Some(*player),
                 _ => None,
@@ -19591,15 +19567,12 @@ pub(super) fn begin_pending_trigger_target_selection(
     // the finish must fire only when the cursor is at or past the slot count.
     if selection.current_slot >= target_slots.len() {
         if state.pending_trigger_entry.is_some() {
-            // CR 601.2c + CR 603.3d + CR 700.17 (edition effective
-            // 2026-11-06): completion is the same authority an answered final
-            // `ChooseTarget` and a departure sweep use
-            // (`engine_stack::complete_trigger_target_selection_inner`). It
-            // assigns the declared slots (here every remaining declaration was
-            // declined) under the firing event window, takes the pending
-            // carrier, places the targets, and finalizes the in-construction
-            // entry — dilemma history, targeting events, the construction span,
-            // and the deferred-sibling drain.
+            // CR 601.2c + CR 603.3d: completion shares the answered
+            // `ChooseTarget` and departure assignment authority. It assigns
+            // the positional slots under the firing event, consumes the
+            // carrier, then places the targets and drains deferred siblings.
+            // Placement records history for a dilemma already faced under
+            // CR 700.17 (Wizards November 6, 2026 edition; absent from the repository pin).
             //
             // The CR 603.12a priority-boundary tail is deliberately NOT run: this
             // function is entered from inside another handler (a reflexive's
@@ -19671,16 +19644,15 @@ pub(super) fn begin_pending_trigger_target_selection(
 /// Preconditions: `waiting_for` is `TriggerTargetSelection`, the construction
 /// cursor names the topmost stack entry, and the pending trigger is present.
 ///
-/// A rebuilt walk that has no slot left to announce completes the construction
-/// instead of installing a prompt. That is a legal outcome, not a failure: every
-/// remaining declaration was an optional "up to N" slot that lost its legal
-/// targets, so CR 115.6 announces no target for it and CR 603.3d leaves nothing
-/// to choose. Completion goes through
-/// [`engine_stack::complete_trigger_target_selection`], the same authority the
-/// answered final `ChooseTarget` uses. Returns `true` when the prompt was
-/// rebuilt or the trigger was completed; `false` (leaving the prompt untouched)
-/// when a precondition fails or the ability's slots cannot be rebuilt at all,
-/// and the caller owns the removal fallback in that case.
+/// A complete walk goes through [`engine_stack::complete_trigger_target_selection`]
+/// instead of installing a prompt. A rebuild with no physical slots supplies
+/// `[]`; a complete nonempty walk supplies its replayed targets and skipped
+/// optional slots in order (CR 115.6).
+///
+/// Returns `true` if the prompt was rebuilt or the trigger completed. Returns
+/// `false` for a failed precondition or a walk that cannot be rebuilt or
+/// assigned (including an unanswerable required slot or cross-target
+/// constraint). The caller owns removal.
 pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -19741,9 +19713,8 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
         .cloned();
     let entry_slots = entry_ability
         .map(|entry_ability| super::ability_utils::build_target_slots(state, &entry_ability));
-    // CR 601.2c + CR 115.6: build the post-departure slot set once. An empty set
-    // is not a rebuild failure here — every declaration that lost its legal
-    // targets was optional, so the trigger announces no target and is complete.
+    // CR 601.2c + CR 115.6: the live ability's slot build distinguishes legal
+    // zero-width declarations from an unanswerable required slot.
     let rebuilt = match super::ability_utils::build_target_slots(state, &ability) {
         Ok(target_slots) if target_slots.is_empty() => Ok((target_slots, None)),
         Ok(target_slots) => super::ability_utils::rebuild_target_selection_progress_for_slots(
@@ -19782,10 +19753,8 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
         );
     }
     // CR 115.6 + CR 603.3d: `build_target_selection_progress_for_ability`
-    // auto-skips optional slots that lost every legal target. When that walk
-    // reaches past the last slot there is nothing to offer; complete with the
-    // skipped (declined) slots through the answered-final-prompt authority
-    // instead of installing a prompt no `ChooseTarget` can advance.
+    // auto-skips empty optional slots. If the walk is already complete, pass
+    // its positional choices (both replayed and declined) to the finisher.
     if selection.current_slot >= target_slots.len() {
         return complete_departed_trigger_target_step(state, &selection.selected_slots, events);
     }
@@ -19813,12 +19782,10 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
 }
 
 /// CR 601.2c + CR 603.3d + CR 115.6: finish a departed trigger's target step
-/// through the same authority an answered final `ChooseTarget` uses. The caller
-/// has already established that no target slot remains to answer (empty rebuilt
-/// set, or every remaining optional slot was auto-skipped, or an optional
-/// declaration lost every legal target), so the selected vector carries only
-/// declined (or no) slots — the trigger goes on the stack with no targets
-/// rather than being removed by the CR 603.3d removal fallback.
+/// through the same authority an answered final `ChooseTarget` uses. The
+/// caller has established that no slot remains to answer. An empty rebuilt
+/// slot set supplies `[]`; a completed nonempty walk supplies its actual
+/// selections, including declined slots and any replayed targets.
 pub(super) fn complete_departed_trigger_target_step(
     state: &mut GameState,
     selected_slots: &[Option<TargetRef>],
@@ -28638,7 +28605,6 @@ mod resolving_carrier_settle_tests {
                 &stack,
                 0,
                 PreActionPlayWindow::classify(&priority),
-                false
             ),
             Some(P1)
         );
@@ -28648,7 +28614,6 @@ mod resolving_carrier_settle_tests {
                 &stack,
                 1,
                 PreActionPlayWindow::classify(&priority),
-                false
             ),
             None
         );
@@ -28660,7 +28625,6 @@ mod resolving_carrier_settle_tests {
                 &triggers_only,
                 0,
                 PreActionPlayWindow::classify(&priority),
-                false
             ),
             None,
             "a land play's landfall trigger is not an announcement"
@@ -28673,19 +28637,8 @@ mod resolving_carrier_settle_tests {
                 &modal_stack,
                 0,
                 PreActionPlayWindow::classify(&modal_face),
-                false
             ),
             Some(P1)
-        );
-        assert_eq!(
-            announcement_started_now_controller(
-                &modal_stack,
-                0,
-                PreActionPlayWindow::classify(&modal_face),
-                true
-            ),
-            None,
-            "CR 608.2g: a resolution-owned face choice owes no priority"
         );
 
         let mut keyword_stack: im::Vector<StackEntry> = im::Vector::new();
@@ -28695,7 +28648,6 @@ mod resolving_carrier_settle_tests {
                 &keyword_stack,
                 0,
                 PreActionPlayWindow::classify(&equip),
-                false
             ),
             Some(P1),
             "CR 702.122a: an activated keyword action is an announcement entry"
@@ -28708,7 +28660,6 @@ mod resolving_carrier_settle_tests {
                 &activated_stack,
                 0,
                 PreActionPlayWindow::classify(&mode_choice(true)),
-                false
             ),
             Some(P1)
         );
@@ -28717,7 +28668,6 @@ mod resolving_carrier_settle_tests {
                 &modal_stack,
                 0,
                 PreActionPlayWindow::classify(&mode_choice(false)),
-                false
             ),
             None,
             "a triggered ability's mode choice is resolution-time"

@@ -17297,6 +17297,14 @@ pub(crate) fn announcement_resolution_live(state: &GameState, waiting_for: &Wait
         )
 }
 
+/// CR 117.3c + CR 608.2g: the in-flight announcement's prospective priority
+/// recipient, excluding announcements made during resolution.
+pub(crate) fn priority_announcement_in_flight_recipient(state: &GameState) -> Option<PlayerId> {
+    state
+        .announcement_in_flight_recipient()
+        .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
+}
+
 /// Consume exactly the resolution-owned permission that authenticated a
 /// pre-announcement modal choice or an in-flight pending cast.  This is never
 /// a compatible-permission search: an index, card identity, grantee, and the
