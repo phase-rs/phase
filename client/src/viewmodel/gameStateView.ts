@@ -122,7 +122,10 @@ export function getVisibleBoardPlayerIds(
 ): PlayerId[] {
   if (!gameState) return [];
 
-  const opponents = getOpponentIds(gameState, viewerId);
+  const isGameOver = gameState.waiting_for?.type === "GameOver";
+  const opponents = isGameOver
+    ? getAllOpponentIds(gameState, viewerId)
+    : getOpponentIds(gameState, viewerId);
   if (isOneOnOne(gameState)) {
     return opponents[0] == null ? [viewerId] : [viewerId, opponents[0]];
   }

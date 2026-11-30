@@ -119,4 +119,32 @@ describe("GameBoard multiplayer layout", () => {
     expect(screen.getByTestId("opponent-seat-header-3")).toBeInTheDocument();
     expect(document.querySelector('[data-player-hud="3"]')).toBeTruthy();
   });
+
+  it("renders eliminated 1v1 opponent in post-game review (issue #11477)", () => {
+    useGameStore.setState({
+      gameMode: "local",
+      gameState: buildGameState({
+        players: buildPlayers([
+          { id: 0, life: 20 },
+          { id: 1, life: 0 },
+        ]),
+        waiting_for: { type: "GameOver", data: { winner: 0 } },
+        seat_order: [0, 1],
+        eliminated_players: [1],
+      }),
+      waitingFor: { type: "GameOver", data: { winner: 0 } },
+      legalActionsByObject: {},
+    });
+
+    render(
+      <GameBoard
+        effectiveMultiplayerBoardLayout="focused"
+        oppHud={<div data-testid="opp-hud" />}
+        playerHud={<div data-testid="player-hud" />}
+      />,
+    );
+
+    expect(screen.getByTestId("player-area-0")).toBeInTheDocument();
+    expect(screen.getByTestId("player-area-1")).toBeInTheDocument();
+  });
 });

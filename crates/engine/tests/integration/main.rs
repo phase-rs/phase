@@ -289,3 +289,4 @@ mod resolution_progress_contract;
 
 mod risky_move_gain_control_trigger;
 mod token_attack_destination;
+mod two_player_terminal_board_preserved_11477;

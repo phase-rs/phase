@@ -352,19 +352,23 @@ pub(crate) fn eliminate_players(
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
     let departure_end = events.len();
 
-    // CR 800.4a: after ALL owned-exiles, end control effects the leaving players
-    // control and exile anything still under a leaver's control. Runs ONCE over
-    // the full `leaving_set` — the retain+sweep scope is what makes a co-leaver's
-    // steal of a survivor's object revert instead of being over-exiled.
-    end_control_effects_for_leaving_players(state, &leaving_set, events);
+    // CR 800.4 + CR 104.1: in a two-player game, a player leaving ends the game
+    // immediately (CR 104.1). CR 800.4a's departure sweep ("all objects owned by
+    // that player leave the game...") is a multiplayer continuation rule
+    // ("Unlike two-player games, multiplayer games can continue after one or
+    // more players have left the game", CR 800.4) and does not dismantle the
+    // terminal board state of a two-player game.
+    if state.players.len() > 2 {
+        end_control_effects_for_leaving_players(state, &leaving_set, events);
 
-    // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
-    // player controlled any objects on the stack not represented by cards, those
-    // objects cease to exist. Then, if there are any objects still controlled by
-    // that player, those objects are exiled." Both run AFTER the first two steps
-    // — the owned-object exiles inside `do_eliminate` and the control-effect end
-    // directly above — which is why this cannot live in `do_eliminate`.
-    remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+        // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
+        // player controlled any objects on the stack not represented by cards, those
+        // objects cease to exist. Then, if there are any objects still controlled by
+        // that player, those objects are exiled." Both run AFTER the first two steps
+        // — the owned-object exiles inside `do_eliminate` and the control-effect end
+        // directly above — which is why this cannot live in `do_eliminate`.
+        remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+    }
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -1706,12 +1710,15 @@ fn do_eliminate(
         let _ = state.take_active_spell_resolution();
     }
 
-    // CR 800.4a: All objects the player owns leave the game (exiled). Route each
-    // through the zone pipeline under the `PlayerLeftGame` exempt cause — "This
-    // is not a state-based action", and no replacement effect applies to a
-    // player leaving the game, so the consult is skipped while the
-    // unconditional primitive guards still run (PLAN §3).
-    exile_owned_objects_on_player_left_game(state, player, events);
+    // CR 800.4 + CR 104.1: in a two-player game, a player leaving ends the game
+    // immediately (CR 104.1). CR 800.4a's departure sweep ("all objects owned by
+    // that player leave the game...") is a multiplayer continuation rule
+    // ("Unlike two-player games, multiplayer games can continue after one or
+    // more players have left the game", CR 800.4) and does not dismantle the
+    // terminal board state of a two-player game.
+    if state.players.len() > 2 {
+        exile_owned_objects_on_player_left_game(state, player, events);
+    }
     crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
 
     state.auto_pass.remove(&player);
@@ -3566,18 +3573,18 @@ mod tests {
 
     #[test]
     fn elimination_removes_spells_from_stack() {
-        let mut state = setup_two_player();
+        let mut state = setup_three_player();
         let obj_id = create_object(
             &mut state,
             CardId(1),
-            PlayerId(0),
+            PlayerId(1),
             "Lightning Bolt".to_string(),
             Zone::Stack,
         );
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
-            controller: PlayerId(0),
+            controller: PlayerId(1),
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
@@ -3587,7 +3594,7 @@ mod tests {
         });
 
         let mut events = Vec::new();
-        eliminate_player(&mut state, PlayerId(0), &mut events);
+        eliminate_player(&mut state, PlayerId(1), &mut events);
 
         assert!(state.stack.is_empty());
     }
@@ -3609,6 +3616,108 @@ mod tests {
         // Permanent should be exiled, not on battlefield
         assert!(!state.battlefield.contains(&id));
         assert!(state.exile.contains(&id));
+    }
+
+    /// CR 800.4 + CR 104.1 (issue #11477): In a two-player game, a player's
+    /// departure ends the game immediately. CR 800.4a's departure sweep is a
+    /// multiplayer continuation rule and does not run when the game ends, so
+    /// the post-game board review retains the loser's permanents on the battlefield.
+    #[test]
+    fn two_player_elimination_preserves_loser_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p0_bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "P0 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        let mut events = Vec::new();
+        eliminate_player(&mut state, PlayerId(1), &mut events);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(
+            state.battlefield.contains(&p1_bear),
+            "loser's permanents must remain on battlefield in a two-player game"
+        );
+        assert!(
+            !state.exile.contains(&p1_bear),
+            "loser's permanents must not be swept into exile when a two-player game ends"
+        );
+        assert!(state.battlefield.contains(&p0_bear));
+    }
+
+    /// CR 800.4 + CR 104.1 + CR 104.4a (issue #11477): When both players lose
+    /// simultaneously in a two-player game (draw), both players' permanents remain
+    /// on the battlefield for post-game review rather than being wiped into exile.
+    #[test]
+    fn two_player_simultaneous_loss_preserves_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p0_bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "P0 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        let mut events = Vec::new();
+        eliminate_players_simultaneously(&mut state, &[PlayerId(0), PlayerId(1)], &mut events);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: None }
+        ));
+        assert!(
+            state.battlefield.contains(&p0_bear) && state.battlefield.contains(&p1_bear),
+            "both players' permanents must remain on battlefield after a simultaneous draw"
+        );
+        assert!(!state.exile.contains(&p0_bear) && !state.exile.contains(&p1_bear));
+    }
+
+    /// CR 800.4 + CR 104.1 + CR 104.3a (issue #11477): A concession in a two-player
+    /// game ends the game immediately and preserves the conceding player's battlefield.
+    #[test]
+    fn two_player_concession_preserves_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        concede(&mut state, PlayerId(1));
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(state.battlefield.contains(&p1_bear));
+        assert!(!state.exile.contains(&p1_bear));
     }
 
     #[test]
