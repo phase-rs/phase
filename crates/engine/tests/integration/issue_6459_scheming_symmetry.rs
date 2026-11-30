@@ -638,9 +638,9 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
 
     // These are synthetic one-field mutations of the resolved spell. The
     // nearest printed card for each is the Scheming Symmetry cast below.
-    type Mutation = (&'static str, Option<usize>, fn(&mut ResolvedAbility));
-    let mutations: [Mutation; 8] = [
-        ("split destination", Some(1), |search| {
+    type Mutation = (&'static str, usize, fn(&mut ResolvedAbility));
+    let mutations: [Mutation; 7] = [
+        ("split destination", 1, |search| {
             let Effect::SearchLibrary { split, .. } = &mut search.effect else {
                 unreachable!()
             };
@@ -651,10 +651,10 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
                 rest_destination: Zone::Hand,
             });
         }),
-        ("shuffle condition", Some(1), |search| {
+        ("shuffle condition", 1, |search| {
             search.sub_ability.as_mut().unwrap().condition = Some(AbilityCondition::IsYourTurn);
         }),
-        ("placement scope", Some(1), |search| {
+        ("placement scope", 1, |search| {
             search
                 .sub_ability
                 .as_mut()
@@ -664,7 +664,7 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
                 .unwrap()
                 .player_scope = Some(PlayerFilter::All);
         }),
-        ("placement sibling link", Some(1), |search| {
+        ("placement sibling link", 1, |search| {
             search
                 .sub_ability
                 .as_mut()
@@ -674,22 +674,19 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
                 .unwrap()
                 .sub_link = SubAbilityLink::SequentialSibling;
         }),
-        ("count two", Some(2), |search| {
+        ("count two", 2, |search| {
             let Effect::SearchLibrary { count, .. } = &mut search.effect else {
                 unreachable!()
             };
             *count = QuantityExpr::Fixed { value: 2 };
         }),
-        ("search condition", None, |search| {
-            search.condition = Some(AbilityCondition::IsYourTurn);
-        }),
-        ("filter controller", Some(1), |search| {
+        ("filter controller", 1, |search| {
             let Effect::SearchLibrary { filter, .. } = &mut search.effect else {
                 unreachable!()
             };
             *filter = TargetFilter::Typed(TypedFilter::card().controller(ControllerRef::You));
         }),
-        ("filter property", Some(1), |search| {
+        ("filter property", 1, |search| {
             let Effect::SearchLibrary { filter, .. } = &mut search.effect else {
                 unreachable!()
             };
@@ -751,45 +748,78 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
             }
             game.act(GameAction::PassPriority).unwrap();
         }
-        match expected_count {
-            Some(expected_count) => assert!(
-                matches!(
-                    &game.state().waiting_for,
-                    WaitingFor::SearchChoice {
-                        player: P1,
-                        library_owner: Some(P1),
-                        cards,
-                        count,
-                        ..
-                    } if !cards.is_empty() && *count == expected_count
-                ),
-                "{label} must reach P1's search for {expected_count}, found {:?}",
-                game.state().waiting_for
+        assert!(
+            matches!(
+                &game.state().waiting_for,
+                WaitingFor::SearchChoice {
+                    player: P1,
+                    library_owner: Some(P1),
+                    cards,
+                    count,
+                    ..
+                } if !cards.is_empty() && *count == expected_count
             ),
-            // The condition is false for both targeted players on P0's turn.
-            None => {
-                assert!(
-                    game.state().stack.is_empty()
-                        && game.state().resolution_stack.is_empty()
-                        && matches!(
-                            game.state().waiting_for,
-                            WaitingFor::Priority { player: P0 }
-                        ),
-                    "{label} must finish resolving, found {:?}",
-                    game.state().waiting_for
-                );
-                assert_eq!(
-                    game.state().objects[&spell].zone,
-                    Zone::Graveyard,
-                    "{label}"
-                );
-            }
-        }
+            "{label} must reach P1's search for {expected_count}, found {:?}",
+            game.state().waiting_for
+        );
         assert!(
             game.state().pending_scoped_library_search.is_none(),
             "{label} must keep the ordinary search route"
         );
     }
+
+    // A search condition true for one target (P0, on P0's turn) and false for
+    // the other (P1) keeps the ordinary route: only P0 searches.
+    let mut conditioned = self::scenario();
+    let (spell, swamp) = add_spell(&mut conditioned);
+    for seat in [P0, P1] {
+        add_library(&mut conditioned, seat);
+    }
+    let mut runner = conditioned.build();
+    let p1_before = library_identities(&runner, P1);
+    let p0_pick = runner.state().library_of(P0)[1];
+    tap_land(&mut runner, swamp);
+    let cast = runner.cast(spell).target_players(&[P0, P1]).commit();
+    let mut game = GameRunner::from_state(cast.state().clone());
+    let root = game
+        .state_mut()
+        .stack
+        .back_mut()
+        .unwrap()
+        .ability_mut()
+        .unwrap();
+    root.sub_ability
+        .as_deref_mut()
+        .expect("resolved search child")
+        .condition = Some(AbilityCondition::IsYourTurn);
+    for _ in 0..3 {
+        if !matches!(game.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        game.act(GameAction::PassPriority).unwrap();
+    }
+    assert_search(&game, P0);
+    assert!(
+        game.state().pending_scoped_library_search.is_none(),
+        "search condition must keep the ordinary search route"
+    );
+    let events = answer(&mut game, p0_pick);
+    assert!(
+        !matches!(game.state().waiting_for, WaitingFor::SearchChoice { .. }),
+        "P1's false condition skips its search, found {:?}",
+        game.state().waiting_for
+    );
+    assert_eq!(game.state().library_of(P0).front(), Some(&p0_pick));
+    assert_eq!(library_identities(&game, P1), p1_before);
+    assert!(matches!(
+        game.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(game.state().stack.is_empty() && game.state().resolution_stack.is_empty());
+    assert!(game.state().pending_scoped_library_search.is_none());
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
+            if *object_id == spell)));
 }
 
 fn assert_search_prohibition(
