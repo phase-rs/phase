@@ -51,13 +51,24 @@
 //!   resolution — the destination rebound displaces. This is what makes the Exile assertion a
 //!   real end-to-end discriminator rather than a restatement of the keyword assertion.
 
+use engine::ai_support::legal_actions_for_viewer;
 use engine::game::combat::AttackTarget;
-use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::game_state::GameState;
+use engine::game::engine::EngineError;
+use engine::game::functioning_abilities::active_static_definitions;
+use engine::game::keywords::stack_has_split_second;
+use engine::game::scenario::{GameScenario, Outcome, P0, P1};
+use engine::types::ability::{ContinuousModification, DelayedTriggerCondition, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
+use engine::types::PlayerId;
 
 /// Taigam, Ojutai Master — 3/4. VERBATIM Oracle text (verified against card-data.json).
 const TAIGAM: &str = "Instant, sorcery, and Dragon spells you control can't be countered.\nWhenever you cast an instant or sorcery spell from your hand, if Taigam attacked this turn, that spell gains rebound.";
@@ -411,4 +422,428 @@ fn ogre_battledriver_still_grants_haste_on_the_battlefield() {
         "REGRESSION: the +2/+0 rides on the SAME TCE as the haste grant — if the zone-domain \
          change had disturbed the battlefield population, the pump would vanish with it"
     );
+}
+
+// Printed continuous grants with a spell noun shared by two types.
+const SAMUT: &str = "Instant and sorcery spells you control have split second. (As long as a spell with split second is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)";
+const FIRESONG: &str = "Red instant and sorcery spells you control have lifelink.\nWhenever a white instant or sorcery spell causes you to gain life, Firesong and Sunspeaker deals 3 damage to target creature or player.";
+const PESTILENT_SPIRIT: &str = "Menace, deathtouch\nInstant and sorcery spells you control have deathtouch. (Any amount of damage they deal to a creature is enough to destroy it.)";
+const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
+
+fn assert_static_keyword_grant(state: &GameState, source: ObjectId, keyword: &Keyword) {
+    let source = &state.objects[&source];
+    let grant = ContinuousModification::AddKeyword {
+        keyword: keyword.clone(),
+    };
+    assert!(
+        active_static_definitions(state, source).any(|def| {
+            def.mode == StaticMode::Continuous && def.modifications.contains(&grant)
+        }),
+        "{} should have an active {keyword:?} grant",
+        source.name
+    );
+}
+
+const BOLT: (&str, &str) = (
+    "Lightning Bolt",
+    "Lightning Bolt deals 3 damage to any target.",
+);
+const SPIKE: (&str, &str) = (
+    "Lava Spike",
+    "Lava Spike deals 3 damage to target player or planeswalker.",
+);
+const SHOCK: (&str, &str) = ("Shock", "Shock deals 2 damage to any target.");
+
+fn red_spell(
+    scenario: &mut GameScenario,
+    caster: PlayerId,
+    (name, oracle): (&str, &str),
+    ty: CoreType,
+    subtypes: &[&str],
+) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(caster, name, ty == CoreType::Instant, oracle)
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .with_subtypes(subtypes.to_vec())
+        .id()
+}
+
+fn seed_mana(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaType]) {
+    scenario.with_mana_pool(
+        player,
+        colors
+            .iter()
+            .map(|&color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+}
+
+fn assert_live_spell(state: &GameState, spell: ObjectId, caster: PlayerId, ty: CoreType) {
+    assert!(state.stack.iter().any(|entry| entry.id == spell
+        && entry.controller == caster
+        && matches!(entry.kind, StackEntryKind::Spell { .. })));
+    let object = &state.objects[&spell];
+    assert_eq!(object.zone, Zone::Stack);
+    assert_eq!(object.controller, caster);
+    assert_eq!(object.card_types.core_types, [ty]);
+}
+
+fn assert_resolved(outcome: &Outcome, spell: ObjectId, zone: Zone) {
+    outcome.assert_zone(&[spell], zone);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+}
+
+fn samut_board() -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let samut = scenario
+        .add_creature_from_oracle(P1, "Samut, Tyrant of Naktamun", 2, 1, SAMUT)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}"))
+        .controlled_by(P0)
+        .id();
+    (scenario, samut)
+}
+
+fn samut_responses(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId) {
+    let shock = red_spell(scenario, P1, SHOCK, CoreType::Instant, &[]);
+    let pyromancer = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Prodigal Pyromancer",
+            1,
+            1,
+            "{T}: This creature deals 1 damage to any target.",
+        )
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    let mountain = scenario.add_basic_land(P1, ManaColor::Red);
+    seed_mana(scenario, P1, &[ManaType::Red]);
+    (shock, pyromancer, mountain)
+}
+
+fn shock_offer(actions: &[GameAction], shock: ObjectId) -> bool {
+    actions.iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == shock),
+    )
+}
+
+fn pyromancer_offer(actions: &[GameAction], pyromancer: ObjectId) -> Option<&GameAction> {
+    actions.iter().find(|action| matches!(action, GameAction::ActivateAbility { source_id, ability_index: 0, .. } if *source_id == pyromancer))
+}
+
+#[test]
+fn samut_grants_split_second_to_both_spell_types_and_limits_priority_responses() {
+    for (spell, ty, subtypes) in [
+        (BOLT, CoreType::Instant, &[][..]),
+        (SPIKE, CoreType::Sorcery, &["Arcane"][..]),
+    ] {
+        let (mut scenario, samut) = samut_board();
+        let burn = red_spell(&mut scenario, P0, spell, ty, subtypes);
+        let (shock, pyromancer, mountain) = samut_responses(&mut scenario);
+        seed_mana(&mut scenario, P0, &[ManaType::Red]);
+        let mut runner = scenario.build();
+
+        let mut cast = runner.cast(burn).target_player(P1).commit();
+        assert_live_spell(cast.state(), burn, P0, ty);
+        assert_eq!(cast.state().objects[&samut].owner, P1);
+        assert_eq!(cast.state().objects[&samut].controller, P0);
+        assert!(
+            has_kw(cast.state(), burn, &Keyword::SplitSecond),
+            "{}",
+            spell.0
+        );
+        assert!(stack_has_split_second(cast.state()));
+
+        // CR 702.61a / CR 702.61b: the opponent reaches priority with an
+        // otherwise-legal instant, nonmana activation and mana activation.
+        cast.act(GameAction::PassPriority).unwrap();
+        assert!(matches!(
+            cast.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        assert_live_spell(cast.state(), burn, P0, ty);
+        let (actions, _, actions_by_object) = legal_actions_for_viewer(cast.state(), P1);
+        assert!(!shock_offer(&actions, shock));
+        assert!(pyromancer_offer(&actions, pyromancer).is_none());
+        let err = cast
+            .act(GameAction::ActivateAbility {
+                source_id: pyromancer,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect_err("ordinary nonmana activation is prohibited");
+        assert!(matches!(err, EngineError::ActionNotAllowed(message)
+            if message == "Split second prevents activating a non-mana ability"));
+        assert!(!cast.state().objects[&pyromancer].tapped);
+        assert_eq!(cast.state().stack.len(), 1);
+        let mana = actions_by_object
+            .get(&mountain)
+            .and_then(|actions| {
+                actions
+                    .iter()
+                    .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            })
+            .cloned()
+            .expect("Mountain can still make mana");
+        let before = cast.state().players[1].mana_pool.total();
+        cast.act(mana).unwrap();
+        assert_eq!(cast.state().players[1].mana_pool.total(), before + 1);
+
+        let outcome = cast.resolve();
+        outcome.assert_life_delta(P1, -3);
+        assert_resolved(&outcome, burn, Zone::Graveyard);
+        assert!(!stack_has_split_second(outcome.state()));
+        runner.act(GameAction::PassPriority).unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        let (actions, _, _) = legal_actions_for_viewer(runner.state(), P1);
+        assert!(shock_offer(&actions, shock));
+        assert!(pyromancer_offer(&actions, pyromancer).is_some());
+    }
+}
+
+#[test]
+fn samut_limits_the_grant_by_spell_controller_and_type() {
+    let (mut scenario, samut) = samut_board();
+    let bolt = red_spell(&mut scenario, P1, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P1, &[ManaType::Red]);
+    let mut runner = scenario.build();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let cast = runner.cast(bolt).target_player(P0).commit();
+    assert_live_spell(cast.state(), bolt, P1, CoreType::Instant);
+    assert_eq!(cast.state().objects[&samut].zone, Zone::Battlefield);
+    assert_eq!(cast.state().objects[&samut].owner, P1);
+    assert_eq!(cast.state().objects[&samut].controller, P0);
+    assert_static_keyword_grant(cast.state(), samut, &Keyword::SplitSecond);
+    assert!(!has_kw(cast.state(), bolt, &Keyword::SplitSecond));
+    let outcome = cast.resolve();
+    outcome.assert_life_delta(P0, -3);
+    assert_resolved(&outcome, bolt, Zone::Graveyard);
+
+    let (mut scenario, samut) = samut_board();
+    let bears = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
+    let (shock, pyromancer, _) = samut_responses(&mut scenario);
+    seed_mana(&mut scenario, P0, &[ManaType::Green, ManaType::Green]);
+    let mut runner = scenario.build();
+    let mut cast = runner.cast(bears).commit();
+    assert_live_spell(cast.state(), bears, P0, CoreType::Creature);
+    assert_static_keyword_grant(cast.state(), samut, &Keyword::SplitSecond);
+    assert!(!has_kw(cast.state(), bears, &Keyword::SplitSecond));
+    cast.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        cast.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let (actions, _, _) = legal_actions_for_viewer(cast.state(), P1);
+    assert!(shock_offer(&actions, shock));
+    cast.act(
+        pyromancer_offer(&actions, pyromancer)
+            .expect("Pyromancer can respond")
+            .clone(),
+    )
+    .unwrap();
+    let target = TargetRef::Player(P0);
+    assert!(
+        matches!(&cast.state().waiting_for, WaitingFor::TargetSelection { player: P1, target_slots, .. }
+        if target_slots.len() == 1 && target_slots[0].legal_targets.contains(&target))
+    );
+    cast.act(GameAction::ChooseTarget {
+        target: Some(target),
+    })
+    .unwrap();
+    assert!(cast.state().objects[&pyromancer].tapped);
+    assert!(matches!(cast.state().stack.last(), Some(entry)
+        if entry.controller == P1 && matches!(&entry.kind, StackEntryKind::ActivatedAbility { source_id, .. } if *source_id == pyromancer)));
+    let outcome = cast.resolve();
+    outcome.assert_life_delta(P0, -1);
+    assert_resolved(&outcome, bears, Zone::Battlefield);
+}
+
+fn add_firesong(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P0, "Firesong and Sunspeaker", 4, 6, FIRESONG)
+        .as_legendary()
+        .with_subtypes(vec!["Minotaur", "Cleric"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{R}{W}"))
+        .id()
+}
+
+fn add_pestilent_spirit(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Pestilent Spirit", 3, 2)
+        .from_oracle_text_with_keywords(&["Menace", "Deathtouch"], PESTILENT_SPIRIT)
+        .with_subtypes(vec!["Spirit"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}"))
+        .id()
+}
+
+#[test]
+fn printed_lifelink_grants_gain_life_when_qualifying_spells_deal_damage() {
+    for (firesong, spell, ty, subtypes) in [
+        (false, BOLT, CoreType::Instant, &[][..]),
+        (true, BOLT, CoreType::Instant, &[][..]),
+        (true, SPIKE, CoreType::Sorcery, &["Arcane"][..]),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = if firesong {
+            add_firesong(&mut scenario)
+        } else {
+            scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Heartflame Duelist",
+                    3,
+                    1,
+                    "Instant and sorcery spells you control have lifelink.",
+                )
+                .with_subtypes(vec!["Human", "Knight"])
+                .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+                .id()
+        };
+        let burn = red_spell(&mut scenario, P0, spell, ty, subtypes);
+        seed_mana(&mut scenario, P0, &[ManaType::Red]);
+        let mut runner = scenario.build();
+        let cast = runner.cast(burn).target_player(P1).commit();
+        assert_live_spell(cast.state(), burn, P0, ty);
+        assert!(
+            has_kw(cast.state(), burn, &Keyword::Lifelink),
+            "{} from {}",
+            spell.0,
+            cast.state().objects[&source].name
+        );
+        // CR 702.15b: the spell's controller gains life as the spell deals damage.
+        let outcome = cast.resolve();
+        outcome.assert_life_delta(P1, -3);
+        outcome.assert_life_delta(P0, 3);
+        assert_resolved(&outcome, burn, Zone::Graveyard);
+    }
+}
+
+fn add_dreadmaw(scenario: &mut GameScenario) -> ObjectId {
+    scenario.add_creature_from_oracle(P1, "Colossal Dreadmaw", 6, 6, "Trample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)")
+        .with_subtypes(vec!["Dinosaur"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{G}{G}"))
+        .id()
+}
+
+#[test]
+fn pestilent_spirit_makes_damage_from_a_spell_lethal() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_pestilent_spirit(&mut scenario);
+    let dreadmaw = add_dreadmaw(&mut scenario);
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let mut runner = scenario.build();
+    let cast = runner.cast(bolt).target_object(dreadmaw).commit();
+    assert_live_spell(cast.state(), bolt, P0, CoreType::Instant);
+    assert!(has_kw(cast.state(), bolt, &Keyword::Deathtouch));
+
+    // CR 702.2b / CR 704.5h: 3 damage from the spell destroys the 6/6.
+    let outcome = cast.resolve();
+    assert!(outcome.events().iter().any(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Object(target), amount: 3, .. }
+            if *source_id == bolt && *target == dreadmaw)));
+    outcome.assert_zone(&[dreadmaw], Zone::Graveyard);
+    assert_resolved(&outcome, bolt, Zone::Graveyard);
+}
+
+#[test]
+fn a_green_fight_spell_gets_no_firesong_lifelink_and_fighters_deal_the_damage() {
+    for (add_source, keyword, granted) in [
+        (
+            add_firesong as fn(&mut GameScenario) -> ObjectId,
+            Keyword::Lifelink,
+            false,
+        ),
+        (add_pestilent_spirit, Keyword::Deathtouch, true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = add_source(&mut scenario);
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+            .id();
+        let dreadmaw = add_dreadmaw(&mut scenario);
+        let prey = scenario
+            .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+            .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+            .id();
+        seed_mana(&mut scenario, P0, &[ManaType::Green]);
+        let mut runner = scenario.build();
+        let cast = runner
+            .cast(prey)
+            .target_objects(&[bears, dreadmaw])
+            .commit();
+        assert_live_spell(cast.state(), prey, P0, CoreType::Sorcery);
+        assert_eq!(cast.state().objects[&prey].color, [ManaColor::Green]);
+        assert_eq!(cast.state().objects[&source].zone, Zone::Battlefield);
+        assert_static_keyword_grant(cast.state(), source, &keyword);
+        assert_eq!(has_kw(cast.state(), prey, &keyword), granted);
+
+        // CR 701.14a + CR 702.2b: each fighter deals damage equal to its
+        // power, so deathtouch depends on the fighter that dealt the damage.
+        let outcome = cast.resolve();
+        outcome.assert_zone(&[bears], Zone::Graveyard);
+        outcome.assert_zone(&[dreadmaw], Zone::Battlefield);
+        assert_eq!(outcome.state().objects[&dreadmaw].damage_marked, 2);
+        assert!(outcome.events().iter().any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: TargetRef::Object(target), amount: 2, .. }
+                if *source_id == bears && *target == dreadmaw)));
+        assert_resolved(&outcome, prey, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn cast_through_time_exiles_a_spell_cast_from_its_controllers_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Cast Through Time", 0, 0,
+        "Instant and sorcery spells you control have rebound. (Exile the spell as it resolves if you cast it from your hand. At the beginning of your next upkeep, you may cast that card from exile without paying its mana cost.)")
+        .as_enchantment()
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{U}{U}{U}"));
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let mut runner = scenario.build();
+    let cast = runner.cast(bolt).target_player(P1).commit();
+    assert_live_spell(cast.state(), bolt, P0, CoreType::Instant);
+    assert!(has_kw(cast.state(), bolt, &Keyword::Rebound));
+
+    // CR 702.88a: resolution exiles the spell and arms its controller's recast.
+    let outcome = cast.resolve();
+    outcome.assert_life_delta(P1, -3);
+    assert_resolved(&outcome, bolt, Zone::Exile);
+    let [recast] = outcome.state().delayed_triggers.as_slice() else {
+        panic!("expected one scheduled rebound recast");
+    };
+    assert_eq!(recast.source_id, bolt);
+    assert_eq!(recast.controller, P0);
+    assert!(matches!(
+        recast.condition,
+        DelayedTriggerCondition::AtNextPhaseForPlayer {
+            phase: Phase::Upkeep,
+            player: P0,
+            ..
+        }
+    ));
 }
