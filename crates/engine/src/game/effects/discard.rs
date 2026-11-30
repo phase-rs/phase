@@ -1308,11 +1308,9 @@ fn route_discard(
     // player's graveyard." A card that is not in a hand cannot be discarded, so
     // there is no event to propose.
     //
-    // Placed here because every *proposed* discard routes through this function
-    // — effect and cost layers, whole-hand and random cursors — so one guard
-    // covers them all. (Not the same as every discard: three callers reach
-    // `complete_discard_to_graveyard` directly after accepting a proposal here
-    // or resuming one in `engine_replacement.rs` / `engine_payment_choices.rs`.)
+    // The shared hand-pool and cost routes use this guard. The explicit-card
+    // resolver checks the hand before proposing its discard. Replacement and
+    // payment resumes can complete a previously accepted proposal directly.
     //
     // It became load-bearing with the parked batch: a cursor is a hand snapshot
     // latched BEFORE an action boundary and drained after one, so anything that
@@ -1380,11 +1378,10 @@ fn route_discard(
                 discard_frame,
                 ..
             } => {
-                // CR 614.1c: Replacement redirected destination (e.g., Madness → exile).
+                // CR 614.1a + CR 702.35a: Madness redirects a discard to exile.
                 // The lowered ZoneChange already re-looped through the pipeline
                 // (CR 616.1f), so `Moved` redirects were consulted.
-                // CR 702.35: The card was still discarded — record and emit event
-                // so "whenever you discard" triggers fire.
+                // The card was still discarded. Publish the report for discard triggers.
                 change_zone::deliver_replaced_zone_change(
                     state,
                     zone_event,

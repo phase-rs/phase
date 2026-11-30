@@ -12746,8 +12746,9 @@ pub(crate) fn claim_trigger_event_occurrences(
 
 /// CR 608.2c + CR 603.2c: the discards delivered by this completed
 /// instruction form one occurrence for ordinary triggers. Queue them before
-/// another instruction can discard, then leave placement to priority
-/// (CR 603.3b) and keep the raw reports visible to delayed collectors.
+/// another instruction can discard. CR 603.3 + CR 603.3b: placement
+/// remains at the priority boundary. Delayed collectors can still see
+/// the raw reports.
 pub(crate) fn collect_completed_hand_discard(
     state: &mut GameState,
     events: &[GameEvent],

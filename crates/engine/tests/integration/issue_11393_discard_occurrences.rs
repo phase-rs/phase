@@ -764,7 +764,9 @@ fn stupor_queues_the_land_before_the_forced_instant_replacement() {
 }
 
 /// CR 603.2c and CR 608.2c: the selected discard occurs before the
-/// random discard started by the same answer. Rielle sees the first.
+/// random discard started by the same answer. The baseline keeps the land
+/// as Rielle's first cause. The new ordering guard leaves both reports
+/// to the action scan, which still owns grouping for this mixed path.
 #[test]
 fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_reveal_answer() {
     let db = shared_card_db().expect("integration card database for Tourach's Canticle");
