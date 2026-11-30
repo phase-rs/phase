@@ -22175,6 +22175,36 @@ impl GameState {
         Ok(())
     }
 
+    /// Staged copies reserve identities until publication inserts them into the
+    /// live game. Check every frame before any restored work can resume.
+    fn validate_persisted_staged_copy_ids(&self) -> Result<(), PersistedRestoreError> {
+        let mut staged_ids = HashSet::new();
+        for frame in self.resolution_stack.iter() {
+            let ResolutionFrame::RepeatFor(repeat) = frame else {
+                continue;
+            };
+            for copy in repeat.staged_copies.iter().flatten() {
+                let copy_id = copy.entry.id;
+                if copy_id.0 >= self.next_object_id
+                    || !staged_ids.insert(copy_id)
+                    || self.objects.contains_key(&copy_id)
+                    || self
+                        .stack
+                        .iter()
+                        .chain(&self.resolving_stack_entry)
+                        .any(|entry| entry.id == copy_id)
+                    || copy
+                        .object
+                        .as_ref()
+                        .is_some_and(|object| object.id != copy_id)
+                {
+                    return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A `Dispatching` replacement drain has no synchronous dispatch handle at
     /// the persistence boundary, wherever it sits in the typed frame stack.
     fn refuse_ownerless_post_replacement_dispatch(&self) -> Result<(), PersistedRestoreError> {
@@ -22321,6 +22351,11 @@ pub enum PersistedRestoreError {
     /// malformed (its mode, decided picks, cursor or copy disagree).
     #[error("persisted copy target walk cannot be restored: {0}")]
     InvalidCopyTargetWalk(String),
+    /// A staged spell copy (not yet on the stack) reuses an identity that a
+    /// sibling, a live object or a stack entry already holds, or one the
+    /// allocator hasn't issued.
+    #[error("persisted staged spell copy has an invalid or conflicting identity: {copy_id:?}")]
+    InvalidStagedCopyIdentity { copy_id: ObjectId },
     /// CR 601.2c + CR 722.3c: a parked fresh-copy announcement (an old save,
     /// reconstructed) has no legal announcement on the restored board. The
     /// copy's cast is already recorded (CR 733.1), so it is neither resumable
@@ -22714,6 +22749,14 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        state.validate_persisted_staged_copy_ids()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint.state.validate_persisted_staged_copy_ids()?;
+        }
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;

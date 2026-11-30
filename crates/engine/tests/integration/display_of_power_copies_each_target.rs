@@ -1,11 +1,17 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, MemberOrderPurpose, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    CastPaymentMode, GameState, MemberOrderPurpose, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const DISPLAY: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
 const STAFF: &str = "If you would copy a spell one or more times, instead copy it that many times plus an additional time. You may choose new targets for the additional copy.\n{7}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.";
@@ -38,7 +44,10 @@ fn spell(
 }
 
 fn board(with_staff: bool) -> Board {
-    let mut scenario = GameScenario::new();
+    build_board(GameScenario::new(), with_staff)
+}
+
+fn build_board(mut scenario: GameScenario, with_staff: bool) -> Board {
     scenario.at_phase(Phase::PreCombatMain);
     for _ in 0..8 {
         scenario.add_card_to_library_top(P0, "Island");
@@ -192,20 +201,29 @@ fn begin_display(runner: &mut GameRunner, display: ObjectId, eligible: &[ObjectI
     }
 }
 
-fn resolve_display(runner: &mut GameRunner, display: ObjectId) {
+fn resolve_display(runner: &mut GameRunner, display: ObjectId) -> Vec<GameEvent> {
+    let mut events = Vec::new();
     for _ in 0..2 {
         assert_priority(runner);
         assert_eq!(
             runner.state().stack.last().map(|entry| entry.id),
             Some(display)
         );
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass to resolve Display of Power");
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass to resolve Display of Power")
+                .events,
+        );
     }
+    events
 }
 
-fn choose_copy(runner: &mut GameRunner, sources: &[ObjectId], selected: ObjectId) {
+fn choose_copy(
+    runner: &mut GameRunner,
+    sources: &[ObjectId],
+    selected: ObjectId,
+) -> Vec<GameEvent> {
     let WaitingFor::MemberOrderChoice {
         player: P0,
         choices,
@@ -224,10 +242,11 @@ fn choose_copy(runner: &mut GameRunner, sources: &[ObjectId], selected: ObjectId
         .act(GameAction::SelectCards {
             cards: vec![selected],
         })
-        .expect("choose next copy");
+        .expect("choose next copy")
+        .events
 }
 
-fn retarget(runner: &mut GameRunner, action: GameAction) {
+fn retarget(runner: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -236,7 +255,7 @@ fn retarget(runner: &mut GameRunner, action: GameAction) {
         "expected copy retarget choice, got {:?}",
         runner.state().waiting_for
     );
-    runner.act(action).expect("choose copy targets");
+    runner.act(action).expect("choose copy targets").events
 }
 
 fn copies(runner: &GameRunner) -> Vec<(&str, Vec<TargetRef>)> {
@@ -455,7 +474,7 @@ fn announcement_rejects_duplicate_spells_and_activated_abilities() {
     );
 }
 
-fn check_staged_copy_retarget(restore: bool) {
+fn staged_counterspell_copy() -> (Board, ObjectId) {
     let mut b = board(false);
     cast_originals(&mut b);
     let counter = b.counters[0];
@@ -490,10 +509,35 @@ fn check_staged_copy_retarget(restore: bool) {
         .legal_alternatives
         .contains(&TargetRef::Object(b.silver_knight)));
     retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
+    (b, bolt_copy)
+}
+
+fn save(state: &GameState) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(state.clone()))
+        .expect("serialize the paused batch")
+}
+
+fn try_restore(value: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(value)
+        .expect("decode the paused batch")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|_| Ok(()))
+}
+
+fn check_staged_copy_retarget(restore: bool) {
+    let (mut b, bolt_copy) = staged_counterspell_copy();
+    let counter = b.counters[0];
+    let WaitingFor::CopyRetarget {
+        ref target_slots, ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected Counterspell copy retarget before restore");
+    };
+    let original_alternatives = target_slots[0].legal_alternatives.clone();
     if restore {
-        let saved = serde_json::to_string(b.runner.state()).expect("serialize staged copies");
         b.runner = GameRunner::from_state(
-            serde_json::from_str(&saved).expect("restore the pending Counterspell copy prompt"),
+            try_restore(save(b.runner.state()))
+                .expect("restore the pending Counterspell copy prompt"),
         );
     }
     let WaitingFor::CopyRetarget {
@@ -510,6 +554,10 @@ fn check_staged_copy_retarget(restore: bool) {
         panic!("Counterspell has one target");
     };
     assert_eq!(slot.current, Some(TargetRef::Object(b.divination)));
+    assert_eq!(slot.legal_alternatives.len(), original_alternatives.len());
+    assert!(original_alternatives
+        .iter()
+        .all(|target| slot.legal_alternatives.contains(target)));
     assert!(can_keep_rest);
     assert!(slot
         .legal_alternatives
@@ -574,4 +622,129 @@ fn counterspell_copy_cannot_target_a_sibling_bolt_copy() {
 #[test]
 fn staged_copies_survive_restoring_a_retarget_prompt() {
     check_staged_copy_retarget(true);
+}
+
+#[test]
+fn magecraft_observes_the_completed_copy_batch() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    let archmage = scenario.add_real_card(P0, "Archmage Emeritus", Zone::Battlefield, db);
+    let mut b = build_board(scenario, false);
+    let is_magecraft = |entry: &engine::types::game_state::StackEntry| matches!(entry.kind, StackEntryKind::TriggeredAbility { source_id, .. } if source_id == archmage);
+    let library_count = |runner: &GameRunner| runner.state().players[0].library.len();
+
+    b.runner.cast(b.bolt).target_object(b.creature).commit();
+    b.runner.resolve_top();
+    b.runner.cast(b.shock).target_player(P1).commit();
+    b.runner.resolve_top();
+    let before_display = library_count(&b.runner);
+    assert_eq!(b.runner.state().stack.len(), 2);
+    // Casting Display of Power is itself a Magecraft event, so its trigger
+    // goes above the spell.
+    begin_display(&mut b.runner, b.display, &[b.bolt, b.shock]);
+    b.runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(b.bolt), TargetRef::Object(b.shock)],
+        })
+        .expect("announce Display of Power's targets");
+    assert_priority(&b.runner);
+    assert!(is_magecraft(b.runner.state().stack.last().unwrap()));
+    b.runner.resolve_top();
+    assert_eq!(library_count(&b.runner), before_display - 1);
+
+    let mut staged_events = resolve_display(&mut b.runner, b.display);
+    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.bolt));
+    staged_events.extend(retarget(&mut b.runner, GameAction::KeepAllCopyTargets));
+    assert!(matches!(
+        b.runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, .. }
+    ));
+    // CR 707.10c + CR 603.2c: staged copies have yet to produce a copy occurrence.
+    assert!(!staged_events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCopied { .. })));
+    assert!(b.runner.state().deferred_triggers.is_empty());
+    assert!(b.runner.state().pending_trigger.is_none());
+    assert!(b.runner.state().pending_trigger_order.is_none());
+    assert_eq!(b.runner.state().stack.len(), 2);
+    assert!(!b.runner.state().stack.iter().any(is_magecraft));
+
+    let publication = retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
+    let copied: Vec<_> = publication
+        .iter()
+        .filter_map(|event| {
+            let GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            Some((*object_id, *original_id))
+        })
+        .collect();
+    let [(bolt_copy, original_bolt), (shock_copy, original_shock)] = copied.as_slice() else {
+        panic!("expected two SpellCopied events, got {copied:?}");
+    };
+    assert_eq!((*original_bolt, *original_shock), (b.bolt, b.shock));
+    if let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &b.runner.state().waiting_for
+    {
+        assert_eq!(triggers.len(), 2);
+        assert!(triggers.iter().all(|trigger| trigger.source_id == archmage));
+        b.runner
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .expect("order the two Magecraft triggers");
+    }
+    assert_priority(&b.runner);
+    // CR 405.3 + CR 603.3: the whole copy batch is below both Magecraft triggers.
+    let stack = &b.runner.state().stack;
+    assert_eq!(stack.len(), 6);
+    assert_eq!(
+        stack
+            .iter()
+            .take(4)
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [b.bolt, b.shock, *bolt_copy, *shock_copy]
+    );
+    assert!(stack.iter().skip(4).all(is_magecraft));
+
+    finish(&mut b.runner);
+    assert_eq!(library_count(&b.runner), before_display - 3);
+}
+
+#[test]
+fn restore_rejects_staged_copy_identity_collisions() {
+    let (b, bolt_copy) = staged_counterspell_copy();
+    let WaitingFor::CopyRetarget {
+        copy_id: counter_copy,
+        ..
+    } = b.runner.state().waiting_for
+    else {
+        panic!("expected Counterspell copy retarget");
+    };
+    let saved = save(b.runner.state());
+    for collision in [b.creature, counter_copy] {
+        let mut malformed = saved.clone();
+        let copies = malformed["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("serialized resolution frames")
+            .iter_mut()
+            .find_map(|frame| frame["data"]["staged_copies"].as_array_mut())
+            .expect("serialized staged copies");
+        assert_eq!(copies.len(), 2);
+        assert_eq!(copies[0]["entry"]["id"], serde_json::json!(bolt_copy));
+        assert_eq!(copies[1]["entry"]["id"], serde_json::json!(counter_copy));
+        copies[0]["entry"]["id"] = serde_json::json!(collision);
+        copies[0]["object"]["id"] = serde_json::json!(collision);
+        assert!(matches!(
+            try_restore(malformed),
+            Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id })
+                if copy_id == collision
+        ));
+    }
 }
