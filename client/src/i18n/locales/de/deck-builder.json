@@ -74,6 +74,9 @@
     "saveMine": "Meine Version speichern"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Etched-Foil",
+    "finishSurge": "Surge-Foil",
     "moveToSideboard": "Ein {{name}} ins Sideboard verschieben",
     "moveToMain": "Ein {{name}} ins Hauptdeck verschieben",
     "removeOne": "Ein {{name}} entfernen",

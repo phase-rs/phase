@@ -74,6 +74,9 @@
     "saveMine": "Guardar mi versión"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Foil grabado",
+    "finishSurge": "Surge foil",
     "moveToSideboard": "Mover un/a {{name}} al banquillo",
     "moveToMain": "Mover un/a {{name}} al mazo principal",
     "removeOne": "Quitar un/a {{name}}",

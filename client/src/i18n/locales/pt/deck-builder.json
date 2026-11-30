@@ -74,6 +74,9 @@
     "saveMine": "Salvar minha versão"
   },
   "card": {
+    "finishFoil": "Metalizado",
+    "finishEtched": "Metalizado gravado",
+    "finishSurge": "Metalizado Surge",
     "moveToSideboard": "Mover um {{name}} para o sideboard",
     "moveToMain": "Mover um {{name}} para o deck principal",
     "removeOne": "Remover um {{name}}",
