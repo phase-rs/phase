@@ -51,6 +51,15 @@
 //!   word → [`ContinuousModification::AddSubtype`].
 //! - `it's a(n) {core_type}`
 //!   → [`ContinuousModification::SetCardTypes`] with that single core type.
+//! - `<subject><copula> a(n) {descriptor word list}` naming a core type, with
+//!   no P/T and no carve-out → the same per-word modifications, with the named
+//!   card types replacing the copied ones
+//!   ([`ContinuousModification::SetCardTypes`], CR 205.1a; the CR 205.1b
+//!   "artifact creature" form stays additive) and "colorless" →
+//!   [`ContinuousModification::SetColor`] with no colors (CR 105.2c).
+//! - `<possessive> power|toughness is equal to <quantity>`
+//!   → [`ContinuousModification::SetPowerDynamic`] /
+//!   [`ContinuousModification::SetToughnessDynamic`] (CR 707.9b).
 //! - `it has {keyword[, keyword, ...]}`
 //!   → [`ContinuousModification::AddKeyword`] per recognised keyword.
 //! - `<subject pronoun> has this ability`
@@ -73,7 +82,8 @@
 //! clause includes a not-yet-supported shape (e.g. Vesuvan Doppelganger's
 //! "doesn't copy that creature's color"): the recognised modifications still
 //! flow through, and the unrecognised fragment is ignored at parse time. The
-//! parser is total over the input.
+//! parser is total over the input. A caller that may only act on a fully read
+//! exception uses [`parse_except_clause_exact`], which declines instead.
 //!
 //! # Self-reference normalisation
 //!
@@ -95,8 +105,9 @@ use nom::Parser;
 use super::super::oracle_keyword::parse_granted_keyword_fragment;
 use super::super::oracle_nom::bridge::{nom_on_lower, split_once_on_lower};
 use super::super::oracle_nom::primitives as nom_primitives;
+use super::super::oracle_nom::quantity as oracle_quantity;
 use super::super::oracle_static::{parse_quoted_ability_modifications, split_keyword_list};
-use super::super::oracle_util::canonicalize_subtype_name;
+use super::super::oracle_util::{canonicalize_subtype_name, is_subtype_word};
 use super::animation::{core_type_from_animation_word, split_in_addition_tail};
 use crate::parser::oracle_ir::context::ParseContext;
 use crate::types::ability::{
@@ -181,6 +192,35 @@ pub(crate) fn parse_except_clause<'a>(
     card_name: &str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, Vec<ContinuousModification>)> {
+    parse_except_bodies(input, card_name, ctx, UnreadBody::Skip)
+}
+
+/// CR 707.9: [`parse_except_clause`] for a caller that may only act on a
+/// fully read exception: declines when any body is unreadable, instead of
+/// skipping it.
+pub(crate) fn parse_except_clause_exact<'a>(
+    input: &'a str,
+    card_name: &str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
+    parse_except_bodies(input, card_name, ctx, UnreadBody::Decline)
+}
+
+/// What the except-clause loop does with a body no arm reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnreadBody {
+    /// Skip to the next conjunction and keep the bodies around it.
+    Skip,
+    /// Decline the whole clause.
+    Decline,
+}
+
+fn parse_except_bodies<'a>(
+    input: &'a str,
+    card_name: &str,
+    ctx: &ParseContext,
+    unread: UnreadBody,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
     // "[,] except " — if missing, there are no modifications to extract.
     let (mut rest, _) = alt((tag::<_, _, OracleError<'_>>(", except "), tag(" except ")))
         .parse(input)
@@ -192,6 +232,8 @@ pub(crate) fn parse_except_clause<'a>(
         if let Some((after, mods)) = parse_except_body(rest, card_name, ctx) {
             modifications.extend(mods);
             rest = after;
+        } else if unread == UnreadBody::Decline {
+            return None;
         } else {
             // Unknown body — jump to the next " and " so recognised bodies
             // that follow are not lost. If none exists, we're done.
@@ -233,6 +275,8 @@ pub(crate) fn parse_except_clause<'a>(
 ///   - `<subject><copula> N/M`                                    → SetPower + SetToughness
 ///   - `<subject> power/toughness is half <copy source> power/toughness`
 ///     → SetPowerDynamic + SetToughnessDynamic using copied source values
+///   - `<possessive> power|toughness is equal to <quantity>`
+///     → SetPowerDynamic | SetToughnessDynamic
 ///   - `<subject pronoun> has this ability`
 ///     → RetainPrintedTriggerFromSource or RetainPrintedAbilityFromSource
 ///     (when ctx provides the trigger or activated-ability index)
@@ -243,6 +287,9 @@ pub(crate) fn parse_except_clause<'a>(
 ///     SetPower + SetToughness for an embedded N/M
 ///   - `is a(n) {descriptor word list} in addition to its other types`
 ///     (elided-subject form for non-leading bodies)            → same outputs
+///   - `<subject><copula> a(n) {descriptor word list}` naming a core type,
+///     with no P/T and no carve-out                            → SetCardTypes /
+///     SetColor / subtype replacement per the type-list helper
 ///   - `<possessive> starting loyalty is N`                    → SetStartingLoyalty
 ///   - `it has "<triggered/activated/static ability>"`         → GrantTrigger/GrantAbility/etc.
 ///   - `it has {keyword[, keyword, ...]}`                      → AddKeyword per kw
@@ -264,6 +311,9 @@ pub(crate) fn parse_except_body<'a>(
         return Some((rest, mods));
     }
     if let Some((rest, mods)) = parse_subject_pt_only(input) {
+        return Some((rest, mods));
+    }
+    if let Some((rest, mods)) = parse_pt_equal_to_quantity(input, ctx) {
         return Some((rest, mods));
     }
     if let Some((rest, modification)) = parse_has_source_other_abilities(input) {
@@ -297,6 +347,9 @@ pub(crate) fn parse_except_body<'a>(
         return Some((rest, modifications));
     }
     if let Some((rest, modifications)) = parse_its_a_type_in_addition(input) {
+        return Some((rest, modifications));
+    }
+    if let Some((rest, modifications)) = parse_subject_types_only(input) {
         return Some((rest, modifications));
     }
     if let Some((rest, modifications)) = parse_it_has_quoted_ability(input) {
@@ -540,6 +593,112 @@ fn parse_half_pt_override(input: &str) -> Option<(&str, Vec<ContinuousModificati
             ContinuousModification::SetToughnessDynamic { value: toughness },
         ],
     ))
+}
+
+/// CR 707.9b + CR 608.2h: "<possessive> power is equal to <quantity>" /
+/// "<possessive> toughness is equal to <quantity>" — one copy exception body
+/// per characteristic (Benthic Anomaly: "except its power is equal to the total
+/// power of those creatures, its toughness is equal to the total toughness of
+/// those creatures, …"). The quantity is read once when the copy is made and
+/// becomes the copy's copiable power or toughness; the token-copy resolver
+/// settles the dynamic value against the copy's donor
+/// (`resolve_copy_token_modification`).
+///
+/// A demonstrative population ("those creatures") reads the chain's chosen set
+/// only when `ctx.chosen_set_population` proves that antecedent; otherwise the
+/// quantity goes through the context-free grammar. The quantity must end the
+/// body: a separator, a sentence terminator or end of input follows it, so a
+/// quantity the grammar reads only partly declines.
+fn parse_pt_equal_to_quantity<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, Vec<ContinuousModification>)> {
+    type Build = fn(QuantityExpr) -> ContinuousModification;
+    let (rest, _) = parse_possessive_subject(input).ok()?;
+    let (rest, build) = alt((
+        value(
+            (|value| ContinuousModification::SetPowerDynamic { value }) as Build,
+            tag::<_, _, OracleError<'_>>(" power is equal to "),
+        ),
+        value(
+            (|value| ContinuousModification::SetToughnessDynamic { value }) as Build,
+            tag(" toughness is equal to "),
+        ),
+    ))
+    .parse(rest)
+    .ok()?;
+    let restated = ctx.chosen_set_population.as_ref().and_then(|population| {
+        oracle_quantity::parse_restated_population_aggregate_ref(rest, population)
+            .ok()
+            .map(|(rest, qty)| (rest, QuantityExpr::Ref { qty }))
+    });
+    let (rest, quantity) = match restated {
+        Some(parsed) => parsed,
+        None => oracle_quantity::parse_quantity(rest).ok()?,
+    };
+    let (_, ()) = peek(parse_body_end).parse(rest).ok()?;
+    Some((rest, vec![build(quantity)]))
+}
+
+/// The end of one copy exception body: a body separator, a sentence
+/// terminator, or end of input. Consumes nothing the clause loop needs.
+fn parse_body_end(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((
+            value((), eof),
+            value((), char('.')),
+            value((), char(',')),
+            value((), tag(" and ")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 707.9b + CR 205.1a: "<copy subject><copula> a(n) <descriptor list>" with
+/// no P/T and no "in addition to its other types" carve-out — the exception
+/// supplies the copy's colors and types outright (Benthic Anomaly: "and it's a
+/// colorless Eldrazi creature").
+///
+/// The list must name a core type and consist only of descriptor words
+/// (colors, "colorless", supertypes, core types, subtypes) before any keyword
+/// rider, so a body such as "it's a legendary Alien named Prisoner Zero" or
+/// "it's an Equipment artifact token instead of a creature" declines rather
+/// than turning its other words into subtypes. The single-core-type form ("it's
+/// an artifact") has its own arm, which runs first.
+fn parse_subject_types_only(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
+    let (rest, ()) = parse_copy_subject_and_copula(input).ok()?;
+    let (rest, ()) = nom_primitives::parse_article(rest).ok()?;
+    let (type_text, rest) = split_at_body_boundary(rest);
+    let (descriptors, _) = split_keyword_rider(type_text);
+    let words: Vec<&str> = descriptors.split_whitespace().collect();
+    if !words
+        .iter()
+        .any(|word| descriptor_core_type(word).is_some())
+        || !words.iter().all(|word| is_descriptor_word(word))
+    {
+        return None;
+    }
+    let mut mods = Vec::new();
+    append_color_and_type_modifications(type_text.trim(), true, true, &mut mods);
+    Some((rest, mods))
+}
+
+/// CR 205.2a: the core type a descriptor word names, singular or plural.
+fn descriptor_core_type(word: &str) -> Option<CoreType> {
+    core_type_from_animation_word(word)
+        .or_else(|| CoreType::from_str(&canonicalize_subtype_name(word)).ok())
+}
+
+/// CR 105.1 + CR 105.2c + CR 205.2a + CR 205.3 + CR 205.4: is `word` one a
+/// copy exception's descriptor list can hold — a color, "colorless", a
+/// supertype, a core type or a subtype?
+fn is_descriptor_word(word: &str) -> bool {
+    word == "colorless"
+        || nom_primitives::parse_color(word).is_ok_and(|(rest, _)| rest.is_empty())
+        || parse_supertype_word(word).is_some_and(|(rest, _)| rest.is_empty())
+        || descriptor_core_type(word).is_some()
+        || is_subtype_word(word)
 }
 
 fn parse_possessive_subject(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
@@ -986,10 +1145,17 @@ fn append_color_and_type_modifications(
 ) {
     let (type_text, keyword_grants) = split_keyword_rider(type_text);
     let mut colors = Vec::new();
+    let mut colorless = false;
+    let mut core_types = Vec::new();
     let mut type_mods = Vec::new();
     let mut has_exact_creature_subtype = false;
     for word in type_text.split_whitespace() {
         if word.is_empty() || word == "and" || word == "token" {
+            continue;
+        }
+        // CR 105.2c: "colorless" names the absence of color, not a type.
+        if word == "colorless" {
+            colorless = true;
             continue;
         }
         if let Ok((rest, color)) = nom_primitives::parse_color(word) {
@@ -1026,11 +1192,13 @@ fn append_color_and_type_modifications(
         // their other types") would fall through and be emitted as a fabricated
         // `AddSubtype{"Creatures"}` — the tokens would never become creatures.
         if let Some(core_type) = core_type_from_animation_word(word) {
+            core_types.push(core_type);
             type_mods.push(ContinuousModification::AddType { core_type });
             continue;
         }
         let canonical = canonicalize_subtype_name(word);
         if let Ok(core_type) = CoreType::from_str(&canonical) {
+            core_types.push(core_type);
             type_mods.push(ContinuousModification::AddType { core_type });
         } else {
             if noncreature_subtype_set(&canonical).is_none() {
@@ -1048,23 +1216,46 @@ fn append_color_and_type_modifications(
                 mods.push(ContinuousModification::AddColor { color });
             }
         }
+    } else if colorless && replace_color {
+        // CR 105.2c: a colorless copy has no color; adding no color to the
+        // copied ones (a "colors" carve-out) changes nothing.
+        mods.push(ContinuousModification::SetColor { colors: Vec::new() });
+    }
+    // CR 205.1a: with no carve-out, the named card types replace the copied
+    // ones. CR 205.1b: "[creature types] artifact creature" keeps every prior
+    // card type, so that form stays additive.
+    let sets_card_types =
+        replace_types && !core_types.is_empty() && !retains_prior_card_types(&core_types);
+    if sets_card_types {
+        type_mods
+            .retain(|modification| !matches!(modification, ContinuousModification::AddType { .. }));
+        mods.push(ContinuousModification::SetCardTypes { core_types });
     }
     if replace_types && has_exact_creature_subtype {
         // CR 707.9d + CR 205.1a: no "in addition" carve-out means the new
         // creature subtypes replace the copied creature types. Re-add the
-        // Creature core type so the wipe doesn't strip it.
-        type_mods.insert(
-            0,
-            ContinuousModification::AddType {
-                core_type: CoreType::Creature,
-            },
-        );
+        // Creature core type so the wipe doesn't strip it, unless the named
+        // card types already set it.
+        if !sets_card_types {
+            type_mods.insert(
+                0,
+                ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                },
+            );
+        }
         mods.push(ContinuousModification::RemoveAllSubtypes {
             set: SubtypeSet::Creature,
         });
     }
     mods.extend(type_mods);
     mods.extend(keyword_grants);
+}
+
+/// CR 205.1b: an effect that makes an object an "artifact creature" (with or
+/// without creature types) lets it keep its prior card types.
+fn retains_prior_card_types(core_types: &[CoreType]) -> bool {
+    matches!(core_types, [CoreType::Artifact, CoreType::Creature])
 }
 
 /// CR 707.9a: "<subject pronoun> has ~'s other abilities" — the source's
@@ -3329,6 +3520,160 @@ mod tests {
     /// Small local helper so the eight tests below read as one vector
     /// assertion each rather than repeating the `parse_except_clause(...)
     /// .unwrap().1` boilerplate.
+    /// CR 707.9b + CR 105.2c + CR 205.1a: Benthic Anomaly's three bodies. Each
+    /// P/T body is a dynamic override over the quantity it names, and the
+    /// colorless type list sets the card types outright.
+    #[test]
+    fn benthic_anomaly_bodies_set_summed_pt_colorless_and_card_types() {
+        let ctx = ParseContext {
+            chosen_set_population: Some(crate::types::ability::TypeFilter::Creature),
+            ..ParseContext::default()
+        };
+        let input = ", except its power is equal to the total power of those creatures, its toughness is equal to the total toughness of those creatures, and it's a colorless eldrazi creature.";
+        let (_, mods) = parse_except_clause_exact(input, "Benthic Anomaly", &ctx).unwrap();
+        assert!(
+            parse_except_clause_exact(input, "Benthic Anomaly", &ParseContext::default()).is_none(),
+            "without a proven antecedent, \"those creatures\" stays unread"
+        );
+        let [ContinuousModification::SetPowerDynamic { value: power }, ContinuousModification::SetToughnessDynamic { value: toughness }, rest @ ..] =
+            mods.as_slice()
+        else {
+            panic!("summed P/T bodies first: {mods:?}");
+        };
+        for (value, property) in [
+            (power, crate::types::ability::ObjectProperty::Power),
+            (toughness, crate::types::ability::ObjectProperty::Toughness),
+        ] {
+            let QuantityExpr::Ref {
+                qty: QuantityRef::PropertyAggregate(aggregate),
+            } = value
+            else {
+                panic!("a summed property: {value:?}");
+            };
+            assert_eq!(
+                aggregate.function(),
+                crate::types::ability::AggregateFunction::Sum
+            );
+            assert_eq!(aggregate.property(), property);
+        }
+        assert_eq!(
+            rest,
+            [
+                ContinuousModification::SetColor { colors: vec![] },
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![CoreType::Creature],
+                },
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature,
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Eldrazi".to_string(),
+                },
+            ]
+        );
+    }
+
+    /// The P/T-equal body must end where its quantity ends: an unread tail
+    /// declines the body instead of dropping text.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
+    #[test]
+    fn pt_equal_to_quantity_requires_a_body_end() {
+        let ctx = ParseContext::default();
+        assert!(parse_pt_equal_to_quantity(
+            "its power is equal to the number of cards in your hand",
+            &ctx
+        )
+        .is_some());
+        assert!(parse_pt_equal_to_quantity(
+            "its power is equal to the number of cards in your hand plus a dragon",
+            &ctx
+        )
+        .is_none());
+        let artifacts = ParseContext {
+            chosen_set_population: Some(crate::types::ability::TypeFilter::Artifact),
+            ..ParseContext::default()
+        };
+        assert!(
+            parse_pt_equal_to_quantity(
+                "its power is equal to the total power of those creatures",
+                &artifacts
+            )
+            .is_none(),
+            "a noun restating another population declines"
+        );
+    }
+
+    /// CR 205.1a: with no carve-out, named card types replace the copied ones;
+    /// creature subtypes stay when Creature remains (Fear of Ridicule).
+    #[test]
+    fn named_card_types_without_carve_out_replace_the_copied_ones() {
+        assert_eq!(
+            mods_of(
+                ", except it's a 1/1 enchantment creature.",
+                "Fear of Ridicule"
+            ),
+            vec![
+                ContinuousModification::SetPower { value: 1 },
+                ContinuousModification::SetToughness { value: 1 },
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![CoreType::Enchantment, CoreType::Creature],
+                },
+            ]
+        );
+    }
+
+    /// CR 205.1b: "[creature types] artifact creature" keeps the prior card
+    /// types and replaces only the creature types (Brilliance Unleashed's
+    /// wording).
+    #[test]
+    fn artifact_creature_form_keeps_prior_card_types() {
+        let mods = mods_of(
+            ", except it's a 3/3 robot artifact creature with flying.",
+            "Test",
+        );
+        assert!(!mods
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })));
+        for core_type in [CoreType::Artifact, CoreType::Creature] {
+            assert!(mods.contains(&ContinuousModification::AddType { core_type }));
+        }
+        assert!(mods.contains(&ContinuousModification::RemoveAllSubtypes {
+            set: SubtypeSet::Creature,
+        }));
+    }
+
+    /// The P/T-less type list declines words that aren't descriptors, so they
+    /// never become subtypes (The Eleventh Hour, The Miniaturizer).
+    #[test]
+    fn types_only_body_declines_non_descriptor_words() {
+        for body in [
+            "it's a legendary alien named prisoner zero",
+            "it's an equipment artifact token instead of a creature",
+            "it's a food artifact with \"{2}, {t}, sacrifice this artifact: you gain 3 life.\"",
+        ] {
+            assert!(parse_subject_types_only(body).is_none(), "{body}");
+        }
+        assert!(parse_subject_types_only("it's a colorless eldrazi creature").is_some());
+    }
+
+    /// The exact clause parse declines a clause with any unreadable body, where
+    /// the fail-soft parse keeps the readable ones.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
+    #[test]
+    fn exact_except_clause_declines_an_unreadable_body() {
+        let input = ", except its color is blue and her name is ~";
+        assert!(parse_except_clause_exact(input, "Test", &ParseContext::default()).is_none());
+        assert_eq!(mods_of(input, "Test").len(), 1);
+        assert!(parse_except_clause_exact(
+            ", except it's a colorless eldrazi creature.",
+            "Test",
+            &ParseContext::default()
+        )
+        .is_some());
+    }
+
     fn mods_of(input: &str, card_name: &str) -> Vec<ContinuousModification> {
         parse_except_clause(input, card_name, &ParseContext::default())
             .unwrap()

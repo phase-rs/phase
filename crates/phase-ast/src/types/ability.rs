@@ -16380,6 +16380,10 @@ pub enum CopyChooseScope {
     /// Each chooser draws from the objects controlled by their seat-neighbor in
     /// `direction` (CR 102.1 + CR 103.1).
     Neighbor { direction: SeatDirection },
+    /// CR 608.2c: `choose_filter` alone names the pool, whoever controls its
+    /// objects — "a copy of one of those creatures" picks from the set an
+    /// earlier instruction chose, across every controller (Benthic Anomaly).
+    Any,
 }
 
 /// CR 102.1 / CR 102.2 / CR 109.5: Relative player set for player filters that
@@ -27499,8 +27503,11 @@ pub enum Effect {
     /// power, `choose_scope: Chooser`) and Caught in a Parallel Universe
     /// (`min:1, max:1`, `[AddKeyword(Menace)]`, `scale: None`,
     /// `choose_scope: Neighbor { Left }` — each player chooses from "the player to
-    /// their left"'s battlefield). The chooser-relative eligibility scope is the
-    /// [`CopyChooseScope`] `choose_scope` field.
+    /// their left"'s battlefield), and Benthic Anomaly (`player_scope:
+    /// Controller`, `choose_filter: TrackedSet(0)`, `choose_scope: Any` — its
+    /// controller copies one of the creatures it chose for each opponent). The
+    /// chooser-relative eligibility scope is the [`CopyChooseScope`]
+    /// `choose_scope` field.
     EachPlayerCopyChosen {
         /// Objects eligible to be chosen, drawn from each chooser's own or their
         /// seat-neighbor's battlefield per `choose_scope`.

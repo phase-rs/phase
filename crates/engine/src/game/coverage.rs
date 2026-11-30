@@ -13032,7 +13032,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
             "AnyOf",
             if filters
                 .iter()
-                .all(|member| any_of_member_support(member) == Handled)
+                .all(|member| player_filter_feature(member).1 == Handled)
             {
                 Handled
             } else {
@@ -13050,8 +13050,9 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
             ("OpponentAttackingEnchantedPlayer", Handled)
         }
         PlayerFilter::HighestSpeed => ("HighestSpeed", Handled),
-        // Previously emitted via Debug formatting; never appeared in the handled set.
-        PlayerFilter::Controller => ("Controller", Unhandled),
+        // CR 109.4: the ability's controller alone. Resolved by
+        // `speed_effects::players_for_filter` and `matches_player_scope`.
+        PlayerFilter::Controller => ("Controller", Handled),
         PlayerFilter::ZoneChangedThisWay => ("ZoneChangedThisWay", Unhandled),
         PlayerFilter::PerformedActionThisWay { .. } => ("PerformedActionThisWay", Handled),
         PlayerFilter::OwnersOfCardsExiledBySource => ("OwnersOfCardsExiledBySource", Handled),
@@ -13081,17 +13082,6 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // CR 608.2c + CR 109.4: resolved by `quantity::possessed_tracked_set_member`
         // via both `resolve_player_count` and `matches_player_scope`.
         PlayerFilter::TrackedSetPossessor { .. } => ("TrackedSetPossessor", Handled),
-    }
-}
-
-/// The support of one `PlayerFilter::AnyOf` member: its top-level verdict, except
-/// `Controller`, which `speed_effects::players_for_filter` (the union's resolver)
-/// names directly. Deferring to `player_filter_feature` keeps the member rule
-/// exhaustive through that match, and a nested `AnyOf` folds recursively.
-fn any_of_member_support(member: &PlayerFilter) -> FeatureSupport {
-    match member {
-        PlayerFilter::Controller => FeatureSupport::Handled,
-        other => player_filter_feature(other).1,
     }
 }
 
@@ -18508,8 +18498,8 @@ mod tests {
         );
         assert_eq!(
             player_filter_feature(&PlayerFilter::Controller),
-            ("Controller", FeatureSupport::Unhandled),
-            "the Controller override is member-only"
+            ("Controller", FeatureSupport::Handled),
+            "a bare Controller scope resolves to the ability's controller"
         );
     }
 
