@@ -541,7 +541,7 @@ pub(crate) fn node_damage(
         .then(|| state.objects.get(&node.source_id))
         .flatten();
     // CR 702.16e: protection prevents the damage.
-    if source.is_some_and(|source| protection_prevents_from(object, source)) {
+    if source.is_some_and(|source| protection_prevents_from(state, object, source)) {
         return Some(DamageOutcome::default());
     }
     // CR 120.3d: wither and infect damage is dealt to a creature as counters.

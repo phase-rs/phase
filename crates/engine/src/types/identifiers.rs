@@ -8,7 +8,7 @@ use crate::game::game_object::GameObject;
 
 /// CR 616.1 (Matt R10-F1): source-id range for protection virtual-candidate
 /// rids. One sentinel per matched-protection-quality variant, in explicit
-/// discriminant order (`BASE + 0` = Color through `BASE + 8` = FromPlayer,
+/// discriminant order (`BASE + 0` = Color through `BASE + 10` = RingBearers,
 /// matching `MatchedProtectionQuality::replacement_rid_parts` — never `as`
 /// casts): the rid index (`u64` on every target, never `usize`) carries the
 /// quality's minor word whole, so the mapping is lossless, save-stable, and
@@ -16,7 +16,7 @@ use crate::game::game_object::GameObject;
 /// allocator starts at 1), and disjoint from `ObjectId(0)` (registry-hosted
 /// replacements) so dispatch can discriminate by source alone.
 pub(crate) const PROTECTION_REPLACEMENT_SOURCE_BASE: u64 = u64::MAX - 16;
-pub(crate) const PROTECTION_REPLACEMENT_SOURCE_COUNT: u64 = 10;
+pub(crate) const PROTECTION_REPLACEMENT_SOURCE_COUNT: u64 = 11;
 
 /// The protection virtual-candidate decoding of an [`ObjectId`], defined here
 /// beside the engine-owned source range it reads.
