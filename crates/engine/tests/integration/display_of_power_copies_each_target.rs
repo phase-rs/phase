@@ -477,6 +477,10 @@ fn announcement_rejects_duplicate_spells_and_activated_abilities() {
 fn staged_counterspell_copy() -> (Board, ObjectId) {
     let mut b = board(false);
     cast_originals(&mut b);
+    stage_counterspell_copy(b)
+}
+
+fn stage_counterspell_copy(mut b: Board) -> (Board, ObjectId) {
     let counter = b.counters[0];
     b.runner.cast(counter).target_object(b.divination).commit();
     cast_display(
@@ -719,16 +723,49 @@ fn magecraft_observes_the_completed_copy_batch() {
 
 #[test]
 fn restore_rejects_staged_copy_identity_collisions() {
-    let (b, bolt_copy) = staged_counterspell_copy();
+    let mut b = board(false);
+    cast_originals(&mut b);
+    b.runner
+        .act(GameAction::ActivateAbility {
+            source_id: b.bell,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Ghoulcaller's Bell");
+    let bell_ability = b
+        .runner
+        .state()
+        .stack
+        .back()
+        .expect("Bell ability on stack")
+        .id;
+
+    let (b, bolt_copy) = stage_counterspell_copy(b);
+    let state = b.runner.state();
+    assert!(state.stack.iter().any(|entry| {
+        entry.id == bell_ability && matches!(entry.kind, StackEntryKind::ActivatedAbility { .. })
+    }));
+    assert!(!state.objects.contains_key(&bell_ability));
     let WaitingFor::CopyRetarget {
         copy_id: counter_copy,
         ..
-    } = b.runner.state().waiting_for
+    } = state.waiting_for
     else {
         panic!("expected Counterspell copy retarget");
     };
-    let saved = save(b.runner.state());
-    for collision in [b.creature, counter_copy] {
+    let saved = save(state);
+    let next_id = ObjectId(
+        saved["state"]["next_object_id"]
+            .as_u64()
+            .expect("serialized next object id"),
+    );
+    for (case, entry_id, object_id) in [
+        ("live object", b.creature, b.creature),
+        ("staged sibling", counter_copy, counter_copy),
+        ("stack-only ability", bell_ability, bell_ability),
+        ("allocator boundary", next_id, next_id),
+        ("object payload mismatch", bolt_copy, counter_copy),
+    ] {
         let mut malformed = saved.clone();
         let copies = malformed["state"]["resolution_frames"]["frames"]
             .as_array_mut()
@@ -739,12 +776,15 @@ fn restore_rejects_staged_copy_identity_collisions() {
         assert_eq!(copies.len(), 2);
         assert_eq!(copies[0]["entry"]["id"], serde_json::json!(bolt_copy));
         assert_eq!(copies[1]["entry"]["id"], serde_json::json!(counter_copy));
-        copies[0]["entry"]["id"] = serde_json::json!(collision);
-        copies[0]["object"]["id"] = serde_json::json!(collision);
-        assert!(matches!(
-            try_restore(malformed),
-            Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id })
-                if copy_id == collision
-        ));
+        copies[0]["entry"]["id"] = serde_json::json!(entry_id);
+        copies[0]["object"]["id"] = serde_json::json!(object_id);
+        assert!(
+            matches!(
+                try_restore(malformed),
+                Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id })
+                    if copy_id == entry_id
+            ),
+            "{case}"
+        );
     }
 }
