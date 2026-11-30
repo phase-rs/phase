@@ -39001,7 +39001,7 @@ fn second_doctor_subject_only_who_does_lowers_cross_scope_restriction() {
             assert_eq!(
                 *activity,
                 ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::PlayerOrPermanents,
+                    defended: Some(AttackTargetFilter::PlayerOrPermanents),
                     protected_player: None,
                 },
                 "\"you or permanents you control\" defends player + permanents"
@@ -39062,7 +39062,7 @@ fn city_hall_subject_only_who_does_lowers_same_scope_restriction() {
             assert_eq!(
                 *activity,
                 ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::Player,
+                    defended: Some(AttackTargetFilter::Player),
                     protected_player: None,
                 },
                 "bare \"you\" defends the player only"
@@ -42042,7 +42042,7 @@ fn that_player_cant_attack_branches_on_duration_phrase() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                         protected_player: None,
                     },
                     ..
@@ -42084,7 +42084,7 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: crate::types::triggers::AttackTargetFilter::Player,
+                        defended: Some(crate::types::triggers::AttackTargetFilter::Player),
                         protected_player: None,
                     },
                     ..
@@ -42108,7 +42108,7 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
                 affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
                     protected_player: None,
                 },
                 ..
@@ -42116,6 +42116,24 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
         }
     ));
     assert!(connector.duration.is_none());
+
+    // CR 508.1c: a bare "can't attack this turn" names no defended scope, so it
+    // bars every attack target (Peace in Our Time).
+    let unscoped = parse_effect_chain("they can't attack this turn.", AbilityKind::Spell);
+    assert!(matches!(
+        unscoped.effect.as_ref(),
+        Effect::AddRestriction {
+            restriction: GameRestriction::ProhibitActivity {
+                affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
+                expiry: RestrictionExpiry::EndOfTurn,
+                activity: ProhibitedActivity::Attack {
+                    defended: None,
+                    protected_player: None,
+                },
+                ..
+            }
+        }
+    ));
 
     let planeswalker_only = parse_effect_chain(
         "that player can't attack planeswalkers you control during their next turn.",
@@ -42126,7 +42144,7 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
         Effect::AddRestriction {
             restriction: GameRestriction::ProhibitActivity {
                 activity: ProhibitedActivity::Attack {
-                    defended: crate::types::triggers::AttackTargetFilter::Planeswalker,
+                    defended: Some(crate::types::triggers::AttackTargetFilter::Planeswalker),
                     protected_player: None,
                 },
                 ..
@@ -42172,7 +42190,7 @@ fn scoped_cant_attack_prohibition_supports_both_verbs_and_all_defended_scopes() 
                             },
                             ..
                         }
-                    } if *defended == expected_defended
+                    } if *defended == Some(expected_defended)
                 ),
                 "expected scoped restriction for {text:?}, got {parsed:?}"
             );

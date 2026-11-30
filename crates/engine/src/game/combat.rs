@@ -5614,13 +5614,16 @@ fn attack_passes_temporary_prohibition(
         if !attacker_is_affected {
             continue;
         }
-        if crate::game::restrictions::attack_target_matches_defended_scope(
-            state,
-            Some(&target),
-            defended,
-            protected,
-            protected,
-        ) {
+        // CR 508.1c: an unscoped prohibition (`None`) bars every attack target.
+        if defended.as_ref().is_none_or(|defended| {
+            crate::game::restrictions::attack_target_matches_defended_scope(
+                state,
+                Some(&target),
+                defended,
+                protected,
+                protected,
+            )
+        }) {
             return false;
         }
     }

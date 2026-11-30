@@ -2915,7 +2915,7 @@ fn temporary_attack_prohibition_bars_only_the_protected_player() {
                 affected_players: RestrictionPlayerScope::AllPlayers,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                    defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                     protected_player: None,
                 },
             });

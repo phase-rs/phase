@@ -4545,9 +4545,12 @@ pub enum ProhibitedActivity {
     /// attacks against the defended scope ("that player can't attack you [or your
     /// permanents/planeswalkers]"). The scope rides the shared `AttackTargetFilter`
     /// so the declare-attackers gate reuses the same defended-scope matcher as
-    /// static `CantAttack` restrictions.
+    /// static `CantAttack` restrictions. `defended: None` is the unscoped form
+    /// ("they can't attack this turn" — Peace in Our Time): no attack target is
+    /// legal, mirroring static `CantAttack`'s `attack_defended: None`.
     Attack {
-        defended: crate::types::triggers::AttackTargetFilter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        defended: Option<crate::types::triggers::AttackTargetFilter>,
         /// The player protected by this resolved restriction. New restrictions
         /// snapshot this at resolution so they retain the trigger controller's
         /// meaning of "you" after their source changes controller or leaves the

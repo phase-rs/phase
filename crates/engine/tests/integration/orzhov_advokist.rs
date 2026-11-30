@@ -93,7 +93,7 @@ fn orzhov_advokist_parser_keeps_scoped_player_and_trigger_controller_distinct() 
                 affected_players: RestrictionPlayerScope::ScopedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                    defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                     protected_player: None,
                 },
             },
@@ -232,7 +232,7 @@ fn orzhov_advokist_restriction_tracks_acceptance_controller_changes_and_expiry()
             affected_players: RestrictionPlayerScope::SpecificPlayer(P1),
             expiry: RestrictionExpiry::UntilPlayerNextTurn { player: P0 },
             activity: ProhibitedActivity::Attack {
-                defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                 protected_player: Some(P0),
             },
         } if *source == advokist
@@ -375,7 +375,7 @@ fn scoped_advokist_planeswalker_only_restriction_snapshots_controller_provenance
             affected_players: RestrictionPlayerScope::SpecificPlayer(P1),
             expiry: RestrictionExpiry::UntilPlayerNextTurn { player: P0 },
             activity: ProhibitedActivity::Attack {
-                defended: AttackTargetFilter::Planeswalker,
+                defended: Some(AttackTargetFilter::Planeswalker),
                 protected_player: Some(P0),
             },
         }] if *stored_source == source

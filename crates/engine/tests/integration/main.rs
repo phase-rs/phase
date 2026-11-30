@@ -190,6 +190,7 @@ mod parser_oracle;
 mod parser_oracle_effect;
 mod part_in_friendship_conditional_reveal;
 mod pass_priority_structural_legality;
+mod peace_in_our_time_cant_attack_11488;
 mod period_confirm_rows;
 mod perpetual_gains;
 mod perrie_the_pulverizer_attack_trigger_6219;

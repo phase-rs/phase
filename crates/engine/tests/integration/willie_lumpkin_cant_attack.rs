@@ -87,7 +87,7 @@ fn willie_cant_attack_clause_parses_to_player_scoped_prohibition() {
             );
             // NEGATIVE: must NOT be the planeswalker-only scope (proves the
             // permanents-vs-planeswalkers distinction).
-            assert_ne!(*defended, AttackTargetFilter::PlayerOrPlaneswalker);
+            assert_ne!(*defended, Some(AttackTargetFilter::PlayerOrPlaneswalker));
             assert_eq!(
                 *affected_players,
                 RestrictionPlayerScope::ParentTargetedPlayer,
@@ -147,7 +147,7 @@ fn board_with_restriction() -> (GameState, ObjectId, ObjectId, ObjectId, ObjectI
                 affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: AttackTargetFilter::PlayerOrPermanents,
+                    defended: Some(AttackTargetFilter::PlayerOrPermanents),
                     protected_player: None,
                 },
             },
@@ -372,7 +372,7 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
             affected_players: RestrictionPlayerScope::SpecificPlayer(RESTRICTED),
             expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player: RESTRICTED },
             activity: ProhibitedActivity::Attack {
-                defended: AttackTargetFilter::Planeswalker,
+                defended: Some(AttackTargetFilter::Planeswalker),
                 protected_player: Some(PROTECTED),
             },
         }] if *stored_source == source
@@ -581,7 +581,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
                     affected_players: RestrictionPlayerScope::SpecificPlayer(RESTRICTED),
                     expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player: RESTRICTED },
                     activity: ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::PlayerOrPermanents,
+                        defended: Some(AttackTargetFilter::PlayerOrPermanents),
                         protected_player: Some(PROTECTED),
                     },
                     ..

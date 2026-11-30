@@ -185,7 +185,7 @@ fn full_card_parses_both_clauses_no_unimplemented() {
             Effect::AddRestriction {
                 restriction: GameRestriction::ProhibitActivity {
                     activity: ProhibitedActivity::Attack {
-                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
                         protected_player: None,
                     },
                     // CR 514.2: "… this turn" expires at the CURRENT turn's cleanup
