@@ -2306,7 +2306,7 @@ pub struct SpellContext {
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
     /// still needs a target, the dilemma observers are matched at the mode choice
-    /// (CR 700.17, edition effective 2026-11-06) and the latch carries only the
+    /// (CR 603.2 + CR 603.3c) and the latch carries only the
     /// history and log bookkeeping to the trigger finisher, which reads it once
     /// (`Option::take`) as it puts the entry on the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6360,7 +6360,7 @@ impl ResolvedAbility {
         }
     }
 
-    /// CR 700.17 (edition effective 2026-11-06): consume the mode-chooser latch of
+    /// Consume the mode-chooser latch of
     /// this ability and clear every copy `propagate_shared_cast_context` stamped on
     /// its sub/else branches, so a placed spell or activation carries none into a
     /// reflexive trigger that clones its context at resolution (one mode choice
@@ -7768,7 +7768,7 @@ mod tests {
         assert_eq!(cloned, state);
     }
 
-    /// CR 700.17 (edition effective 2026-11-06): the chooser latch is consumed
+    /// The chooser latch is consumed
     /// once with every copy `propagate_shared_cast_context` stamped on the
     /// branches, so Slight Malfunction's "When you do" reflexive (which clones a
     /// branch's context at resolution) cannot face a second dilemma. A building-

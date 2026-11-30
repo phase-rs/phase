@@ -8598,7 +8598,7 @@ impl TargetSelectionMode {
     /// CR 701.9b (analogous): The game selects uniformly at random how the
     /// choice is made (Cult of Skaro "choose one at random"). Ruling 2025-06-06
     /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
-    /// random", so the controller is the mode chooser (CR 700.17).
+    /// random", so the controller is the mode chooser.
     pub fn is_random(&self) -> bool {
         matches!(self, TargetSelectionMode::Random)
     }
@@ -38183,7 +38183,7 @@ pub struct ModalChoice {
     /// CR 701.9b (analogous): When `Random`, the game draws the
     /// mode(s) uniformly at random (Cult of Skaro "choose one at random"). Ruling
     /// 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode
-    /// at random", so the controller is the mode chooser (CR 700.17). Default
+    /// at random", so the controller is the mode chooser. Default
     /// `Chosen` preserves controller-choice; omitted from card-data when default.
     #[serde(default, skip_serializing_if = "TargetSelectionMode::is_chosen")]
     pub selection: TargetSelectionMode,

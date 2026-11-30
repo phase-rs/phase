@@ -10742,7 +10742,12 @@ fn collect_claim_and_queue_span(state: &mut GameState, events: &[GameEvent], sta
     queue_parked_trigger_contexts(state, contexts, DeferredTriggerBatchOrigin::Ordinary);
 }
 
-/// CR 700.17 (edition effective 2026-11-06) + CR 603.2 + CR 603.3b: the mode choice of a modal triggered ability whose target prompt is still open is the dilemma. The placement process under way is joined here for both owners (the join was the late finisher's at the target answer; it moves with the matching, so the observer queued here stays Fresh and waits for the next repetition of the process). Only a `Finisher` collects and queues the event; for an `EnclosingWindow` the dispatch window collects it from the buffer, as it does for the no-target random path.
+/// CR 603.2 + CR 603.3b: the mode choice of a modal triggered ability whose
+/// target prompt is still open is the dilemma. The placement process under
+/// way is joined here for both owners, so the observer queued here stays
+/// Fresh and waits for the next repetition of the process. Only a `Finisher`
+/// collects and queues the event; for an `EnclosingWindow` the dispatch window
+/// collects it from the buffer, as it does for the no-target random path.
 pub(crate) fn queue_mode_choice_span(
     state: &mut GameState,
     events: &[GameEvent],
@@ -15613,7 +15618,7 @@ fn dispatch_pending_trigger_context_core(
 
             // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you
             // choose a mode at random", so the controller is the mode chooser
-            // (CR 700.17) and the draw faces a dilemma. Draw it
+            // and the draw faces a dilemma. Draw it
             // immediately via `state.rng` instead of pausing on
             // `AbilityModeChoice`. Mirrors the `TargetSelectionMode::Random`
             // short-circuit used for targets below.
@@ -66992,7 +66997,7 @@ pub mod tests {
         assert_eq!(queued_processes(&state), vec![Fresh, Fresh]);
     }
 
-    /// CR 603.3b + CR 700.17 (edition effective 2026-11-06): the mode-choice park
+    /// CR 603.3b: the mode-choice park
     /// joins the contexts queued earlier in the resolution for both span owners;
     /// the observer queued afterwards stays Fresh through the join-free resumed
     /// finisher span.

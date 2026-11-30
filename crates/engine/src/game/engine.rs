@@ -19384,7 +19384,7 @@ pub(super) fn begin_pending_trigger_target_selection(
 
             // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you
             // choose a mode at random", so the controller is the mode chooser
-            // (CR 700.17) and the draw faces a dilemma. "Choose ... at
+            // and the draw faces a dilemma. "Choose ... at
             // random" modal triggers (Cult of Skaro) are resolved inline by
             // `dispatch_pending_trigger_context` via `state.rng` — they clear
             // `modal` before this re-entry surfaces a `WaitingFor`, so reaching
@@ -19571,8 +19571,7 @@ pub(super) fn begin_pending_trigger_target_selection(
             // `ChooseTarget` and departure assignment authority. It assigns
             // the positional slots under the firing event, consumes the
             // carrier, then places the targets and drains deferred siblings.
-            // Placement records history for a dilemma already faced under
-            // CR 700.17 (Wizards November 6, 2026 edition; absent from the repository pin).
+            // Placement records history for the dilemma faced at mode choice.
             //
             // The CR 603.12a priority-boundary tail is deliberately NOT run: this
             // function is entered from inside another handler (a reflexive's
@@ -19634,6 +19633,72 @@ pub(super) fn begin_pending_trigger_target_selection(
     }))
 }
 
+pub(super) struct PendingTriggerDepartureAnswers {
+    entry_id: ObjectId,
+    answers: ability_utils::DepartureTargetAnswers,
+}
+
+fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
+    // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
+    // ability being put on the stack.
+    state
+        .pending_trigger_entry
+        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+}
+
+/// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.
+fn with_departure_trigger_target_context<T>(
+    state: &mut GameState,
+    read: impl FnOnce(&GameState) -> T,
+) -> Option<T> {
+    let pending = state.pending_trigger.as_ref()?;
+    let event = pending.trigger_event.clone();
+    let batch = state.pending_trigger_event_batch.clone();
+    let subject_match_count = pending.subject_match_count;
+    let snapshot = super::triggers::push_trigger_event_context(
+        state,
+        event.as_ref(),
+        &batch,
+        subject_match_count,
+    );
+    super::engine_stack::restamp_pending_die_result(state);
+    let result = read(state);
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    Some(result)
+}
+
+pub(super) fn capture_pending_trigger_target_answers(
+    state: &mut GameState,
+) -> Option<PendingTriggerDepartureAnswers> {
+    let WaitingFor::TriggerTargetSelection { selection, .. } = &state.waiting_for else {
+        return None;
+    };
+    if selection.selected_slots.is_empty() {
+        return None;
+    }
+    let entry_id = live_trigger_target_entry(state)?;
+    let answers = with_departure_trigger_target_context(state, |state| {
+        let WaitingFor::TriggerTargetSelection {
+            target_slots,
+            target_constraints,
+            selection,
+            ..
+        } = &state.waiting_for
+        else {
+            return None;
+        };
+        ability_utils::capture_departure_target_answers(
+            state,
+            &state.pending_trigger.as_ref()?.ability,
+            None,
+            target_constraints,
+            target_slots,
+            selection,
+        )
+    })??;
+    Some(PendingTriggerDepartureAnswers { entry_id, answers })
+}
+
 /// CR 601.2c + CR 603.3d + CR 800.4a: Rebuild the live triggered-ability target
 /// prompt after a departure changed which targets are legal, instead of leaving
 /// the controller to answer from the pre-departure legal set. A departure
@@ -19649,95 +19714,82 @@ pub(super) fn begin_pending_trigger_target_selection(
 /// `[]`; a complete nonempty walk supplies its replayed targets and skipped
 /// optional slots in order (CR 115.6).
 ///
-/// Returns `true` if the prompt was rebuilt or the trigger completed. Returns
-/// `false` for a failed precondition or a walk that cannot be rebuilt or
+/// Returns `true` if the prompt was kept or rebuilt, or the trigger completed.
+/// Returns `false` for a failed precondition or a walk that cannot be rebuilt or
 /// assigned (including an unanswerable required slot or cross-target
 /// constraint). The caller owns removal.
 pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
+    capture: Option<&PendingTriggerDepartureAnswers>,
 ) -> bool {
     let WaitingFor::TriggerTargetSelection {
+        target_slots,
         target_constraints,
         selection,
-        mode_labels,
         ..
     } = &state.waiting_for
     else {
         return false;
     };
-    let Some(entry_id) = state.pending_trigger_entry else {
+    let Some(entry_id) = live_trigger_target_entry(state) else {
         return false;
     };
-    // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
-    // ability being put on the stack.
-    if state.stack.back().map(|entry| entry.id) != Some(entry_id) {
-        return false;
-    }
     let Some(pending) = state.pending_trigger.as_ref() else {
         return false;
     };
-    let ability = pending.ability.clone();
-    let trigger_event = pending.trigger_event.clone();
-    let subject_match_count = pending.subject_match_count;
-    let trigger_events = if state.pending_trigger_event_batch.is_empty() {
-        trigger_event.iter().cloned().collect::<Vec<_>>()
-    } else {
-        state.pending_trigger_event_batch.clone()
-    };
-    let target_constraints = target_constraints.clone();
-    let selected_prefix = selection.selected_slots.clone();
-    let prompt_mode_labels = mode_labels.clone();
+    let answers = capture
+        .filter(|capture| {
+            capture.entry_id == entry_id
+                && capture.answers.matches_prompt(
+                    &pending.ability,
+                    None,
+                    target_constraints,
+                    target_slots,
+                    selection,
+                )
+        })
+        .map(|capture| &capture.answers);
+    if !selection.selected_slots.is_empty() && answers.is_none() {
+        return true;
+    }
 
-    // CR 706.2 + CR 603.12: rebuild under the SAME event context the answer
-    // path re-establishes, so event-context target filters ("creature that
-    // player controls") resolve identically here and when the player answers.
-    super::engine_stack::restamp_pending_die_result(state);
-    let context_snapshot = super::triggers::push_trigger_event_context(
-        state,
-        trigger_event.as_ref(),
-        &trigger_events,
-        subject_match_count,
-    );
-    // CR 601.2c: the stack entry is the ability's identity, the pending trigger
-    // carries the live construction state (mode choice already applied). Build
-    // both when the entry has an ability and prefer the pending trigger's slots
-    // when they differ — the answer path validates against the pending
-    // trigger's ability, so its slot set is the one that must be offered.
-    let entry_ability = state
-        .stack
-        .iter()
-        .rev()
-        .find(|entry| entry.id == entry_id)
-        .and_then(|entry| entry.ability())
-        .cloned();
-    let entry_slots = entry_ability
-        .map(|entry_ability| super::ability_utils::build_target_slots(state, &entry_ability));
-    // CR 601.2c + CR 115.6: the live ability's slot build distinguishes legal
-    // zero-width declarations from an unanswerable required slot.
-    let rebuilt = match super::ability_utils::build_target_slots(state, &ability) {
-        Ok(target_slots) if target_slots.is_empty() => Ok((target_slots, None)),
-        Ok(target_slots) => super::ability_utils::rebuild_target_selection_progress_for_slots(
+    // CR 603.3c + CR 603.3d: the pending ability includes the chosen modes;
+    // the stack shell identifies the construction, not its declarations.
+    let Some(rebuilt) = with_departure_trigger_target_context(state, |state| {
+        let WaitingFor::TriggerTargetSelection {
+            target_constraints,
+            selection,
+            ..
+        } = &state.waiting_for
+        else {
+            unreachable!("target prompt held during scoped read");
+        };
+        let pending = state
+            .pending_trigger
+            .as_ref()
+            .expect("live trigger during scoped read");
+        ability_utils::rebuild_target_selection_progress(
             state,
-            &ability,
-            &target_slots,
-            &target_constraints,
-            &selected_prefix,
+            &pending.ability,
+            None,
+            target_constraints,
+            selection,
+            answers,
         )
-        .map(|selection| (target_slots, Some(selection))),
-        Err(error) => Err(error),
+    }) else {
+        return false;
     };
-    super::triggers::restore_trigger_event_context(state, context_snapshot);
-
+    if matches!(&rebuilt, Ok(None)) {
+        return true;
+    }
+    // The completion path consumes the pending firing's die result too.
+    super::engine_stack::restamp_pending_die_result(state);
+    use ability_utils::RebuiltDepartureTargetSelection::{Empty, Walk};
     let (target_slots, selection) = match rebuilt {
-        Ok((target_slots, Some(selection))) => (target_slots, selection),
-        Ok((target_slots, None)) => {
-            debug_assert!(
-                target_slots.is_empty(),
-                "a rebuilt prompt needs a selection to offer"
-            );
-            return complete_departed_trigger_target_step(state, &[], events);
-        }
+        Ok(Some(Walk(target_slots, selection))) => (target_slots, selection),
+        Ok(Some(Empty)) => return complete_departed_trigger_target_step(state, &[], events),
+        Ok(None) => return true,
         Err(error) => {
             tracing::debug!(
                 %error,
@@ -19746,12 +19798,6 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
             return false;
         }
     };
-    if matches!(&entry_slots, Some(Ok(entry_slots)) if *entry_slots != target_slots) {
-        tracing::debug!(
-            "pending trigger target prompt rebuild: stack entry slots differ from the \
-             pending trigger's; offering the pending trigger's slots"
-        );
-    }
     // CR 115.6 + CR 603.3d: `build_target_selection_progress_for_ability`
     // auto-skips empty optional slots. If the walk is already complete, pass
     // its positional choices (both replayed and declined) to the finisher.
@@ -19760,12 +19806,6 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     }
     // CR 700.2 / CR 601.2b: per-slot mode labels are display-only and parallel
     // to the slots; keep them only when the rebuilt set still has that shape.
-    let mode_labels = if prompt_mode_labels.len() == target_slots.len() {
-        prompt_mode_labels
-    } else {
-        Vec::new()
-    };
-
     let WaitingFor::TriggerTargetSelection {
         target_slots: prompt_slots,
         mode_labels: prompt_labels,
@@ -19775,8 +19815,10 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     else {
         return false;
     };
+    if prompt_labels.len() != target_slots.len() {
+        prompt_labels.clear();
+    }
     *prompt_slots = target_slots;
-    *prompt_labels = mode_labels;
     *prompt_selection = selection;
     true
 }

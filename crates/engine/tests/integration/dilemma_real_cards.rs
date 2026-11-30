@@ -1,5 +1,5 @@
-//! Whole-card witnesses for "face a dilemma" (CR 700.17, edition effective
-//! 2026-11-06) with printed cards from the curated card database
+//! Whole-card witnesses for "face a dilemma" using printed cards from the
+//! curated card database
 //! (`add_real_card`): a random modal trigger's dilemma observers are placed above the
 //! whole original trigger batch (CR 603.3b).
 

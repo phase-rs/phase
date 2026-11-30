@@ -461,7 +461,7 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
         state.pending_trigger.is_none(),
         "no-legal-mode modal trigger must not leave a stashed pending_trigger",
     );
-    // CR 700.17 (edition effective 2026-11-06) + CR 603.3c: no mode can be chosen,
+    // CR 603.3c: no mode can be chosen,
     // so no mode was chosen and no dilemma was faced (ruling: "there are no legal
     // modes to choose for a modal triggered ability"). The instrument is live: the
     // random-mode test below asserts the same two readers see one dilemma.
@@ -589,8 +589,7 @@ fn random_modal_trigger_resolves_without_prompting() {
     );
     // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose
     // a mode at random", so the controller faces one dilemma — the event in the
-    // dispatch's event custody, and one history entry (CR 700.17, edition
-    // effective 2026-11-06).
+    // dispatch's event custody, and one history entry.
     assert_eq!(face_dilemma_events(&events, PlayerId(0)), 1);
     assert_eq!(face_dilemma_history(&state, PlayerId(0)), 1);
 }

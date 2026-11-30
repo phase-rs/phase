@@ -84,7 +84,7 @@ pub(super) fn finalize_trigger_target_selection(
     }
 }
 
-/// CR 700.17 (edition effective 2026-11-06) + CR 603.2: when a modal trigger's
+/// CR 603.2: when a modal trigger's
 /// dilemma observers are matched relative to the finisher that completes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModeDilemmaMatching {
@@ -116,8 +116,8 @@ fn place_trigger_targets(
     events: &mut Vec<GameEvent>,
     matching: ModeDilemmaMatching,
 ) -> FinalizedPlacement {
-    // CR 700.17 (edition effective 2026-11-06) + CR 603.3c: the dilemma is faced at
-    // the mode choice. When mode choice and finisher are one step the finisher emits
+    // CR 603.3c: the trigger faces its dilemma at mode choice. When mode choice
+    // and finisher are one step the finisher emits
     // it inside its own span; when a target prompt separated them it was emitted and
     // matched at the mode choice (`AtModeChoice`) and only the history and log
     // bookkeeping happens here, at stack placement.

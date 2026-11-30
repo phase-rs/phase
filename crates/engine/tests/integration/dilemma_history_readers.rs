@@ -1,7 +1,7 @@
-//! Readers of the per-turn dilemma history (CR 700.17, edition effective
-//! 2026-11-06; the repo's pinned edition predates it: "faced a dilemma this
-//! turn" means the player chose modes for a spell or ability this turn; the
-//! mode choices are CR 700.2a / CR 700.2b).
+//! Readers of the per-turn dilemma history. Under the face-a-dilemma rule
+//! (absent from the pinned rules edition), choosing one or more modes for a
+//! spell or ability this turn counts once. CR 700.2a / CR 700.2b govern those
+//! mode choices.
 //!
 //! - Captain Benjamin Sisko: "At the beginning of your end step, create a 1/1
 //!   red Officer creature token for each dilemma you've faced this turn."
@@ -368,7 +368,7 @@ fn library_ids(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
         .collect()
 }
 
-/// CR 700.17 (edition effective 2026-11-06) + CR 603.4 + CR 608.2g: The
+/// CR 603.4 + CR 608.2g: The
 /// Caretaker — "At the beginning of each end step, if you faced a dilemma this
 /// turn, target opponent exiles cards from the top of their library until they
 /// exile a nonland card. You may cast that card without paying its mana cost."
@@ -464,7 +464,7 @@ fn the_caretaker_targets_the_chosen_opponent_in_a_three_player_game() {
     assert_eq!(runner.life(P0), life + 4, "Sacred Nectar's printed effect");
 }
 
-/// CR 700.17 (edition effective 2026-11-06) + CR 603.4 + CR 608.2g: The
+/// CR 603.4 + CR 608.2g: The
 /// Caretaker's free cast — "You may cast that card without paying its mana
 /// cost." — is optional. Declining leaves the exiled nonland card in exile and
 /// casts nothing.

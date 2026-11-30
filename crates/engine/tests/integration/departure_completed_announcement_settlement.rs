@@ -25,6 +25,8 @@
 
 use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
+use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, TargetRef};
@@ -33,7 +35,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, PendingCast, PersistedGameState, PersistedRestoreFinalization,
-    StackEntry, StackEntryKind, WaitingFor,
+    StackEntry, StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -3648,4 +3650,389 @@ fn concession_finishing_an_ordinary_cast_returns_the_caster_priority() {
     assert_stack_entry_has_no_targets(&runner, pie);
     assert_pillar_entry(&stack[1], pillar, pie);
     assert_priority(&runner, P2);
+}
+
+fn assert_live_choices(selection: &TargetSelectionProgress, expected: &[TargetRef]) {
+    let actual = &selection.current_legal_targets;
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "wrong legal choices: {actual:?}"
+    );
+    assert!(
+        expected.iter().all(|target| actual.contains(target)),
+        "wrong legal choices: {actual:?}"
+    );
+}
+
+fn announcing_targets(
+    runner: &GameRunner,
+    source: ObjectId,
+    activation: Option<usize>,
+) -> (&[TargetSelectionSlot], &TargetSelectionProgress) {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected live target announcement for {source:?}, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(pending_cast.object_id, source);
+    assert_eq!(pending_cast.ability.controller, P0);
+    assert_eq!(pending_cast.activation_ability_index, activation);
+    (target_slots, selection)
+}
+
+fn answer_target_slot(runner: &mut GameRunner, target: Option<TargetRef>) {
+    runner
+        .act(GameAction::ChooseTarget { target })
+        .expect("answer the live target declaration");
+}
+
+fn concede_p1(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during the target announcement");
+    assert_p1_departed(runner);
+}
+
+fn assert_single_announced_target(
+    runner: &GameRunner,
+    source: ObjectId,
+    target: TargetRef,
+) -> &StackEntry {
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "exactly one completed announcement");
+    let entry = &stack[0];
+    assert_eq!(entry.source_id, source);
+    assert_eq!(entry.controller, P0);
+    let ability = entry.ability().expect("the completed ability");
+    assert_eq!(declared_targets_in_chain(ability), [target]);
+    entry
+}
+
+fn donatello_player_prompt() -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    let db = shared_card_db().expect("printed Donatello test card database");
+    let mut scenario = three_player_game();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let spell = scenario.add_real_card(P0, "Donatello's Science Lesson", Zone::Hand, db);
+    let bears = std::array::from_fn(|_| scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(slots.len(), 4);
+    assert!(slots.iter().all(|slot| slot.optional));
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &bears.map(TargetRef::Object));
+
+    answer_target_slot(&mut runner, None);
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(selection.selected_slots, [None, None]);
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+    (runner, spell, bears)
+}
+
+fn assert_donatello_draws_only_for_p2(runner: &mut GameRunner, spell: ObjectId) {
+    let entry = assert_single_announced_target(runner, spell, TargetRef::Player(P2));
+    assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+    assert_priority(runner, P0);
+    let p0_hand = runner.state().players[P0.0 as usize].hand.clone();
+    let p2_hand_count = runner.state().players[P2.0 as usize].hand.len();
+    let top = *runner
+        .state()
+        .library_of(P2)
+        .front()
+        .expect("P2 has a card to draw");
+
+    resolve_stack(runner);
+    assert_eq!(runner.state().players[P0.0 as usize].hand, p0_hand);
+    assert_eq!(
+        runner.state().players[P2.0 as usize].hand.len(),
+        p2_hand_count + 1
+    );
+    assert!(runner.state().players[P2.0 as usize].hand.contains(&top));
+    assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert_priority(runner, P0);
+}
+
+/// CR 115.3 + CR 115.6: declining the creature declaration cannot decline
+/// the independent player declaration, even when their slot counts coincide.
+#[test]
+fn n1_donatello_departure_does_not_answer_the_player_declaration() {
+    let (mut runner, spell, bears) = donatello_player_prompt();
+    concede_p1(&mut runner);
+    assert!(bears
+        .iter()
+        .all(|bear| !runner.state().battlefield.contains(bear)));
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &[P0, P2].map(TargetRef::Player));
+
+    answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));
+    answer_target_slot(&mut runner, None);
+    assert_donatello_draws_only_for_p2(&mut runner, spell);
+}
+
+/// CR 601.2c: a player already announced for the second declaration stays
+/// announced when both slots of the first declaration disappear.
+#[test]
+fn n1_donatello_departure_keeps_an_announced_player() {
+    let (mut runner, spell, bears) = donatello_player_prompt();
+    answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(selection.current_slot, 3);
+    assert_eq!(
+        selection.selected_slots,
+        [None, None, Some(TargetRef::Player(P2))]
+    );
+
+    concede_p1(&mut runner);
+    assert!(bears
+        .iter()
+        .all(|bear| !runner.state().battlefield.contains(bear)));
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(selection.selected_slots, [Some(TargetRef::Player(P2))]);
+    assert_live_choices(selection, &[TargetRef::Player(P0)]);
+
+    answer_target_slot(&mut runner, None);
+    assert_donatello_draws_only_for_p2(&mut runner, spell);
+}
+
+#[test]
+fn n1_mu_departure_without_capture_keeps_the_live_prefix() {
+    let db = shared_card_db().expect("printed Grizzly Bears test card database");
+    let mut scenario = three_player_game();
+    let mu = add_mu(&mut scenario, 4);
+    let own = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let other = scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let index = runner.state().objects[&mu]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -3 })))
+        .expect("Mu's −3");
+    activate_mu_minus_three(&mut runner, mu);
+    answer_target_slot(&mut runner, Some(TargetRef::Object(own)));
+    let (slots, selection) = announcing_targets(&runner, mu, Some(index));
+    assert_eq!(slots[0].legal_targets.len(), 2);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(selection.selected_slots, [Some(TargetRef::Object(own))]);
+    assert_live_choices(selection, &[TargetRef::Object(other)]);
+
+    // No-proof control: only the stored list is stale; the live cursor and
+    // second-slot options can still be answered.
+    let WaitingFor::TargetSelection { target_slots, .. } = &mut runner.state_mut().waiting_for
+    else {
+        panic!("expected Mu's live target prompt");
+    };
+    target_slots[0].legal_targets.reverse();
+    let (slots, selection) = announcing_targets(&runner, mu, Some(index));
+    let kept = (slots.to_vec(), selection.clone());
+
+    concede_p1(&mut runner);
+    assert!(runner.state().battlefield.contains(&own));
+    assert!(runner.state().battlefield.contains(&other));
+    assert_eq!(
+        announcing_targets(&runner, mu, Some(index)),
+        (kept.0.as_slice(), &kept.1)
+    );
+    answer_target_slot(&mut runner, None);
+    let entry = assert_single_announced_target(&runner, mu, TargetRef::Object(own));
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::ActivatedAbility { .. }
+    ));
+    assert_priority(&runner, P0);
+
+    resolve_stack(&mut runner);
+    assert_eq!(runner.state().objects[&own].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&other].zone, Zone::Battlefield);
+    assert_priority(&runner, P0);
+}
+
+fn arsonist_targets(
+    runner: &GameRunner,
+    arsonist: ObjectId,
+) -> (ObjectId, &[TargetSelectionSlot], &TargetSelectionProgress) {
+    let state = runner.state();
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        source_id,
+        target_slots,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected Arsonist's attack trigger prompt, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*source_id, Some(arsonist));
+    let entry = state
+        .stack
+        .back()
+        .expect("Arsonist trigger under construction");
+    assert_eq!(entry.source_id, arsonist);
+    assert_eq!(state.pending_trigger_entry, Some(entry.id));
+    assert!(target_slots.iter().all(|slot| slot.optional));
+    (entry.id, target_slots, selection)
+}
+
+/// CR 603.3d + CR 115.6: Arsonist can decline its creature separately from
+/// its player, even when a departure leaves just the player declaration.
+#[test]
+fn n1_volatile_arsonist_departure_does_not_answer_the_trigger_player() {
+    let db = shared_card_db().expect("printed Arsonist and Greaves test card database");
+    let mut scenario = three_player_game();
+    let arsonist = scenario.add_real_card(P0, "Volatile Arsonist", Zone::Battlefield, db);
+    let greaves = scenario.add_real_card(P0, "Lightning Greaves", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: greaves,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Equip with Arsonist as the sole legal host");
+    assert_single_announced_target(&runner, greaves, TargetRef::Object(arsonist));
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&greaves].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(arsonist))
+    );
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(arsonist, AttackTarget::Player(P2))])
+        .expect("Arsonist attacks P2");
+    let (entry, slots, selection) = arsonist_targets(&runner, arsonist);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &[TargetRef::Object(bear)]);
+    answer_target_slot(&mut runner, None);
+    let (same_entry, _, selection) = arsonist_targets(&runner, arsonist);
+    assert_eq!(same_entry, entry);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(selection.selected_slots, [None]);
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+
+    concede_p1(&mut runner);
+    assert!(!runner.state().battlefield.contains(&bear));
+    let (same_entry, slots, selection) = arsonist_targets(&runner, arsonist);
+    assert_eq!(same_entry, entry);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &[P0, P2].map(TargetRef::Player));
+
+    let (p0_life, p2_life) = (runner.life(P0), runner.life(P2));
+    answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));
+    assert_eq!(runner.state().pending_trigger_entry, None);
+    let finalized = assert_single_announced_target(&runner, arsonist, TargetRef::Player(P2));
+    assert_eq!(finalized.id, entry);
+    assert!(matches!(
+        finalized.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_priority(&runner, P0);
+    resolve_stack(&mut runner);
+    // This row proves announcement behavior only. Arsonist's exact damage with
+    // declined slots is a pre-existing resolution fault outside this change.
+    assert!(runner.life(P2) < p2_life);
+    assert_eq!(runner.life(P0), p0_life);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    assert!(runner.state().stack.is_empty());
+    assert_priority(&runner, P0);
+}
+
+const NISSA_ORACLE: &str = "[+2]: Untap up to two target creatures and up to two target lands.\n[−3]: Target creature gets +5/+5 until end of turn.\n[−10]: Look at the top ten cards of your library. You may put any number of creature and/or land cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+
+/// CR 602.2b + CR 601.2c: the +2 activation declares creatures and lands
+/// separately even though both instructions untap their chosen targets.
+#[test]
+fn n1_nissa_departure_does_not_answer_the_land_declaration() {
+    let db = shared_card_db().expect("printed Grizzly Bears test card database");
+    let mut scenario = three_player_game();
+    let nissa = scenario
+        .add_planeswalker_from_oracle(P0, "Nissa, Genesis Mage", "Nissa", 5, NISSA_ORACLE)
+        .id();
+    let bears = [0, 1].map(|_| scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db));
+    let lands = [P0, P2].map(|player| scenario.add_basic_land(player, ManaColor::Green));
+    let mut runner = scenario.build();
+    for land in lands {
+        runner.state_mut().objects.get_mut(&land).unwrap().tapped = true;
+    }
+    let index = runner.state().objects[&nissa]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: 2 })))
+        .expect("Nissa's parsed +2");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: nissa,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Nissa's +2");
+    let (slots, selection) = announcing_targets(&runner, nissa, Some(index));
+    assert_eq!(slots.len(), 4);
+    assert!(slots.iter().all(|slot| slot.optional));
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &bears.map(TargetRef::Object));
+
+    answer_target_slot(&mut runner, None);
+    let (_, selection) = announcing_targets(&runner, nissa, Some(index));
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(selection.selected_slots, [None, None]);
+    assert_live_choices(selection, &lands.map(TargetRef::Object));
+
+    concede_p1(&mut runner);
+    assert!(bears
+        .iter()
+        .all(|bear| !runner.state().battlefield.contains(bear)));
+    let (slots, selection) = announcing_targets(&runner, nissa, Some(index));
+    assert_eq!(slots.len(), 2);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &lands.map(TargetRef::Object));
+    assert_eq!(runner.state().objects[&nissa].loyalty, Some(5));
+
+    answer_target_slot(&mut runner, Some(TargetRef::Object(lands[1])));
+    answer_target_slot(&mut runner, None);
+    let entry = assert_single_announced_target(&runner, nissa, TargetRef::Object(lands[1]));
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::ActivatedAbility { .. }
+    ));
+    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert_priority(&runner, P0);
+
+    resolve_stack(&mut runner);
+    assert!(runner.state().objects[&lands[0]].tapped);
+    assert!(!runner.state().objects[&lands[1]].tapped);
+    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert!(runner.state().stack.is_empty());
+    assert_priority(&runner, P0);
 }

@@ -9,7 +9,7 @@ use crate::types::game_state::{
     LeavingGameDeparture, PayCostKind, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, WaitingFor, ZoneDeparture,
 };
-use crate::types::identifiers::ObjectIncarnationRef;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
@@ -19,6 +19,7 @@ use crate::types::resolved_commands::{
 };
 use crate::types::zones::Zone;
 
+use super::ability_utils::{self, DepartureTargetAnswers, RebuiltDepartureTargetSelection};
 use super::players;
 
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
@@ -102,10 +103,9 @@ fn abandon_pending_casts(
             state.spell_cast_reversal = None;
         }
     }
-    // CR 700.17 (edition effective 2026-11-06) + CR 104.3a + CR 800.4a +
-    // CR 603.2: the departure is not an undone action (CR 733.1), so the
-    // dilemma a surviving chooser faced by choosing modes for the abandoned
-    // announcement (CR 700.2e) still occurred; placement never records it.
+    // CR 104.3a + CR 800.4a + CR 603.2: the departure is not an undone action
+    // (CR 733.1), so the surviving chooser still faced a dilemma by choosing
+    // modes for the abandoned announcement (CR 700.2e); placement never records it.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
     }
@@ -630,6 +630,14 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
+    let (cast_answers, trigger_answers) = if leaving_set.is_empty() {
+        (None, None)
+    } else {
+        (
+            capture_cast_target_answers(state),
+            super::engine::capture_pending_trigger_target_answers(state),
+        )
+    };
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1300,15 +1308,21 @@ pub(crate) fn eliminate_players(
         // the dead actor. If it cannot be completed, drop the trigger here.
         // For a modal trigger, the drain still places observers queued at mode
         // choice (CR 603.3b + CR 603.3c).
-        let carried_recipient =
-            drop_unanswerable_pending_trigger_target_prompt_after_departure(state, events);
+        let carried_recipient = drop_unanswerable_pending_trigger_target_prompt_after_departure(
+            state,
+            events,
+            trigger_answers.as_ref(),
+        );
         // CR 601.2c + CR 800.4a: a cast still announcing targets has the same
         // problem when the departure changed its legal set (a permanent
         // reverted to its owner's control, or one left the game). Rebuild the
         // prompt here — still before the dead-actor repoint below, which would
         // otherwise discard it.
-        let announcement_resume =
-            rebuild_cast_target_selection_prompt_after_departure(state, events);
+        let announcement_resume = rebuild_cast_target_selection_prompt_after_departure(
+            state,
+            events,
+            cast_answers.as_ref(),
+        );
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1752,7 +1766,7 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 /// whole chain must still admit a legal assignment. Drop the in-construction
 /// entry only if the walk cannot be rebuilt or completed.
 ///
-/// A modal trigger already faced its dilemma at mode choice under CR 700.17 (Wizards November 6, 2026 edition; absent from the repository pin).
+/// A modal trigger already faced its dilemma when choosing modes (CR 603.3c).
 /// Its observers matched then (CR 603.2). The finisher records history on
 /// placement; the drop path records it instead if the trigger cannot be
 /// placed. Releasing construction also lets the departure drain place the
@@ -1770,17 +1784,17 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
+    answers: Option<&super::engine::PendingTriggerDepartureAnswers>,
 ) -> Option<PlayerId> {
     let WaitingFor::TriggerTargetSelection { .. } = &state.waiting_for else {
         return None;
     };
     state.pending_trigger_entry?;
-    if super::engine::rebuild_pending_trigger_target_selection_prompt(state, events) {
+    if super::engine::rebuild_pending_trigger_target_selection_prompt(state, events, answers) {
         return None;
     }
     // CR 603.3c + CR 700.2b: removal during target selection does not undo the
-    // mode choice or the dilemma already faced under
-    // CR 700.17 (Wizards November 6, 2026 edition; absent from the repository pin).
+    // mode choice or the dilemma already faced.
     let chooser = state
         .pending_trigger
         .as_ref()
@@ -1862,28 +1876,52 @@ fn reelect_unambiguous_announcer(state: &mut GameState, pending_cast: &mut Pendi
     }
 }
 
-/// CR 107.3a + CR 601.2b + CR 800.4g: a kept cast prompt could not rebuild its
-/// slot set (an unresolved X, or a set with no legal assignment), so its
-/// pre-departure slots and cursor stay. Write the re-elected announcer onto the
-/// prompt's own cast so the departed announcer is not left recorded as the one
-/// the walk will ask. The slot choosers cannot be re-derived without the
-/// rebuilt walk; no card in the repo's card data was found to combine an
-/// X-dependent target set with an opponent-choice group, so that residual is
-/// inert today.
-fn keep_prompt_with_reelected_ability(state: &mut GameState, ability: &ResolvedAbility) {
+/// CR 800.4g: carry an unambiguous re-election even when the old slots and cursor
+/// must stay. The slot choosers cannot be re-derived without a rebuilt walk.
+fn keep_prompt_with_reelected_ability(state: &mut GameState, ability: Box<ResolvedAbility>) {
     if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        *pending_cast.ability = ability.clone();
+        pending_cast.ability = ability;
     }
+}
+
+struct PendingCastDepartureAnswers {
+    object_id: ObjectId,
+    activation_ability_index: Option<usize>,
+    answers: DepartureTargetAnswers,
+}
+
+fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDepartureAnswers> {
+    let WaitingFor::TargetSelection {
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    Some(PendingCastDepartureAnswers {
+        object_id: pending_cast.object_id,
+        activation_ability_index: pending_cast.activation_ability_index,
+        answers: ability_utils::capture_departure_target_answers(
+            state,
+            &pending_cast.ability,
+            pending_cast.distribute.as_ref(),
+            &pending_cast.target_constraints,
+            target_slots,
+            selection,
+        )?,
+    })
 }
 
 /// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a
 /// departure changed which targets are legal. A departing player's control
 /// effects end and the objects it owns leave the game, so a cast still
 /// announcing targets can gain a target (a permanent reverts to its owner's
-/// control) or lose one. The prompt's slot set and its already-decided prefix
-/// are recomputed from the surviving board; the next announcement is routed to
-/// the rebuilt cursor's chooser (CR 601.2c + CR 115.1), and the per-slot mode
-/// labels stay put when the slot shape is unchanged. A departed announcing
+/// control) or lose one. Replay already-decided answers by declaration when
+/// their provenance can be proved; otherwise keep the live prompt. Route the
+/// next announcement to the rebuilt cursor's chooser (CR 601.2c + CR 115.1).
+/// Per-slot labels stay put when the slot shape is unchanged. A departed announcing
 /// opponent is re-elected before the rebuild only when exactly one choosable
 /// opponent survives (CR 800.4g), so that opponent announces the slot the
 /// leaver owed. With two or more survivors the controller must choose the
@@ -1903,14 +1941,16 @@ fn keep_prompt_with_reelected_ability(state: &mut GameState, ability: &ResolvedA
 fn rebuild_cast_target_selection_prompt_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
+    answers: Option<&PendingCastDepartureAnswers>,
 ) -> DepartureResume {
     // CR 800.4g: the departing player may be an elected announcing opponent of
     // an "of an opponent's choice" slot rather than the caster, so the prompt's
     // cast is cloned to re-elect that announcer before the slots are rebuilt.
-    let (mut pending_cast, prompt_mode_labels, selected_prefix) = {
+    let (mut pending_cast, prompt_mode_labels, answers) = {
         let WaitingFor::TargetSelection {
             pending_cast,
             mode_labels,
+            target_slots,
             selection,
             ..
         } = &state.waiting_for
@@ -1920,11 +1960,20 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         if !players::is_alive(state, pending_cast.ability.controller) {
             return DepartureResume::Settled;
         }
-        (
-            pending_cast.clone(),
-            mode_labels.clone(),
-            selection.selected_slots.clone(),
-        )
+        let answers = answers
+            .filter(|capture| {
+                capture.object_id == pending_cast.object_id
+                    && capture.activation_ability_index == pending_cast.activation_ability_index
+                    && capture.answers.matches_prompt(
+                        &pending_cast.ability,
+                        pending_cast.distribute.as_ref(),
+                        &pending_cast.target_constraints,
+                        target_slots,
+                        selection,
+                    )
+            })
+            .map(|capture| &capture.answers);
+        (pending_cast.clone(), mode_labels.clone(), answers)
     };
     // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes to the
     // controller's replacement opponent, but only when exactly one choosable
@@ -1934,49 +1983,38 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     // the rebuilt slot keeps the departed announcer, the dead-actor repoint below
     // drops the prompt to priority, and no opponent is silently handed the
     // declaration.
+    // Check capture identity before re-election, which can change the chooser
+    // but not the declaration address.
     reelect_unambiguous_announcer(state, &mut pending_cast);
-    let ability = pending_cast.ability.clone();
-    let constraints = pending_cast.target_constraints.clone();
-    // CR 601.2d: the prompt's announced division is bound to its cast, so the
-    // rebuilt slot list must apply the same divisible-pool cap the announcement
-    // applied (e.g. Shatterskull Smashing at X=1 offers one slot, not two).
-    let distribute = pending_cast.distribute.clone();
-
-    // CR 107.3a + CR 601.2b: an unresolved X cannot rebuild its slots (the
-    // builder reports it), so the existing prompt is kept rather than replaced
-    // with an empty or differently shaped one.
-    let rebuilt = super::ability_utils::rebuild_target_selection_progress(
+    let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
+        return DepartureResume::Settled;
+    };
+    let ability = &pending_cast.ability;
+    let rebuilt = ability_utils::rebuild_target_selection_progress(
         state,
-        &ability,
-        distribute.as_ref(),
-        &constraints,
-        &selected_prefix,
+        ability,
+        pending_cast.distribute.as_ref(),
+        &pending_cast.target_constraints,
+        selection,
+        answers,
     );
     let (target_slots, selection) = match rebuilt {
-        Ok(pair) => pair,
+        Ok(Some(RebuiltDepartureTargetSelection::Walk(slots, selection))) => (slots, selection),
+        Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
+            return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
+        }
+        Ok(None) => {
+            keep_prompt_with_reelected_ability(state, pending_cast.ability);
+            return DepartureResume::Settled;
+        }
         Err(error) => {
-            // CR 115.6 + CR 601.2c: the rebuilt slot set can now be empty — every
-            // declaration lost its legal targets and every one was optional. The
-            // live-prompt replay rejects an empty set, but the cast has nothing
-            // left to announce; complete it with no targets through the same
-            // authority an answered final slot uses.
-            match super::ability_utils::build_target_slots_for_announcement(state, &ability) {
-                Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(target_slots))
-                    if target_slots.is_empty() =>
-                {
-                    return complete_rebuilt_cast_target_selection(
-                        state,
-                        &pending_cast,
-                        &[],
-                        events,
-                    );
-                }
+            match ability_utils::build_target_slots_for_announcement(state, ability) {
                 // CR 107.3a + CR 601.2b: X is announced before targets, so the
                 // prompt survives until the controller chooses it. Its slot set
                 // cannot be re-derived before that, so the re-election is carried
                 // on the prompt's cast and the pre-departure slots stay.
                 Ok(super::ability_utils::TargetSlotBuildOutcome::RequiresChosenX) => {
-                    keep_prompt_with_reelected_ability(state, &pending_cast.ability);
+                    keep_prompt_with_reelected_ability(state, pending_cast.ability);
                     tracing::debug!(
                         %error,
                         "cast target prompt awaits a chosen X after a departure"
@@ -1988,7 +2026,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 // assignment to install, so the slots stay pre-departure; the
                 // re-election is carried on the prompt's cast.
                 Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(_)) => {
-                    keep_prompt_with_reelected_ability(state, &pending_cast.ability);
+                    keep_prompt_with_reelected_ability(state, pending_cast.ability);
                     tracing::debug!(
                         %error,
                         "cast target prompt could not be rebuilt after a departure"
@@ -7612,6 +7650,7 @@ mod tests {
         let carried = drop_unanswerable_pending_trigger_target_prompt_after_departure(
             &mut state,
             &mut events,
+            None,
         );
 
         assert_eq!(

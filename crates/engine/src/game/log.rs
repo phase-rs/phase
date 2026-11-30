@@ -756,7 +756,7 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // CR 601.2i / CR 602.2b + CR 733.1: the choice-time `FaceDilemma` ledger
         // event drives triggers but is not narrated; `FaceDilemmaPlaced` narrates
         // the dilemma once at stack placement, so a cancelled announcement logs
-        // nothing (CR 700.17, edition effective 2026-11-06).
+        // nothing.
         GameEvent::PlayerPerformedAction {
             action: crate::types::events::PlayerActionKind::FaceDilemma,
             ..
@@ -2771,7 +2771,7 @@ mod tests {
         );
     }
 
-    /// CR 700.17 (edition effective 2026-11-06) + CR 601.2i / CR 602.2b + CR 733.1:
+    /// CR 601.2i / CR 602.2b + CR 733.1:
     /// a faced dilemma is public information narrated once, at stack placement,
     /// through `FaceDilemmaPlaced`. The choice-time `PlayerPerformedAction
     /// { FaceDilemma }` ledger event is not narrated (a cancelled announcement

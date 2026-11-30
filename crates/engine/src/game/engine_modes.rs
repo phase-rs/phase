@@ -70,7 +70,7 @@ pub(super) fn handle_ability_mode_choice(
         None => pending_trigger_modal_history_source(state)?,
     };
     record_modal_mode_choices(state, history_source, &modal, &indices);
-    // CR 700.17 (edition effective 2026-11-06) + CR 700.2a + CR 700.2b + CR 700.2e:
+    // CR 700.2a + CR 700.2b + CR 700.2e: the prompted player chooses the modes;
     // the prompted player faces one dilemma for this mode choice.
     let dilemma_chooser = super::ability_utils::mode_choice_dilemma_chooser(player, &indices);
 
@@ -104,7 +104,7 @@ pub(super) fn handle_ability_mode_choice(
             events,
         )
     } else {
-        // CR 603.3c + CR 700.17 (edition effective 2026-11-06): the controller
+        // CR 603.3c: the controller
         // chooses a modal triggered ability's modes as it is put on the stack, and
         // the choice cannot be undone (no CancelCast for a triggered mode prompt).
         // The chooser is latched on the chosen modes. When no chosen mode needs a
@@ -603,7 +603,7 @@ struct TriggeredModeChoice {
 /// which the construction step that completes the entry emits and records
 /// exactly as on the prompted path. Ruling 2025-06-06 (Umaro, Raging Yeti;
 /// Summon: Magus Sisters): "you choose a mode at random", so the controller is
-/// the mode chooser (CR 700.17).
+/// the mode chooser.
 ///
 /// Preconditions (the "push first, choose second" contract — see
 /// `dispatch_pending_trigger_context`): `state.pending_trigger` is set and its
@@ -639,17 +639,15 @@ pub(super) fn resolve_random_modal_trigger(
         &modal,
         &indices,
     );
-    // CR 700.17 (edition effective 2026-11-06): the controller is still the mode
-    // chooser of a random draw (the ruling cited above), so the nonempty draw
-    // faces one dilemma.
+    // The controller is still the mode chooser of a random draw (the ruling
+    // cited above), so the nonempty draw faces one dilemma.
     let dilemma_chooser = super::ability_utils::mode_choice_dilemma_chooser(player, &indices);
     let mut resolved =
         build_chained_resolved(&mode_abilities, indices.as_slice(), source_id, player)?;
     resolved.selected_mode_labels = selected_mode_labels(&modal.mode_descriptions, &indices);
 
-    // CR 700.17 (edition effective 2026-11-06): latched exactly as on the prompted
-    // `SelectModes` path; the construction step that completes the entry faces the
-    // dilemma, so a failed construction records nothing.
+    // Latch the chooser as on the prompted `SelectModes` path; the construction
+    // step that completes the entry faces the dilemma.
     resolved.context.mode_chooser = dilemma_chooser;
     let waiting_for = handle_triggered_mode_choice(
         state,
@@ -739,8 +737,8 @@ fn carry_trigger_provenance(
     }));
 }
 
-/// CR 700.17 (edition effective 2026-11-06) + CR 603.2 + CR 603.3b: a modal
-/// trigger whose chosen mode needs a target faces its dilemma at the mode choice,
+/// CR 603.2 + CR 603.3b + CR 603.3c: a modal trigger whose chosen mode needs a
+/// target faces its dilemma at the mode choice,
 /// not at the target answer. The observers are matched here, while the event is
 /// current, so a player leaving the game before the target answer cannot make
 /// them miss it; they stay queued (not on the stack) until the construction
@@ -951,9 +949,8 @@ fn handle_triggered_mode_choice(
             // Slot legality computed; the pending `TriggerTargetSelection` carries
             // `trigger_event` so the per-slot prompt re-establishes the context.
             triggers::restore_trigger_event_context(state, mode_context_snapshot);
-            // CR 700.17 (edition effective 2026-11-06) + CR 603.2: the target
-            // prompt separates the mode choice from the finisher, and the mode
-            // choice is the dilemma, so its observers are matched now.
+            // CR 603.2: the target prompt separates mode choice from the
+            // finisher. The mode choice is the dilemma, so match its observers now.
             let dilemma_chooser = state
                 .pending_trigger
                 .as_ref()
@@ -993,7 +990,7 @@ fn handle_triggered_mode_choice(
             return Ok(WaitingFor::Priority { player });
         }
         priority::clear_priority_passes(state);
-        // CR 700.17 (edition effective 2026-11-06) + CR 603.3c: no mode needs a
+        // CR 603.3c: no mode needs a
         // target, so the entry is complete and the dilemma is faced now, inside
         // the finisher's own span: an observer that triggers on it is matched
         // here and queued before the drain below runs, so a sibling's mode prompt

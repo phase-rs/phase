@@ -1,8 +1,7 @@
-//! "Whenever you face a dilemma" (TRK). CR 700.17 (edition effective
-//! 2026-11-06; the repo's pinned edition predates it): "A player faces a
-//! dilemma whenever they choose one or more modes for a spell or ability." The
-//! mode choices it reads are CR
-//! 700.2a (spells and activated abilities, CR 601.2b / CR 602.2b), CR 700.2b
+//! "Whenever you face a dilemma" (TRK). The face-a-dilemma rule (absent from
+//! the pinned rules edition) counts choosing one or more modes for a spell or
+//! ability as facing a dilemma. The mode choices it reads are CR 700.2a (spells
+//! and activated abilities, CR 601.2b / CR 602.2b), CR 700.2b
 //! (triggered abilities, CR 603.3c) and CR 700.2e (a player other than the
 //! controller chooses).
 //!
@@ -12,7 +11,7 @@
 //! undone announcement records nothing). Copies (CR 707.10, CR 700.2g) face
 //! no dilemma (a copy copies the chosen modes and chooses none, CR 700.2g). Ruling
 //! 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
-//! random", so a nonempty random draw faces one (CR 700.17).
+//! random", so a nonempty random draw faces one dilemma.
 //!
 //! Every named card below is the printed card, added from the curated card
 //! database through `add_real_card`; its printed cost is paid with basic lands.
@@ -797,7 +796,7 @@ fn counter_creatures_grow_once_per_dilemma() {
     assert_eq!(plus_counters(&runner, melkotian), 1);
 }
 
-/// R17 — CR 700.17 (edition effective 2026-11-06): Under CR 700.2b, the
+/// R17 — Under CR 700.2b, the
 /// triggered ability's controller chooses the mode; "at random" specifies how
 /// the mode is selected, not who chooses (CR 700.2e is not engaged). So the
 /// nonempty random draw faces one dilemma:
@@ -970,7 +969,7 @@ fn a_free_cast_during_resolution_records_one_dilemma() {
 }
 
 /// R1b — ruling "It doesn't matter if that spell or ability goes on to resolve
-/// or not" (CR 700.17, edition effective 2026-11-06): a modal spell that is
+/// or not": a modal spell that is
 /// countered after its modes were chosen still faced its dilemma. Abzan Charm's
 /// draw mode is countered by Counterspell; Seven of Nine still draws once (its
 /// trigger sits above the charm and resolves even though the charm does not),
@@ -1133,7 +1132,7 @@ fn a_modal_trigger_waiting_for_its_target_has_no_observer_above_it() {
         "only the Prince's trigger under construction is on the stack"
     );
     assert_eq!(hand_len(&runner, P0), hand - 1, "Seven has not drawn yet");
-    // CR 700.17 (edition effective 2026-11-06) + CR 603.2: the dilemma was faced
+    // CR 603.2: the dilemma was faced
     // at the mode choice, so Seven's observer has already triggered; it waits in
     // the deferred queue, not on the stack, until the construction completes.
     let queued: Vec<ObjectId> = runner
@@ -1154,7 +1153,7 @@ const P2: PlayerId = PlayerId(2);
 /// trigger stays queued behind Bothersome Quasit's prompt.
 const P3: PlayerId = PlayerId(3);
 
-/// T1 — CR 700.17 (edition effective 2026-11-06) + CR 603.2 + CR 800.4a: P0
+/// T1 — CR 603.2 + CR 800.4a: P0
 /// controls P2's Seven of Nine through Control Magic. P0's Charming Prince
 /// trigger chooses its exile mode, which is the dilemma and triggers Seven
 /// right then; the mode's target prompt is still open when P2 concedes and Seven
@@ -1301,8 +1300,7 @@ fn a_conceding_owner_of_a_dilemma_observer_cannot_miss_a_targeted_modal_trigger(
     assert!(runner.state().stack.is_empty());
 }
 
-/// F1 — CR 603.3d + CR 800.4a + CR 700.17 (edition effective 2026-11-06; the
-/// repo's pinned edition predates it): P0's Grenzo, Havoc Raiser trigger
+/// F1 — CR 603.3d + CR 800.4a: P0's Grenzo, Havoc Raiser trigger
 /// chooses its Goad mode — the dilemma — and is still choosing the target when
 /// P1, whose creatures are the only legal targets, concedes. Every legal choice
 /// is gone, so the half-built trigger is removed from the stack (CR 603.3d);
@@ -1957,7 +1955,7 @@ fn a_conceding_first_lich_target_rebuilds_the_prompt_and_keeps_the_trigger() {
     );
 }
 
-/// R5d — CR 603.3c + CR 700.17 + ruling "An ability that triggers whenever a
+/// R5d — CR 603.3c + ruling "An ability that triggers whenever a
 /// player faces a dilemma will resolve before the spell or ability that caused
 /// it to trigger": once the target is chosen the stack is the Prince's trigger
 /// with Seven of Nine's trigger above it, Seven resolves first (its draw
@@ -2010,7 +2008,7 @@ fn a_targeted_modal_trigger_faces_one_dilemma_and_its_observer_resolves_first() 
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R22 — CR 700.2b + CR 603.3c + CR 700.17 (edition effective 2026-11-06):
+/// R22 — CR 700.2b + CR 603.3c:
 /// Panharmonicon ("If an artifact or creature entering causes a triggered
 /// ability of a permanent you control to trigger, that ability triggers an
 /// additional time.") doubles Charming Prince's enters trigger into two separate
@@ -2180,7 +2178,7 @@ fn two_modal_triggers_first_targeted_each_face_a_dilemma() {
 /// • Exile target creature with power 3 or greater. • You draw two cards and
 /// you lose 2 life. • Distribute two +1/+1 counters among one or two target
 /// creatures.") cast to completion on its targeted mode faces exactly one
-/// dilemma (CR 700.17, edition effective 2026-11-06): Seven of Nine draws once
+/// dilemma: Seven of Nine draws once
 /// while the charm exiles the chosen Giant and leaves the other alone. Fails if
 /// a targeted modal spell recorded no dilemma, or one per prompt (mode plus
 /// target).
@@ -2452,7 +2450,7 @@ fn a_random_modal_trigger_with_a_targeted_mode_faces_one_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R23 — CR 700.17 + CR 603.12 + CR 700.2a: Slight Malfunction ("Choose one —
+/// R23 — CR 603.12 + CR 700.2a: Slight Malfunction ("Choose one —
 /// • Destroy target artifact. • Roll a six-sided die. When you do, Slight
 /// Malfunction deals 1 damage to each of up to X target creatures, where X is
 /// the result.") faces exactly one dilemma, when its mode is chosen at cast.
@@ -2500,7 +2498,7 @@ fn a_modal_spell_with_a_reflexive_trigger_faces_one_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R24 — CR 700.17 + CR 601.2b + CR 107.3: Heliod's Intervention ("{X}{W}{W}
+/// R24 — CR 601.2b + CR 107.3: Heliod's Intervention ("{X}{W}{W}
 /// Instant. Choose one — • Destroy X target artifacts and/or enchantments. •
 /// Target player gains twice X life.") announces X before its targets, so the
 /// chosen mode's targeting is deferred past the X announcement. The spell still
@@ -2557,7 +2555,7 @@ fn an_x_deferred_modal_spell_faces_one_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R25 — CR 700.17 + CR 603.3c + CR 115.6: Summon: Magus Sisters with no other
+/// R25 — CR 603.3c + CR 115.6: Summon: Magus Sisters with no other
 /// creature on the battlefield. "Fights up to one target creature an opponent
 /// controls" is a min-0 declaration, so with no legal opposing creature the
 /// mode is still eligible for the random draw and is placed with no target and
@@ -3498,8 +3496,8 @@ fn zero_modes_narrate_no_dilemma() {
 
 // ---------------------------------------------------------------------------
 // A caster who departs mid-announcement still owes the surviving mode
-// chooser's dilemma in the history (CR 700.17 edition effective 2026-11-06 +
-// CR 104.3a + CR 800.4a + CR 603.2). The departure is not an undone action
+// chooser's dilemma in the history (CR 104.3a + CR 800.4a + CR 603.2).
+// The departure is not an undone action
 // (CR 733.1), so the choice the surviving chooser made still occurred.
 // ---------------------------------------------------------------------------
 

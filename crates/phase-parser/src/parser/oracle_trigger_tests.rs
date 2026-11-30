@@ -18681,7 +18681,7 @@ fn trigger_you_proliferate() {
     );
 }
 
-/// CR 700.17 (edition effective 2026-11-06): "Whenever you face a dilemma" (you
+/// "Whenever you face a dilemma" (you
 /// face a dilemma as you choose one or more modes) is the generic player-action
 /// trigger for `PlayerActionKind::FaceDilemma`.
 #[test]
@@ -34454,10 +34454,9 @@ fn compound_or_create_or_sacrifice_token() {
 #[test]
 fn enters_or_specializes_splits_into_changeszone_and_specializes() {
     // The complete printed class of "When this creature enters or specializes,
-    // …" (corpus census: five cards). Digital-only Specialize is not in the
-    // Comprehensive Rules (absent from both the pinned 2026-09-25 edition and
-    // the 2026-11-06 latest edition); the split itself is the ordinary
-    // CR 603.1 + CR 603.2 reading — two independent trigger events sharing one
+    // …" (corpus census: five cards). Digital-only Specialize is absent from
+    // the pinned Comprehensive Rules. The split follows CR 603.1 + CR 603.2:
+    // two independent trigger events sharing one
     // effect. Every Oracle text below is verbatim from the card-data export.
     //
     // Pre-fix the `enter` arm of `try_parse_event` prefix-matched "enters",

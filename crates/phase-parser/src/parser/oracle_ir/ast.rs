@@ -3959,7 +3959,7 @@ pub(crate) struct ModalHeaderAst {
     /// headers (Cult of Skaro) — the game draws the mode(s). Ruling 2025-06-06
     /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
     /// random", so the controller is the mode chooser and the choice faces a
-    /// dilemma (CR 700.17, edition effective 2026-11-06). `Chosen` for all
+    /// dilemma. `Chosen` for all
     /// standard modal headers.
     pub(crate) selection: crate::types::ability::TargetSelectionMode,
     /// CR 700.2 + CR 107.3m: Dynamic max ("choose up to X —") — `Some` carries

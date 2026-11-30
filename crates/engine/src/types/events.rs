@@ -2026,8 +2026,7 @@ pub enum GameEvent {
     /// choice). It is not rules input and never matches a trigger: the
     /// trigger-visible event is `PlayerPerformedAction { FaceDilemma }`, emitted
     /// at the mode choice and excluded from the game log so this placement-time
-    /// event is the only narration of the dilemma (CR 700.17, edition effective
-    /// 2026-11-06).
+    /// event is the only narration of the dilemma.
     FaceDilemmaPlaced {
         player_id: PlayerId,
     },

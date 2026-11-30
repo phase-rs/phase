@@ -6288,7 +6288,7 @@ pub fn parse_for_each_clause_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     )
 }
 
-/// CR 700.17 (edition effective 2026-11-06): "dilemma you've faced this turn"
+/// "Dilemma you've faced this turn"
 /// (after "for each ") — the controller's faced dilemmas this turn, one per
 /// spell or ability whose modes were chosen. "This turn" is the count's own
 /// window, so it is consumed here.
