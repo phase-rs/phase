@@ -7772,8 +7772,9 @@ mod tests {
     /// once with every copy `propagate_shared_cast_context` stamped on the
     /// branches, so Slight Malfunction's "When you do" reflexive (which clones a
     /// branch's context at resolution) cannot face a second dilemma. A building-
-    /// block test on a hand-built chain; the printed-card row needs the card in the
-    /// integration fixture.
+    /// block test on a hand-built chain; the printed-card row is
+    /// `a_modal_spell_with_a_reflexive_trigger_faces_one_dilemma` in
+    /// `face_a_dilemma.rs`.
     #[test]
     fn take_mode_chooser_recursive_clears_every_branch() {
         let mut root = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
