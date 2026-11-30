@@ -50220,4 +50220,83 @@ fn damage_each_player_non_self_negative_guards_with_reach_guards() {
         "CR 608.2k + CR 701.32b: Know Naught but Fire 'it' refers to self (damage_source: None), got {:?}",
         scheme_body.effect
     );
+
+    // (g) Dance, Pathetic Marionette (ARC) — paired Scheme object-position regression guard:
+    // "When you set this scheme in motion" sets `ctx.subject = SelfRef` (not `object_pronoun_ref`),
+    // so object-position "put it onto the battlefield under your control" keeps `ParentTarget`
+    // (never `SelfRef`).
+    let marionette = parse_oracle_text(
+        "When you set this scheme in motion, each opponent reveals cards from the top of their library until they reveal a creature card. Choose one of the revealed creature cards and put it onto the battlefield under your control. Put all other cards revealed this way into their owners' graveyards.",
+        "Dance, Pathetic Marionette",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let marionette_trig = marionette
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: Dance, Pathetic Marionette SetInMotion trigger");
+    let marionette_body = marionette_trig
+        .execute
+        .as_deref()
+        .expect("Dance, Pathetic Marionette trigger body");
+    assert_no_unimplemented(marionette_body);
+    let marionette_choose = marionette_body
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette choose node");
+    let marionette_put = marionette_choose
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette 'put it' node");
+    assert!(
+        matches!(
+            marionette_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: Dance, Pathetic Marionette object-position 'put it' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        marionette_put.effect
+    );
+
+    // (h) A Premonition of Your Demise (DSC) — paired Scheme object-position regression guard:
+    // object-position "put them into your hand" must keep `ParentTarget` (never `SelfRef`).
+    let premonition = parse_oracle_text(
+        "When you set this scheme in motion, reveal the top two cards of your library and put them into your hand. When you reveal one or more nonland cards this way, this scheme deals damage equal to their total mana value to any target.",
+        "A Premonition of Your Demise",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let premonition_trig = premonition
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: A Premonition of Your Demise SetInMotion trigger");
+    let premonition_body = premonition_trig
+        .execute
+        .as_deref()
+        .expect("A Premonition of Your Demise trigger body");
+    assert_no_unimplemented(premonition_body);
+    let premonition_put = premonition_body
+        .sub_ability
+        .as_deref()
+        .expect("A Premonition of Your Demise 'put them' node");
+    assert!(
+        matches!(
+            premonition_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: A Premonition of Your Demise object-position 'put them' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        premonition_put.effect
+    );
 }

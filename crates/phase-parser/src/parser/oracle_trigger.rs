@@ -15097,6 +15097,15 @@ fn extract_trigger_subject_for_context(
     if parse_self_mana_ability_resolves_trigger(&lower).is_ok() {
         return TargetFilter::SelfRef;
     }
+    // CR 608.2k + CR 701.32b + CR 904.9: player-actor trigger heads whose direct
+    // object is the ability's own source ("Whenever you tap ~ for mana", Zhur-Taa
+    // Druid; "When you set this scheme in motion", Know Naught but Fire) set
+    // `ctx.subject = Some(SelfRef)` while leaving `ctx.object_pronoun_ref = None`,
+    // so subject-position "it deals ..." resolves to `SelfRef` (`damage_source: None`)
+    // and object-position "put it/them ..." keeps `ParentTarget`.
+    if parse_self_player_actor_trigger_head(&lower).is_ok() {
+        return TargetFilter::SelfRef;
+    }
     let after_keyword = alt((
         value((), tag::<_, _, OracleError<'_>>("whenever ")),
         value((), tag("when ")),
@@ -15478,8 +15487,10 @@ fn parse_self_cycle_trigger_head(input: &str) -> OracleResult<'_, ()> {
 
 /// CR 608.2k + CR 701.32b + CR 904.9: player-actor trigger heads whose direct
 /// object is the ability's own source ("Whenever you tap ~ for mana", Zhur-Taa
-/// Druid; "When you set this scheme in motion", Know Naught but Fire). A bare
-/// "it" in the effect body refers to the ability's own source (`SelfRef`).
+/// Druid; "When you set this scheme in motion", Know Naught but Fire). Setting
+/// `ctx.subject = SelfRef` (not `ctx.object_pronoun_ref`) binds subject-position
+/// "it" (`resolve_it_pronoun`) to `SelfRef` while preserving `ParentTarget` for
+/// object-position "put it/them" (`resolve_pronoun_target`) on Schemes.
 fn parse_self_player_actor_trigger_head(input: &str) -> OracleResult<'_, ()> {
     let self_tap_for_mana = (
         tag("you tap "),
@@ -15517,12 +15528,6 @@ fn trigger_object_pronoun_ref_for_condition(
     let lower = condition_text.to_lowercase();
     // CR 608.2k + CR 702.29c: "it" refers to the card named by the cycle trigger.
     if parse_self_cycle_trigger_head(&lower).is_ok() {
-        return Some(TargetFilter::SelfRef);
-    }
-    // CR 608.2k + CR 701.32b: "it" refers to the ability's own source when a
-    // player-actor trigger head names self directly (Zhur-Taa Druid, Know
-    // Naught but Fire).
-    if parse_self_player_actor_trigger_head(&lower).is_ok() {
         return Some(TargetFilter::SelfRef);
     }
 

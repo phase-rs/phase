@@ -44497,7 +44497,8 @@ impl GameState {
                     referenced_lki.insert(ObjectIncarnationRef::of(*object_id, incarnation));
                 }
             }
-            // CR 400.7 + CR 608.2h: tap, turn-face-up, and damage events name specific
+            // CR 400.7 + CR 608.2h: tap, turn-face-up, spell-cast (`cast_incarnation`,
+            // e.g. Sorcerer Class / Eshki, Temur's Roar), and damage events name specific
             // incarnations; pending triggers still read their full departure
             // snapshots, not the latest history for a new object with the same id.
             if let GameEvent::PermanentTapped {
@@ -44508,6 +44509,11 @@ impl GameState {
             | GameEvent::TurnedFaceUp {
                 object_id: source_id,
                 incarnation: Some(incarnation),
+            }
+            | GameEvent::SpellCast {
+                object_id: source_id,
+                cast_incarnation: Some(incarnation),
+                ..
             }
             | GameEvent::DamageDealt {
                 source_id,
@@ -65025,6 +65031,131 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         };
         source_incarnations.clear();
         assert!(empty.normalize_for_loop().lki_by_incarnation.is_empty());
+    }
+
+    /// CR 400.7 + CR 608.2h: stamped `SpellCast` (`cast_incarnation`) and `TurnedFaceUp`
+    /// (`incarnation`) trigger events on the stack retain their exact `lki_by_incarnation`
+    /// snapshots across `normalize_for_loop()`, while unreferenced history entries are pruned.
+    #[test]
+    fn normalize_for_loop_retains_spell_cast_and_turned_face_up_lki() {
+        let make_state = |event_kind: &str, live: u64, named: u64| {
+            let (mut state, x) = records_naming(live, &[]);
+            let mut selected = state.objects[&x].snapshot_public_characteristics();
+            selected.controller = PlayerId(1);
+            selected.power = Some(5);
+            selected.toughness = Some(4);
+            let mut unreferenced = selected.clone();
+            unreferenced.controller = PlayerId(0);
+            unreferenced.power = Some(9);
+            let newer = live - 1;
+            assert_ne!(
+                named, newer,
+                "reach: selected and unreferenced incarnations differ"
+            );
+            let history = state.lki_by_incarnation.entry(x).or_default();
+            history.insert(named, selected.clone());
+            history.insert(newer, unreferenced.clone());
+            state.lki_cache.insert(x, unreferenced);
+
+            let event = match event_kind {
+                "spell_cast" => GameEvent::SpellCast {
+                    card_id: CardId(60),
+                    controller: PlayerId(1),
+                    object_id: x,
+                    cast_mana_value: Some(4),
+                    cast_mana_spent: Some(4),
+                    cast_incarnation: Some(named),
+                },
+                "turned_face_up" => GameEvent::TurnedFaceUp {
+                    object_id: x,
+                    incarnation: Some(named),
+                },
+                other => unreachable!("unexpected event kind: {other}"),
+            };
+            push_trigger(&mut state, x, draw_one(x), Some(event));
+            (state, x, selected)
+        };
+
+        for event_kind in ["spell_cast", "turned_face_up"] {
+            let (stale, x, selected) = make_state(event_kind, 4, 2);
+            let (later, _, _) = make_state(event_kind, 92, 90);
+            assert_ne!(
+                stale, later,
+                "reach: raw {event_kind} histories use different minted stamps"
+            );
+            assert!(
+                normalized_equal(&stale, &later),
+                "{event_kind} selected snapshot must survive later-mint equivalence"
+            );
+
+            let normalized = stale.normalize_for_loop();
+            let StackEntryKind::TriggeredAbility {
+                trigger_event: Some(event),
+                ..
+            } = &normalized.stack[0].kind
+            else {
+                panic!("normalization must preserve the {event_kind} trigger event");
+            };
+            let stamp = match event {
+                GameEvent::SpellCast {
+                    object_id,
+                    cast_incarnation: Some(stamp),
+                    ..
+                } if event_kind == "spell_cast" => {
+                    assert_eq!(*object_id, x);
+                    *stamp
+                }
+                GameEvent::TurnedFaceUp {
+                    object_id,
+                    incarnation: Some(stamp),
+                } if event_kind == "turned_face_up" => {
+                    assert_eq!(*object_id, x);
+                    *stamp
+                }
+                other => panic!("unexpected normalized {event_kind} event: {other:?}"),
+            };
+            assert_ne!(stamp, normalized.objects[&x].incarnation);
+            let history = normalized
+                .lki_by_incarnation
+                .get(&x)
+                .unwrap_or_else(|| panic!("{event_kind}-selected history must survive pruning"));
+            assert_eq!(
+                history.len(),
+                1,
+                "unreferenced newer history for {event_kind} must be pruned"
+            );
+            assert_eq!(
+                history.get(&stamp),
+                Some(&selected),
+                "the exact {event_kind} snapshot must survive normalization"
+            );
+            assert!(loop_states_equal(
+                &normalized,
+                &normalized.normalize_for_loop()
+            ));
+
+            // Negative reach-guard: when the trigger event carries no incarnation pin,
+            // neither snapshot is referenced and `lki_by_incarnation` is pruned empty.
+            let mut unpinned = stale.clone();
+            match &mut unpinned.stack[0].kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event:
+                        Some(GameEvent::SpellCast {
+                            cast_incarnation, ..
+                        }),
+                    ..
+                } => *cast_incarnation = None,
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::TurnedFaceUp { incarnation, .. }),
+                    ..
+                } => *incarnation = None,
+                _ => unreachable!("the fixture has one {event_kind} trigger"),
+            }
+            assert!(
+                unpinned.normalize_for_loop().lki_by_incarnation.is_empty(),
+                "unpinned {event_kind} must prune all unreferenced lki_by_incarnation entries"
+            );
+        }
     }
 
     // Controlled selected-snapshot fixtures: only the departed damage source's
