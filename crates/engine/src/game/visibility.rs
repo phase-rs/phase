@@ -3284,6 +3284,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     frozen.identity.object_id = ObjectId(0);
                 }
             }
+        } else if let crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+            placement: Some(placement),
+            ..
+        } = &mut pending.phase
+        {
+            placement
+                .survivors
+                .retain(|(searcher, _)| can_view_scoped_search_private(*searcher));
         }
     }
     // CR 101.4 + CR 701.20a: player-scoped hand-reveal selections remain
@@ -8903,11 +8911,38 @@ mod tests {
                 4,
                 Box::new(|state: &mut GameState| {
                     state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        completion: Default::default(),
                         ability: effect(),
                         phase: ScopedLibrarySearchPhase::Delivering {
+                            placement: None,
                             search_keys: vec![owner],
                         },
                         after_scope: Some(effect()),
+                    });
+                }),
+            ),
+            (
+                "pending_scoped_library_search with placement",
+                "/pending_scoped_library_search/".to_string(),
+                2,
+                Box::new(|state: &mut GameState| {
+                    use crate::types::ability::LibraryPosition;
+                    use crate::types::game_state::{
+                        ScopedLibrarySearchCompletion, ScopedShufflePlacement,
+                    };
+                    state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        ability: effect(),
+                        completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                            position: LibraryPosition::Top,
+                        },
+                        phase: ScopedLibrarySearchPhase::Delivering {
+                            search_keys: vec![owner],
+                            placement: Some(ScopedShufflePlacement {
+                                position: LibraryPosition::Top,
+                                survivors: vec![(owner, ObjectIncarnationRef::of(paid, 0))],
+                            }),
+                        },
+                        after_scope: None,
                     });
                 }),
             ),
@@ -11224,6 +11259,7 @@ mod tests {
         );
         let source_id = ObjectId(99);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
                     name: "test scoped search".to_string(),
@@ -11314,6 +11350,86 @@ mod tests {
     }
 
     #[test]
+    fn scoped_shuffle_placement_projection_omits_hidden_rows_and_roundtrips() {
+        use crate::types::ability::LibraryPosition;
+        use crate::types::game_state::{
+            ScopedLibrarySearchCompletion, ScopedLibrarySearchPhase, ScopedShufflePlacement,
+        };
+        let mut state = GameState::new(FormatConfig::free_for_all(), 4, 42);
+        let observer = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let latched_controller = PlayerId(3);
+        let survivors: Vec<_> = [(p1, vec![p1, latched_controller]), (p2, vec![p2])]
+            .into_iter()
+            .map(|(searcher, audience)| {
+                let id = create_object(
+                    &mut state,
+                    CardId(1),
+                    searcher,
+                    "Private find".into(),
+                    Zone::Library,
+                );
+                let identity = ObjectIncarnationRef::from_object(&state.objects[&id]);
+                state.active_library_searches.insert(
+                    ActiveLibrarySearch::try_new(
+                        searcher,
+                        searcher,
+                        Some(searcher),
+                        audience,
+                        vec![(searcher, Zone::Library, identity)],
+                    )
+                    .unwrap(),
+                );
+                (searcher, identity)
+            })
+            .collect();
+        assert_eq!(survivors[0].1.incarnation, survivors[1].1.incarnation);
+        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            ability: Box::new(ResolvedAbility::new(
+                Effect::Shuffle {
+                    target: TargetFilter::Controller,
+                },
+                Vec::new(),
+                ObjectId(99),
+                observer,
+            )),
+            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                position: LibraryPosition::Top,
+            },
+            phase: ScopedLibrarySearchPhase::Delivering {
+                search_keys: vec![p1, p2],
+                placement: Some(ScopedShufflePlacement {
+                    position: LibraryPosition::Top,
+                    survivors: survivors.clone(),
+                }),
+            },
+            after_scope: None,
+        });
+
+        for (viewer, expected) in [
+            (observer, &survivors[..0]),
+            (p1, &survivors[..1]),
+            (latched_controller, &survivors[..1]),
+            (p2, &survivors[1..]),
+        ] {
+            let view = filter_state_for_viewer(&state, viewer);
+            let restored: GameState =
+                serde_json::from_value(serde_json::to_value(&view).unwrap()).unwrap();
+            for projected in [view, restored] {
+                let ScopedLibrarySearchPhase::Delivering {
+                    placement: Some(placement),
+                    ..
+                } = projected.pending_scoped_library_search.unwrap().phase
+                else {
+                    panic!("the viewer must retain the delivery phase");
+                };
+                assert_eq!(placement.survivors, expected);
+            }
+        }
+    }
+
+    #[test]
     fn scoped_hidden_search_uses_latched_audience_after_live_control_changes() {
         let p0 = PlayerId(0);
         let latched_controller = PlayerId(1);
@@ -11349,6 +11465,7 @@ mod tests {
         state.active_player = p0;
         state.turn_decision_controller = Some(live_controller);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
                     name: "latched scoped search test".to_string(),

@@ -2,16 +2,18 @@ use crate::game::effects::{resolve_ability_chain, search_library};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, PlayerFilter, ResolvedAbility, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter,
+    Effect, EffectError, EffectKind, LibraryPosition, PlayerFilter, ResolvedAbility,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter,
 };
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, BatchCompletion, GameState, LibrarySearchDeliveryResume,
-    PendingScopedLibrarySearch, ScopedLibrarySearchPhase, WaitingFor,
+    PendingScopedLibrarySearch, ScopedLibrarySearchCompletion, ScopedLibrarySearchPhase,
+    ScopedShufflePlacement, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
+use crate::types::proposed_event::SearchFoundDisposition;
 use crate::types::zones::Zone;
 
 /// CR 101.4 + CR 701.23i: A scoped self-library search can use the simultaneous
@@ -212,6 +214,7 @@ pub(crate) fn start(
         }
     };
     let pending = PendingScopedLibrarySearch {
+        completion: Default::default(),
         ability: Box::new(ability.clone()),
         phase,
         after_scope,
@@ -739,20 +742,26 @@ fn deliver_collected_cards(
         .as_ref()
         .expect("completion requires pending scoped search")
         .clone();
-    let change = pending
-        .ability
-        .sub_ability
-        .as_ref()
-        .expect("simultaneous scoped search requires a delivery child");
-    let Effect::ChangeZone {
-        destination,
-        enter_tapped,
-        ..
-    } = change.effect
-    else {
-        return Err(EffectError::InvalidParam(
-            "Scoped search delivery child must be ChangeZone".to_string(),
-        ));
+    let delivery = match &pending.completion {
+        ScopedLibrarySearchCompletion::Deliver => {
+            let change = pending
+                .ability
+                .sub_ability
+                .as_ref()
+                .expect("simultaneous scoped search requires a delivery child");
+            let Effect::ChangeZone {
+                destination,
+                enter_tapped,
+                ..
+            } = change.effect
+            else {
+                return Err(EffectError::InvalidParam(
+                    "Scoped search delivery child must be ChangeZone".to_string(),
+                ));
+            };
+            Some((destination, enter_tapped))
+        }
+        ScopedLibrarySearchCompletion::ShuffleThenPlace { .. } => None,
     };
     let ScopedLibrarySearchPhase::CollectSelections {
         selections,
@@ -785,6 +794,12 @@ fn deliver_collected_cards(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    let placement = match pending.completion {
+        ScopedLibrarySearchCompletion::Deliver => None,
+        ScopedLibrarySearchCompletion::ShuffleThenPlace { position } => Some(
+            scoped_shuffle_placement(position, selections, frozen_dispositions),
+        ),
+    };
     let mut grants = Vec::new();
     let requests = normalized
         .into_iter()
@@ -794,10 +809,11 @@ fn deliver_collected_cards(
                 return None;
             }
             let (move_destination, source_id, performed_by) = match frozen.disposition {
-                crate::types::proposed_event::SearchFoundDisposition::Original => {
+                SearchFoundDisposition::Original => {
+                    let (destination, _) = delivery?;
                     (destination, pending.ability.source_id, None)
                 }
-                crate::types::proposed_event::SearchFoundDisposition::Modified(disposition) => {
+                SearchFoundDisposition::Modified(disposition) => {
                     if let Some(grant) = disposition.grant {
                         grants.push((frozen.identity, grant));
                     }
@@ -817,7 +833,9 @@ fn deliver_collected_cards(
                         performed_by,
                         ownership_actor: None,
                     });
-            request.mods.enter_tapped = enter_tapped;
+            if let Some((_, enter_tapped)) = delivery {
+                request.mods.enter_tapped = enter_tapped;
+            }
             Some(request)
         })
         .collect();
@@ -866,7 +884,8 @@ fn deliver_collected_cards(
         .as_mut()
         .expect("scoped pending survives until delivery completion")
         .phase = ScopedLibrarySearchPhase::Delivering {
-        search_keys: search_keys.clone(),
+        search_keys,
+        placement,
     };
     match zone_pipeline::move_objects_simultaneously_then(state, requests, Some(completion), events)
     {
@@ -877,15 +896,93 @@ fn deliver_collected_cards(
     }
 }
 
+fn scoped_shuffle_placement(
+    position: LibraryPosition,
+    selections: &[(PlayerId, Vec<ObjectIncarnationRef>)],
+    frozen_dispositions: &[crate::types::game_state::FrozenScopedSearchFoundDisposition],
+) -> ScopedShufflePlacement {
+    let survivors = frozen_dispositions
+        .iter()
+        .filter(|row| {
+            matches!(row.disposition, SearchFoundDisposition::Original)
+                && selections.iter().any(|(searcher, identities)| {
+                    *searcher == row.searcher && identities.contains(&row.identity)
+                })
+        })
+        .map(|row| (row.searcher, row.identity))
+        .collect();
+    ScopedShufflePlacement {
+        position,
+        survivors,
+    }
+}
+
+fn is_live_placement_survivor(
+    state: &GameState,
+    searcher: PlayerId,
+    identity: ObjectIncarnationRef,
+) -> bool {
+    state
+        .objects
+        .get(&identity.object_id)
+        .is_some_and(|object| {
+            object.incarnation == identity.incarnation
+                && object.zone == Zone::Library
+                && object.owner == searcher
+                && state.library_of(searcher).contains(&identity.object_id)
+        })
+}
+
+/// CR 101.4 + CR 701.24b: Shuffle each participating library except its
+/// surviving found card, then place the survivors within their own libraries.
+pub(crate) fn shuffle_then_place(
+    state: &mut GameState,
+    search_keys: &[PlayerId],
+    placement: ScopedShufflePlacement,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let participants: Vec<_> = crate::game::players::apnap_order(state)
+        .into_iter()
+        .filter(|searcher| search_keys.contains(searcher))
+        .collect();
+    for &searcher in &participants {
+        if super::shuffle::library_shuffle_is_suppressed(state, searcher) {
+            continue;
+        }
+        let excluded = placement
+            .survivors
+            .iter()
+            .find(|(player, identity)| {
+                *player == searcher && is_live_placement_survivor(state, searcher, *identity)
+            })
+            .map(|(_, identity)| identity.object_id);
+        crate::game::library::resolve_and_apply_library_shuffle_excluding(
+            state,
+            searcher,
+            excluded.as_slice(),
+            events,
+        )
+        .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
+    }
+    for (searcher, identity) in placement.survivors {
+        if participants.contains(&searcher) && is_live_placement_survivor(state, searcher, identity)
+        {
+            zone_pipeline::place_within_own_library(state, identity, &placement.position, events);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn finish_delivery_tail(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
+    kind: EffectKind,
     after_scope: Option<Box<ResolvedAbility>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     events.push(GameEvent::EffectResolved {
-        kind: EffectKind::ChangeZone,
+        kind,
         source_id,
         subject: None,
     });
@@ -1495,6 +1592,7 @@ mod tests {
                 })
                 .collect();
             PendingScopedLibrarySearch {
+                completion: Default::default(),
                 ability: Box::new(ability),
                 phase: ScopedLibrarySearchPhase::CollectSelections {
                     prepared_choices: Vec::new(),
@@ -1632,12 +1730,279 @@ mod tests {
         ));
     }
 
+    fn staged_shuffle_placement() -> (
+        GameState,
+        BatchCompletion,
+        Vec<(PlayerId, ObjectIncarnationRef)>,
+    ) {
+        let (mut state, mut ability, _) = three_player_scoped_search(false);
+        ability.controller = PlayerId(0);
+        let survivors: Vec<_> = [PlayerId(1), PlayerId(2)]
+            .into_iter()
+            .map(|searcher| {
+                let found = create_object(
+                    &mut state,
+                    CardId(100),
+                    searcher,
+                    "Found card".into(),
+                    Zone::Library,
+                );
+                (
+                    searcher,
+                    ObjectIncarnationRef::from_object(&state.objects[&found]),
+                )
+            })
+            .collect();
+        let search_keys = vec![PlayerId(2), PlayerId(1)];
+        let resume = BatchCompletion::LibrarySearchDeliverySettled {
+            resume: LibrarySearchDeliveryResume::Scoped {
+                player: ability.controller,
+                source_id: ability.source_id,
+                search_keys: search_keys.clone(),
+                grants: Vec::new(),
+                after_scope: None,
+            },
+        };
+        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            ability: Box::new(ability),
+            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                position: LibraryPosition::Top,
+            },
+            phase: ScopedLibrarySearchPhase::Delivering {
+                search_keys,
+                placement: Some(ScopedShufflePlacement {
+                    position: LibraryPosition::Top,
+                    survivors: survivors.clone(),
+                }),
+            },
+            after_scope: None,
+        });
+        (state, resume, survivors)
+    }
+
+    #[test]
+    fn scoped_shuffle_placement_resume_finishes_once_with_or_without_suppression() {
+        for suppressed in [false, true] {
+            let (mut state, resume, survivors) = staged_shuffle_placement();
+            if suppressed {
+                use crate::types::ability::{ControllerRef, StaticDefinition, TypedFilter};
+                use crate::types::statics::StaticMode;
+                let source = create_object(
+                    &mut state,
+                    CardId(101),
+                    PlayerId(1),
+                    "Staged prohibition".into(),
+                    Zone::Battlefield,
+                );
+                state
+                    .objects
+                    .get_mut(&source)
+                    .unwrap()
+                    .static_definitions
+                    .push(
+                        StaticDefinition::new(StaticMode::Other("CantShuffle".into())).affected(
+                            TargetFilter::Typed(
+                                TypedFilter::default().controller(ControllerRef::You),
+                            ),
+                        ),
+                    );
+            }
+            for (searcher, identity) in &survivors {
+                assert_ne!(
+                    state.library_of(*searcher).front(),
+                    Some(&identity.object_id)
+                );
+            }
+
+            let source_id = state
+                .pending_scoped_library_search
+                .as_ref()
+                .unwrap()
+                .ability
+                .source_id;
+            let mut events = Vec::new();
+            assert!(matches!(
+                crate::game::engine_resolution_choices::run_batch_completion(
+                    &mut state,
+                    resume,
+                    &mut events
+                ),
+                BatchMoveResult::Done
+            ));
+            let event_players: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::PlayerPerformedAction {
+                        player_id,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    } => Some(*player_id),
+                    _ => None,
+                })
+                .collect();
+            let receipts: Vec<_> = state
+                .resolved_rules_journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(
+                        crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(
+                            receipt,
+                        ),
+                    ) => Some((receipt.player, receipt.excluded.as_slice())),
+                    _ => None,
+                })
+                .collect();
+            let expected = if suppressed {
+                &survivors[1..]
+            } else {
+                &survivors[..]
+            };
+            assert_eq!(
+                event_players,
+                expected
+                    .iter()
+                    .map(|(player, _)| *player)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                receipts,
+                expected
+                    .iter()
+                    .map(|(player, identity)| (*player, std::slice::from_ref(&identity.object_id)))
+                    .collect::<Vec<_>>()
+            );
+            for (searcher, identity) in survivors {
+                assert_eq!(
+                    state.library_of(searcher).front(),
+                    Some(&identity.object_id)
+                );
+            }
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, GameEvent::EffectResolved {
+                kind: EffectKind::PutAtLibraryPosition, source_id: id, ..
+            } if *id == source_id))
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(0)
+                }
+            ));
+            assert!(state.pending_scoped_library_search.is_none());
+            assert!(state.active_batch_delivery().is_none());
+        }
+    }
+
+    #[test]
+    fn scoped_shuffle_placement_construction_keeps_only_original_found_survivors() {
+        use crate::types::game_state::FrozenScopedSearchFoundDisposition;
+        use crate::types::proposed_event::BoundSearchFoundDisposition;
+
+        let (_, _, survivors) = staged_shuffle_placement();
+        let modified = SearchFoundDisposition::Modified(BoundSearchFoundDisposition {
+            destination: Zone::Exile,
+            source: ObjectIncarnationRef::of(ObjectId(900), 0),
+            grant: None,
+            actor: Default::default(),
+        });
+        let selections = vec![
+            (survivors[0].0, vec![survivors[0].1]),
+            (survivors[1].0, vec![]),
+        ];
+        let mut frozen = vec![
+            FrozenScopedSearchFoundDisposition {
+                searcher: survivors[0].0,
+                identity: survivors[0].1,
+                disposition: SearchFoundDisposition::Original,
+            },
+            FrozenScopedSearchFoundDisposition {
+                searcher: survivors[1].0,
+                identity: survivors[1].1,
+                disposition: modified.clone(),
+            },
+        ];
+        assert_eq!(
+            scoped_shuffle_placement(LibraryPosition::Top, &selections, &frozen).survivors,
+            survivors[..1]
+        );
+
+        frozen[0].disposition = modified;
+        let empty_selections = vec![(survivors[0].0, vec![]), (survivors[1].0, vec![])];
+        assert!(
+            scoped_shuffle_placement(LibraryPosition::Top, &empty_selections, &frozen)
+                .survivors
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn scoped_shuffle_placement_restore_validates_survivors_and_completion() {
+        let (state, _, survivors) = staged_shuffle_placement();
+        let pending = state.pending_scoped_library_search.unwrap();
+        let wire = serde_json::to_value(&pending).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PendingScopedLibrarySearch>(wire.clone()).unwrap(),
+            pending
+        );
+        for rows in [
+            vec![survivors[0], (survivors[0].0, survivors[1].1)],
+            vec![(PlayerId(0), survivors[0].1)],
+            vec![survivors[0], (survivors[1].0, survivors[0].1)],
+        ] {
+            let mut invalid = wire.clone();
+            invalid["phase"]["placement"]["survivors"] = serde_json::to_value(rows).unwrap();
+            assert!(serde_json::from_value::<PendingScopedLibrarySearch>(invalid).is_err());
+        }
+
+        let mut legacy = wire.clone();
+        legacy.as_object_mut().unwrap().remove("completion");
+        assert!(serde_json::from_value::<PendingScopedLibrarySearch>(legacy.clone()).is_err());
+        let mut without_placement = wire;
+        without_placement["phase"]
+            .as_object_mut()
+            .unwrap()
+            .remove("placement");
+        assert!(serde_json::from_value::<PendingScopedLibrarySearch>(without_placement).is_err());
+        legacy["phase"].as_object_mut().unwrap().remove("placement");
+        let restored =
+            serde_json::from_value::<PendingScopedLibrarySearch>(legacy.clone()).unwrap();
+        assert_eq!(restored.completion, ScopedLibrarySearchCompletion::Deliver);
+        assert!(matches!(
+            restored.phase,
+            ScopedLibrarySearchPhase::Delivering {
+                placement: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(restored).unwrap(), legacy);
+
+        let mut collecting = legacy;
+        collecting["phase"] = serde_json::json!({
+            "type": "collect_acceptance",
+            "remaining_players": [],
+            "accepted_players": [],
+            "acceptance_authorities": [],
+            "current_player": null
+        });
+        let restored =
+            serde_json::from_value::<PendingScopedLibrarySearch>(collecting.clone()).unwrap();
+        assert_eq!(restored.completion, ScopedLibrarySearchCompletion::Deliver);
+        assert_eq!(serde_json::to_value(restored).unwrap(), collecting);
+    }
+
     #[test]
     fn scoped_phase_deserialization_rejects_duplicate_delivery_keys() {
         let (_state, ability, _cards) = three_player_scoped_search(false);
         let pending = PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ability),
             phase: ScopedLibrarySearchPhase::Delivering {
+                placement: None,
                 search_keys: vec![PlayerId(0)],
             },
             after_scope: None,
@@ -1817,6 +2182,7 @@ mod tests {
         .sub_ability(delivery);
         let identity = ObjectIncarnationRef::from_object(&state.objects[&shared]);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
                 prepared_choices: Vec::new(),
@@ -1910,6 +2276,7 @@ mod tests {
                     .destination_zone(Zone::Hand),
             );
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
                 prepared_choices: Vec::new(),
@@ -2058,6 +2425,7 @@ mod tests {
                     .destination_zone(Zone::Exile),
             );
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
                 prepared_choices: Vec::new(),
