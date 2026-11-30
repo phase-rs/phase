@@ -646,16 +646,7 @@ fn pass(runner: &mut GameRunner) {
 #[test]
 fn a_ring_bearer_that_leaves_before_its_activation_resolves_cannot_destroy_a_wraith() {
     let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PostCombatMain);
-    scenario.with_mana_pool(
-        P1,
-        mana(&[
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Blue,
-            ManaType::Red,
-        ]),
-    );
+    scenario.at_phase(Phase::PreCombatMain);
     let lord = add_lord(&mut scenario, P0);
     let assassin = scenario
         .add_creature_from_oracle(P1, "Royal Assassin", 1, 1, ROYAL_ASSASSIN_ORACLE)
@@ -676,8 +667,41 @@ fn a_ring_bearer_that_leaves_before_its_activation_resolves_cannot_destroy_a_wra
         .id();
     scenario.add_card_to_library_top(P1, "Island");
     let mut runner = scenario.build();
-    // Fixture: Lord of the Nazgûl attacked this turn and stays tapped.
-    runner.state_mut().objects.get_mut(&lord).unwrap().tapped = true;
+
+    // P0 attacks with Lord of the Nazgûl, which stays tapped (it has no vigilance).
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(lord, AttackTarget::Player(P1))])
+        .expect("Lord of the Nazgûl attacks");
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .declare_blockers(&[])
+                    .expect("P1 declares no blockers");
+            }
+            WaitingFor::Priority { .. } if runner.state().phase == Phase::PostCombatMain => break,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass through combat");
+            }
+            other => panic!("unexpected prompt during combat: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(
+        runner.state().objects[&lord].tapped,
+        "reach guard: Lord attacked"
+    );
+    // Fixture: P1's mana for the two responses (mana empties between steps,
+    // CR 106.4, so it is added in the postcombat main phase).
+    for unit in mana(&[
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Blue,
+        ManaType::Red,
+    ]) {
+        runner.state_mut().players[1].mana_pool.add(unit);
+    }
 
     // P0 passes; P1 activates Royal Assassin at Lord while the Assassin is no
     // Ring-bearer, so the target is legal (CR 601.2c).
@@ -706,6 +730,9 @@ fn a_ring_bearer_that_leaves_before_its_activation_resolves_cannot_destroy_a_wra
         1,
         "reach guard: the activation is on the stack"
     );
+    let activation = runner.state().stack[0].ability().expect("the activation");
+    assert_eq!(activation.source_id, assassin);
+    assert_eq!(activation.targets, vec![TargetRef::Object(lord)]);
 
     // In response, Dreadful as the Storm makes the tapped Assassin P1's Ring-bearer.
     runner.cast(dreadful).target_objects(&[lord]).commit();

@@ -379,10 +379,12 @@ pub fn player_is_legal_target(
 /// that put it on the stack: live while it is still that object, otherwise its
 /// last known information as it left (a dies trigger's source, which may have
 /// been a Ring-bearer). An activated ability reads the incarnation that
-/// activated it the same way, so a source that left before the resolution
-/// recheck answers from its exit snapshot (Royal Assassin chosen as a
-/// Ring-bearer, then killed in response). A source with no recorded epoch, or
-/// one that left a zone that records no last known information, is read live.
+/// activated it the same way (its announcement epoch, taken before costs), so
+/// a source that left before the resolution recheck answers from its exit
+/// snapshot (Royal Assassin chosen as a Ring-bearer, then killed in response).
+/// Anything else (a spell, a delayed or sourceless ability such as a one-time
+/// boon) and a source that left a zone that records no last known
+/// information are read live.
 fn source_projection_characteristics<'a>(
     state: &'a GameState,
     target_ctx: &'a super::filter::FilterContext,
@@ -408,11 +410,7 @@ fn source_projection_characteristics<'a>(
         None => {
             let activated = target_ctx
                 .ability
-                .and_then(|ability| {
-                    ability
-                        .announced_source_incarnation
-                        .or(ability.source_incarnation)
-                })
+                .and_then(|ability| ability.announced_source_incarnation)
                 .map(|incarnation| {
                     crate::game::keywords::protection_source(
                         state,
