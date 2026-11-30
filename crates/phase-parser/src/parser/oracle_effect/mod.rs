@@ -54261,9 +54261,10 @@ fn parse_effect_chain_ir_body(
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
         // incarnation it was activated from (Frenetic Sliver, Durkwood Tracker).
-        // Admitted only for the first instruction of an ability-root activated
-        // chain: no earlier instruction of this resolution can have moved the
-        // source there, so the activation-epoch reading is exact.
+        // Admitted only for the first instruction of a fresh `Activated` body
+        // (in printed cards, an ability root): there no earlier instruction of
+        // this resolution can have moved the source, so the activation-epoch
+        // reading is exact.
         // `enclosing_damage_context == None` marks a fresh body: printed and
         // granted activated abilities, and also die-table rows, mana-spend trigger
         // bodies and the cost-text fallback, none of which opens with a
