@@ -2057,6 +2057,62 @@ fn split_rest_pile_or_park(
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
 
+/// CR 701.20e + CR 608.2c: raise a Dig's second keep as a fresh `DigChoice`
+/// over the REMAINDER the first keep left. The remainder pile is fixed (the
+/// kept cards finished leaving before the completion ran); the second
+/// keep's precomputed selectables are intersected with it, and the rest
+/// parameters ride along unchanged so the second prompt's own completion
+/// routes the final rest pile, clears markers, publishes the keep UNION,
+/// and drains the continuation. Its `second_keep` is consumed (`None`),
+/// so the prompts terminate.
+#[allow(clippy::too_many_arguments)]
+fn raise_second_dig_keep_choice(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    source_id: Option<ObjectId>,
+    remainder: Vec<ObjectId>,
+    rest_destination: Zone,
+    rest_remainder: crate::types::ability::DigRestRemainder,
+    rest_order: DigRestOrder,
+    rest_split_top_count: Option<usize>,
+    pending: crate::types::game_state::DigSecondKeepPrompt,
+) -> crate::game::zone_pipeline::BatchMoveResult {
+    let selectable: Vec<ObjectId> = pending
+        .selectable_cards
+        .iter()
+        .filter(|id| remainder.contains(id))
+        .copied()
+        .collect();
+    // CR 609.3 + CR 101.3: clamp like the first prompt — a short remainder
+    // keeps as many as possible (the unbounded `u32::MAX` sentinel keeps
+    // all), never softlocking on an unsatisfiable count.
+    let keep_count = if pending.keep_count == u32::MAX as usize {
+        selectable.len()
+    } else {
+        pending.keep_count.min(selectable.len())
+    };
+    state.waiting_for = WaitingFor::DigChoice {
+        player,
+        library_owner: pending.library_owner,
+        cards: remainder,
+        keep_count,
+        up_to: pending.up_to,
+        selectable_cards: selectable,
+        kept_destination: pending.destination,
+        rest_destination: Some(rest_destination),
+        rest_remainder,
+        rest_split_top_count,
+        rest_order,
+        source_id,
+        enter_tapped: pending.enter_tapped,
+        enters_attacking: pending.enters_attacking,
+        enter_with_counters: pending.enter_with_counters,
+        second_keep: None,
+        prior_kept: pending.prior_kept,
+    };
+    crate::game::zone_pipeline::BatchMoveResult::Done
+}
+
 /// CR 401.2 + CR 401.4 + CR 608.2c: Validate a `DigRestSplitChoice` response.
 ///
 /// The pile is fixed and every card in it is going back into the SAME library,
@@ -3287,6 +3343,7 @@ pub(super) fn handle_resolution_choice(
                             kept_delivery: Default::default(),
                             continuation_targets: Vec::new(),
                             rest_delivery: Default::default(),
+                            second_keep: None,
                         },
                     );
                     return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -3593,6 +3650,7 @@ pub(super) fn handle_resolution_choice(
                                     continuation_targets: Vec::new(),
                                     rest_delivery: Default::default(),
                                     rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                                    second_keep: None,
                                 },
                             );
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -3692,6 +3750,7 @@ pub(super) fn handle_resolution_choice(
                     continuation_targets: Vec::new(),
                     rest_delivery: Default::default(),
                     rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                    second_keep: None,
                 }),
                 events,
             ) {
@@ -4012,6 +4071,7 @@ pub(super) fn handle_resolution_choice(
                 kept_delivery: Default::default(),
                 continuation_targets: Vec::new(),
                 rest_delivery: Default::default(),
+                second_keep: None,
             };
             effects::reveal_until::move_rest_then(
                 state,
@@ -5543,6 +5603,9 @@ pub(super) fn handle_resolution_choice(
                 rest_order,
                 enter_tapped,
                 enters_attacking,
+                enter_with_counters,
+                second_keep,
+                prior_kept,
                 source_id: dig_source_id,
                 ..
             },
@@ -5720,6 +5783,7 @@ pub(super) fn handle_resolution_choice(
                                     kept_delivery: Default::default(),
                                     continuation_targets: Vec::new(),
                                     rest_delivery: Default::default(),
+                                    second_keep: None,
                                 },
                             );
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -5764,9 +5828,17 @@ pub(super) fn handle_resolution_choice(
                             Some(crate::types::ability::ThisWayCause::PutIntoGraveyard),
                         )
                     } else if kept.is_empty() {
-                        (Vec::new(), None)
+                        // CR 608.2c: on a second prompt (`prior_kept` non-empty)
+                        // an all-declined selection still publishes the first
+                        // keep — the effect kept those cards.
+                        (prior_kept.clone(), None)
                     } else {
-                        (kept.clone(), None)
+                        // CR 608.2c: on a second prompt the kept tracked set is
+                        // the UNION of both keeps (disjoint by construction:
+                        // the second prompt selects from the remainder).
+                        let mut set = prior_kept.clone();
+                        set.extend(kept.iter().copied());
+                        (set, None)
                     };
                 let defer_rest_routing = state.active_ability_continuation().is_some_and(|cont| {
                     dig_continuation_needs_full_looked_at_tracked_set(&cont.chain)
@@ -5796,10 +5868,23 @@ pub(super) fn handle_resolution_choice(
                             request.mods.enter_tapped =
                                 crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped);
                             request.mods.enters_attacking = enters_attacking;
+                            // CR 122.6 + CR 614.1c: entry counters ride the
+                            // battlefield entry only — a keep routed elsewhere
+                            // never carries them (the parser only reads the
+                            // tail on battlefield keeps).
+                            request.mods.enter_with_counters = enter_with_counters.clone();
                         }
                         request
                     })
                     .collect();
+                // CR 701.20e + CR 608.2c: a pending second keep rides the kept
+                // delivery into the completion, stamped with this prompt's
+                // settled selection so the second prompt's completion can
+                // publish the UNION of both keeps as this effect's kept set.
+                let carried_second_keep = second_keep.clone().map(|mut pending| {
+                    pending.prior_kept = kept.clone();
+                    pending
+                });
                 crate::game::zone_pipeline::move_objects_simultaneously_then(
                     state,
                     reqs,
@@ -5807,9 +5892,13 @@ pub(super) fn handle_resolution_choice(
                         delivery_stage: crate::types::game_state::DigDeliveryStage::Kept,
                         player,
                         source_id: dig_source_id,
-                        rest_cards: if defer_rest_routing || !rest_remainder.is_route() {
+                        rest_cards: if defer_rest_routing {
                             Vec::new()
                         } else {
+                            // CR 701.20e: the fixed remainder rides along even
+                            // when silent — the completion needs it for a
+                            // second keep; silent piles still route nothing
+                            // (`routes_rest` stays false via `rest_remainder`).
                             unkept
                         },
                         rest_destination: rest_destination.unwrap_or(Zone::Graveyard),
@@ -5840,6 +5929,7 @@ pub(super) fn handle_resolution_choice(
                         ),
                         continuation_targets: kept.clone(),
                         rest_delivery: Default::default(),
+                        second_keep: carried_second_keep,
                     }),
                     events,
                 );
@@ -5872,9 +5962,13 @@ pub(super) fn handle_resolution_choice(
                     Some(crate::types::ability::ThisWayCause::PutIntoGraveyard),
                 )
             } else if kept.is_empty() {
-                (Vec::new(), None)
+                // CR 608.2c: union with the first keep on a second prompt
+                // (see the kept-destination path above).
+                (prior_kept.clone(), None)
             } else {
-                (kept.clone(), None)
+                let mut set = prior_kept.clone();
+                set.extend(kept.iter().copied());
+                (set, None)
             };
             // None => Graveyard; map to a concrete zone so the rest mover
             // (shared with the search-split partition) has a single Zone.
@@ -5922,6 +6016,7 @@ pub(super) fn handle_resolution_choice(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 // CR 401.2 + CR 701.20e: the same Telling Time-class split the
                 // kept-delivery completion applies, for the reveal-only dig
@@ -10857,6 +10952,7 @@ fn route_kept_card_or_defer(
                     kept_delivery: Default::default(),
                     continuation_targets: Vec::new(),
                     rest_delivery: Default::default(),
+                    second_keep: None,
                 },
             );
             Some(ResolutionChoiceOutcome::WaitingFor(
@@ -12154,7 +12250,32 @@ pub(crate) fn run_batch_completion(
             kept_delivery,
             continuation_targets,
             rest_delivery,
+            second_keep,
         } => {
+            // CR 701.20e + CR 608.2c: a pending second keep pauses for its own
+            // selection over the REMAINDER the first keep left — before any
+            // rest routing (or silence), mirroring how the rest-split prompt
+            // parks here. The remainder pile is fixed now that the kept cards
+            // finished leaving. The second prompt's own completion owns the
+            // rest tail (routing, markers, publish, continuation); this
+            // completion's tail is abandoned in favor of it — downstream
+            // kept-delivery readers see the written-order-LAST selection,
+            // while the tracked set publishes the UNION of both keeps.
+            if delivery_stage == crate::types::game_state::DigDeliveryStage::Kept {
+                if let Some(pending) = second_keep {
+                    return raise_second_dig_keep_choice(
+                        state,
+                        player,
+                        source_id,
+                        rest_cards,
+                        rest_destination,
+                        rest_remainder,
+                        rest_order,
+                        rest_split_top_count,
+                        *pending,
+                    );
+                }
+            }
             // CR 701.20e: a silent remainder is never moved. The pile is still
             // reported so the drain knows what the instruction covered, but it
             // contributes no card to the rest mover and the arm falls straight
@@ -12192,6 +12313,7 @@ pub(crate) fn run_batch_completion(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 // CR 401.2 + CR 701.20e + CR 608.2c: Telling Time-class
                 // remainder. The pile is fixed now that the kept cards have
@@ -12265,6 +12387,7 @@ pub(crate) fn run_batch_completion(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 return route_rest_partition_then(
                     state,
@@ -12315,6 +12438,7 @@ pub(crate) fn run_batch_completion(
                     continuation_targets,
                     rest_delivery,
                     rest_remainder,
+                    second_keep: None,
                 };
                 return effects::reveal_until::move_rest_then(
                     state,
@@ -12452,6 +12576,7 @@ pub(crate) fn run_batch_completion(
             destination,
             enter_tapped,
             enters_attacking,
+            enter_with_counters,
         } => {
             crate::game::effects::dig::move_mass_put_all_selected(
                 state,
@@ -12461,6 +12586,7 @@ pub(crate) fn run_batch_completion(
                 destination,
                 enter_tapped,
                 enters_attacking,
+                enter_with_counters,
                 events,
             );
             crate::game::zone_pipeline::BatchMoveResult::Done
@@ -16312,6 +16438,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -16397,6 +16526,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -16439,6 +16571,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,

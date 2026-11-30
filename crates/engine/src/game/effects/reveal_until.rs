@@ -354,6 +354,7 @@ fn resolve_reveal(
                         kept_delivery: Default::default(),
                         continuation_targets: Vec::new(),
                         rest_delivery: Default::default(),
+                        second_keep: None,
                     },
                 );
                 return Ok(());
@@ -483,6 +484,7 @@ fn resolve_reveal(
                         continuation_targets: Vec::new(),
                         rest_delivery: Default::default(),
                         rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                        second_keep: None,
                     },
                 );
                 return Ok(());
@@ -551,6 +553,7 @@ fn resolve_reveal(
                     continuation_targets: Vec::new(),
                     rest_delivery: Default::default(),
                     rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                    second_keep: None,
                 },
             );
             return Ok(());
@@ -693,6 +696,9 @@ fn resolve_choose_any_number(
         source_id: Some(ability.source_id),
         enter_tapped: enter_tapped.is_tapped(),
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
 
     events.push(GameEvent::EffectResolved {

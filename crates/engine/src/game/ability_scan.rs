@@ -1283,6 +1283,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             source: _,
             keep_count_expr,
             rest_split_top_count,
+            enter_with_counters,
+            second_keep,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1299,6 +1301,18 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            // Entry counters read what their counts read (mirrors ChangeZone).
+            for (_counter_type, qty) in enter_with_counters {
+                acc = acc.or(scan_quantity_expr(qty, mode));
+            }
+            // A second keep reads its filter and its counter counts, as the
+            // first keep does.
+            if let Some(second) = second_keep {
+                acc = acc.or(scan_target_filter(&second.filter, target_ctx, mode));
+                for (_counter_type, qty) in &second.enter_with_counters {
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+            }
             acc
         }
         Effect::GainControl { target } => {

@@ -2303,6 +2303,8 @@ fn bind_those_cards_bottom_to_prior_look(
         enter_tapped: false,
         enters_attacking: false,
         source: DigSource::PriorLook,
+        enter_with_counters: vec![],
+        second_keep: None,
     };
     if current.description.is_none() {
         current.description =

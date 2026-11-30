@@ -45071,6 +45071,158 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
     }
 }
 
+/// CR 701.20e + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
+/// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
+/// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with
+/// an indestructible counter and whose SECOND keep routes a permanent to hand,
+/// rest to graveyard. No Effect::Unimplemented anywhere and no parse warnings.
+/// (Previously the first keep was silently overwritten by the second and the
+/// counter tail was silently dropped.)
+#[test]
+fn wakanda_forever_full_card_double_keep_with_counter() {
+    let parsed = parse_oracle_text(
+        "Reveal the top six cards of your library. You may put a permanent card from among them onto the battlefield with an indestructible counter on it. You may put a permanent card from among them into your hand. Put the rest into your graveyard.",
+        "Wakanda Forever!",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            reveal,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 6 }),
+                "reveal six, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "first keep is optional");
+            assert!(*reveal, "reveal-six is public");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Permanent]),
+                "first keep filters permanents, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Keyword(kind),
+                        QuantityExpr::Fixed { value: 1 }
+                    ) if *kind == crate::types::keywords::KeywordKind::Indestructible
+                ),
+                "indestructible counter, got {:?}",
+                enter_with_counters[0]
+            );
+            let second = second_keep
+                .as_ref()
+                .expect("the hand keep must lower to a second keep, not overwrite the first");
+            assert_eq!(second.destination, Some(Zone::Hand));
+            assert_eq!(second.keep_count, Some(1));
+            assert!(second.up_to, "second keep is optional");
+            assert!(
+                second.enter_with_counters.is_empty(),
+                "no counters on the hand keep, got {:?}",
+                second.enter_with_counters
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
+/// CR 701.20e + CR 122.6 + CR 614.1c: Elspeth Resplendent's -3 (verbatim
+/// Oracle text) — a single battlefield keep WITH a shield counter — lowers
+/// the counter onto the Dig's `enter_with_counters` instead of dropping it.
+/// Same class as Wakanda Forever!'s first keep, without the second keep.
+#[test]
+fn elspeth_resplendent_minus_three_keep_carries_shield_counter() {
+    let parsed = parse_oracle_text(
+        "[\u{2212}3]: Look at the top seven cards of your library. You may put a permanent card with mana value 3 or less from among them onto the battlefield with a shield counter on it. Put the rest on the bottom of your library in a random order.",
+        "Elspeth Resplendent",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Elspeth".to_string()],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one loyalty ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            destination,
+            keep_count,
+            rest_destination,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Shield,
+                        QuantityExpr::Fixed { value: 1 }
+                    )
+                ),
+                "shield counter, got {:?}",
+                enter_with_counters[0]
+            );
+            assert!(
+                second_keep.is_none(),
+                "single keep only, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
 /// CR 305.1 + CR 602.5d + CR 608.2g: the WHOLE Conduit of Worlds card (verbatim
 /// Oracle text) parses to an honest, fully-supported AST — line 1 to a
 /// `GraveyardCastPermission` (play lands), line 2 to a sorcery-speed activated

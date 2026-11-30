@@ -18578,6 +18578,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18706,6 +18709,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -19994,6 +20000,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source: engine::types::ability::DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();

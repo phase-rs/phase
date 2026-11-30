@@ -459,6 +459,9 @@ pub(crate) fn resolve_explore_effect(
             source_id: Some(ability.source_id),
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         events.push(GameEvent::EffectResolved {

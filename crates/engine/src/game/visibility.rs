@@ -9,8 +9,8 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DistributionScope, GameState, LibraryKnowledgeStamp, PayCostKind,
-    StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
+    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -2949,6 +2949,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         source_id,
         enter_tapped,
         enters_attacking,
+        ref enter_with_counters,
+        ref second_keep,
+        ref prior_kept,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -2970,6 +2973,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 source_id,
                 enter_tapped,
                 enters_attacking,
+                // Counters carry no card identities; the count is printed.
+                enter_with_counters: enter_with_counters.clone(),
+                // Blank the second keep's card identities like the first's.
+                second_keep: second_keep.as_ref().map(|pending| {
+                    Box::new(DigSecondKeepPrompt {
+                        selectable_cards: pending
+                            .selectable_cards
+                            .iter()
+                            .map(|_| ObjectId(0))
+                            .collect(),
+                        prior_kept: pending.prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                        ..(**pending).clone()
+                    })
+                }),
+                prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
             };
         }
     }

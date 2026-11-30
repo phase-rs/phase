@@ -458,6 +458,7 @@ mod volatile_fault_that_player_search;
 mod vorinclex_loyalty_actor_scope;
 mod vraska_betrayals_sting;
 mod waiting_for_actor_authority_census;
+mod wakanda_double_keep;
 mod wakka_devoted_guardian_end_step;
 mod wall_of_vapor_blocked_attacker_prevention;
 mod wand_of_denial_optional_life_move;

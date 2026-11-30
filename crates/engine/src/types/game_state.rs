@@ -10834,6 +10834,59 @@ impl BatchCompletion {
     }
 }
 
+/// CR 701.20e + CR 608.2c: a Dig's pending SECOND keep, resolved at apply time
+/// and carried from the first `DigChoice` through the kept delivery so it
+/// survives an arbitrary number of replacement re-parks. Consumed exactly
+/// once, by the `DigDeliveryStage::Kept` arm, which raises a second `DigChoice`
+/// over the remainder pile instead of routing rest. `None` on every
+/// single-keep dig (all but Wakanda Forever!'s shape).
+///
+/// Counts and counters are already resolved (mirroring how `DigChoice`
+/// carries a resolved `keep_count: usize`): CR 608.2c fixes values as the
+/// effect is applied, and the later completion site has no `ResolvedAbility`
+/// to resolve expressions against. `selectable_cards` is computed against the
+/// FULL looked-at pile at resolve time; the completion intersects it with the
+/// remainder the first keep left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigSecondKeepPrompt {
+    /// How many cards to keep the second time.
+    #[serde(default)]
+    pub keep_count: usize,
+    /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
+    #[serde(default)]
+    pub up_to: bool,
+    /// Second-keepable cards from the full pile — intersected with the
+    /// remainder at prompt time; the frontend greys out others.
+    #[serde(default)]
+    pub selectable_cards: Vec<ObjectId>,
+    /// Where second-kept cards go.
+    #[serde(default)]
+    pub destination: Option<Zone>,
+    /// CR 614.1 / CR 110.5b: second-kept cards entering the battlefield via
+    /// this dig are tapped.
+    #[serde(default)]
+    pub enter_tapped: bool,
+    /// CR 508.4: second-kept cards entering the battlefield via this dig
+    /// enter attacking.
+    #[serde(default)]
+    pub enters_attacking: bool,
+    /// CR 122.6 + CR 614.1c: counters the battlefield-routed second-kept
+    /// cards enter with, resolved to concrete counts at apply time.
+    #[serde(default)]
+    pub enter_with_counters: Vec<(CounterType, u32)>,
+    /// The first keep's settled selection, carried so the second prompt's
+    /// completion can publish the UNION of both keeps as this effect's kept
+    /// tracked set (CR 608.2c: later instructions naming "kept this way"
+    /// read every card the effect kept, not just the latest pick).
+    #[serde(default)]
+    pub prior_kept: Vec<ObjectId>,
+    /// Player whose library the looked-at cards came from — the completion
+    /// carries no `ResolvedAbility`, so the second prompt reads it here for
+    /// its own library math.
+    #[serde(default)]
+    pub library_owner: PlayerId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
     /// CR 608.2c + CR 614.6 + CR 616.1: Publish one instruction's exact
@@ -11138,6 +11191,12 @@ pub enum BatchCompletion {
         /// zone-change group can settle later, after a replacement-choice park.
         #[serde(default)]
         rest_delivery: DigRestDeliveryOutcome,
+        /// CR 701.20e + CR 608.2c: a pending second keep, consumed exactly
+        /// once by the `DigDeliveryStage::Kept` arm (see
+        /// [`DigSecondKeepPrompt`]). `None` on every path that routes rest
+        /// directly. Boxed: large and populated on one card shape only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<Box<DigSecondKeepPrompt>>,
     },
     /// CR 608.2c + CR 616.1: The rest half of a deterministic mass Dig settled
     /// after a replacement choice. Resume its selected-card delivery only now,
@@ -11150,6 +11209,10 @@ pub enum BatchCompletion {
         enter_tapped: EtbTapState,
         #[serde(default)]
         enters_attacking: bool,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed selected
+        /// cards enter with, resolved at apply time.
+        #[serde(default)]
+        enter_with_counters: Vec<(CounterType, u32)>,
     },
     /// CR 608.2c + CR 616.1: Every selected card of a deterministic mass Dig
     /// has settled. Publish only cards that actually reached `destination`, then
@@ -23933,6 +23996,26 @@ pub enum WaitingFor {
         /// attacking rather than being declared as attackers.
         #[serde(default)]
         enters_attacking: bool,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed kept cards
+        /// enter with, resolved to concrete counts at apply time. Empty on
+        /// every dig whose keep clause names no counters.
+        #[serde(default)]
+        enter_with_counters: Vec<(CounterType, u32)>,
+        /// CR 701.20e + CR 608.2c: a pending second keep over the remainder
+        /// pile (see [`DigSecondKeepPrompt`]). Carried through the kept
+        /// delivery into the `RevealRestPile` completion, which raises the
+        /// second prompt. `None` on every single-keep dig. Boxed: large and
+        /// populated on one card shape only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<Box<DigSecondKeepPrompt>>,
+        /// CR 608.2c: the first keep's settled selection, carried on a SECOND
+        /// prompt only. Its completion publishes the UNION of both keeps as
+        /// this effect's kept tracked set (later instructions naming "kept
+        /// this way" read every card the effect kept). Empty on every first
+        /// or single prompt. Disjoint from this prompt's selection by
+        /// construction (the second prompt selects from the remainder).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_kept: Vec<ObjectId>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -70043,6 +70126,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),

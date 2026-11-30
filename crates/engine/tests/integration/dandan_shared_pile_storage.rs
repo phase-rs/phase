@@ -742,6 +742,9 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
         source_id: None,
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
     let chosen = vec![looked_at[2], looked_at[0], looked_at[1]];
 

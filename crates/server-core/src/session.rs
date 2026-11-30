@@ -8528,6 +8528,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.

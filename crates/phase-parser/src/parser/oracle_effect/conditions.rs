@@ -7291,6 +7291,8 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_split_top_count: prev_rest_split_top_count,
         rest_order: prev_rest_order,
         reveal: prev_reveal,
+        enter_with_counters: prev_enter_with_counters,
+        second_keep: prev_second_keep,
         ..
     } = &*prev.effect
     else {
@@ -7487,6 +7489,11 @@ pub(crate) fn try_parse_dig_instead_alternative(
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
         source: DigSource::Library,
+        // CR 701.20e + CR 608.2c: the alternative is the same selection with
+        // different keep params — entry counters and a second keep ride along
+        // from the base branch it replaces.
+        enter_with_counters: prev_enter_with_counters.clone(),
+        second_keep: prev_second_keep.clone(),
     };
 
     Some(AbilityIr {
