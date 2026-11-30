@@ -5336,7 +5336,7 @@ fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Op
                 .map(|descriptor| (descriptor, " your opponents control"))
         })?;
 
-    // CR 109.2b / CR 109.5 / CR 205.2b: every coordinated card type shares
+    // CR 109.2b + CR 109.5 + CR 205.2b: every coordinated card type shares
     // the terminal spell noun and controller. Fold the whole phrase so a
     // leading color also applies across the shared description.
     let descriptor_lower = descriptor.lower.trim();

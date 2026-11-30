@@ -54,9 +54,10 @@
 use engine::ai_support::legal_actions_for_viewer;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::functioning_abilities::active_static_definitions;
 use engine::game::keywords::stack_has_split_second;
 use engine::game::scenario::{GameScenario, Outcome, P0, P1};
-use engine::types::ability::{DelayedTriggerCondition, TargetRef};
+use engine::types::ability::{ContinuousModification, DelayedTriggerCondition, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
@@ -65,6 +66,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
 
@@ -428,6 +430,20 @@ const FIRESONG: &str = "Red instant and sorcery spells you control have lifelink
 const PESTILENT_SPIRIT: &str = "Menace, deathtouch\nInstant and sorcery spells you control have deathtouch. (Any amount of damage they deal to a creature is enough to destroy it.)";
 const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
 
+fn assert_static_keyword_grant(state: &GameState, source: ObjectId, keyword: &Keyword) {
+    let source = &state.objects[&source];
+    let grant = ContinuousModification::AddKeyword {
+        keyword: keyword.clone(),
+    };
+    assert!(
+        active_static_definitions(state, source).any(|def| {
+            def.mode == StaticMode::Continuous && def.modifications.contains(&grant)
+        }),
+        "{} should have an active {keyword:?} grant",
+        source.name
+    );
+}
+
 const BOLT: (&str, &str) = (
     "Lightning Bolt",
     "Lightning Bolt deals 3 damage to any target.",
@@ -611,12 +627,13 @@ fn samut_limits_the_grant_by_spell_controller_and_type() {
     assert_eq!(cast.state().objects[&samut].zone, Zone::Battlefield);
     assert_eq!(cast.state().objects[&samut].owner, P1);
     assert_eq!(cast.state().objects[&samut].controller, P0);
+    assert_static_keyword_grant(cast.state(), samut, &Keyword::SplitSecond);
     assert!(!has_kw(cast.state(), bolt, &Keyword::SplitSecond));
     let outcome = cast.resolve();
     outcome.assert_life_delta(P0, -3);
     assert_resolved(&outcome, bolt, Zone::Graveyard);
 
-    let (mut scenario, _) = samut_board();
+    let (mut scenario, samut) = samut_board();
     let bears = scenario
         .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
         .with_subtypes(vec!["Bear"])
@@ -627,6 +644,7 @@ fn samut_limits_the_grant_by_spell_controller_and_type() {
     let mut runner = scenario.build();
     let mut cast = runner.cast(bears).commit();
     assert_live_spell(cast.state(), bears, P0, CoreType::Creature);
+    assert_static_keyword_grant(cast.state(), samut, &Keyword::SplitSecond);
     assert!(!has_kw(cast.state(), bears, &Keyword::SplitSecond));
     cast.act(GameAction::PassPriority).unwrap();
     assert!(matches!(
@@ -780,8 +798,11 @@ fn a_green_fight_spell_gets_no_firesong_lifelink_and_fighters_deal_the_damage() 
         assert_live_spell(cast.state(), prey, P0, CoreType::Sorcery);
         assert_eq!(cast.state().objects[&prey].color, [ManaColor::Green]);
         assert_eq!(cast.state().objects[&source].zone, Zone::Battlefield);
+        assert_static_keyword_grant(cast.state(), source, &keyword);
         assert_eq!(has_kw(cast.state(), prey, &keyword), granted);
 
+        // CR 701.14a + CR 702.2b: each fighter deals damage equal to its
+        // power, so deathtouch depends on the fighter that dealt the damage.
         let outcome = cast.resolve();
         outcome.assert_zone(&[bears], Zone::Graveyard);
         outcome.assert_zone(&[dreadmaw], Zone::Battlefield);
