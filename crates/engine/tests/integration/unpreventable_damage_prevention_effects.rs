@@ -2941,7 +2941,18 @@ fn assert_the_lifelink_win_waited_for_the_fight(
         )],
         "{label}"
     );
-    assert_nothing_after_the_game_ended(runner, events);
+    assert_no_events_after_game_over(events);
+    // CR 104.1 + CR 800.4: Pit Fight remains on the stack in the final state,
+    // its resolution carrier is retired, and no zone move puts it in the graveyard.
+    assert_eq!(runner.state().stack.len(), 1, "{label}");
+    assert_eq!(runner.state().stack[0].id, fight.pit_fight, "{label}");
+    assert_eq!(
+        runner.state().objects[&fight.pit_fight].zone,
+        Zone::Stack,
+        "{label}"
+    );
+    assert!(runner.state().resolving_stack_entry.is_none(), "{label}");
+    assert!(runner.state().owed_spell_final_part().is_none(), "{label}");
     // CR 104.1: the game ended as the batch settled, so the instruction never completes.
     assert!(
         resolutions_of(events, EffectKind::Fight).is_empty(),
@@ -5480,9 +5491,7 @@ fn cast_by_p1(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
         .events
 }
 
-/// No damage, prevention, counter, life change or zone change follows the `GameOver` event, no
-/// ability is put on the stack after it, and the stack is empty.
-fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]) {
+fn assert_no_events_after_game_over(events: &[GameEvent]) {
     let over = events
         .iter()
         .position(|e| matches!(e, GameEvent::GameOver { .. }))
@@ -5503,6 +5512,12 @@ fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]
         })
         .collect();
     assert!(after.is_empty(), "after the game ended: {after:?}");
+}
+
+/// No damage, prevention, counter, life change or zone change follows the `GameOver` event, no
+/// ability is put on the stack after it, and the stack is empty.
+fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]) {
+    assert_no_events_after_game_over(events);
     assert!(
         runner.state().stack.is_empty(),
         "{:?}",
@@ -5544,9 +5559,74 @@ fn nothing_happens_after_a_noncombat_portion_ends_the_game() {
             std::collections::BTreeSet::from([engine::types::events::LossReason::EffectStatedLoss])
         )]
     );
-    assert_nothing_after_the_game_ended(&runner, &events);
+    assert_no_events_after_game_over(&events);
+    // CR 104.1 + CR 800.4: Flame Rift remains on the stack in the final state,
+    // its resolution carrier is retired, and the board projection shows Flame Rift on top of the stack.
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, rift);
+    assert_eq!(state.objects[&rift].zone, Zone::Stack);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.active_spell_resolution().is_none());
+    assert!(state.pending_resolution_completion.is_none());
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, rift);
+
     assert!(damage_dealt_to_player(&events, P1).is_empty());
     assert_eq!(life(&runner, P1), 20);
+}
+
+/// CR 104.1 + CR 800.4: Reverse seat - P0 casts Flame Rift while P1 controls Nefarious Lich
+/// with an empty graveyard. P1 loses during the spell's damage instruction, ending the duel with
+/// P0's win. Flame Rift remains on the stack in the final state, no completion hooks run, and no
+/// zone move puts it into the graveyard after game over.
+#[test]
+fn nothing_happens_after_a_noncombat_portion_ends_the_game_with_surviving_caster() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let rift = spell(&mut scenario, "Flame Rift", FLAME_RIFT, false);
+    let mut runner = scenario.build();
+
+    let events = cast(&mut runner, rift, Vec::new());
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(winner) } if winner == P0),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert!(state.players[1].is_eliminated);
+    assert_eq!(life(&runner, P0), 16);
+
+    let losses: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PlayerLost { player_id, reasons } => Some((*player_id, reasons.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        losses,
+        vec![(
+            P1,
+            std::collections::BTreeSet::from([engine::types::events::LossReason::EffectStatedLoss])
+        )]
+    );
+    assert_no_events_after_game_over(&events);
+
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, rift);
+    assert_eq!(state.objects[&rift].zone, Zone::Stack);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.active_spell_resolution().is_none());
+    assert!(state.pending_resolution_completion.is_none());
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, rift);
 }
 
 fn damage_dealt_to_player(events: &[GameEvent], player: PlayerId) -> Vec<u32> {

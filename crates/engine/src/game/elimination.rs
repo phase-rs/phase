@@ -3289,6 +3289,7 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     if !resolution_live {
         return;
     }
+    let resolving_entry = state.resolving_stack_entry.clone();
     // The parked work goes with its carrier: a parked frame can name a return-result
     // occurrence that the carrier's retirement clears, so neither may outlive the other.
     retire_parked_resolution_work(state);
@@ -3304,6 +3305,25 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         state,
         crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
     );
+    // CR 104.1 + CR 800.4: Preserve the resolving entry for the terminal stack view
+    // at the finished-game resolution boundary if the spell is still on the stack
+    // in a duel that ended from player elimination.
+    if let Some(entry) = resolving_entry {
+        let is_spell_on_stack = matches!(
+            entry.kind,
+            crate::types::game_state::StackEntryKind::Spell { .. }
+        ) && state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|obj| obj.zone == Zone::Stack);
+        if is_spell_on_stack
+            && !state.eliminated_players.is_empty()
+            && state.players.len() <= 2
+            && !state.stack.iter().any(|e| e.id == entry.id)
+        {
+            state.stack.push_back(entry);
+        }
+    }
 }
 
 #[cfg(test)]

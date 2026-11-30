@@ -1650,7 +1650,12 @@ fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() 
     // CR 104.1: no payoff, no further sacrifice.
     assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
     assert!(runner.state().deferred_triggers.is_empty());
-    assert!(runner.state().stack.is_empty());
+    // CR 104.1 + CR 800.4: the resolving spell remains on the stack in the final state.
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
 }
 
@@ -2458,8 +2463,15 @@ fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
         GameEvent::CardDrawn { object_id, nth_in_turn: 1, .. } if *object_id == miracle
     )));
     assert_eq!(runner.state().objects[&miracle].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&divination].zone, Zone::Graveyard);
-    assert!(!carrier_is_live(&runner), "the drawing spell has completed");
+    // CR 104.1 + CR 800.4: Divination remains on the stack when Laboratory Maniac's
+    // replacement win ends the duel before the CR 608.2n graveyard move.
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, divination);
+    assert!(
+        !carrier_is_live(&runner),
+        "the drawing spell carrier is retired"
+    );
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
 }
 
