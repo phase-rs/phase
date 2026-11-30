@@ -1371,6 +1371,142 @@ fn rakdos_end_step_one_permanent_pool_gets_no_prompt_and_draws_two() {
     );
 }
 
+/// T-Rakdos-concede — CR 118.3 + CR 118.12 + CR 608.2d + CR 800.4a: P1 controls
+/// two Grizzly Bears, but Bear B is OWNED by P2 (a Donate-shaped permanent).
+/// P2 concedes while P1's may prompt is open, so CR 800.4a takes Bear B out of
+/// the game and leaves P1 a one-permanent pool. P1's accepted "sacrifice two"
+/// can no longer be paid in full (CR 118.3 + CR 608.2d), so the answer resolves
+/// as a decline (CR 118.12): Bear A stays on the battlefield, no sacrifice
+/// selection opens, and the "If they don't" rider draws P0 two cards.
+#[test]
+fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_draws_two() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = three_players();
+    // Postcombat main: Rakdos is an eligible attacker, so a precombat-main
+    // start would halt at the declare-attackers step (CR 508.1).
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario
+        .add_creature(P0, "Rakdos, Patron of Chaos", 6, 6)
+        .with_subtypes(vec!["Demon"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+            generic: 4,
+        })
+        .from_oracle_text_with_keywords(&["Flying", "Trample"], RAKDOS_PATRON_OF_CHAOS_ORACLE);
+    let bear_a = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let bear_b = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    // CR 800.4a test setup: no scenario builder separates owner from controller,
+    // so Bear B is made Donate-shaped — controlled by P1, owned by P2. Only the
+    // owner is overridden; P1 keeps control.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&bear_b)
+        .expect("Bear B exists")
+        .owner = P2;
+    let p0_hand = hand_len(&runner, P0);
+    let p0_library = runner.state().players[P0.0 as usize].library.len();
+    runner.advance_to_end_step();
+
+    // Drive to P1's may choice: answer the trigger's declared target, passing
+    // priority until the trigger resolves into the optional offer.
+    let mut reached = false;
+    for _ in 0..256 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("CR 115.1: P1 is a legal target");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P1, "only the declared target is asked");
+                reached = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority so the Rakdos trigger resolves");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("unexpected prompt before the may choice: {other:?}"),
+        }
+    }
+    assert!(
+        reached,
+        "REACH: P1's may prompt is open: {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes at P1's open may prompt");
+
+    let state = runner.state();
+    assert!(
+        state.players[P2.0 as usize].is_eliminated,
+        "P2 has left the game"
+    );
+    assert!(!state.players[P0.0 as usize].is_eliminated);
+    assert!(!state.players[P1.0 as usize].is_eliminated);
+    assert!(
+        state.game_end.is_none(),
+        "two players remain, so the game is not over"
+    );
+    assert!(
+        !state.battlefield.contains(&bear_b) && state.exile.contains(&bear_b),
+        "CR 800.4a: P2's Bear leaves the game even though P1 controlled it"
+    );
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "REACH: P1's still-live may prompt survives a non-chooser's concession: {:?}",
+        state.waiting_for
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 accepts the sacrifice it can no longer pay in full");
+
+    let state = runner.state();
+    assert!(
+        !matches!(
+            state.waiting_for,
+            WaitingFor::EffectZoneChoice { .. } | WaitingFor::MultiTargetSelection { .. }
+        ),
+        "no sacrifice selection opens: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        state.objects[&bear_a].zone,
+        Zone::Battlefield,
+        "CR 118.3 + CR 608.2d: the short pool cannot be paid, so nothing is sacrificed"
+    );
+    assert_eq!(
+        hand_len(&runner, P0),
+        p0_hand + 2,
+        "CR 118.12: the declined option runs the \"If they don't\" rider"
+    );
+    assert_eq!(
+        state.players[P0.0 as usize].library.len(),
+        p0_library - 2,
+        "the two drawn cards leave P0's library"
+    );
+    assert!(
+        state.game_end.is_none(),
+        "two players remain, so the game is not over"
+    );
+}
+
 // ── Minn, Wily Illusionist ────────────────────────────────────────────────
 
 /// Minn and a textless 3/1 Illusion filler under P0; P0 also holds a printed

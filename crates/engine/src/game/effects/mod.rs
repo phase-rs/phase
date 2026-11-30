@@ -8703,6 +8703,29 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 118.3 + CR 608.2d + CR 118.12 + CR 800.4a: feasibility is likewise an
+    // ANSWER-time fact for the sacrifice class. The offer was judged against the
+    // live pool (CR 608.2d), but a player can leave the game while it is open,
+    // and every object that player owns leaves with them (CR 800.4a) —
+    // including one another player controls. An accepted sacrifice that can no
+    // longer be paid in full (CR 118.3) resolves as a decline, so CR 118.12
+    // reads "if they don't" as the player not choosing the optional action and
+    // the rider runs. The probe reads the same declared-player sacrificer
+    // binding the offer-time `optional_sacrifice_is_infeasible` arm used
+    // (`resolve_sacrifice_scope` over `ability.targets`).
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::Sacrifice { .. })
+        && sacrifice::optional_sacrifice_is_infeasible(state, &ability)
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
     ability.optional = false;
     // CR 608.2c: the enclosing repeat driver owns progression. This answer
