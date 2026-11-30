@@ -1,7 +1,9 @@
+use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AggregateFunction, AttachSelection,
@@ -602,8 +604,8 @@ struct NazahnTable {
 }
 
 /// Nazahn in hand with its printed {4}{G}{W} funded, Grizzly Bears (printed
-/// vanilla 2/2) on the battlefield, and a library of a textless non-Equipment
-/// cover plus the requested verbatim-Oracle Equipment.
+/// vanilla 2/2) on the battlefield, and Divination in the library alongside
+/// the requested Equipment.
 fn nazahn_setup(hammer: bool, bonesplitter: bool) -> NazahnTable {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -617,7 +619,8 @@ fn nazahn_setup(hammer: bool, bonesplitter: bool) -> NazahnTable {
         })
         .id();
     fund(&mut scenario, 4, &[ManaType::Green, ManaType::White]);
-    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let db = shared_card_db().expect("integration card database");
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let bonesplitter = bonesplitter.then(|| {
         scenario
             .add_artifact_to_hand_from_oracle(P0, "Bonesplitter", BONESPLITTER)
@@ -633,9 +636,7 @@ fn nazahn_setup(hammer: bool, bonesplitter: bool) -> NazahnTable {
             .with_mana_cost(ManaCost::generic(4))
             .id()
     });
-    let cover = scenario
-        .add_spell_to_library_top(P0, "Non-Equipment cover", false)
-        .id();
+    let cover = scenario.add_real_card(P0, "Divination", Zone::Library, db);
     let mut runner = scenario.build();
     for id in bonesplitter.iter().chain(hammer.iter()) {
         assert!(!move_object_for_test(

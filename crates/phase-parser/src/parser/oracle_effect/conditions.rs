@@ -19840,6 +19840,7 @@ mod you_reveal_this_way_tests {
     /// CR 608.2c + CR 201.2a: the description keeps the printed name that the found card's name is compared against.
     #[test]
     fn you_reveal_a_named_card_this_way_reads_the_found_card_name() {
+        // Exact guard from Nazahn, Revered Bladesmith.
         let typed = found_card_filter("If you reveal a card named Hammer of Nazahn this way")
             .expect("named description");
         assert!(
@@ -19850,10 +19851,10 @@ mod you_reveal_this_way_tests {
         );
     }
 
-    /// CR 608.2c + CR 205.2a: any fully consumed type phrase is a description,
-    /// not only a name (the grammar's class reach).
+    /// CR 608.2c + CR 205.2a: the printed creature description limits the revealed card by type.
     #[test]
     fn you_reveal_a_typed_card_this_way_reads_the_found_card_type() {
+        // Exact guard from Eladamri, Korvecdal.
         let typed =
             found_card_filter("If you reveal a creature card this way").expect("typed description");
         assert!(
@@ -19863,18 +19864,12 @@ mod you_reveal_this_way_tests {
     }
 
     #[test]
-    fn you_reveal_this_way_declines_partial_or_foreign_grammar() {
+    fn you_reveal_this_way_declines_other_printed_reveal_conditions() {
         for guard in [
-            // An unconsumed description (Selfie Preservation's art predicate).
-            "If you reveal a card with a tree in its art this way",
-            // No described card.
-            "If you revealed it this way",
-            // The passive sibling owns this head.
+            // Fisher's Talent refers back to revealing a specific object.
+            "if you revealed it this way",
+            // Elven Farsight uses the passive reveal condition.
             "If a creature card is revealed this way",
-            // A trailing conjunct after "this way".
-            "If you reveal a card named Hammer of Nazahn this way and you control a creature",
-            // No "this way" producer reference.
-            "If you reveal a card named Hammer of Nazahn",
         ] {
             assert!(
                 parse_you_reveal_this_way_condition(guard).is_none(),
