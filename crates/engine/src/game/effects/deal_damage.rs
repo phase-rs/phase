@@ -3362,21 +3362,44 @@ fn remaining_damage_chain(
     // than the ability's own source) must not inherit them.
     let own_source = damage_source_id == ability.source_id
         && match &ability.effect {
-            Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. } => {
-                damage_source.is_none()
-            }
-            Effect::DamageEachPlayer { .. } => true,
+            Effect::DealDamage { damage_source, .. }
+            | Effect::DamageAll { damage_source, .. }
+            | Effect::DamageEachPlayer { damage_source, .. } => damage_source.is_none(),
             _ => false,
         };
+    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for a `TriggeringSource`
+    // damage dealer carries the triggering event's pinned incarnation so a departed
+    // attacker/spell still resolves via its exit LKI after a replacement pause.
+    let triggering_source_incarnation = (!own_source
+        && matches!(
+            named_damage_dealer(&ability.effect),
+            Some(Some(DamageSource::TriggeringSource))
+        ))
+    .then(|| {
+        state.current_trigger_event.as_ref().and_then(|ev| {
+            crate::game::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                ev,
+                damage_source_id,
+            )
+            .map(|pin| pin.incarnation)
+        })
+    })
+    .flatten();
     let node = |target, amount| {
         let mut node = build_remaining_damage_node(ability, damage_source_id, target, amount);
-        node.trigger_source = ability.trigger_source.clone();
+        // CR 120.1 + CR 608.2h: keep the host's trigger latch ONLY when the host
+        // is the damage source; otherwise strip it so the resumed portion cannot
+        // revert to the ability's host permanent.
+        node.trigger_source = trigger_latch_for_member(&ability.trigger_source, damage_source_id);
         let mut node = keep_chain_identity(state, node, ability);
         node.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
         node.context.damage_delivery_owner = current_damage_delivery_owner();
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
+        } else if let Some(incarnation) = triggering_source_incarnation {
+            node.source_incarnation = Some(incarnation);
         }
         node
     };
@@ -3491,10 +3514,9 @@ fn keep_chain_identity(
 /// sources.
 fn named_damage_dealer(effect: &Effect) -> Option<Option<DamageSource>> {
     match effect {
-        Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. } => {
-            Some(*damage_source)
-        }
-        Effect::DamageEachPlayer { .. } => Some(None),
+        Effect::DealDamage { damage_source, .. }
+        | Effect::DamageAll { damage_source, .. }
+        | Effect::DamageEachPlayer { damage_source, .. } => Some(*damage_source),
         _ => None,
     }
 }
@@ -4209,14 +4231,30 @@ fn single_damage_source(
         // spell here, because attributing the damage to the spell would let a
         // clause whose subject is gone still deal it.
         Some(DamageSource::Target) => target_damage_source(state, ability),
-        // "That creature/permanent deals damage..." inside a triggered ability
-        // binds the damage source to the triggering event object.
+        // CR 120.1 + CR 608.2k + CR 608.2h + CR 702.15c: "That creature/permanent/spell
+        // deals damage..." inside a triggered ability binds the damage source to the
+        // triggering event object, pinning its event incarnation for departed-source LKI.
         Some(DamageSource::TriggeringSource) => Some(
             state
                 .current_trigger_event
                 .as_ref()
-                .and_then(crate::game::targeting::extract_source_from_event)
-                .and_then(|id| DamageContext::from_source(state, id))
+                .and_then(|event| {
+                    let id = crate::game::targeting::extract_source_from_event(event)?;
+                    let pinned = crate::game::targeting::event_context_incarnation(
+                        &TargetFilter::TriggeringSource,
+                        event,
+                        id,
+                    )
+                    .map(|pin| pin.incarnation);
+                    let latch = trigger_latch_for_member(&ability.trigger_source, id);
+                    Some(damage_context_for_subject(
+                        state,
+                        id,
+                        ability.controller,
+                        latch.as_ref(),
+                        pinned,
+                    ))
+                })
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
         None => Some(damage_context_from_ability(state, ability)),
@@ -4749,12 +4787,10 @@ fn resolve_all_portions(
         Some(DamageSource::Target) => {
             target_source_ctx.expect("Target damage source resolved before the recipient set")
         }
-        Some(DamageSource::TriggeringSource) => state
-            .current_trigger_event
-            .as_ref()
-            .and_then(crate::game::targeting::extract_source_from_event)
-            .and_then(|id| DamageContext::from_source(state, id))
-            .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        Some(DamageSource::TriggeringSource) => {
+            single_damage_source(state, ability, Some(DamageSource::TriggeringSource))
+                .expect("TriggeringSource always yields a DamageContext")
+        }
         None => damage_context_from_ability(state, ability),
         // CR 120.1: `EachTarget` (multi-source per-power) is only produced by the
         // parser for the single-recipient `DealDamage` shape; the batch
@@ -5154,11 +5190,12 @@ fn resolve_each_player_portions(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let (amount_expr, player_filter) = match &ability.effect {
+    let (amount_expr, player_filter, damage_source) = match &ability.effect {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
-        } => (amount, player_filter.clone()),
+            damage_source,
+        } => (amount, player_filter.clone(), *damage_source),
         _ => {
             return Err(EffectError::MissingParam(
                 "DamageEachPlayer amount".to_string(),
@@ -5166,7 +5203,13 @@ fn resolve_each_player_portions(
         }
     };
 
-    let ctx = damage_context_from_ability(state, ability);
+    // CR 120.1 + CR 120.2b + CR 608.2b: resolve non-self damage source (`TriggeringSource`
+    // or `Target`) through the single damage-source authority. When `Target` has no legal
+    // subject, deal no damage and emit EffectResolved.
+    let Some(ctx) = single_damage_source(state, ability, damage_source) else {
+        no_damage_source_resolved(ability, events);
+        return Ok(DamageTail::Caller);
+    };
 
     // CR 115.1 + CR 608.2c + CR 109.4 (R3): resolve an `AllExcept`
     // exclusion through the shared `players_for_filter` authority once,
@@ -6097,6 +6140,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: filter,
+                damage_source: None,
             },
             vec![],
             ObjectId(900),
@@ -6207,6 +6251,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::OpponentAttackingEnchantedPlayer,
+                damage_source: None,
             },
             vec![],
             curse,
@@ -6787,6 +6832,7 @@ mod tests {
                     }),
                 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             vec![TargetRef::Object(hit)],
             source,
@@ -6956,6 +7002,7 @@ mod tests {
                     }),
                 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             vec![TargetRef::Object(hit_a), TargetRef::Object(hit_b)],
             source,
@@ -10933,6 +10980,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 2 },
                 player_filter: PlayerFilter::All,
+                damage_source: None,
             },
             vec![],
             source_id,
@@ -11150,6 +11198,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::All,
+                damage_source: None,
             },
             vec![],
             source,
@@ -11388,6 +11437,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 5 },
                 player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: None,
             },
             vec![],
             source_id,
@@ -11439,6 +11489,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 3 },
                 player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: None,
             },
             vec![],
             source_id,
@@ -13170,6 +13221,10 @@ mod attacked_referent_recipient_tests {
         let mut state = GameState::new_two_player(42);
         let source = keyworded_creature(&mut state, 8);
         let target_creature = keyworded_creature(&mut state, 9);
+        let host_latch = state.objects[&source]
+            .snapshot_for_zone_change(source, Some(Zone::Battlefield), Zone::Battlefield)
+            .trigger_source_context()
+            .cloned();
         let old = blink(&mut state, source);
         state.objects.get_mut(&source).unwrap().keywords.clear();
         let recipients = [
@@ -13203,17 +13258,16 @@ mod attacked_referent_recipient_tests {
             player_filter: None,
             damage_source,
         };
+        let each_player = |damage_source| Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player_filter: crate::types::ability::PlayerFilter::Opponent,
+            damage_source,
+        };
 
         // Own source: DealDamage, DamageAll, DamageEachPlayer.
-        for effect in [
-            deal(None),
-            all(None),
-            Effect::DamageEachPlayer {
-                amount: QuantityExpr::Fixed { value: 1 },
-                player_filter: crate::types::ability::PlayerFilter::Opponent,
-            },
-        ] {
-            let ability = stamped(effect.clone(), source);
+        for effect in [deal(None), all(None), each_player(None)] {
+            let mut ability = stamped(effect.clone(), source);
+            ability.trigger_source = host_latch.clone();
             let chain = nodes(
                 remaining_damage_chain(&state, &ability, source, recipients.clone())
                     .expect("two recipients"),
@@ -13222,18 +13276,24 @@ mod attacked_referent_recipient_tests {
             for node in &chain {
                 assert_eq!(node.source_incarnation, Some(old), "{effect:?}");
                 assert_eq!(node.announced_source_incarnation, Some(old), "{effect:?}");
+                assert!(
+                    node.trigger_source.is_some(),
+                    "{effect:?}: own-source node keeps host trigger latch"
+                );
                 let ctx = damage_context_from_ability(&state, node);
                 assert_eq!(ctx.source_incarnation, Some(old), "{effect:?}");
                 assert!(ctx.has_lifelink, "{effect:?}: the resumed share reads LKI");
             }
         }
 
-        // Target source: the node's source is the target creature.
+        // Target source: the node's source is the target creature; host latch must be stripped.
         for effect in [
             deal(Some(DamageSource::Target)),
             all(Some(DamageSource::Target)),
+            each_player(Some(DamageSource::Target)),
         ] {
-            let ability = stamped(effect.clone(), source);
+            let mut ability = stamped(effect.clone(), source);
+            ability.trigger_source = host_latch.clone();
             let chain = nodes(
                 remaining_damage_chain(&state, &ability, target_creature, recipients.clone())
                     .expect("two recipients"),
@@ -13242,12 +13302,60 @@ mod attacked_referent_recipient_tests {
             for node in &chain {
                 assert_eq!(node.source_incarnation, None, "{effect:?}");
                 assert_eq!(node.announced_source_incarnation, None, "{effect:?}");
+                assert!(
+                    node.trigger_source.is_none(),
+                    "{effect:?}: non-self target node must strip host trigger latch"
+                );
                 let ctx = damage_context_from_ability(&state, node);
+                assert_eq!(ctx.source_id, target_creature, "{effect:?}");
                 assert!(
                     ctx.has_deathtouch,
                     "{effect:?}: the live target's deathtouch"
                 );
             }
+        }
+
+        // CR 120.1 + CR 608.2h: TriggeringSource on DamageEachPlayer strips the host
+        // latch and stamps the triggering event's incarnation so a departed attacker
+        // resolves via its exit LKI on resumed shares.
+        let triggering_creature = keyworded_creature(&mut state, 10);
+        let triggering_old = blink(&mut state, triggering_creature);
+        state
+            .objects
+            .get_mut(&triggering_creature)
+            .unwrap()
+            .keywords
+            .clear();
+        state.current_trigger_event = Some(GameEvent::PermanentTapped {
+            object_id: triggering_creature,
+            caused_by: None,
+            incarnation: Some(triggering_old),
+        });
+        let mut ability = stamped(each_player(Some(DamageSource::TriggeringSource)), source);
+        ability.trigger_source = host_latch;
+        let chain = nodes(
+            remaining_damage_chain(&state, &ability, triggering_creature, recipients)
+                .expect("two recipients"),
+        );
+        assert_eq!(chain.len(), 2, "reach-guard: TriggeringSource");
+        for node in &chain {
+            assert_eq!(
+                node.source_incarnation,
+                Some(triggering_old),
+                "TriggeringSource node stamps triggering event incarnation"
+            );
+            assert_eq!(node.announced_source_incarnation, None);
+            assert!(
+                node.trigger_source.is_none(),
+                "TriggeringSource node must strip host trigger latch"
+            );
+            let ctx = damage_context_from_ability(&state, node);
+            assert_eq!(ctx.source_id, triggering_creature);
+            assert_eq!(ctx.source_incarnation, Some(triggering_old));
+            assert!(
+                ctx.has_lifelink,
+                "resumed TriggeringSource share reads departed attacker LKI lifelink"
+            );
         }
     }
 }

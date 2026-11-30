@@ -1437,6 +1437,13 @@ pub(crate) fn event_context_incarnation(
                 incarnation: Some(incarnation),
                 ..
             } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
+            // CR 400.7 + CR 608.2h: a cast-spell trigger stamps the spell's stack incarnation so
+            // countered-spell LKI resolves its stack characteristics (Sorcerer Class Level 3).
+            GameEvent::SpellCast {
+                object_id,
+                cast_incarnation: Some(incarnation),
+                ..
+            } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             GameEvent::DamageDealt {
                 source_id,
                 source_incarnation: Some(incarnation),
@@ -5520,6 +5527,14 @@ mod tests {
                 object_id: named,
                 caused_by: None,
                 incarnation: Some(3),
+            },
+            GameEvent::SpellCast {
+                card_id: CardId(7),
+                controller: PlayerId(0),
+                object_id: named,
+                cast_mana_value: None,
+                cast_mana_spent: None,
+                cast_incarnation: Some(3),
             },
             GameEvent::DamageDealt {
                 source_id: named,

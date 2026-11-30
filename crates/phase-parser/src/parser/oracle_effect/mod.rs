@@ -22977,9 +22977,11 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
             Effect::DamageEachPlayer {
                 amount,
                 player_filter,
+                damage_source,
             } => Effect::DamageEachPlayer {
                 amount: replace_fixed_quantity(amount, quantity.clone()),
                 player_filter,
+                damage_source,
             },
             Effect::DamageAll {
                 amount,
@@ -28306,6 +28308,7 @@ fn parse_bare_damage_continuation<'a>(
                 Effect::DamageEachPlayer {
                     amount,
                     player_filter,
+                    damage_source: None,
                 },
                 "",
             ));
@@ -31549,6 +31552,35 @@ fn parsed_clause_targets_self_ref(clause: &ParsedEffectClause) -> bool {
             .sub_ability
             .as_deref()
             .is_some_and(ability_targets_self_ref)
+}
+
+fn effect_is_self_sourced_damage(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::DamageEachPlayer {
+            damage_source: None,
+            ..
+        } | Effect::DamageAll {
+            damage_source: None,
+            ..
+        }
+    )
+}
+
+fn ability_is_self_sourced_damage(ability: &AbilityDefinition) -> bool {
+    effect_is_self_sourced_damage(ability.effect.as_ref())
+        || ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(ability_is_self_sourced_damage)
+}
+
+fn parsed_clause_is_self_sourced_damage(clause: &ParsedEffectClause) -> bool {
+    effect_is_self_sourced_damage(&clause.effect)
+        || clause
+            .sub_ability
+            .as_deref()
+            .is_some_and(ability_is_self_sourced_damage)
 }
 
 /// `reference` is consulted only when a player anaphor is actually rewritten.
@@ -37470,9 +37502,11 @@ fn subject_is_unbindable_damage_source(
     effect: &Effect,
     ctx: &ParseContext,
 ) -> bool {
-    matches!(effect, Effect::DealDamage { .. } | Effect::DamageAll { .. })
-        && ctx.condition_object_antecedent
-            == Some(crate::parser::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker)
+    matches!(
+        effect,
+        Effect::DealDamage { .. } | Effect::DamageAll { .. } | Effect::DamageEachPlayer { .. }
+    ) && ctx.condition_object_antecedent
+        == Some(crate::parser::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker)
         && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
         && matches!(
             subject.target.as_ref().or(subject.affected.as_ref()),
@@ -37502,6 +37536,11 @@ fn bind_damage_clause_source(
             amount,
             damage_source,
             ..
+        }
+        | Effect::DamageEachPlayer {
+            amount,
+            damage_source,
+            ..
         } => {
             rebind_anaphoric_object_scope(amount, power_scope);
             *damage_source = Some(damage_source_ref);
@@ -37520,7 +37559,9 @@ fn bind_damage_clause_source(
 /// iff the effect is a `DealDamage`/`DamageAll`.
 fn set_damage_clause_source_only(effect: &mut Effect, damage_source_ref: DamageSource) -> bool {
     match effect {
-        Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. } => {
+        Effect::DealDamage { damage_source, .. }
+        | Effect::DamageAll { damage_source, .. }
+        | Effect::DamageEachPlayer { damage_source, .. } => {
             *damage_source = Some(damage_source_ref);
             true
         }
@@ -37904,8 +37945,9 @@ fn wrap_target_subject_damage(
         // "its power" to `Power{Source}` (reads the spell — power 0), so retarget
         // that residual source-scoped power/toughness to the target subject too.
         // Fixes Punishing Punch, Animist's Might, Polliwallop, Thing Swing.
-        if let Effect::DealDamage { amount, .. } | Effect::DamageAll { amount, .. } =
-            &mut clause.effect
+        if let Effect::DealDamage { amount, .. }
+        | Effect::DamageAll { amount, .. }
+        | Effect::DamageEachPlayer { amount, .. } = &mut clause.effect
         {
             rebind_object_scope_amount(
                 amount,
@@ -37917,7 +37959,9 @@ fn wrap_target_subject_damage(
     } else {
         return None;
     }
-    if let Effect::DealDamage { amount, .. } | Effect::DamageAll { amount, .. } = &mut clause.effect
+    if let Effect::DealDamage { amount, .. }
+    | Effect::DamageAll { amount, .. }
+    | Effect::DamageEachPlayer { amount, .. } = &mut clause.effect
     {
         rebind_target_subject_object_scope(amount);
     }
@@ -54101,11 +54145,33 @@ fn parse_effect_chain_ir_body(
         let instead_parent_target_available = ctx.parent_target_available
             || chain_has_prior_typed_referent(builder.clauses(), false)
             || chain_has_prior_parent_target_carrier(builder.clauses());
+        // CR 201.5 + CR 608.2c: when there is no prior parent target, an outer
+        // non-self `object_pronoun_ref` pin is active (mirroring
+        // `outer_antecedent_is_another_object` at `mod.rs:56164-56166`), and the
+        // replaced clause named the ability's own source (target `SelfRef` or
+        // untargeted self-sourced damage like "~ deals 1 damage to each opponent"),
+        // a bare pronoun ("it") in the override BODY ("If you have a full party, it
+        // deals 3 damage to each opponent instead.") binds to `SelfRef`, not the
+        // enclosing trigger referent. Passed strictly for the override body so
+        // condition pronouns still read the trigger referent, and excluded for
+        // targeted damage (`Electrostatic Bolt` / `Lightning Dart` / `Purifying Dragon`).
+        let has_outer_non_self_pronoun_pin = ctx
+            .object_pronoun_ref
+            .as_ref()
+            .is_some_and(|r| !matches!(r, TargetFilter::SelfRef));
+        let instead_body_pronoun_override = (!instead_parent_target_available
+            && has_outer_non_self_pronoun_pin
+            && builder.clauses().last().is_some_and(|prev| {
+                parsed_clause_targets_self_ref(&prev.parsed)
+                    || parsed_clause_is_self_sourced_damage(&prev.parsed)
+            }))
+        .then_some(TargetFilter::SelfRef);
         let instead_condition_unlowerable = match try_parse_generic_instead_clause(
             normalized_text,
             kind,
             ctx,
             instead_parent_target_available,
+            instead_body_pronoun_override,
         ) {
             conditions::InsteadLowering::Branch(instead_def) if !builder.is_empty() => {
                 builder

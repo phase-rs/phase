@@ -15691,6 +15691,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );

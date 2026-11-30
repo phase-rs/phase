@@ -12045,6 +12045,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::DamageEachPlayer {
             amount: _,
             player_filter: _,
+            damage_source: None,
         }
         | Effect::GainEnergy { amount: _ }
         | Effect::GivePlayerCounter {
@@ -12142,6 +12143,10 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         // A damage source other than the instruction's own source is a second
         // object slot.
         Effect::DealDamage {
+            damage_source: Some(_),
+            ..
+        }
+        | Effect::DamageEachPlayer {
             damage_source: Some(_),
             ..
         }
@@ -24856,6 +24861,13 @@ pub enum Effect {
     DamageEachPlayer {
         amount: QuantityExpr,
         player_filter: PlayerFilter,
+        /// CR 120.1 + CR 120.2b + CR 608.2k: Damage source override. Mirrors
+        /// `DealDamage::damage_source` and `DamageAll::damage_source` for non-self
+        /// each-player damage (Ingris Stingerquill, Champion of the Path, Sorcerer
+        /// Class, Kediss, Hawkeye's Bow, Origin of Thor). `None` attributes damage
+        /// to the ability's source (`ability.source_id`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_source: Option<DamageSource>,
     },
     DestroyAll {
         #[serde(default = "default_target_filter_none")]
@@ -29634,6 +29646,11 @@ pub fn one_sided_fight_source_supplies_quantity_creature(effect: &Effect) -> boo
             ..
         }
         | Effect::DamageAll {
+            damage_source: Some(DamageSource::Target),
+            amount,
+            ..
+        }
+        | Effect::DamageEachPlayer {
             damage_source: Some(DamageSource::Target),
             amount,
             ..

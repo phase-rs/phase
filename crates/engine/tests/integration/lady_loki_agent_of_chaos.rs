@@ -343,6 +343,7 @@ fn lady_loki_parses_nested_payoff_chain() {
     let Effect::DamageEachPlayer {
         amount,
         player_filter,
+        ..
     } = damage.effect.as_ref()
     else {
         panic!(

@@ -865,6 +865,10 @@ fn chain_loss<'a>(
                 player_filter: Some(_),
                 damage_source: Some(_),
                 ..
+            }
+            | Effect::DamageEachPlayer {
+                damage_source: Some(_),
+                ..
             } => {
                 reaches = true;
                 loss.controller_gain = Gain::Unread;
@@ -872,6 +876,7 @@ fn chain_loss<'a>(
             Effect::DamageEachPlayer {
                 amount,
                 player_filter,
+                damage_source: None,
             }
             | Effect::DamageAll {
                 amount,
@@ -1016,5 +1021,116 @@ fn x_shard_count(cost: &ManaCost) -> u32 {
             .filter(|shard| matches!(shard, ManaCostShard::X))
             .count() as u32,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::game::zones::create_object;
+    use engine::types::ability::{ControllerRef, DamageSource, StaticDefinition, TypedFilter};
+    use engine::types::identifiers::CardId;
+    use engine::types::keywords::ProtectionTarget;
+    use engine::types::mana::ManaColor;
+    use engine::types::statics::StaticMode;
+    use engine::types::zones::Zone;
+
+    /// CR 120.7 + CR 702.16e: non-self `DamageEachPlayer` (`damage_source: Some(_)`)
+    /// must not be blocked by protection from the host permanent's colors or have its
+    /// controller life gain read from the host's keywords; self-sourced `DamageEachPlayer`
+    /// (`damage_source: None`) on the same red host still respects protection from red.
+    #[test]
+    fn damage_each_player_non_self_source_ignores_host_protection_and_leaves_gain_unread() {
+        let mut state = GameState::new_two_player(42);
+        let ai_player = PlayerId(0);
+        let opponent = PlayerId(1);
+
+        // Red host permanent controlled by AI (no lifelink).
+        let red_host = create_object(
+            &mut state,
+            CardId(1),
+            ai_player,
+            "Ingris Stingerquill".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let host = state.objects.get_mut(&red_host).unwrap();
+            host.color = vec![ManaColor::Red];
+            host.base_color = vec![ManaColor::Red];
+        }
+
+        // Opponent has protection from red (blocks red_host, not a colorless attacker).
+        let shield = create_object(
+            &mut state,
+            CardId(2),
+            opponent,
+            "Protection Shield".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&shield)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(ProtectionTarget::Color(
+                    ManaColor::Red,
+                )))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+
+        let non_self = Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player_filter: PlayerFilter::Opponent,
+            damage_source: Some(DamageSource::TriggeringSource),
+        };
+        let non_self_result = chain_loss(
+            &state,
+            ai_player,
+            opponent,
+            red_host,
+            std::iter::once(ChainNode {
+                effect: &non_self,
+                player_scope: None,
+                context: AmountContext::Printed,
+                repeats: false,
+            }),
+        );
+        assert!(
+            non_self_result.reaches,
+            "non-self DamageEachPlayer must remain reachable despite opponent protection from red host"
+        );
+        assert_eq!(
+            non_self_result.loss.controller_gain,
+            Gain::Unread,
+            "non-self DamageEachPlayer must leave controller_gain unread because source lifelink is unknown"
+        );
+
+        // Paired positive control: self-sourced DamageEachPlayer on the same red host
+        // is still blocked by opponent's protection from red.
+        let self_sourced = Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player_filter: PlayerFilter::Opponent,
+            damage_source: None,
+        };
+        let self_result = chain_loss(
+            &state,
+            ai_player,
+            opponent,
+            red_host,
+            std::iter::once(ChainNode {
+                effect: &self_sourced,
+                player_scope: None,
+                context: AmountContext::Printed,
+                repeats: false,
+            }),
+        );
+        assert!(
+            !self_result.reaches,
+            "control: self-sourced DamageEachPlayer on red host is blocked by protection from red"
+        );
+        assert_eq!(self_result.loss.controller_gain, Gain::Read(0));
     }
 }

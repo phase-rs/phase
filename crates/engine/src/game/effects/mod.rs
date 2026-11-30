@@ -5668,6 +5668,9 @@ fn is_one_sided_fight_damage_sub(effect: &Effect) -> bool {
         } | Effect::DamageAll {
             damage_source: Some(crate::types::ability::DamageSource::Target),
             ..
+        } | Effect::DamageEachPlayer {
+            damage_source: Some(crate::types::ability::DamageSource::Target),
+            ..
         }
     )
 }
@@ -39171,6 +39174,7 @@ mod tests {
                     Effect::DamageEachPlayer {
                         amount: QuantityExpr::Fixed { value: 1 },
                         player_filter: scope.clone(),
+                        damage_source: None,
                     },
                     Effect::RevealChosenNumbers {
                         players: scope.clone(),

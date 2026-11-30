@@ -9794,6 +9794,9 @@ where
                             } | crate::types::ability::Effect::DamageAll {
                                 damage_source: Some(crate::types::ability::DamageSource::Target),
                                 ..
+                            } | crate::types::ability::Effect::DamageEachPlayer {
+                                damage_source: Some(crate::types::ability::DamageSource::Target),
+                                ..
                             }
                         )
                     })
