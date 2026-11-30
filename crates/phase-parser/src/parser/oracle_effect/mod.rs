@@ -8331,13 +8331,15 @@ fn try_parse_cant_activate_non_mana_abilities_effect(
     })
 }
 
-/// CR 500.7 + CR 514.2 + CR 602.5: "During that turn, power-up abilities can't
+/// CR 608.2c + CR 611.2a + CR 602.5: "During that turn, power-up abilities can't
 /// be activated" — Kang's clause appended after "Take an extra turn after this
-/// one." Prohibits the controller's power-up activations throughout the granted
-/// extra turn. The restriction is pre-armed (`Duration::UntilEndOfNextTurnOf`,
-/// lowered to `RestrictionExpiry::UntilEndOfNextTurnOf` and converted to
-/// `EndOfTurn` at the extra turn's untap step), so it persists through that whole
-/// turn and expires at its cleanup.
+/// one." CR 608.2c: "that turn" names the extra turn the preceding instruction
+/// of this same resolution granted, so the window is carried as the singular
+/// anaphor `Duration::UntilEndOfGrantedTurn { turn: None }` and bound to that
+/// turn's minted identity at resolution (CR 611.2a: the effect lasts as
+/// stated). The restriction's own `expiry` stays the `EndOfTurn` placeholder —
+/// `add_restriction::fill_runtime_fields` is its single authority and rewrites
+/// it to `RestrictionExpiry::UntilEndOfGrantedTurn`.
 fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     nom_on_lower(tp.original, tp.lower, |input| {
         value(
@@ -8372,11 +8374,9 @@ fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<Pa
                 },
             },
         },
-        // Pre-armed end-of-next-turn anchor — `fill_runtime_fields` lowers this
-        // to `RestrictionExpiry::UntilEndOfNextTurnOf { player: controller }`.
-        duration: Some(Duration::UntilEndOfNextTurnOf {
-            player: PlayerScope::Controller,
-        }),
+        // CR 608.2c: the singular "that turn" anaphor — `fill_runtime_fields`
+        // binds it to the extra turn this same resolution granted.
+        duration: Some(Duration::UntilEndOfGrantedTurn { turn: None }),
         sub_ability: None,
         distribute: None,
         multi_target: None,
@@ -8880,6 +8880,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
                         id: TrackedSetId(0),
@@ -14741,18 +14742,6 @@ fn parse_effect_clause_inner_with_damage_context(
                 count: 1,
             });
         }
-    }
-
-    // CR 122.3: "cast that card by paying an amount of {E} equal to its mana value"
-    // → GrantCastingPermission with ExileWithEnergyCost
-    if scan_contains_phrase(tp.lower, "by paying an amount of {e}")
-        && scan_contains_phrase(tp.lower, "equal to its mana value")
-    {
-        return parsed_clause(Effect::GrantCastingPermission {
-            permission: CastingPermission::ExileWithEnergyCost,
-            target: TargetFilter::ParentTarget,
-            grantee: Default::default(),
-        });
     }
 
     // CR 707.10c: A standalone "You may choose new targets for the copy/copies."
@@ -41269,9 +41258,9 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // grant delivers to exile; a spell//land MDFC takes the resolution-owned
         // face election at runtime (`ResolutionPlayRoute::ElectFace`: cast the
         // spell face or play the land face, CR 712.11b + CR 712.12), so this
-        // classification is unchanged for it. An `alt_ability_cost` or an explicit
-        // `duration` likewise keeps the lingering grant (Cruelclaw's discard
-        // alt cost; Rebound-style durational recasts). A `constraint` on a FREE
+        // classification is unchanged for it. An explicit `duration` likewise keeps the
+        // lingering grant (Rebound-style durational recasts; Nashi's and Xander's
+        // Pact's "until end of turn" life-paid casts). A `constraint` on a FREE
         // cast (Beseech the Mirror's "you may cast the exiled card without
         // paying its mana cost if that spell's mana value is 4 or less", Ryan
         // Sinclair's "if it's a spell with mana value less than or equal to
@@ -41313,11 +41302,24 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 CastAnaphor::PluralCardsExiled | CastAnaphor::OneOfBatch => false,
             },
         };
+        // CR 608.2g + CR 118.9: "you may cast that card by <non-mana cost> rather
+        // than paying its mana cost" with no duration (Amped Raptor, The Infamous
+        // Cruelclaw, Bismuth Mindrender) is cast as the ability resolves too:
+        // "You can't wait to cast it later in the turn."
         let resolves_now = mode_resolves_now
-            && alt_ability_cost.is_none()
             && duration.is_none()
-            && (constraint.is_none() || without_paying)
-            && (without_paying || ctx.parent_target_is_chosen);
+            && match &alt_ability_cost {
+                None => {
+                    (constraint.is_none() || without_paying)
+                        && (without_paying || ctx.parent_target_is_chosen)
+                }
+                Some(_) => {
+                    constraint.is_none()
+                        && !without_paying
+                        && mode == CardPlayMode::Cast
+                        && matches!(matched_anaphor, CastAnaphor::Other)
+                }
+            };
         let one_cast_window = resolves_now && without_paying;
         // CR 608.2g: only the one-cast window carries "one of those N cards"'s
         // one-card bound. A paid or Play form (or a duration that reaches this
@@ -42332,6 +42334,15 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
             },
         });
     }
+    // CR 107.14 + CR 202.3: pay energy equal to the spell's mana value (Amped
+    // Raptor).
+    if has_pay_energy_equal_to_spell_mana_value_rider(lower) {
+        return Some(crate::types::ability::AbilityCost::PayEnergy {
+            amount: crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::SelfManaValue,
+            },
+        });
+    }
     // CR 702.62a + CR 118.9: "pay its suspend cost rather than its mana cost"
     // (The Face of Boe). Ordered AFTER discard/pay-life so Cruelclaw and Nashi
     // keep their existing costs; the suspend body fires only when neither
@@ -42342,6 +42353,26 @@ fn parse_alt_ability_cost_rider(lower: &str) -> Option<crate::types::ability::Ab
         });
     }
     None
+}
+
+/// CR 107.14 + CR 202.3: "[by] paying an amount of {E} equal to its mana value"
+/// — the energy counterpart of the pay-life rider above.
+fn has_pay_energy_equal_to_spell_mana_value_rider(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |input| {
+        value(
+            (),
+            (
+                tag::<_, _, OracleError<'_>>("paying an amount of {e} equal to "),
+                alt((
+                    tag("its mana value"),
+                    tag("that spell's mana value"),
+                    tag("the spell's mana value"),
+                )),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
 }
 
 fn has_pay_life_equal_to_spell_mana_value_rider(lower: &str) -> bool {

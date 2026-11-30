@@ -803,7 +803,7 @@ fn render_net_effect_carrier_census() {
     const EFFECT_VARIANT_PIN: usize = 243;
     /// `(enum header, pinned variant count, the ONE variant the net destructures)`.
     const PAYLOAD_ENUM_PINS: &[(&str, usize, &str)] = &[
-        ("pub enum CastingPermission {", 8, "ExileWithAltCost"),
+        ("pub enum CastingPermission {", 7, "ExileWithAltCost"),
         ("pub enum ExiledSpellRider {", 2, "ReturnTo"),
         ("pub enum CounterSourceRider {", 2, "LosesAbilities"),
         ("pub enum VoteSubject {", 2, "Objects"),

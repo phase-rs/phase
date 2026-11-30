@@ -11258,7 +11258,6 @@ fn resolve_guards_in_casting_permission(permission: &mut CastingPermission) {
         }
         CastingPermission::AdventureCreature
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }

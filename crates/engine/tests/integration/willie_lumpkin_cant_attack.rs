@@ -9,10 +9,13 @@
 //!   1. PARSE: the trigger sub-chain leaf lowers to
 //!      `Effect::AddRestriction { ProhibitActivity { Attack { PlayerOrPermanents },
 //!      ParentTargetedPlayer } }`, NOT `Unimplemented`.
-//!   2. RUNTIME: the new player-scoped declare-attackers gate rejects the
-//!      restricted player's attacks against the protected player, their
-//!      planeswalker, AND their battle (the `PlayerOrPermanents` Battle arm),
-//!      while a third (unrestricted) player may attack freely.
+//!   2. RUNTIME: once the ban arms at the restricted player's next turn start,
+//!      the new player-scoped declare-attackers gate rejects the restricted
+//!      player's attacks against the protected player, their planeswalker, AND
+//!      their battle (the `PlayerOrPermanents` Battle arm), while a third
+//!      (unrestricted) player may attack freely. While the marker is still
+//!      pre-armed, an added combat on the creating turn is legal (CR 514.2 +
+//!      CR 500.7).
 //!   3. EXPIRY: the restriction anchors on the RESTRICTED player's next turn.
 //!
 //! CR 508.1c: attack restrictions checked at declare-attackers. CR 508.5: the
@@ -98,21 +101,23 @@ fn willie_cant_attack_clause_parses_to_player_scoped_prohibition() {
     }
 }
 
-/// Build a 3-player board with Willie's restriction in force against RESTRICTED,
-/// defended scope `PlayerOrPermanents`, and a creature each of RESTRICTED and
-/// THIRD control. Returns the state with active_player = RESTRICTED.
+/// Build a 3-player board with the next-turn attack restriction installed PRE-ARMED against
+/// RESTRICTED (duration `UntilEndOfNextTurnOf`, armable via
+/// `arm_next_turn_attack_prohibition`), defended scope `PlayerOrPermanents`, and
+/// a creature each of RESTRICTED and THIRD control. Returns the state with
+/// active_player = RESTRICTED.
 fn board_with_restriction() -> (GameState, ObjectId, ObjectId, ObjectId, ObjectId) {
     let mut state = GameState::new(FormatConfig::standard(), 3, 42);
     state.active_player = RESTRICTED;
     state.turn_number = 2;
 
-    // Willie (the protected player's permanent — the restriction source).
+    // Synthetic stand-in for the restriction source: carries only the installed restriction.
     let willie_card = CardId(state.next_object_id);
     let willie = create_object(
         &mut state,
         willie_card,
         PROTECTED,
-        "Willie Lumpkin, Postman".to_string(),
+        "Synthetic Restriction Source".to_string(),
         Zone::Battlefield,
     );
 
@@ -179,12 +184,55 @@ fn make_creature(state: &mut GameState, controller: PlayerId, name: &str) -> Obj
     id
 }
 
+/// CR 514.2 + CR 500.7: perform the begin-next-turn conversion the engine applies
+/// at the restricted player's turn start (`turns.rs::begin_next_turn`). The board
+/// builder deliberately leaves the marker pre-armed so the expiry-anchor test can
+/// read it; tests that probe the ARMED gate arm it here, and each also asserts the
+/// dormant creating-turn behaviour explicitly.
+fn arm_next_turn_attack_prohibition(state: &mut GameState) {
+    let mut armed = 0usize;
+    for restriction in &mut state.restrictions {
+        if let GameRestriction::ProhibitActivity {
+            expiry,
+            activity: ProhibitedActivity::Attack { .. },
+            ..
+        } = restriction
+        {
+            if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { .. }) {
+                *expiry = RestrictionExpiry::EndOfTurn;
+                armed += 1;
+            }
+        }
+    }
+    assert_eq!(
+        armed, 1,
+        "reach guard: exactly one pre-armed attack prohibition is converted"
+    );
+}
+
 #[test]
 fn willie_restricted_player_cannot_attack_protected_third_player_can() {
     let (state, restricted_attacker, third_attacker, _pw, _willie) = board_with_restriction();
 
-    // REVERT-FAIL (combat gate): the restricted player's attack on PROTECTED is rejected.
+    // CR 514.2 + CR 500.7: the marker is still pre-armed, so on the creating turn
+    // an added combat can attack the protected player; the ban arms only at
+    // RESTRICTED's next turn start.
     let mut s = state.clone();
+    let mut events = Vec::new();
+    assert!(
+        declare_attackers(
+            &mut s,
+            &[(restricted_attacker, AttackTarget::Player(PROTECTED))],
+            &mut events,
+        )
+        .is_ok(),
+        "the pre-armed ban is dormant on the creating turn"
+    );
+
+    // REVERT-FAIL (combat gate): once armed, the restricted player's attack on
+    // PROTECTED is rejected.
+    let mut s = state.clone();
+    arm_next_turn_attack_prohibition(&mut s);
     let mut events = Vec::new();
     assert!(
         declare_attackers(
@@ -196,8 +244,10 @@ fn willie_restricted_player_cannot_attack_protected_third_player_can() {
         "CR 508.1c: restricted player can't attack the protected player"
     );
 
-    // SIBLING: a THIRD (unrestricted) player attacking PROTECTED is allowed.
+    // SIBLING: a THIRD (unrestricted) player attacking PROTECTED is allowed even
+    // while the ban is armed for RESTRICTED.
     let mut s = state.clone();
+    arm_next_turn_attack_prohibition(&mut s);
     s.active_player = THIRD;
     let mut events = Vec::new();
     assert!(
@@ -215,20 +265,7 @@ fn willie_restricted_player_cannot_attack_protected_third_player_can() {
 fn willie_restricted_player_cannot_attack_protected_planeswalker_or_battle() {
     let (mut state, restricted_attacker, _third, pw, _willie) = board_with_restriction();
 
-    // Planeswalker arm.
-    let mut s = state.clone();
-    let mut events = Vec::new();
-    assert!(
-        declare_attackers(
-            &mut s,
-            &[(restricted_attacker, AttackTarget::Planeswalker(pw))],
-            &mut events,
-        )
-        .is_err(),
-        "CR 508.5: restricted player can't attack the protected player's planeswalker"
-    );
-
-    // Battle arm — the PlayerOrPermanents distinctive case (CR 310.5).
+    // Battle — the PlayerOrPermanents distinctive case (CR 310.5).
     let battle_card = CardId(state.next_object_id);
     let battle = create_object(
         &mut state,
@@ -245,12 +282,41 @@ fn willie_restricted_player_cannot_attack_protected_planeswalker_or_battle() {
         // protected player, so set the battle's controller to PROTECTED.
         obj.controller = PROTECTED;
     }
+
+    // CR 514.2 + CR 500.7: while the marker is still pre-armed, both target
+    // shapes are legal on the creating turn (an added combat may attack).
+    for target in [AttackTarget::Planeswalker(pw), AttackTarget::Battle(battle)] {
+        let mut s = state.clone();
+        let mut events = Vec::new();
+        assert!(
+            declare_attackers(&mut s, &[(restricted_attacker, target)], &mut events).is_ok(),
+            "the pre-armed ban is dormant on the creating turn for {target:?}"
+        );
+    }
+
+    // Arm exactly as the restricted player's next turn start does.
+    arm_next_turn_attack_prohibition(&mut state);
+
+    // Planeswalker arm.
+    let mut s = state.clone();
     let mut events = Vec::new();
-    // REVERT-FAIL (Battle matcher arm): removing the (PlayerOrPermanents, Battle)
-    // arm lets this attack through.
     assert!(
         declare_attackers(
-            &mut state,
+            &mut s,
+            &[(restricted_attacker, AttackTarget::Planeswalker(pw))],
+            &mut events,
+        )
+        .is_err(),
+        "CR 508.5: restricted player can't attack the protected player's planeswalker"
+    );
+
+    // Battle arm. REVERT-FAIL (Battle matcher arm): removing the
+    // (PlayerOrPermanents, Battle) arm lets this attack through.
+    let mut s = state.clone();
+    let mut events = Vec::new();
+    assert!(
+        declare_attackers(
+            &mut s,
             &[(restricted_attacker, AttackTarget::Battle(battle))],
             &mut events,
         )
@@ -379,7 +445,9 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
             },
         }] if *stored_source == source
     ));
-    assert!(!attack_legal_from_runner(
+    // CR 514.2 + CR 500.7: the snapshot is still pre-armed, so the protected
+    // planeswalker is attackable on the creating turn.
+    assert!(attack_legal_from_runner(
         &runner,
         RESTRICTED,
         restricted_attacker,
@@ -396,6 +464,16 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
         RESTRICTED,
         restricted_attacker,
         AttackTarget::Planeswalker(other_walker)
+    ));
+
+    // Arm exactly as the restricted player's next turn start does: the protected
+    // planeswalker is now covered by the resolved snapshot.
+    arm_next_turn_attack_prohibition(runner.state_mut());
+    assert!(!attack_legal_from_runner(
+        &runner,
+        RESTRICTED,
+        restricted_attacker,
+        AttackTarget::Planeswalker(protected_walker)
     ));
 
     runner

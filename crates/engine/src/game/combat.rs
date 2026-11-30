@@ -6098,17 +6098,25 @@ fn attack_passes_temporary_prohibition(
         let crate::types::ability::GameRestriction::ProhibitActivity {
             source,
             affected_players,
+            expiry,
             activity:
                 crate::types::ability::ProhibitedActivity::Attack {
                     defended,
                     protected_player,
                     protected_scope,
                 },
-            ..
         } = restriction
         else {
             continue;
         };
+        // CR 514.2 + CR 500.7: the single in-force gate. A still-pre-armed
+        // `UntilEndOfNextTurnOf` attack ban ("that player can't attack you …
+        // during their next turn" — Willie Lumpkin) and a granted-turn window
+        // that names a different turn are dormant, so the ban does not leak onto
+        // the creating turn (e.g. an added combat phase).
+        if !super::turns::restriction_is_in_force(state, expiry) {
+            continue;
+        }
         // New restrictions snapshot the protected player on resolution. Legacy
         // serialized restrictions have no snapshot and retain their historic
         // source-controller lookup.
@@ -12783,6 +12791,84 @@ mod tests {
             &gates,
             &[PlayerId(1)],
         ));
+    }
+
+    #[test]
+    fn prearmed_next_turn_attack_prohibition_is_dormant_until_armed() {
+        // CR 514.2 + CR 500.7: a `UntilEndOfNextTurnOf` attack ban ("that player
+        // can't attack you … during their next turn") is created pre-armed and only
+        // takes force at the restricted player's next turn start, when
+        // `turns.rs::begin_next_turn` converts it to `EndOfTurn`. The declare-
+        // attackers gate must skip the dormant marker, matching the cast and
+        // activate gates, so an added combat on the creating turn stays legal.
+        let mut state = setup();
+        state.active_player = PlayerId(1);
+        state.phase = Phase::DeclareAttackers;
+        let attacker = create_creature(&mut state, PlayerId(1), "Attacker", 2, 2);
+        let source = create_creature(&mut state, PlayerId(0), "Restriction Source", 1, 1);
+        state
+            .restrictions
+            .push(crate::types::ability::GameRestriction::ProhibitActivity {
+                source,
+                affected_players: crate::types::ability::RestrictionPlayerScope::SpecificPlayer(
+                    PlayerId(1),
+                ),
+                expiry: crate::types::ability::RestrictionExpiry::UntilEndOfNextTurnOf {
+                    player: PlayerId(1),
+                },
+                activity: crate::types::ability::ProhibitedActivity::Attack {
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    protected_player: Some(PlayerId(0)),
+                    protected_scope: None,
+                },
+            });
+        let gates = CombatStaticGates::compute(&state);
+        assert!(
+            attack_passes_temporary_prohibition(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+            ),
+            "the dormant pre-armed ban must not reject the creating turn's attack"
+        );
+        assert!(
+            attacker_can_attack_target(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+                &gates,
+                &[PlayerId(1)],
+            ),
+            "an added-combat attack is legal while the marker is still pre-armed"
+        );
+
+        // Arm exactly as `turns.rs::begin_next_turn` does at the restricted
+        // player's next turn start.
+        let crate::types::ability::GameRestriction::ProhibitActivity { expiry, .. } =
+            &mut state.restrictions[0]
+        else {
+            unreachable!("the test pushed exactly one ProhibitActivity restriction");
+        };
+        *expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
+        let gates = CombatStaticGates::compute(&state);
+        assert!(
+            !attack_passes_temporary_prohibition(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+            ),
+            "the armed ban rejects the attack during the restricted player's next turn"
+        );
+        assert!(
+            !attacker_can_attack_target(
+                &state,
+                attacker,
+                AttackTarget::Player(PlayerId(0)),
+                &gates,
+                &[PlayerId(1)],
+            ),
+            "the armed declaration is rejected"
+        );
     }
 
     /// Test adapter: derive both defender-scoped cap sets from `state` exactly
