@@ -1746,8 +1746,8 @@ fn retire_granted_turn_restrictions(state: &mut GameState, turn: ExtraTurnId) {
     if turn == ExtraTurnId::default() {
         return;
     }
-    state.restrictions.retain(|restriction| {
-        !matches!(
+    state.withdraw_restrictions(|restriction| {
+        matches!(
             restriction,
             GameRestriction::ProhibitActivity {
                 expiry: RestrictionExpiry::UntilEndOfGrantedTurn { turn: bound },
@@ -2083,12 +2083,6 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // without an id names no minted turn and binds nothing.
     state.current_extra_turn = extra_turn.filter(|id| *id != ExtraTurnId::default());
 
-    // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
-    // gates returned above). Arm "until the end of that player's next turn"
-    // prohibitions now, not at the untap step: a skipped untap step (Stasis,
-    // SkipNextStep) still begins this turn. Idempotent.
-    arm_next_turn_restrictions(state, state.active_player);
-
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;
     // CR 613.4a + CR 604.3: `turns_taken` is a layer-7a characteristic-defining
@@ -2190,6 +2184,12 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 106.4). Truncating here bounds journal growth to one turn until the
     // CR 733 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
+    // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
+    // gates returned above). Arm "until the end of that player's next turn"
+    // prohibitions now, not at the untap step: a skipped untap step (Stasis,
+    // SkipNextStep) still begins this turn. Idempotent. After the journal reset, so
+    // the arming is journaled in the turn it begins.
+    arm_next_turn_restrictions(state, state.active_player);
     // CR 602.2: Reset the per-turn activated-ability journal ("the first
     // activated ability you activate each turn", Professor Hojo).
     state.abilities_activated_this_turn_by_player.clear();
@@ -2928,25 +2928,29 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
 /// second call is a no-op and nothing is pruned twice.
 pub(crate) fn arm_next_turn_restrictions(state: &mut GameState, active: PlayerId) {
     let active_key = super::topology::normalize_shared_turn_recipient(state, active);
-    // `mem::take` avoids an index loop (clippy::needless_range_loop) and lets the
-    // guard consult `state` while the vector is held mutably: the taken vector is
-    // owned, and `state.restrictions` stays empty until it is put back.
-    // `normalize_shared_turn_recipient` reads players/teams, never
-    // `state.restrictions`, so the temporary emptiness is unobservable.
-    let mut restrictions = std::mem::take(&mut state.restrictions);
-    for restriction in &mut restrictions {
+    // The edit closure cannot read `state`, so the side's restricted seats are read
+    // first; arming rewrites only `restrictions`, which the normalization never reads.
+    let armed: Vec<PlayerId> = state
+        .restrictions
+        .iter()
+        .filter_map(|restriction| match restriction {
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player },
+                ..
+            } if super::topology::normalize_shared_turn_recipient(state, *player) == active_key => {
+                Some(*player)
+            }
+            _ => None,
+        })
+        .collect();
+    state.rewrite_restrictions(|restriction| {
         if let GameRestriction::ProhibitActivity { expiry, .. } = restriction {
-            if matches!(
-                expiry,
-                RestrictionExpiry::UntilEndOfNextTurnOf { player }
-                    if super::topology::normalize_shared_turn_recipient(state, *player)
-                        == active_key
-            ) {
+            if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { player } if armed.contains(player))
+            {
                 *expiry = RestrictionExpiry::EndOfTurn;
             }
         }
-    }
-    state.restrictions = restrictions;
+    });
 }
 
 /// CR 500.7 + CR 611.2a: whether a stored restriction currently has force.

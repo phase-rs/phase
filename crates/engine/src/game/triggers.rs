@@ -1498,11 +1498,13 @@ pub fn apply_resolved_trigger_collection(
             expected_old,
             resulting,
         } => {
-            let current = state
-                .linked_exile_lki
-                .get(source)
-                .map_or(&[][..], Vec::as_slice);
-            if current != expected_old.as_slice() {
+            let current_matches = match state.linked_exile_lki.get(source) {
+                Some(current) => {
+                    crate::analysis::repetition_delta::position_eq(current, expected_old)
+                }
+                None => expected_old.is_empty(),
+            };
+            if !current_matches {
                 return Err(
                     ResolvedTriggerCollectionReplayInvariantError::LinkedExileMismatch {
                         object: *source,
@@ -1649,7 +1651,7 @@ pub(crate) fn rewrite_linked_exile_lki<R>(
     // CR 607.2a: a linked ability refers only to cards still in exile from its instruction; a
     // card that left exile is a new object (CR 400.7), so an entry of only such cards is dead.
     resulting.retain(|lki| lki.snapshot.iter().any(|snap| snap.is_still_exiled(state)));
-    if resulting != expected_old {
+    if !crate::analysis::repetition_delta::position_eq(&resulting, &expected_old) {
         resolve_and_apply_trigger_collection(
             state,
             ResolvedTriggerCollection::LinkedExile {
@@ -42223,6 +42225,7 @@ pub mod tests {
                     source_id: skyclave,
                     exiled_id: id,
                     kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                    supplier: None,
                 });
                 id
             })

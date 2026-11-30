@@ -23,7 +23,7 @@ use crate::game::combat::{
     DamageTarget,
 };
 use crate::game::functioning_abilities::active_trigger_definitions;
-use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::game_object::{AttachTarget, ExileSupplier, GameObject, LinkedAbilitySource};
 use crate::game::mana_sources::ManaSourceOption;
 use crate::game::period_batch::{
     apply_slice_observing, apply_slice_settling, BatchRefusal, Settles,
@@ -35,10 +35,11 @@ use crate::game::triggers::{
 };
 use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
-    Comparator, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext,
-    GameRestriction, KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext,
-    TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
+    CharacteristicSetRef, Comparator, CopyEffectInstanceRef, CostPaidObjectRecord,
+    CostPaidObjectSnapshot, Effect, ForwardedResultContext, GameRestriction, KeywordAction,
+    NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ReplacementDefinition,
+    ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext, TargetFilter, TargetRef,
+    ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
@@ -200,6 +201,12 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips its reading",
     ),
+    ("ExileLink", PositionRead::Fieldwise, "skips supplier"),
+    (
+        "LinkedExileSnapshot",
+        PositionRead::Fieldwise,
+        "skips supplier",
+    ),
     (
         "DepartedStackSpell",
         PositionRead::Fieldwise,
@@ -313,6 +320,7 @@ impl PositionEq for StackEntryKind {}
 impl PositionEq for RepetitionSlice {}
 impl PositionEq for ResolvedCommandJournalEntry {}
 impl<T: PositionEq> PositionEq for Arc<T> {}
+impl<T: PositionEq> PositionEq for Vec<T> {}
 impl PositionEq for SettlementNode {}
 impl PositionEq for ProducedManaUnit {}
 impl PositionEq for SpentManaUnit {}
@@ -320,6 +328,7 @@ impl PositionEq for ResolvedCommandOrdinal {}
 impl PositionEq for PendingTriggerContext {}
 impl PositionEq for DelayedTrigger {}
 impl PositionEq for ZoneChangeRecord {}
+impl PositionEq for LinkedExileLki {}
 impl PositionEq for BattlefieldEntryRecord {}
 impl PositionEq for GameObject {}
 impl PositionEq for Player {}
@@ -3015,6 +3024,7 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         tapped: _,
         is_suspected: _,
         was_prepared: _,
+        ring_bearer_of: _,
         attachments,
         produceable_mana_types: _,
         intensity,
@@ -3713,9 +3723,29 @@ impl AdvanceOperands for LinkedExileSnapshot {
             owner: _,
             mana_value: _,
             incarnation,
+            supplier,
         } = self;
         f(Operand::Incarnation(*exiled_id, incarnation));
         exiled_id.operands(f);
+        match supplier {
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator,
+                characteristic_set,
+            })) => {
+                creator.operands(f);
+                match characteristic_set {
+                    CharacteristicSetRef::Own => {}
+                    CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+                        continuous_effect_id,
+                        modification_index: _,
+                    }) => f(Operand::Id(
+                        Allocator::ContinuousEffect,
+                        continuous_effect_id,
+                    )),
+                }
+            }
+            Some(ExileSupplier::Granted) | None => {}
+        }
     }
 }
 
@@ -4136,10 +4166,12 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
         }
         if let Some(NotedManaPayment {
             types: _,
+            mana_spent_source_snapshots,
             source_incarnation,
         }) = noted_mana_payment
         {
             f(Operand::Incarnation(*source_id, source_incarnation));
+            mana_spent_source_snapshots.operands(f);
         }
         source_id.operands(f);
         cast_occurrence.operands(f);
@@ -13984,12 +14016,7 @@ mod tests {
             })
             .map(|(ty, _, _)| *ty)
             .collect();
-        for kept in [
-            "TrackedSetRow",
-            "CastStamp",
-            "LinkedExileLki",
-            "BattlefieldEntryRecord",
-        ] {
+        for kept in ["TrackedSetRow", "CastStamp", "BattlefieldEntryRecord"] {
             let walk = types.walk_named(kept);
             assert_eq!(walk.taints, BTreeSet::new(), "{kept}");
             let reached: Vec<&String> = walk
@@ -14604,6 +14631,96 @@ pub(crate) mod position_eq_tests {
         assert_eq!(after.ring_tempt_count[&P0], 5);
         assert!(!repetition_states_equal(&before, &after));
         assert_eq!(reported(&before, &after), ["ring_tempt_count"]);
+    }
+
+    /// CR 607.2a: Borg Cube ("Whenever this Spacecraft enters or attacks, assimilate a creature
+    /// card exiled with it.") reads only its own pair's pile, so a link or a linked-exile LKI entry
+    /// that differs only in its supplier is a different position.
+    #[test]
+    fn a_linked_exile_differs_in_its_supplier() {
+        use crate::game::exile_links::{exiled_card_snapshot, resolving_exile_supplier};
+        use crate::game::zones::create_object;
+        use crate::types::ability::AbilityProvenance;
+        use crate::types::game_state::{ExileLink, ExileLinkKind};
+        use crate::types::identifiers::CardId;
+
+        let mut state = GameState::new_two_player(7);
+        let cube = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Borg Cube".into(),
+            Zone::Battlefield,
+        );
+        let card = create_object(&mut state, CardId(2), P1, "Exiled".into(), Zone::Exile);
+        let mut ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            cube,
+            P0,
+        );
+        ability.source_incarnation = Some(state.objects[&cube].incarnation);
+        ability.set_source_ability_provenance_recursive(Some(AbilityProvenance::Characteristic(
+            CharacteristicSetRef::Own,
+        )));
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(900),
+            source_id: cube,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: cube,
+                ability: Box::new(ability),
+            },
+        });
+        let paired = resolving_exile_supplier(&state, cube).expect("the pair resolves");
+        assert!(matches!(paired, ExileSupplier::Paired(_)));
+        let context =
+            crate::game::triggers::trigger_source_context_for_latch(&state, &state.objects[&cube]);
+        let pile = |state: &GameState| -> Vec<ObjectId> {
+            crate::game::players::linked_exile_pile(state, &context)
+                .iter()
+                .map(|snapshot| snapshot.exiled_id)
+                .collect()
+        };
+
+        let linked = |supplier| {
+            let mut state = state.clone();
+            state.exile_links.push(ExileLink {
+                exiled_id: card,
+                source_id: cube,
+                kind: ExileLinkKind::TrackedBySource,
+                supplier: Some(supplier),
+            });
+            state
+        };
+        let (a, b) = (linked(paired), linked(ExileSupplier::Granted));
+        assert_eq!((pile(&a), pile(&b)), (vec![card], vec![]));
+        assert!(!repetition_states_equal(&a, &b));
+        assert_eq!(reported(&a, &b), ["exile_links"]);
+
+        // CR 400.7: the Cube is a new object, so its old incarnation's pile is read from the LKI.
+        state.objects.get_mut(&cube).unwrap().incarnation += 1;
+        let departed = |supplier| {
+            let mut state = state.clone();
+            let snapshot =
+                exiled_card_snapshot(&state, card, Some(supplier)).expect("the card is in exile");
+            state.linked_exile_lki.insert(
+                cube,
+                vec![LinkedExileLki {
+                    departed: context.identity.reference.incarnation,
+                    successor: state.objects[&cube].incarnation,
+                    snapshot: vec![snapshot],
+                }],
+            );
+            state
+        };
+        let (a, b) = (departed(paired), departed(ExileSupplier::Granted));
+        assert_eq!((pile(&a), pile(&b)), (vec![card], vec![]));
+        assert!(!repetition_states_equal(&a, &b));
+        assert_eq!(reported(&a, &b), ["linked_exile_lki"]);
     }
 
     /// `rendered_eq` decides as the whole renderings do: equal compact renderings, or else equal

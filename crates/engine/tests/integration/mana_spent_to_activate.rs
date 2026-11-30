@@ -117,7 +117,6 @@ fn activate_mr_house(treasure_mana: usize, seed: u64) -> (GameRunner, Vec<u8>) {
     {
         let state = runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
     }
     let outcome = runner.activate(house, 0).resolve();

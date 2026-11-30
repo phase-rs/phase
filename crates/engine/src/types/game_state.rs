@@ -3313,7 +3313,8 @@ pub struct LinkedExileSnapshot {
 /// what a position is. It carries the exiling object's incarnation and copy-effect ids,
 /// which advance every cycle of a loop, so comparing it would make two otherwise
 /// identical positions of a repeating game differ (loop detection compares
-/// `GameState`s). Everything else about the card compares.
+/// `GameState`s). Everything else about the card compares. Under `RenderingStrict` the
+/// supplier compares too: it decides which linked ability's pile holds the card (CR 607.2a).
 impl PartialEq for LinkedExileSnapshot {
     fn eq(&self, other: &Self) -> bool {
         let LinkedExileSnapshot {
@@ -3321,12 +3322,13 @@ impl PartialEq for LinkedExileSnapshot {
             owner,
             mana_value,
             incarnation,
-            supplier: _,
+            supplier,
         } = self;
         *exiled_id == other.exiled_id
             && *owner == other.owner
             && *mana_value == other.mana_value
             && *incarnation == other.incarnation
+            && (!crate::types::mana::rendering_strict() || *supplier == other.supplier)
     }
 }
 
@@ -3337,9 +3339,12 @@ impl PartialEq for ExileLink {
             exiled_id,
             source_id,
             kind,
-            supplier: _,
+            supplier,
         } = self;
-        *exiled_id == other.exiled_id && *source_id == other.source_id && *kind == other.kind
+        *exiled_id == other.exiled_id
+            && *source_id == other.source_id
+            && *kind == other.kind
+            && (!crate::types::mana::rendering_strict() || *supplier == other.supplier)
     }
 }
 
