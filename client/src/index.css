@@ -514,7 +514,8 @@ select.select-dark option {
 
 @media (min-width: 1200px) {
   :root {
-    /* Above 1080p, keep the shipped face's share of the tighter viewport axis. */
+    /* Above 1080p, keep the shipped face's share of the tighter viewport axis.
+       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below. */
     --card-base: max(clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem), min(10.74vh, 6.04vw));
     --card-radius: 8px;
     --art-crop-base: max(clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem), min(14.82vh, 8.33vw));
