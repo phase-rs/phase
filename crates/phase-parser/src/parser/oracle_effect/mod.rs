@@ -52159,9 +52159,10 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
 /// "This way" names that search's reveal, so the revealed card is the found card and
 /// the guard reads the delivery's own found-card target (Nazahn, Revered Bladesmith).
 ///
-/// Shapes that stay on the existing `search_result_condition` refusal: unrecognized
-/// descriptions, non-revealing searches, multi-owner folds, non-delivery bodies,
-/// non-adjacent searches, and searches that keep an intrinsic delivery of their own.
+/// This recognizer declines unrecognized descriptions, non-revealing searches,
+/// multi-owner folds, non-delivery bodies, non-adjacent searches, and searches
+/// with intrinsic delivery. The existing `search_result_condition` refusal
+/// still applies when its own adjacency, guard, and delivery checks pass.
 fn search_result_reveal_guard(
     text: &str,
     clauses: &[ClauseIr],
