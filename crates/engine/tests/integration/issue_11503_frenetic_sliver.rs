@@ -56,7 +56,7 @@ enum Response {
     Kill,
     /// The source is exiled and returned: a new object on the battlefield (CR 400.7).
     Blink,
-    /// P1 gains control of the source; the ability keeps its controller (CR 113.7a).
+    /// P1 gains control of the source; the ability keeps its controller, the player who activated it (CR 113.8).
     GiveToOpponent,
 }
 
