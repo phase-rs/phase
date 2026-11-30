@@ -825,9 +825,147 @@ fn conceding_during_retarget_discards_the_staged_copy_batch() {
     assert!([bolt_copy, shock_copy]
         .iter()
         .all(|id| !state.objects.contains_key(id)));
+    // CR 800.4j: P1 is next in turn order after the departed active player.
     assert!(matches!(
         state.waiting_for,
-        WaitingFor::Priority { player: P1 | P2 }
+        WaitingFor::Priority { player: P1 }
+    ));
+}
+
+#[test]
+fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    let shock = scenario.add_real_card(P2, "Shock", Zone::Hand, db);
+    for (player, color, count) in [
+        (P0, ManaType::Red, 3),
+        (P1, ManaType::Blue, 7),
+        (P2, ManaType::Red, 2),
+    ] {
+        scenario.with_mana_pool(
+            player,
+            vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count],
+        );
+    }
+    let mut runner = scenario.build();
+
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass to P2");
+    }
+    runner.cast(bolt).target_player(P0).commit();
+    runner.cast(shock).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(&mut runner, display, &[bolt, shock], &[bolt, shock]);
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.cast(commandeer).target_object(display).commit();
+    for _ in 0..8 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass to resolve");
+            }
+            WaitingFor::OptionalEffectChoice { player: P1, .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("P1 keeps Display of Power's targets");
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(runner.state().objects[&display].controller, P1);
+    let WaitingFor::MemberOrderChoice {
+        player: P1,
+        choices,
+        purpose: MemberOrderPurpose::SpellCopies,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P1 to order the stolen spell's copies");
+    };
+    assert_eq!(choices.len(), 2);
+    assert!(choices.contains(&bolt) && choices.contains(&shock));
+    let mut events = runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("P1 chooses Lightning Bolt first")
+        .events;
+    let WaitingFor::CopyRetarget {
+        player: P1,
+        copy_id: abandoned_copy,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected P1 to retarget the first copy");
+    };
+
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("P1 concedes during the first retarget")
+            .events,
+    );
+    // CR 800.4a + CR 608.2c: Display reverts to P0, who follows its remaining instruction.
+    assert_eq!(runner.state().objects[&display].controller, P0);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: shock_copy,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0 to retarget the remaining copy, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_ne!(shock_copy, abandoned_copy);
+    events.extend(retarget(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P2)),
+        },
+    ));
+
+    // CR 800.4d + CR 707.10: only the live controller's completed copy publishes.
+    let published: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied {
+                controller,
+                object_id,
+                original_id,
+                ..
+            } => Some((*controller, *object_id, *original_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published, [(P0, shock_copy, shock)]);
+    assert!(!events.iter().any(|event| matches!(
+        event, GameEvent::StackPushed { object_id } if *object_id == abandoned_copy
+    )));
+    let state = runner.state();
+    assert!(!state.objects.contains_key(&abandoned_copy));
+    assert_eq!(state.objects[&display].zone, Zone::Graveyard);
+    assert_eq!(
+        state.stack.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [bolt, shock, shock_copy]
+    );
+    assert_eq!(copies(&runner), [("Shock", vec![TargetRef::Player(P2)])]);
+    // CR 117.3b: the active player has priority after Display finishes resolving.
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
     ));
 }
 

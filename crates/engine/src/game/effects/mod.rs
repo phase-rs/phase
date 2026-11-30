@@ -17259,18 +17259,31 @@ pub(crate) fn resolution_object_choice_is_open(state: &GameState) -> bool {
 pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     state: &mut GameState,
 ) -> Option<PlayerId> {
-    let (chain, _) = open_resolution_object_choice(state)?;
-    let parked = chain.controller;
+    open_resolution_object_choice(state)?;
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    })
+}
+
+/// CR 608.2c + CR 800.4a: after a control effect ends, the resolving
+/// object's current controller owns the remaining instructions.
+fn rebind_parked_ability_to_live_controller(
+    state: &mut GameState,
+    parked_ability: impl FnOnce(&mut GameState) -> Option<&mut ResolvedAbility>,
+) -> Option<PlayerId> {
     let entry = state.resolving_stack_entry.as_ref()?;
     let live = crate::game::stack::resolving_object_controller(state, entry);
-    if live == parked {
+    let ability = parked_ability(state)?;
+    if live == ability.controller {
         return None;
     }
-    state
-        .active_ability_continuation_frame_mut()?
-        .pending
-        .chain
-        .set_controller_recursive(live);
+    ability.set_controller_recursive(live);
     Some(live)
 }
 

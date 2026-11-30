@@ -463,6 +463,12 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
     let Some(player) = abandoned.filter(|player| leaving.contains(player)) else {
         return false;
     };
+    // CR 800.4a + CR 608.2c: if the departing copier had stolen the
+    // resolving spell, its restored controller orders and creates the
+    // remaining copies.
+    super::rebind_parked_ability_to_live_controller(state, |state| {
+        Some(state.active_repeat_for_mut()?.ability.as_mut())
+    });
     let next = crate::game::players::next_player(state, player);
     state.waiting_for = WaitingFor::Priority { player: next };
     state.priority_player = next;
