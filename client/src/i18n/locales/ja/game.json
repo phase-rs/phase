@@ -408,6 +408,9 @@
       "single": "{{action}}パーマネント1つ",
       "exactCount_one": "{{action}}パーマネント{{count}}つ",
       "exactCount_other": "{{action}}パーマネント{{count}}つ",
+      "protectedObject": "{{object}}を守るために支払う",
+      "blightCounters_one": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを1個置く",
+      "blightCounters_other": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを{{count}}個置く",
       "rangeCount_one": "{{action}}パーマネント{{min}}〜{{count}}個",
       "rangeCount_other": "{{action}}パーマネント{{min}}〜{{count}}個",
       "upToCount_one": "{{action}}パーマネント最大{{count}}個",
@@ -691,6 +694,7 @@
     "onlyForXCosts": "{X}を含むコストだけに使う",
     "onlyForAny": "列挙された用途のいずれか1つだけに使う",
     "onlyForSpecialAction": "特定の特別な処理だけに使う",
+    "onlyForSpellProperty": "特定の特性を持つ呪文を唱えるためだけに使う",
     "impossible": "このマナは使えません",
     "convokePayment": "召集による支払い",
     "grantsProperty": "呪文に特性を与える",
@@ -1323,9 +1327,17 @@
       "onlyForSpellColor": "{{color}}の呪文にのみ使用可能。",
       "onlyForSpellFromZone": "呪文の使用条件：{{polarity}} {{zone}}。",
       "cannotCastSpellFromZone": "{{zone}}から呪文を唱えるためには使用できません。",
+      "cannotCastSpellsOutsideType": "{{spellType}}でない呪文を唱えるためには使用できません。",
       "onlyForFaceDownSpell": "裏向きの呪文にのみ使用可能。",
       "onlyForAny": "次のいずれかの用途にのみ使用可能：{{restrictions}}",
       "onlyForSpecialAction": "特別な処理「{{action}}」にのみ使用可能。",
+      "onlyForSpellProperty": "{{property}}にのみ使用可能。",
+      "spellProperty": {
+        "commander": "あなたの統率者",
+        "notOwnedByCaster": "あなたがオーナーでない呪文",
+        "noAbilities": "能力を持たない呪文",
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+      },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
       "anySpell": "任意の"
@@ -1380,6 +1392,8 @@
         "Ticket": "チケット"
       },
       "generic": "コスト",
+      "blight": "枯死 {{count}}",
+      "blightBoundedX": "枯死 X (あなたがコントロールするクリーチャーのタフネスの最大値まで)",
       "pay": "{{cost}}を支払う",
       "draw": "カードを1枚引く",
       "drawCount_one": "カードを{{count}}枚引く",
@@ -1484,6 +1498,9 @@
       "poisonCounters": "毒カウンター",
       "players": "プレイヤー",
       "whoGoesFirst": "先攻プレイヤー",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "自分",
+      "archenemyOpponent": "対戦相手{{number}}",
       "firstPlayer": {
         "random": "ランダム",
         "play": "先攻",
@@ -2212,6 +2229,14 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "複製コストを支払いますか？",
+      "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",
+      "decline": "完了",
+      "tapSubtype": "あなたがコントロールするアンタップ状態の{{subtype}}１体をタップする",
+      "tapCreature": "アンタップ状態のクリーチャー１体をタップする",
+      "payEnergy": "エネルギーを{{amount}}点支払う"
+    },
     "gift": {
       "title": "贈り物を約束しますか？",
       "pay": "{{gift}}を約束",
@@ -2282,7 +2307,17 @@
     "decline": "断る",
     "discoverDeclineSuffix": "（残りを一番下に置く）",
     "cascadeDeclineSuffix": "（追放されたカードをすべて一番下に置く）",
-    "graveyardPaidDeclineSuffix": "（墓地に残す）"
+    "graveyardPaidDeclineSuffix": "（墓地に残す）",
+    "alternativePaidEyebrow": "代替コスト",
+    "subtitleAlternativePaid": "マナ・コストを支払う代わりに{{cost}}ことで{{name}}を唱える。または断ってそのままにする。",
+    "castAlternativeSuffix": "（マナ・コストの代わりに{{cost}}）",
+    "alternativePaidDeclineSuffix": "（そのままにする）",
+    "altCostEnergyAmount": "{{amount}}個のエネルギーを支払う",
+    "altCostEnergyManaValue": "そのマナ総量に等しい量のエネルギーを支払う",
+    "altCostLifeAmount": "{{amount}}点のライフを支払う",
+    "altCostLifeManaValue": "そのマナ総量に等しい点数のライフを支払う",
+    "altCostDiscard": "カード1枚を捨てる",
+    "altCostGeneric": "代替コストを支払う"
   },
   "freeCastWindow": {
     "eyebrow": "無料で唱える",
@@ -3106,5 +3141,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "他に{{n}}件"
   }
 }

@@ -18,12 +18,12 @@ use crate::types::ability::{
     AdditionalCost, CardPlayMode, CastFromZoneDriver, CastManaSpentMetric, CastTimingPermission,
     CastingPermission, CastingRestriction, ChoiceType, ChosenSubtypeKind, ContinuousModification,
     ControllerRef, CostReduction, CounterSourceRider, DamageRedirectTarget,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading, ModalChoice,
-    ParitySource, ParsedCondition, PermissionGrantee, PlayerFilter, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ReplacementMode, ResolutionCastWindow, SolveCondition,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubAbilityLink, TapStateChange,
-    TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, UnloweredGuard,
-    VoteSubject,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading,
+    LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition, PermissionGrantee,
+    PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
+    ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
+    TypedFilter, UnloweredGuard, VoteSubject,
 };
 use crate::types::ability_visit::{
     granter_symbols, visit_ability_def_scoped, visit_direct_effect_ability_payloads,
@@ -54,8 +54,8 @@ use super::oracle_nom::primitives::{
 use super::oracle_attraction::parse_attraction_visit_triggers;
 use super::oracle_casting::{
     additional_cost_line_text, extract_spend_only_on_x_prefix, is_cast_this_spell_only_line,
-    parse_additional_cost_line, parse_casting_restriction_line, parse_spell_casting_option_line,
-    split_additional_cost_trailing_spell_reduction,
+    parse_additional_cost_line, parse_casting_restriction_line, parse_conditional_self_payment,
+    parse_spell_casting_option_line, split_additional_cost_trailing_spell_reduction,
 };
 use super::oracle_class::parse_class_oracle_text;
 use super::oracle_classifier::{
@@ -72,7 +72,7 @@ use super::oracle_classifier::{
     strip_entry_this_way_riders,
 };
 use super::oracle_condition::parse_restriction_condition;
-use super::oracle_cost::{parse_oracle_cost, parse_single_cost, try_parse_cost_reduction};
+use super::oracle_cost::{parse_activation_cost, parse_single_cost, try_parse_cost_reduction};
 use super::oracle_dispatch::{dispatch_line_nom, NomDispatchIr};
 use super::oracle_effect::gap_diagnosis;
 use super::oracle_effect::imperative::{
@@ -132,9 +132,9 @@ use super::oracle_replacement::{
     find_copy_verb_present, is_as_self_enters_frame, lower_as_enters_becomes_choice_modal,
     lower_as_enters_or_face_up_counters, lower_replacement_ir,
     parse_as_enters_one_shot_replacement_with_provenance, parse_bidirectional_damage_prevention,
-    parse_oneshot_damage_replacement, parse_replacement_line, parse_replacement_line_ir,
-    parse_whenever_you_cast_enters_with_outcome, parse_windowed_graveyard_redirect_install,
-    CastEntersWithOutcome, EntersWithGap,
+    parse_escape_entry_counter_override, parse_oneshot_damage_replacement, parse_replacement_line,
+    parse_replacement_line_ir, parse_whenever_you_cast_enters_with_outcome,
+    parse_windowed_graveyard_redirect_install, CastEntersWithOutcome, EntersWithGap,
 };
 use super::oracle_saga::{is_saga_chapter, parse_saga_chapters};
 use super::oracle_spacecraft::parse_spacecraft_threshold_lines;
@@ -332,9 +332,19 @@ fn parse_replacement_sentence_sequence_ir(
     }
 
     let mut replacements = Some(Vec::with_capacity(sentences.len()));
-    for sentence in sentences {
+    let mut sentences = sentences.into_iter().peekable();
+    while let Some(sentence) = sentences.next() {
         if !is_replacement_pattern(&sentence.to_lowercase()) {
             return Ok(None);
+        }
+        if let Some(next) = sentences.peek().copied() {
+            if let Some(pair) = parse_escape_entry_counter_override(sentence, next, card_name) {
+                sentences.next();
+                if let Some(parsed) = replacements.as_mut() {
+                    parsed.extend(pair);
+                }
+                continue;
+            }
         }
         match parse_replacement_line_ir(sentence, card_name) {
             Some(ir) => {
@@ -2462,6 +2472,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -3269,7 +3280,15 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                         && *bounds == ResolutionCastWindow::UNBOUNDED
                 }
                 // CR 611.2a: Magus of the Mind — "Until end of turn".
-                CastFromZoneDriver::LingeringPermission => duration.is_some(),
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                } => duration.is_some(),
+                // CR 608.2c: a grant-scoped cap of one cannot be folded into a
+                // "play lands and cast spells" conjunct, which has no budget channel.
+                // Exhaustiveness guard: the typed linked-exile pile does not reach this fold.
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::SharedSingleCast,
+                } => false,
                 CastFromZoneDriver::DuringResolution => false,
             };
             faithful.then(|| {
@@ -3816,6 +3835,7 @@ fn filter_references_source_chosen_player(filter: &TargetFilter) -> bool {
                         prop,
                         FilterProp::Attacking {
                             defender: Some(ControllerRef::SourceChosenPlayer),
+                            ..
                         }
                     )
                 })
@@ -4540,7 +4560,7 @@ fn is_spell_resolution_instruction_line(
         return false;
     }
 
-    if is_saga_chapter(&lower)
+    if is_saga_chapter(line)
         || is_flashback_equal_mana_cost(&lower)
         || lower_starts_with(&lower, "commander ninjutsu ")
         || lower_starts_with(&lower, "escape")
@@ -4888,7 +4908,7 @@ fn parse_flash_cleanup_sacrifice_casting_option(
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -5745,6 +5765,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: Vec::new(),
+        conditional_enter_with_counters: Vec::new(),
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -6752,7 +6773,7 @@ fn parse_normalized_oracle_ir(
             let effect_text = ability_text[colon_pos + 1..].trim();
             let (effect_text, constraints) = strip_activated_constraints(effect_text);
             let normalized_cost_text = normalize_self_refs_for_static(cost_text, card_name);
-            let cost = parse_oracle_cost(&normalized_cost_text);
+            let cost = parse_activation_cost(&normalized_cost_text);
 
             ctx.subject = None;
             ctx.actor = None;
@@ -7466,7 +7487,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest[..colon_pos].trim();
                 let effect_text = rest[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
 
                 // The `ParseContext` reset is a parser side effect, not part of
                 // the CR 602.1 envelope: it must keep firing here, before the
@@ -7506,7 +7527,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7554,7 +7575,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7601,7 +7622,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7639,7 +7660,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7695,7 +7716,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -8315,6 +8336,12 @@ fn parse_normalized_oracle_ir(
         {
             emitter.static_ir_at(item_line, StaticIr::from_definition(&line, permission));
             emitter.casting_restriction_at(item_line, restriction);
+            i += 1;
+            continue;
+        }
+
+        if let Some(option) = parse_conditional_self_payment(&line) {
+            emitter.casting_option_at(item_line, option);
             i += 1;
             continue;
         }
@@ -9548,7 +9575,7 @@ fn parse_normalized_oracle_ir(
         }
 
         // Priority 12: Roman numeral chapters (saga) — skip
-        if is_saga_chapter(&lower) {
+        if is_saga_chapter(dispatch_line) {
             i += 1;
             continue;
         }
@@ -9957,7 +9984,7 @@ fn parse_activated_ability_ir(
     // (Priority-6b path) or absent.
     let cost_text = strip_activated_cost_label(cost_text).unwrap_or(cost_text);
     let normalized_cost_text = normalize_self_refs_for_static(cost_text, card_name);
-    let cost = parse_oracle_cost(&normalized_cost_text);
+    let cost = parse_activation_cost(&normalized_cost_text);
 
     // CR 608.2k: expose this ability's exile-cost source zone so the effect
     // parser can disambiguate "the exiled card" as a cost-paid-object
@@ -11101,6 +11128,7 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
+        | Effect::SetSchemeInMotion { .. }
         | Effect::ChaosEnsues
         | Effect::ReverseTurnOrder
         | Effect::RedistributeLifeTotals
@@ -11182,6 +11210,7 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -11237,7 +11266,6 @@ fn resolve_guards_in_casting_permission(permission: &mut CastingPermission) {
         }
         CastingPermission::AdventureCreature
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
@@ -12199,6 +12227,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
+        | Effect::SetSchemeInMotion { .. }
         | Effect::ChaosEnsues
         | Effect::ReverseTurnOrder
         | Effect::RedistributeLifeTotals
@@ -12281,6 +12310,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -13090,18 +13120,18 @@ fn parse_equip_target_filter(cost_text: &str) -> Option<TargetFilter> {
         nom::sequence::terminated(take_until::<_, _, OracleError<'_>>("{"), tag("{"))
             .parse(lower.as_str())
     else {
-        return Some(default_equip_target_filter());
+        return Some(TargetFilter::equip_target());
     };
     let descriptor = descriptor.trim();
     if descriptor.is_empty() {
-        return Some(default_equip_target_filter());
+        return Some(TargetFilter::equip_target());
     }
 
     if tag::<_, _, OracleError<'_>>("pay")
         .parse(descriptor)
         .is_ok()
     {
-        return Some(default_equip_target_filter());
+        return Some(TargetFilter::equip_target());
     }
 
     if alt((
@@ -13164,14 +13194,8 @@ fn equip_target_has_explicit_attachable_type(typed: &TypedFilter) -> bool {
     })
 }
 
-fn default_equip_target_filter() -> TargetFilter {
-    TargetFilter::Typed(
-        TypedFilter::creature().controller(crate::types::ability::ControllerRef::You),
-    )
-}
-
 fn parse_equip_cost(cost_text: &str) -> AbilityCost {
-    let cost = parse_oracle_cost(cost_text);
+    let cost = parse_activation_cost(cost_text);
     if !matches!(cost, AbilityCost::Unimplemented { .. }) {
         return cost;
     }

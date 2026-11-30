@@ -607,6 +607,7 @@ fn effect_specified_host_raises_no_prompt() {
     let maker = scenario
         .add_enchantment_from_oracle(P0, "Role Maker", "")
         .with_ability(Effect::Token {
+            enters_blocking: None,
             name: "Wicked Role".to_string(),
             power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(0),
@@ -628,6 +629,7 @@ fn effect_specified_host_raises_no_prompt() {
             supertypes: Vec::new(),
             static_abilities: Vec::new(),
             enter_with_counters: Vec::new(),
+            additional_members: Vec::new(),
         })
         .id();
 

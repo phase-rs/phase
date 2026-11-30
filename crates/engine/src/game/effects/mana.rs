@@ -799,6 +799,12 @@ pub(crate) fn resolve_restrictions(
                     count: *count,
                 })
             }
+            // CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 /
+            // CR 202.1 + CR 107.3: Lower the static spell-property leaf into the
+            // runtime gate checked against `SpellMeta` by `allows_spell`.
+            ManaSpendRestriction::SpellProperty(property) => {
+                Some(ManaRestriction::OnlyForSpellProperty(*property))
+            }
             ManaSpendRestriction::SpellFromZone(zs) => {
                 Some(ManaRestriction::OnlyForSpellFromZone(*zs))
             }
@@ -1227,6 +1233,9 @@ pub(crate) fn distinct_colors_among_permanents(
     let zone = filter
         .extract_in_zone()
         .unwrap_or(crate::types::zones::Zone::Battlefield);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+    let filter_ctx = filter_ctx.scoped_to(&pile);
     distinct_colors(
         crate::game::targeting::zone_object_ids(state, zone)
             .iter()
@@ -1521,6 +1530,7 @@ mod tests {
             exiled_id: exiled,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let options = exiled_color_options(&state, LinkedExileScope::ThisObject, source);
@@ -1564,6 +1574,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -2040,8 +2051,7 @@ mod tests {
 
     /// CR 106.6 + CR 115.1: Jetfire's produced {C} carries the negative spend
     /// restriction "this mana can't be spent to cast nonartifact spells"
-    /// (`SpellTypeOrAbilityActivation{ Artifact, Any }`), and it is deposited on
-    /// the targeted player's mana units.
+    /// and deposits it on the targeted player's mana units.
     #[test]
     fn target_player_recipient_mana_carries_spend_restriction() {
         use crate::types::mana::{AbilityActivationScope, ManaRestriction};
@@ -2061,7 +2071,7 @@ mod tests {
                 },
                 restrictions: vec![ManaSpendRestriction::SpellTypeOrAbilityActivation {
                     spell_type: "Artifact".to_string(),
-                    ability: AbilityActivationScope::Any,
+                    ability: AbilityActivationScope::AnyNonSpellPayment,
                 }],
                 grants: vec![],
                 expiry: None,
@@ -2083,7 +2093,7 @@ mod tests {
                 unit.restrictions
                     .contains(&ManaRestriction::OnlyForTypeSpellsOrAbilities {
                         spell_type: "Artifact".to_string(),
-                        ability: AbilityActivationScope::Any,
+                        ability: AbilityActivationScope::AnyNonSpellPayment,
                     })
             }),
             "each produced {{C}} must carry the artifact-spell spend restriction"
@@ -4040,6 +4050,7 @@ mod tests {
                 source_id: lens,
                 exiled_id: imprinted,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             let ability_index =
                 crate::game::casting::activated_ability_definitions(runner.state(), chamber)

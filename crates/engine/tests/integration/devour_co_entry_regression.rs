@@ -69,7 +69,8 @@ fn devour_replacement(n: i32) -> ReplacementDefinition {
                         TypedFilter::creature().controller(ControllerRef::You),
                     ),
                 },
-            }),
+            })
+            .into(),
             min_count: 0,
         },
     )
@@ -137,6 +138,7 @@ fn devour_cannot_eat_simultaneous_co_arrival() {
             enter_tapped: engine::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -221,6 +223,7 @@ fn two_devourers_cannot_eat_each_other() {
             enter_tapped: engine::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -380,7 +383,7 @@ fn single_pick_devour_does_not_leak_snapshot_to_later_sacrifice() {
     let unrelated_sacrifice = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 1,
         },
         vec![],

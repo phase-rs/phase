@@ -140,8 +140,10 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::lki_copiable_values_by_incarnation", map_key_types: &["ObjectId", "u64"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::departed_stack_spells", map_key_types: &["ObjectId", "u64"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::departed_activated_abilities", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::departed_triggered_abilities", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::linked_exile_lki", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::ring_level", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::ring_tempt_count", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::ring_bearer", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::dungeon_progress", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::planar_die_actions_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
@@ -326,6 +328,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "stack_trigger_firings",
         "linked_exile_lki",
         "ring_level",
+        "ring_tempt_count",
         "ring_bearer",
         "dungeon_progress",
         "planar_die_actions_this_turn",
@@ -415,6 +418,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "lki_copiable_values",
         "tracked_object_sets",
         "departed_activated_abilities",
+        "departed_triggered_abilities",
     ] {
         add_spec(
             &mut specs,
@@ -1401,7 +1405,7 @@ fn serde_hash_owner_census_is_exhaustive_and_every_canonical_owner_names_its_ada
 
     assert_eq!(
         NUMERIC_MAP_ROUND_TRIP_OWNERS.len(),
-        64,
+        66,
         "the reviewed numeric-map owner matrix must remain exact"
     );
     for group in [
@@ -1477,6 +1481,11 @@ fn build_populated_state(reverse: bool) -> GameState {
     state.ring_level = player_order
         .into_iter()
         .map(|player| (player, player.0 + 1))
+        .collect();
+
+    state.ring_tempt_count = player_order
+        .into_iter()
+        .map(|player| (player, u32::from(player.0) + 5))
         .collect();
 
     let inner_order = if reverse {
@@ -1693,6 +1702,7 @@ fn assert_representative_membership(state: &GameState) {
         assert!(state.players_who_created_token_this_turn.contains(&player));
     }
     assert_eq!(state.ring_level.len(), 2);
+    assert_eq!(state.ring_tempt_count.len(), 2);
     assert_eq!(state.enduring_story.len(), 2);
     assert_eq!(state.attacked_defenders_this_turn.len(), 2);
     assert_eq!(state.attacked_players_directly_this_turn.len(), 2);
@@ -1833,6 +1843,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         (
             ObjectId(1),
             LiminalEntry {
+                blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(first.clone())),
                 name: "First liminal".to_string(),
@@ -1855,6 +1866,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         (
             ObjectId(2),
             LiminalEntry {
+                blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(second.clone())),
                 name: "Second liminal".to_string(),
@@ -2247,6 +2259,31 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         (ObjectId(1), departed_activation(ObjectId(1), PlayerId(0))),
         (ObjectId(2), departed_activation(ObjectId(2), PlayerId(1))),
     ]);
+    let departed_trigger = |entry_id: ObjectId, controller: PlayerId| StackEntry {
+        id: entry_id,
+        source_id: entry_id,
+        controller,
+        kind: StackEntryKind::TriggeredAbility {
+            source_id: entry_id,
+            ability: Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                Vec::new(),
+                entry_id,
+                controller,
+            )),
+            condition: None,
+            trigger_event: None,
+            description: None,
+            source_name: String::new(),
+            subject_match_count: None,
+            die_result: None,
+            provenance: None,
+        },
+    };
+    state.departed_triggered_abilities = im::HashMap::from_iter([
+        (ObjectId(1), departed_trigger(ObjectId(1), PlayerId(0))),
+        (ObjectId(2), departed_trigger(ObjectId(2), PlayerId(1))),
+    ]);
     state.linked_exile_lki = HashMap::from([
         (
             ObjectId(1),
@@ -2258,6 +2295,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                     owner: PlayerId(0),
                     mana_value: 1,
                     incarnation: 2,
+                    supplier: None,
                 }],
             }],
         ),
@@ -2272,6 +2310,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                         owner: PlayerId(1),
                         mana_value: 2,
                         incarnation: 5,
+                        supplier: None,
                     }],
                 },
                 LinkedExileLki {
@@ -2282,12 +2321,14 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                         owner: PlayerId(0),
                         mana_value: 3,
                         incarnation: 9,
+                        supplier: None,
                     }],
                 },
             ],
         ),
     ]);
     state.ring_level = HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
+    state.ring_tempt_count = HashMap::from([(PlayerId(0), 5), (PlayerId(1), 6)]);
     state.ring_bearer = HashMap::from([
         (PlayerId(0), Some(ObjectId(1))),
         (PlayerId(1), Some(ObjectId(2))),
@@ -2369,15 +2410,17 @@ fn every_direct_numeric_key_game_state_map_round_trips_populated() {
         "lki_copiable_values_by_incarnation",
         "departed_stack_spells",
         "departed_activated_abilities",
+        "departed_triggered_abilities",
         "linked_exile_lki",
         "ring_level",
+        "ring_tempt_count",
         "ring_bearer",
         "dungeon_progress",
         "planar_die_actions_this_turn",
     ];
     assert_eq!(
         direct_fields.len(),
-        48,
+        50,
         "private stack_trigger_firings and scoped_reveal_sets have their own unit tests"
     );
     for field in direct_fields {
@@ -2997,8 +3040,8 @@ fn stack_resolution_session_fixture(budget: StackResolutionBudget) -> GameState 
         controller: PlayerId(2),
         kind: StackEntryKind::KeywordAction {
             action: KeywordAction::Equip {
-                equipment_id: ObjectId(9_004),
-                target_creature_id: ObjectId(9_005),
+                equipment: ObjectIncarnationRef::of(ObjectId(9_004), 0),
+                target_creature: ObjectIncarnationRef::of(ObjectId(9_005), 0),
             },
         },
     };

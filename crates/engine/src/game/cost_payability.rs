@@ -26,7 +26,6 @@ use crate::types::ability::{
     PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost, SharedQuality,
     TapCreaturesAggregateStat, TapCreaturesRequirement, TargetFilter, TypedFilter, EXILE_COST_X,
 };
-use crate::types::card_type::CoreType;
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -114,7 +113,7 @@ pub(crate) fn target_filter_has_x_mana_value_constraint(filter: &TargetFilter) -
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
         | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -319,7 +318,7 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
         | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -390,6 +389,7 @@ pub(crate) fn discard_legs_jointly_payable(
                     .filter(|&id| {
                         id != source
                             && !super::casting::is_spell_being_cast(state, id)
+                            && !super::casting::is_held_by_payment_probe(state, id)
                             && effective_filter
                                 .as_ref()
                                 .is_none_or(|f| matches_target_filter(state, id, f, &ctx))
@@ -1111,6 +1111,80 @@ pub(crate) fn activation_residual_jointly_payable(
     )
 }
 
+/// CR 118.3 + CR 601.2h: Validate a complete selected tap set against
+/// the other unpaid object legs without staging any mutations.
+pub(super) fn activation_tap_selection_leaves_joint_payment(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    residual: &AbilityCost,
+    selected: &[ObjectId],
+) -> bool {
+    fn collect_tap_legs<'a>(
+        cost: &'a AbilityCost,
+        tap_legs: &mut Vec<(&'a AbilityCost, usize, &'a TargetFilter)>,
+    ) {
+        match cost {
+            AbilityCost::Composite { costs } => {
+                for leg in costs {
+                    collect_tap_legs(leg, tap_legs);
+                }
+            }
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count },
+                filter,
+            } if *count > 0 => tap_legs.push((cost, *count as usize, filter)),
+            _ => {}
+        }
+    }
+    let mut legs = Vec::new();
+    collect_object_cost_legs(
+        state,
+        player,
+        source,
+        granting_object,
+        residual,
+        CostSourceRole::AbilitySource,
+        ExileCostPopulation::PayerZones,
+        &mut legs,
+    );
+    let mut tap_legs = Vec::new();
+    collect_tap_legs(residual, &mut tap_legs);
+    let source_reserved = super::casting::requires_untapped(residual);
+    if source_reserved
+        && !state.objects.get(&source).is_some_and(|object| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && !object.tapped
+                && !super::restrictions::object_cant_tap(state, source)
+        })
+    {
+        return false;
+    }
+    for (leaf, count, filter) in tap_legs {
+        legs.push(ObjectCostLeg {
+            leaf,
+            demand: ObjectLegDemand::Exactly(count),
+            coverage: ObjectLegCoverage::AssignmentOnly,
+            candidates: tap_creature_candidates(
+                state,
+                player,
+                source,
+                granting_object,
+                filter,
+                source_reserved,
+                ManaActivationPurpose::Planning,
+            )
+            .collect(),
+        });
+    }
+    for leg in &mut legs {
+        leg.candidates.retain(|id| !selected.contains(id));
+    }
+    object_legs_have_joint_assignment(&legs)
+}
+
 /// CR 118.3 + CR 601.2h + CR 602.2b: Narrows a surfaced activation-cost prompt
 /// to the objects that still let every other unpaid object-using leg be paid
 /// with distinct objects. With one Overgrown Tomb and one basic Swamp, "Sacrifice
@@ -1340,7 +1414,11 @@ impl AbilityCostPayability for AbilityCost {
                     return p.hand.contains(&source)
                         && p.hand
                             .iter()
-                            .filter(|&&id| id != source && id != pending_spell)
+                            .filter(|&&id| {
+                                id != source
+                                    && id != pending_spell
+                                    && !super::casting::is_held_by_payment_probe(state, id)
+                            })
                             .count()
                             >= reserved_count;
                 }
@@ -1356,6 +1434,7 @@ impl AbilityCostPayability for AbilityCost {
                     .filter(|&&id| {
                         id != source
                             && id != pending_spell
+                            && !super::casting::is_held_by_payment_probe(state, id)
                             && effective_filter
                                 .as_ref()
                                 .is_none_or(|f| matches_target_filter(state, id, f, &ctx))
@@ -1673,6 +1752,7 @@ impl AbilityCostLegPayability for AbilityCost {
                     .filter(|&&id| {
                         id != source
                             && !super::casting::is_spell_being_cast(state, id)
+                            && !super::casting::is_held_by_payment_probe(state, id)
                             && effective_filter
                                 .as_ref()
                                 .is_none_or(|f| matches_target_filter(state, id, f, &ctx))
@@ -1839,10 +1919,7 @@ impl AbilityCostLegPayability for AbilityCost {
             AbilityCost::PayEnergy { amount } => {
                 let resolved =
                     super::quantity::resolve_quantity(state, amount, player, source).max(0);
-                state
-                    .players
-                    .get(player.0 as usize)
-                    .is_some_and(|p| (p.energy as i64) >= resolved as i64)
+                super::restrictions::energy_available_for_payment(state, player) >= resolved as u32
             }
             // CR 702.179f: Pay-speed resolves the quantity, then checks against
             // current speed. `QuantityExpr::Ref(Variable)` resolves to 0, which
@@ -1915,14 +1992,22 @@ impl AbilityCostLegPayability for AbilityCost {
             // or has already been exerted; the cost itself is always payable.
             // CR 701.43c (off-battlefield) is enforced at payment time.
             AbilityCost::Exert => true,
-            // CR 701.68b: Blight is payable iff the player controls >=1 creature.
-            // N (the number of -1/-1 counters) is irrelevant to eligibility — the
-            // counters all go on the one chosen creature.
-            AbilityCost::Blight { .. } => state.battlefield.iter().copied().any(|id| {
-                state.objects.get(&id).is_some_and(|o| {
-                    o.controller == player && o.card_types.core_types.contains(&CoreType::Creature)
-                })
-            }),
+            // CR 701.68b: Blight requires one creature that can receive the
+            // total placement. Before X is announced only the zero minimum
+            // is necessary for this proposal check.
+            AbilityCost::Blight { count } => {
+                if matches!(count, crate::types::ability::BlightCount::AnnouncedX { .. })
+                    && role != CostSourceRole::SpellBeingCast
+                {
+                    return false;
+                }
+                !super::effects::blight::eligible_blight_creatures(
+                    state,
+                    player,
+                    count.with_announced_x(0),
+                )
+                .is_empty()
+            }
             // CR 601.2b: Reveal N matching cards requires them to exist in hand.
             // Filter-less reveal (self-reveal) is always payable — you can always
             // reveal the source spell you're casting.
@@ -2222,17 +2307,10 @@ fn has_enough_tap_creatures(
         purpose,
     );
     match requirement {
-        // CR 107.3a + CR 601.2b: X in a "Tap X untapped [type] you control" cost
-        // is chosen during announcement, and X=0 is always legal (mirrors the
-        // `AbilityCost::Exile` `EXILE_COST_X` early-return above and Sacrifice's
-        // `sacrifice_cost_bounds` floor) — the pre-announcement affordability
-        // gate must not treat the `u32::MAX` X-sentinel as a literal count that
-        // can never be satisfied.
-        TapCreaturesRequirement::Count { count } => {
-            let eligible_count = eligible.count();
-            let (min_count, _) = super::casting::sacrifice_cost_bounds(*count, eligible_count);
-            eligible_count >= min_count
-        }
+        TapCreaturesRequirement::Count { count } => eligible.count() >= *count as usize,
+        // CR 107.3a + CR 601.2b: the offer precedes the announcement.
+        TapCreaturesRequirement::AnnouncedX => true,
+        TapCreaturesRequirement::ResolutionX => false,
         TapCreaturesRequirement::Aggregate {
             stat: TapCreaturesAggregateStat::TotalPower,
             comparator,
@@ -2253,7 +2331,7 @@ fn has_enough_tap_creatures(
 
 /// CR 601.2b: the untapped, filter-matching permanents `player` controls that a
 /// `TapCreatures` cost can tap. "You" in a cost is the cost's payer (CR 109.5).
-fn tap_creature_candidates<'a>(
+pub(super) fn tap_creature_candidates<'a>(
     state: &'a GameState,
     player: PlayerId,
     source: ObjectId,
@@ -2279,9 +2357,10 @@ fn tap_creature_candidates<'a>(
     })
 }
 
-/// CR 118.3 + CR 601.2h: one battlefield-object leg of a spell's cost whose
-/// objects must stay available beside the mana payment: exactly `count` of
-/// `candidates`, held for the leg's `use_`.
+/// CR 118.3 + CR 601.2h: one object leg of a spell's cost whose objects must
+/// stay available beside the mana payment (battlefield objects, or hand and
+/// graveyard cards a mana ability's cost could consume): exactly `count` of
+/// `candidates`, held for the leg's `reserved_use`.
 #[derive(Debug, Clone)]
 pub(super) struct ReservableLeg {
     pub(super) reserved_use: super::casting::ReservedUse,
@@ -2293,8 +2372,9 @@ pub(super) struct ReservableLeg {
 /// battlefield objects beside its mana: a counted `TapCreatures` leg (the
 /// objects must stay untapped, CR 118.3), and each counted sacrifice, exile or
 /// return leg over battlefield objects (CR 601.2g: they may be tapped for mana
-/// first, but must still be there). Hand and graveyard legs can't make mana; a
-/// leg whose count the joint model doesn't represent isn't reserved.
+/// first, but must still be there). Hand and graveyard legs are
+/// [`reservable_card_legs`]'s; a leg whose count the joint model doesn't
+/// represent isn't reserved.
 pub(super) fn reservable_battlefield_legs(
     state: &GameState,
     player: PlayerId,
@@ -2308,22 +2388,20 @@ pub(super) fn reservable_battlefield_legs(
             filter,
         } = leg
         {
-            if *count != u32::MAX {
-                reservable.push(ReservableLeg {
-                    reserved_use: super::casting::ReservedUse::Untapped,
-                    count: *count as usize,
-                    candidates: tap_creature_candidates(
-                        state,
-                        player,
-                        source,
-                        None,
-                        filter,
-                        false,
-                        ManaActivationPurpose::Planning,
-                    )
-                    .collect(),
-                });
-            }
+            reservable.push(ReservableLeg {
+                reserved_use: super::casting::ReservedUse::Untapped,
+                count: *count as usize,
+                candidates: tap_creature_candidates(
+                    state,
+                    player,
+                    source,
+                    None,
+                    filter,
+                    false,
+                    ManaActivationPurpose::Planning,
+                )
+                .collect(),
+            });
             continue;
         }
         let mut object_legs = Vec::new();
@@ -2356,6 +2434,78 @@ pub(super) fn reservable_battlefield_legs(
         }
     }
     reservable
+}
+
+/// CR 118.3 + CR 601.2h: the hand and graveyard legs of a spell's cost whose
+/// cards a mana ability's cost could also consume. `fodder` is the set of cards
+/// such abilities can spend ([`super::mana_sources::mana_ability_card_fodder`]);
+/// a counted leg none of whose candidates is in it changes no mana probe and
+/// isn't reserved. The spell itself is never a candidate: it is on the stack
+/// when its costs are paid (CR 601.2a).
+pub(super) fn reservable_card_legs(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    legs: &[AbilityCost],
+    fodder: &std::collections::HashSet<ObjectId>,
+) -> Vec<ReservableLeg> {
+    let mut reservable = Vec::new();
+    for leg in legs {
+        if matches!(leg, AbilityCost::TapCreatures { .. }) {
+            continue;
+        }
+        let mut object_legs = Vec::new();
+        collect_object_cost_legs(
+            state,
+            player,
+            source,
+            None,
+            leg,
+            CostSourceRole::SpellBeingCast,
+            ExileCostPopulation::PayerZones,
+            &mut object_legs,
+        );
+        for object_leg in object_legs {
+            let ObjectLegDemand::Exactly(count) = object_leg.demand else {
+                continue;
+            };
+            let candidates: Vec<ObjectId> = object_leg
+                .candidates
+                .into_iter()
+                .filter(|id| *id != source && !state.battlefield.contains(id))
+                .collect();
+            if candidates.iter().any(|id| fodder.contains(id)) {
+                reservable.push(ReservableLeg {
+                    reserved_use: super::casting::ReservedUse::Present,
+                    count,
+                    candidates,
+                });
+            }
+        }
+    }
+    reservable
+}
+
+/// CR 118.3: every object `cost`, a cost of an ability of `source`, could be
+/// paid with: the candidates of each of its object-using legs.
+pub(super) fn object_cost_candidates(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    cost: &AbilityCost,
+) -> Vec<ObjectId> {
+    let mut legs = Vec::new();
+    collect_object_cost_legs(
+        state,
+        player,
+        source,
+        None,
+        cost,
+        CostSourceRole::AbilitySource,
+        ExileCostPopulation::PayerZones,
+        &mut legs,
+    );
+    legs.into_iter().flat_map(|leg| leg.candidates).collect()
 }
 
 /// CR 117.1 + CR 118.3: Infer the source zone for a non-self
@@ -2413,6 +2563,9 @@ pub(super) fn eligible_exile_cost_objects(
         _ => {
             let ctx = FilterContext::from_source_with_controller(source, player)
                 .with_granting_object(granting_object);
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+            let pile = filter.and_then(|f| crate::game::filter::scan_linked_pile(state, f, &ctx));
+            let ctx = ctx.scoped_to(&pile);
             return state
                 .objects
                 .values()
@@ -2434,6 +2587,7 @@ pub(super) fn eligible_exile_cost_objects(
     ids.filter(|&id| {
         id != source
             && !super::casting::is_spell_being_cast(state, id)
+            && !super::casting::is_held_by_payment_probe(state, id)
             && filter_ref.is_none_or(|f| matches_target_filter_in_owner_zone(state, id, f, &ctx))
     })
     .collect()
@@ -2455,6 +2609,9 @@ pub(crate) fn eligible_exile_with_aggregate_objects(
     zone: Zone,
 ) -> Vec<ObjectId> {
     let ctx = FilterContext::from_source_with_controller(source, player);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     let zone_ids: Vec<ObjectId> = match (zone, state.players.get(player.0 as usize)) {
         (Zone::Graveyard, Some(p)) => state.graveyard_of(p.id).iter().copied().collect(),
         (Zone::Hand, Some(p)) => p.hand.iter().copied().collect(),
@@ -2472,6 +2629,7 @@ pub(crate) fn eligible_exile_with_aggregate_objects(
             id != source
                 // CR 601.2a: a spell being cast is on the stack, not in `zone`.
                 && !super::casting::is_spell_being_cast(state, id)
+                && !super::casting::is_held_by_payment_probe(state, id)
                 && matches_target_filter_in_owner_zone(state, id, filter, &ctx)
         })
         .collect()
@@ -3039,30 +3197,26 @@ mod tests {
     fn blight_requires_creatures() {
         let mut scenario = GameScenario::new();
         // No creatures on battlefield yet.
-        assert!(!AbilityCost::Blight { count: 1 }.is_payable_for_spell(
-            &scenario.state,
-            P0,
-            ObjectId(0)
-        ));
+        assert!(!AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(1)
+        }
+        .is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
 
         let _id = scenario.add_creature(P0, "Bear", 2, 2).id();
-        assert!(AbilityCost::Blight { count: 1 }.is_payable_for_spell(
-            &scenario.state,
-            P0,
-            ObjectId(0)
-        ));
+        assert!(AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(1)
+        }
+        .is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
         // CR 701.68b: N > 1 no longer requires N creatures — all N counters go on
         // the single chosen creature, so one controlled creature suffices.
-        assert!(AbilityCost::Blight { count: 2 }.is_payable_for_spell(
-            &scenario.state,
-            P0,
-            ObjectId(0)
-        ));
-        assert!(AbilityCost::Blight { count: 3 }.is_payable_for_spell(
-            &scenario.state,
-            P0,
-            ObjectId(0)
-        ));
+        assert!(AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(2)
+        }
+        .is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
+        assert!(AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(3)
+        }
+        .is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
     }
 
     fn chosen_hand_discard(filter: Option<TargetFilter>) -> AbilityCost {

@@ -1205,7 +1205,7 @@ export type KeywordKind = string;
 
 export type Comparator = "GT" | "LT" | "GE" | "LE" | "EQ" | "NE";
 
-export type AbilityActivationScope = "OfSpellType" | "Any";
+export type AbilityActivationScope = "OfSpellType" | "Any" | "AnyNonSpellPayment";
 
 export type AbilityTag = {
   type:
@@ -1239,7 +1239,16 @@ export type SpecialAction =
   // CR 116.2c: pay a continuous effect's printed termination cost to end it.
   | "EndContinuousEffect"
   // CR 116.2h: pay {2} to exile a card with foretell from hand face down.
-  | "Foretell";
+  | "Foretell"
+  | "Suspend";
+
+// Mirrors `crate::types::mana::SpellProperty` (CR 106.6): a static property of
+// the spell a restricted mana may be spent on. Plain externally-tagged payload.
+export type SpellProperty =
+  | "Commander"
+  | "NotOwnedByCaster"
+  | "NoAbilities"
+  | "WithoutXInManaCost";
 
 export type ManaRestriction =
   // "Spend this mana only to cast spells."
@@ -1290,6 +1299,10 @@ export type ManaRestriction =
   | { CannotCastSpellFromZone: Zone }
   // "Spend this mana only to cast a face-down spell."
   | "OnlyForFaceDownSpell"
+  // "Spend this mana only to cast your commander" / "spells you don't own" /
+  // "creature spells with no abilities" / "a spell that's one or more colors
+  // without {X} in its mana cost" (CR 106.6).
+  | { OnlyForSpellProperty: SpellProperty }
   // "Spend this mana only to activate abilities."
   | "OnlyForActivation"
   // "Spend this mana only on costs that include {X}."
@@ -1802,7 +1815,6 @@ export type CastingPermission =
        *  unaffected by it. */
       cast_cost_modifier?: CastCostModifier;
     }
-  | { type: "ExileWithEnergyCost" }
   | { type: "WarpExile"; castable_after_turn: number };
 
 // ── Game Restriction ────────────────────────────────────────────────────
@@ -1811,7 +1823,11 @@ export type RestrictionExpiry =
   | { type: "EndOfTurn" }
   | { type: "EndOfCombat" }
   | { type: "UntilPlayerNextTurn"; player: PlayerId }
-  | { type: "UntilEndOfNextTurnOf"; player: PlayerId };
+  | { type: "UntilEndOfNextTurnOf"; player: PlayerId }
+  // CR 611.2a + CR 500.7: the granted extra turn named by the preceding
+  // instruction of the same resolution; `turn` is `ExtraTurnId` (a u64
+  // serialized as a number, 0 = no minted turn).
+  | { type: "UntilEndOfGrantedTurn"; turn: number };
 
 export type RestrictionScope =
   | { type: "SourcesControlledBy"; data: PlayerId }
@@ -2483,11 +2499,14 @@ export interface ResolvedAbility {
 
 // ── Stack ────────────────────────────────────────────────────────────────
 
+/** A legacy journal entry may retain a bare id. Restoring a pending Equip requires both pins. */
+type EquipPin = ObjectIncarnationRef | ObjectId;
+
 export type KeywordAction =
-  | { Equip: { equipment_id: ObjectId; target_creature_id: ObjectId } }
-  | { Crew: { vehicle_id: ObjectId; paid_creature_ids: ObjectId[] } }
-  | { Saddle: { mount_id: ObjectId; paid_creature_ids: ObjectId[] } }
-  | { Station: { spacecraft_id: ObjectId; paid_creature_id: ObjectId; snapshot_power: number } };
+  | { type: "Equip"; data: { equipment: EquipPin; target_creature: EquipPin } }
+  | { type: "Crew"; data: { vehicle_id: ObjectId; paid_creature_ids: ObjectId[] } }
+  | { type: "Saddle"; data: { mount_id: ObjectId; paid_creature_ids: ObjectId[] } }
+  | { type: "Station"; data: { spacecraft_id: ObjectId; paid_creature_id: ObjectId; snapshot_power: number } };
 
 export type StackEntryKind =
   | { type: "Spell"; data: { card_id: CardId; ability?: ResolvedAbility; actual_mana_spent?: number } }
@@ -2598,12 +2617,16 @@ export interface PendingCast {
   ability: ResolvedAbility;
   cost: ManaCost;
   activation_cost?: SerializedAbilityCost;
+  // Engine marker that `cost` holds the mana leg and `activation_cost` holds
+  // the unpaid tail. The default `None` is omitted on the wire.
+  activation_residual?: "XMana" | "ManaLeg";
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
   // CR 601.2b + CR 601.2h: creatures selected before targets for a spell tap
   // cost, tapped at the payment commit. Absent when none.
-  deferred_tapped_permanents?: { object_ids: ObjectId[]; cost: SerializedAbilityCost }[];
+  deferred_tapped_permanents?: { object_ids: ObjectId[]; cost: SerializedAbilityCost; replicate_ordinal?: number }[];
+  unpaid_replicate_energy?: number;
   // CR 118.3a: pip ids the caster pinned to direct payment. `#[serde(default,
   // skip_serializing_if = "Vec::is_empty")]` — absent when no pin is recorded.
   pinned_pool_units?: number[];
@@ -2782,7 +2805,11 @@ export type AdditionalCost =
   | { type: "Choice"; data: SerializedAbilityCost[] };
 
 /** Mirrors Rust AbilityCost serialization (serde tag = "type"). */
-export type SerializedAbilityCost = { type: string; [key: string]: unknown };
+export type SerializedAbilityCost = { type: string; tap_display?: TapOneDisplay; [key: string]: unknown };
+
+export type TapOneDisplay =
+  | { type: "ControlledSubtype"; subtype: string }
+  | { type: "Creature" };
 
 /**
  * CR 601.2 + CR 115.10a: why the caster is choosing an opponent in
@@ -2792,6 +2819,14 @@ export type SerializedAbilityCost = { type: string; [key: string]: unknown };
 export type CastOpponentChoicePurpose =
   | { type: "Gift" }
   | { type: "EffectCost"; cost: SerializedAbilityCost };
+
+/**
+ * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * engine-provided purpose; absent = EnterAttacking (serde default).
+ */
+export type AttackTargetChoicePurpose =
+  | { type: "EnterAttacking" }
+  | { type: "Reselect" };
 
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
@@ -2936,6 +2971,10 @@ export type CastOfferKind =
       // ("by paying {R}{R} in addition to its other costs", Ogre Battlecaster).
       // Absent for every other paid offer.
       additional_cost?: ManaCost;
+      // CR 118.9: a non-mana alternative cost paid instead of the mana cost
+      // (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+      // Mindrender's life). Absent when the offer pays the printed cost.
+      alternative_cost?: SerializedAbilityCost;
       // CR 614.1a + CR 608.2n: optional cast-this-way redirect.
       graveyard_replacement?: SpellStackToGraveyardReplacement;
       // CR 608.2c + CR 611.2a: optional cast-this-way gains-modifications
@@ -3101,7 +3140,7 @@ export type WaitingFor =
   | { type: "ResolveAllReady"; data: { epoch: number } }
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
-  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[] } }
+  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";
@@ -3142,7 +3181,7 @@ export type WaitingFor =
   | { type: "CopyTargetChoice"; data: { player: PlayerId; source_id: ObjectId; valid_targets: ObjectId[]; max_mana_value?: number | null; purpose?: { type: "BecomeCopy" | "PersistChosenAttribute" | "CopyTokenSource" } } }
   | { type: "ExploreChoice"; data: { player: PlayerId; source_id: ObjectId; choosable: ObjectId[]; remaining: ObjectId[]; pending_effect: unknown } }
   | { type: "ReturnAsAuraTarget"; data: { player: PlayerId; source_id: ObjectId; returned_id: ObjectId; legal_targets: TargetRef[]; pending_effect: unknown } }
-  | { type: "ChooseTokenHost"; data: { player: PlayerId; source_id: ObjectId; legal_targets: TargetRef[]; pending_ability: unknown } }
+  | { type: "ChooseTokenHost"; data: { player: PlayerId; source_id: ObjectId; legal_targets: TargetRef[]; pending_ability: unknown; chosen_hosts?: (TargetRef | null)[] } }
   | { type: "EquipTarget"; data: { player: PlayerId; equipment_id: ObjectId; valid_targets: ObjectId[] } }
   | { type: "CrewVehicle"; data: { player: PlayerId; vehicle_id: ObjectId; crew_power: number; eligible_creatures: ObjectId[]; contributions?: number[] } }
   | { type: "StationTarget"; data: { player: PlayerId; spacecraft_id: ObjectId; eligible_creatures: ObjectId[] } }
@@ -3264,6 +3303,7 @@ export type WaitingFor =
   | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown } }
   | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
   | { type: "UnlessBounceChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number } }
+  | { type: "UnlessBlightChoice"; data: { player: PlayerId; counters: number; creatures: ObjectId[]; pending_effect: unknown; cost: SerializedAbilityCost; trigger_event?: unknown; effect_description?: string | null; remaining: PlayerId[]; affected_object?: ObjectId | null } }
   | { type: "ChooseRingBearer"; data: { player: PlayerId; candidates: ObjectId[] } }
   | { type: "RevealUntilKeptChoice"; data: { player: PlayerId; hit_card: ObjectId; source_id: ObjectId; accept_zone: string; decline_zone: string; enter_tapped: boolean; enters_attacking: boolean; revealed_misses: ObjectId[]; rest_destination: string } }
   | { type: "RepeatDecision"; data: { player: PlayerId; ability: unknown } }
@@ -3959,6 +3999,7 @@ export type PayableResource =
     }
   | { type: "Counters" }
   | { type: "Speed" }
+  | { type: "TapCountX" }
   // CR 732.2a: not a resource payment — the finite count an accepted
   // object-growth loop shortcut collapses into (display-only; the engine mints).
   | { type: "LoopCollapse"; data: { axis: LoopCollapseAxis } };
@@ -5163,6 +5204,7 @@ export interface GameState {
   city_blessing?: PlayerId[];
   enduring_story?: PlayerId[];
   ring_level?: Record<string, number>;
+  ring_tempt_count?: Record<string, number>;
   ring_bearer?: Record<string, ObjectId | null>;
   commander_damage?: CommanderDamageEntry[];
   exile_links?: Array<{ exiled_id: ObjectId; source_id: ObjectId; kind?: ExileLinkKind }>;

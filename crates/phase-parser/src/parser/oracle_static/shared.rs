@@ -5,6 +5,7 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{BlockPairDirection, PlayerScope};
 use nom::bytes::complete::is_not;
 use nom::character::complete::anychar;
@@ -1256,6 +1257,7 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::SourceIsBlocking
             | StaticCondition::SourceIsBlocked
             | StaticCondition::IsMonarch { .. }
+            | StaticCondition::IsDefendingPlayer { .. }
             | StaticCondition::HasBoon { .. }
             | StaticCondition::IsInitiative
             | StaticCondition::NoMonarch
@@ -1561,7 +1563,7 @@ fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -4421,7 +4423,9 @@ fn is_defending_player_poisoned_for_attack_restriction(cond: &StaticCondition) -
     matches!(
         cond,
         StaticCondition::PlayerIsPoisoned {
-            player: PlayerScope::DefendingPlayer
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
         }
     ) || matches!(cond, StaticCondition::Not { condition } if is_defending_player_poisoned_for_attack_restriction(condition))
         || matches!(cond, StaticCondition::And { conditions } | StaticCondition::Or { conditions } if conditions.iter().any(is_defending_player_poisoned_for_attack_restriction))
@@ -6043,7 +6047,10 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
         ("tapped creatures you control", FilterProp::Tapped),
         (
             "attacking creatures you control",
-            FilterProp::Attacking { defender: None },
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
         ),
         // CR 700.9: "modified creatures you control" — permanents with
         // counters, equipped, or enchanted by own-controlled Aura.
@@ -6062,9 +6069,12 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
     }
 
     if tp.lower == "attacking creatures" {
-        return Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }]),
-        ));
+        return Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            }],
+        )));
     }
 
     // CR 700.9 + CR 700.4: "modified creature(s)" and "other modified
@@ -6338,10 +6348,11 @@ fn admits_static_subject_controller(
             nom_target::ControllerForm::Plural | nom_target::ControllerForm::Negated => true,
             nom_target::ControllerForm::Singular | nom_target::ControllerForm::Passive => false,
         },
-        // `TargetPlayer` and `DefendingPlayer` are deliberately excluded because
-        // this call site builds a continuous static `TargetFilter` with no
-        // companion target-player authority or combat context.
-        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer => false,
+        // `TargetPlayer` and `DefendingPlayer { .. }` (either reading) are deliberately
+        // excluded because this call site builds a continuous static
+        // `TargetFilter` with no companion target-player authority or combat
+        // context.
+        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer { .. } => false,
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetOpponent
         | ControllerRef::ParentTargetController

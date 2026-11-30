@@ -8,13 +8,14 @@ use crate::game::filter::ReplacementDefinitionFilterExt;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    CombatDamageScope, ControllerRef, CopyTargetPurpose, DamageModification, DamageRedirectTarget,
-    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
-    EffectScope, EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
-    QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
-    ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
+    CombatDamageScope, ContinuousModification, ControllerRef, CopyTargetPurpose,
+    DamageModification, DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope,
+    DrawReplacementScope, Duration, Effect, EffectScope, EntryAttackDestination,
+    ManaSpendPermission, PermissionGrantee, PlayerFilter, PostReplacementContinuation,
+    PreventionAmount, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
+    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ResolvedAbility, RoundingMode, ShieldKind, SplitDamagePortion, TapStateChange,
+    TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -29,14 +30,14 @@ use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
 use crate::types::events::GameEvent;
 use crate::types::game_state::DamageBatchLedger;
 use crate::types::game_state::{
-    CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry, LiminalEntryKind,
-    NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences, PayableResource,
-    PendingCombatLegChoice, PendingCombatLegProgress, PendingCostMoveResume, PendingReplacement,
-    PendingTokenSubstitute, PostReplacementDrain, ReplacementAutoChoiceId,
+    CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
+    LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
+    PayableResource, PendingCombatLegChoice, PendingCombatLegProgress, PendingCostMoveResume,
+    PendingReplacement, PendingTokenSubstitute, PostReplacementDrain, ReplacementAutoChoiceId,
     ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
     ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
     ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
-    TokenSubstituteChoice, WaitingFor,
+    StackEntryKind, TokenSubstituteChoice, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
 use crate::types::keywords::{
@@ -54,7 +55,7 @@ use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
 
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
-use super::arithmetic::u32_to_i32_saturating;
+use super::arithmetic::{i64_to_i32_saturating, i64_to_u32_saturating, u32_to_i32_saturating};
 use super::game_object::GameObject;
 
 // CR 122.1c shield-counter effects are intrinsic to counters, not stored
@@ -2176,7 +2177,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 | TargetFilter::PostReplacementDamageSource
                 | TargetFilter::PostReplacementDamageTarget
                 | TargetFilter::PostReplacementDamageTargetOwner
-                | TargetFilter::DefendingPlayer
+                | TargetFilter::DefendingPlayer { .. }
                 | TargetFilter::HasChosenName
                 | TargetFilter::ChosenDamageSource { .. }
                 | TargetFilter::Named { .. }
@@ -5949,29 +5950,47 @@ fn proliferate_applier(
     })
 }
 
-/// Why a replacement quantity expression has no `i32` value.
+/// Why a replacement quantity expression has no value in its `QuantityRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventQuantityError {
     /// The expression is not statically resolvable from the event amount
     /// (a `QuantityExpr::Ref` other than `EventContextAmount`).
     NotStatic,
-    /// A step of the computation does not fit an `i32`. This is an engine
-    /// numeric-capacity limit, so it is reported, never clamped or wrapped.
+    /// A step of a `QuantityRange::CheckedI32` computation does not fit an
+    /// `i32`. This is an engine numeric-capacity limit, so it is reported,
+    /// never clamped or wrapped.
     Overflow,
 }
 
-/// The replacement's computed quantity overflowed (unit error of the checked
-/// life-gain entry; see `gain_life_replacement_amount`).
+/// The numeric range a replacement quantity is evaluated in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EventQuantityOverflow;
+enum QuantityRange {
+    /// Every step must fit an `i32`; a step that does not is reported.
+    CheckedI32,
+    /// Steps saturate in `i64`. Life amounts only: CR 119.3 sets no maximum.
+    SaturatingI64,
+}
+
+impl QuantityRange {
+    /// One computed step, admitted to this range. The only producer of
+    /// `EventQuantityError::Overflow`.
+    fn fit(self, value: i64) -> Result<i64, EventQuantityError> {
+        match self {
+            Self::CheckedI32 => i32::try_from(value)
+                .map(i64::from)
+                .map_err(|_| EventQuantityError::Overflow),
+            Self::SaturatingI64 => Ok(value),
+        }
+    }
+}
 
 /// Lenient entry for the non-life count replacements (draw, scry, coin flip,
 /// dice, proliferate, mill): an overflow there falls back to the unchanged
 /// count, which is exactly what each caller already does for a
 /// not-statically-resolvable expression. There is no action-ingress rejection
 /// contract for a non-life count, and a count that large cannot arise from the
-/// ingress cap. The life appliers use `try_resolve_event_replacement_quantity`
-/// so an overflow is reported instead.
+/// ingress cap. The life appliers use `life_replacement_amount`, which
+/// saturates instead.
 fn resolve_event_replacement_quantity(expr: &QuantityExpr, event_count: u32) -> Option<i32> {
     try_resolve_event_replacement_quantity(expr, event_count).ok()
 }
@@ -5981,53 +6000,78 @@ fn try_resolve_event_replacement_quantity(
     expr: &QuantityExpr,
     event_count: u32,
 ) -> Result<i32, EventQuantityError> {
-    use EventQuantityError::{NotStatic, Overflow};
+    // `CheckedI32` admits only `i32` values, so the narrowing is exact.
+    evaluate_event_replacement_quantity(expr, event_count, QuantityRange::CheckedI32)
+        .map(i64_to_i32_saturating)
+}
+
+/// CR 119.3 + CR 614.1a: the life amount a replacement substitutes for the
+/// replaced amount; `None` when the expression is not statically resolvable.
+/// A negative result floors at 0 (no gain or loss), as it always has; a result
+/// past `u32::MAX` stops there, and the life total then saturates.
+fn life_replacement_amount(expr: &QuantityExpr, count: u32) -> Option<u32> {
+    match evaluate_event_replacement_quantity(expr, count, QuantityRange::SaturatingI64) {
+        Ok(value) => Some(i64_to_u32_saturating(value)),
+        Err(EventQuantityError::NotStatic) => None,
+        Err(EventQuantityError::Overflow) => {
+            unreachable!("a saturating replacement quantity never overflows (QuantityRange::fit)")
+        }
+    }
+}
+
+/// Evaluates a replacement quantity expression over the event amount in
+/// `range`. Every step is computed in `i64` and admitted through
+/// `QuantityRange::fit`, so `CheckedI32` reports exactly the steps an `i32`
+/// computation cannot hold and `SaturatingI64` saturates instead.
+fn evaluate_event_replacement_quantity(
+    expr: &QuantityExpr,
+    event_count: u32,
+    range: QuantityRange,
+) -> Result<i64, EventQuantityError> {
+    let eval =
+        |inner: &QuantityExpr| evaluate_event_replacement_quantity(inner, event_count, range);
     match expr {
         QuantityExpr::Ref {
             qty: crate::types::ability::QuantityRef::EventContextAmount,
-        } => i32::try_from(event_count).map_err(|_| Overflow),
-        QuantityExpr::Fixed { value } => Ok(*value),
+        } => range.fit(i64::from(event_count)),
+        QuantityExpr::Fixed { value } => Ok(i64::from(*value)),
         QuantityExpr::DivideRounded {
             inner,
             divisor,
             rounding,
         } => {
-            let value = try_resolve_event_replacement_quantity(inner, event_count)?;
+            let value = eval(inner)?;
             // A divisor above i32::MAX is not an overflow of the quotient.
-            let divisor = i32::try_from((*divisor).max(1)).map_err(|_| NotStatic)?;
+            let divisor = i64::from(
+                i32::try_from((*divisor).max(1)).map_err(|_| EventQuantityError::NotStatic)?,
+            );
             Ok(match rounding {
                 crate::types::ability::RoundingMode::Up => {
                     // divisor >= 1, so `divisor - 1` cannot overflow.
-                    value.checked_add(divisor - 1).ok_or(Overflow)? / divisor
+                    range.fit(value.saturating_add(divisor - 1))? / divisor
                 }
                 crate::types::ability::RoundingMode::Down => value / divisor,
             })
         }
         QuantityExpr::Offset { inner, offset } => {
-            try_resolve_event_replacement_quantity(inner, event_count)?
-                .checked_add(*offset)
-                .ok_or(Overflow)
+            range.fit(eval(inner)?.saturating_add(i64::from(*offset)))
         }
-        QuantityExpr::ClampMin { inner, minimum } => {
-            Ok(try_resolve_event_replacement_quantity(inner, event_count)?.max(*minimum))
+        QuantityExpr::ClampMin { inner, minimum } => Ok(eval(inner)?.max(i64::from(*minimum))),
+        QuantityExpr::Multiply { factor, inner } => {
+            range.fit(i64::from(*factor).saturating_mul(eval(inner)?))
         }
-        QuantityExpr::Multiply { factor, inner } => (*factor)
-            .checked_mul(try_resolve_event_replacement_quantity(inner, event_count)?)
-            .ok_or(Overflow),
         QuantityExpr::Sum { exprs } => {
-            let mut total = 0i32;
+            let mut total = 0i64;
             for inner in exprs {
-                total = total
-                    .checked_add(try_resolve_event_replacement_quantity(inner, event_count)?)
-                    .ok_or(Overflow)?;
+                total = range.fit(total.saturating_add(eval(inner)?))?;
             }
             Ok(total)
         }
         // CR 107.1: the maximum of the computed operand values; empty → 0.
         QuantityExpr::Max { exprs } => {
-            let mut best: Option<i32> = None;
+            let mut best: Option<i64> = None;
             for inner in exprs {
-                let value = try_resolve_event_replacement_quantity(inner, event_count)?;
+                let value = eval(inner)?;
                 best = Some(best.map_or(value, |b| b.max(value)));
             }
             Ok(best.unwrap_or(0))
@@ -6036,25 +6080,24 @@ fn try_resolve_event_replacement_quantity(
         // `UpTo` transparently as its upper bound — the replacement-effect
         // pipeline does not honor "may pick fewer" semantics (the choice
         // already happened at effect resolution before the replacement fires).
-        QuantityExpr::UpTo { max } => try_resolve_event_replacement_quantity(max, event_count),
+        QuantityExpr::UpTo { max } => eval(max),
         // CR 107.3: `base ^ exponent`. Negative exponents clamp to 0 per
-        // CR 107.1b; `checked_pow` reports an overflow instead of saturating.
+        // CR 107.1b. Under `CheckedI32` a power past `i32` is reported.
         QuantityExpr::Power { base, exponent } => {
-            let exp = try_resolve_event_replacement_quantity(exponent, event_count)?.max(0) as u32;
-            base.checked_pow(exp).ok_or(Overflow)
+            let exp = i64_to_u32_saturating(eval(exponent)?);
+            range.fit(i64::from(*base).saturating_pow(exp))
         }
         // "The difference between A and B" being unsigned is an Oracle
         // templating convention with no dedicated CR number — resolves to the
         // absolute value of the gap. (CR 107.1b is distinct: it clamps a
         // negative result to zero, not the operand-order-independent magnitude
-        // taken here.) The unsigned gap is computed without overflow; only a
-        // gap above i32::MAX is unrepresentable.
+        // taken here.) The unsigned gap is computed without overflow; under
+        // `CheckedI32` only a gap above i32::MAX is unrepresentable.
         QuantityExpr::Difference { left, right } => {
-            let l = try_resolve_event_replacement_quantity(left, event_count)?;
-            let r = try_resolve_event_replacement_quantity(right, event_count)?;
-            i32::try_from(l.abs_diff(r)).map_err(|_| Overflow)
+            let gap = eval(left)?.abs_diff(eval(right)?);
+            range.fit(i64::try_from(gap).unwrap_or(i64::MAX))
         }
-        QuantityExpr::Ref { .. } => Err(NotStatic),
+        QuantityExpr::Ref { .. } => Err(EventQuantityError::NotStatic),
     }
 }
 
@@ -6065,8 +6108,10 @@ enum ScaledQuantity {
     Scaled(u32),
     /// CR 614.6 + CR 614.7: the modified event never happens.
     Prevented,
-    /// Engine numeric capacity: a `Times` / `Plus` result past `u32`. Recorded
-    /// for the settle step instead of clamped; not a CR 101.3 impossibility.
+    /// Engine numeric capacity: a `Times` / `Plus` result past `u32`. The
+    /// player-counter and energy applier records it for the settle step instead
+    /// of clamping it; a life applier lands it on `u32::MAX`. Not a CR 101.3
+    /// impossibility.
     Unrepresentable,
 }
 
@@ -6088,8 +6133,9 @@ fn scale_event_quantity(amount: u32, modification: &QuantityModification) -> Sca
     }
 }
 
-/// A replacement's computed life, player-counter or energy quantity exceeds the
-/// engine's numeric range. Record it for the settle step of the same event: an
+/// A replacement's computed player-counter or energy quantity exceeds the
+/// engine's numeric range (a life quantity saturates instead). Record it for
+/// the settle step of the same event: an
 /// open public-action ingress window rejects and restores that action, while
 /// legacy or outside-boundary resolution uses its compatibility skip. Leave the
 /// event unchanged because the pipeline stops at the loop head, so that value
@@ -6134,9 +6180,7 @@ fn gain_life_applier(
             applied,
         } = event
         {
-            // Engine numeric capacity: a `Times` / `Plus` result past `u32`
-            // is recorded for the settle step instead of clamped.
-            // `Minus` floors at zero, which is not an overflow.
+            // `Minus` floors at zero.
             let new_amount = match scale_event_quantity(amount, &modification) {
                 ScaledQuantity::Scaled(new_amount) => new_amount,
                 // CR 614.6 + CR 614.7: No life-gain replacement uses Prevent
@@ -6144,17 +6188,10 @@ fn gain_life_applier(
                 // but the variant composes here for symmetry — fully suppress
                 // the gain event.
                 ScaledQuantity::Prevented => return ApplyResult::Prevented,
-                ScaledQuantity::Unrepresentable => {
-                    return record_quantity_overflow(
-                        state,
-                        rid,
-                        ProposedEvent::LifeGain {
-                            player_id,
-                            amount,
-                            applied,
-                        },
-                    );
-                }
+                // CR 119.3: the rules set no maximum; a `Times` / `Plus` life
+                // amount past `u32` stops at `u32::MAX` and the life total
+                // saturates.
+                ScaledQuantity::Unrepresentable => u32::MAX,
             };
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
@@ -6173,23 +6210,18 @@ fn gain_life_applier(
     // `Offset { inner: EventContextAmount, offset: 1 }` for "you gain that
     // much life plus 1 instead". CR 614.1a: the replacement substitutes a
     // new event (the replaced amount), not an additive delta.
-    match gain_life_replacement_amount(state, rid, &event) {
-        Ok(Some(new_amount)) => {
-            if let ProposedEvent::LifeGain {
-                player_id, applied, ..
-            } = event
-            {
-                return ApplyResult::Modified(ProposedEvent::LifeGain {
-                    player_id,
-                    amount: new_amount,
-                    applied,
-                });
-            }
-            return ApplyResult::Modified(event);
+    if let Some(new_amount) = gain_life_replacement_amount(state, rid, &event) {
+        if let ProposedEvent::LifeGain {
+            player_id, applied, ..
+        } = event
+        {
+            return ApplyResult::Modified(ProposedEvent::LifeGain {
+                player_id,
+                amount: new_amount,
+                applied,
+            });
         }
-        // The computed quantity exceeds the engine's numeric capacity.
-        Err(EventQuantityOverflow) => return record_quantity_overflow(state, rid, event),
-        Ok(None) => {}
+        return ApplyResult::Modified(event);
     }
 
     // Branch 3: Cross-event-type substitution — "If you would gain life,
@@ -6257,39 +6289,33 @@ fn lose_life_execute_substitutes_event_type(state: &GameState, rid: ReplacementI
     )
 }
 
+/// The life amount a parsed `Effect::GainLife` substitute names for the
+/// replaced gain (`life_replacement_amount`); `None` when the replacement has
+/// no such substitute or its expression is not statically resolvable.
 fn gain_life_replacement_amount(
     state: &GameState,
     rid: ReplacementId,
     event: &ProposedEvent,
-) -> Result<Option<u32>, EventQuantityOverflow> {
+) -> Option<u32> {
     let ProposedEvent::LifeGain { amount, .. } = event else {
-        return Ok(None);
+        return None;
     };
 
-    let Some(execute) = state
+    let execute = state
         .objects
         .get(&rid.source)
         .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
-        .and_then(|def| def.execute.as_deref())
-    else {
-        return Ok(None);
-    };
+        .and_then(|def| def.execute.as_deref())?;
 
     if execute.sub_ability.is_some() {
-        return Ok(None);
+        return None;
     }
 
     match &*execute.effect {
-        Effect::GainLife { amount: qty, .. } => {
-            match try_resolve_event_replacement_quantity(qty, *amount) {
-                // A negative result floors at 0 = no gain, which the settle
-                // step already treats as no change.
-                Ok(resolved) => Ok(Some(resolved.max(0) as u32)),
-                Err(EventQuantityError::NotStatic) => Ok(None),
-                Err(EventQuantityError::Overflow) => Err(EventQuantityOverflow),
-            }
-        }
-        _ => Ok(None),
+        // A negative result floors at 0 = no gain, which the settle step
+        // already treats as no change.
+        Effect::GainLife { amount: qty, .. } => life_replacement_amount(qty, *amount),
+        _ => None,
     }
 }
 
@@ -6334,23 +6360,14 @@ fn lose_life_applier(
         else {
             return ApplyResult::Modified(event);
         };
-        // Engine numeric capacity: a `Times` / `Plus` result past `u32` is
-        // recorded for the settle step instead of clamped. `Minus`
-        // floors at zero, which is not an overflow.
+        // `Minus` floors at zero.
         let new_amount = match scale_event_quantity(amount, &modification) {
             ScaledQuantity::Scaled(new_amount) => new_amount,
             ScaledQuantity::Prevented => return ApplyResult::Prevented,
-            ScaledQuantity::Unrepresentable => {
-                return record_quantity_overflow(
-                    state,
-                    rid,
-                    ProposedEvent::LifeLoss {
-                        player_id,
-                        amount,
-                        applied,
-                    },
-                );
-            }
+            // CR 119.3: the rules set no maximum; a `Times` / `Plus` life
+            // amount past `u32` stops at `u32::MAX` and the life total
+            // saturates.
+            ScaledQuantity::Unrepresentable => u32::MAX,
         };
         return ApplyResult::Modified(ProposedEvent::LifeLoss {
             player_id,
@@ -6375,21 +6392,12 @@ fn lose_life_applier(
             },
         ) = (&event, &*execute.effect)
         {
-            match try_resolve_event_replacement_quantity(replacement_amount, *amount) {
-                Ok(resolved) => {
-                    return ApplyResult::Modified(ProposedEvent::LifeLoss {
-                        player_id: *player_id,
-                        amount: resolved.max(0) as u32,
-                        applied: applied.clone(),
-                    });
-                }
-                // The computed quantity exceeds the engine's numeric capacity.
-                // Return explicitly so this arm never depends on the later
-                // fall-through checks.
-                Err(EventQuantityError::Overflow) => {
-                    return record_quantity_overflow(state, rid, event);
-                }
-                Err(EventQuantityError::NotStatic) => {}
+            if let Some(new_amount) = life_replacement_amount(replacement_amount, *amount) {
+                return ApplyResult::Modified(ProposedEvent::LifeLoss {
+                    player_id: *player_id,
+                    amount: new_amount,
+                    applied: applied.clone(),
+                });
             }
         }
     }
@@ -6559,11 +6567,59 @@ fn create_token_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameS
     matches!(event, ProposedEvent::CreateToken { count, .. } if *count > 0)
 }
 
+fn token_specs_share_subtype(first: &TokenSpec, second: &TokenSpec) -> bool {
+    first.characteristics.subtypes.iter().any(|subtype| {
+        second
+            .characteristics
+            .subtypes
+            .iter()
+            .any(|other| subtype.eq_ignore_ascii_case(other))
+    })
+}
+
+fn token_append_definition(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<(&crate::types::ability::AdditionalTokenSpec, PlayerId)> {
+    let definition = stored_replacement_definition(state, rid)?;
+    let controller = replacement_ability_controller(state, rid, definition);
+    Some((definition.additional_token_spec.as_deref()?, controller))
+}
+
+fn resolve_token_append_count(
+    state: &GameState,
+    rid: ReplacementId,
+    controller: PlayerId,
+    quantity: &QuantityExpr,
+    admitted_count: u32,
+) -> u32 {
+    let mut context = crate::game::quantity::QuantityContext::new(rid.source);
+    context.event_amount = Some(u32_to_i32_saturating(admitted_count));
+    u32::try_from(crate::game::quantity::resolve_quantity_with_ctx(
+        state, quantity, controller, context,
+    ))
+    .unwrap_or_default()
+}
+
 fn create_token_applier(
     event: ProposedEvent,
     rid: ReplacementId,
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
+) -> ApplyResult {
+    apply_create_token_replacement(event, rid, state, None)
+}
+
+struct CompoundTokenAdjustment {
+    append_count: Option<u32>,
+    reduced_count: Option<u32>,
+}
+
+fn apply_create_token_replacement(
+    event: ProposedEvent,
+    rid: ReplacementId,
+    state: &GameState,
+    compound_adjustment: Option<CompoundTokenAdjustment>,
 ) -> ApplyResult {
     use crate::types::ability::QuantityModification;
     // Extract the six fields the applier reads, given a def and the controller
@@ -6659,7 +6715,10 @@ fn create_token_applier(
         // CR 614.1a: Modify token count per replacement effect.
         let new_count = match modification {
             Some(QuantityModification::Times { factor }) => count.saturating_mul(factor),
-            Some(QuantityModification::Half) => count / 2,
+            Some(QuantityModification::Half) => compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.reduced_count)
+                .unwrap_or(count / 2),
             Some(QuantityModification::Plus { value }) => count.saturating_add(value),
             Some(QuantityModification::Minus { value }) => count.saturating_sub(value),
             // CR 614.6 + CR 614.7 + CR 111.1: No printed token-creation
@@ -6697,6 +6756,17 @@ fn create_token_applier(
                 // its own attack destination and disposal; its probe spec only
                 // seeds `enters_attacking`.
                 substitute_spec.enters_attacking |= spec.enters_attacking;
+                // CR 614.6 + the Divine Visitation ruling ("Anything else
+                // specified in the effect creating the token ... still
+                // applies"): the creating instruction's blocking rider (CR
+                // 509.4) applies to the substitute. The id resolved once at
+                // propose time against the pinned incarnation (CR 400.7 +
+                // CR 608.2k) travels verbatim — no re-resolution. Mirrors
+                // the `sacrifice_at` rider rule in
+                // `keep_creating_instruction_entry`.
+                if spec.blocking_attacker.is_some() {
+                    substitute_spec.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+                }
                 match copy.as_deref() {
                     Some(batch_copy) => {
                         substitute_spec.attack_request = batch_copy.attack_request.clone();
@@ -6720,14 +6790,20 @@ fn create_token_applier(
         // CR 614.1a + CR 616.1f + CR 616.2: "those tokens plus ..." (Chatterfang
         // Squirrels, Donatello Mutagen) — "instead" yields ONE modified event, so
         // the added batch joins this event rather than becoming a separate event.
-        // It is sized at the already-modified `new_count`, so a replacement the
-        // affected player ordered earlier (CR 616.1) reaches it; every replacement
-        // applied afterwards applies to it too, to each batch it matches, under
+        // Its count reads the event at the moment this replacement is chosen.
+        // Every replacement applied afterwards applies to it too, under
         // the same ordering (CR 616.1f), and one the added batch newly makes
         // applicable is offered then (CR 616.2). It shares the event's applied set
         // (CR 614.5), which already holds this replacement, so it cannot re-fire
         // on its own batch.
-        if let Some(mut extra) = additional_spec {
+        if let Some(payload) = additional_spec {
+            let append_count = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.append_count)
+                .unwrap_or_else(|| {
+                    resolve_token_append_count(state, rid, source_controller, &payload.count, count)
+                });
+            let mut extra = Box::new(payload.spec);
             // Fill in the replacement source's runtime identity. The parser
             // stores placeholder ObjectId(0) / PlayerId(0) since these cannot
             // be known until the replacement fires.
@@ -6746,19 +6822,40 @@ fn create_token_applier(
             // rulings) — and a later ETB-tap replacement that matches it still
             // applies to it as part of the event.
             extra.tapped |= spec.tapped;
-            push_appended_token_batch(
-                &mut appended,
-                &applied,
-                TokenBatch {
-                    owner,
-                    spec: extra,
-                    copy: None,
-                    enter_tapped: EtbTapState::Unspecified,
-                    count: new_count,
-                    redirected_to: None,
-                    applied: HashSet::new(),
-                },
-            );
+            // CR 614.6 + CR 508.4: the creating instruction still governs
+            // whether it enters attacking and any destination named for the
+            // whole batch. Per-entrant destinations only seat the original tokens.
+            if spec.enters_attacking {
+                extra.enters_attacking = true;
+                extra.attack_request = copy.as_deref().map_or_else(
+                    || spec.attack_request.for_added_token(),
+                    |batch_copy| batch_copy.attack_request.for_added_token(),
+                );
+            }
+            // CR 614.6 + the Chatterfang ruling ("... applies to both
+            // the original tokens and the Squirrels"): the appended
+            // batch is part of the one modified event, so it inherits
+            // the creating instruction's blocking rider (CR 509.4)
+            // alongside tapped. Pinned-incarnation id travels verbatim
+            // (CR 400.7 + CR 608.2k) — no re-resolution.
+            if spec.blocking_attacker.is_some() {
+                extra.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+            }
+            if append_count > 0 {
+                push_appended_token_batch(
+                    &mut appended,
+                    &applied,
+                    TokenBatch {
+                        owner,
+                        spec: extra,
+                        copy: None,
+                        enter_tapped: EtbTapState::Unspecified,
+                        count: append_count,
+                        redirected_to: None,
+                        applied: HashSet::new(),
+                    },
+                );
+            }
         }
 
         // CR 614.1a + CR 616.1f: Manufactor's "instead create one of each" — add
@@ -6775,13 +6872,7 @@ fn create_token_applier(
                 .map(|o| o.controller)
                 .unwrap_or(owner);
             for mut extra in specs {
-                let already_present = extra.characteristics.subtypes.iter().any(|s| {
-                    spec.characteristics
-                        .subtypes
-                        .iter()
-                        .any(|already| already.eq_ignore_ascii_case(s))
-                });
-                if already_present {
+                if token_specs_share_subtype(&extra, &spec) {
                     continue;
                 }
                 extra.source_id = rid.source;
@@ -6884,6 +6975,7 @@ fn create_entry_copy_spec_for_replacement(
         )
     };
     Some(CopyTokenSpec {
+        blocking_attacker: None,
         values: Box::new(values),
         display,
         extra_keywords: Vec::new(),
@@ -8852,7 +8944,7 @@ fn replacement_active_player_matches(
         // CR 120.1 + CR 109.4: the damage recipient's controller.
         Some(ControllerRef::EventTargetController) => false,
         Some(ControllerRef::ParentTargetOwner) => false,
-        Some(ControllerRef::DefendingPlayer) => false,
+        Some(ControllerRef::DefendingPlayer { .. }) => false,
         Some(ControllerRef::SourceChosenPlayer) => false,
         Some(ControllerRef::ChosenPlayer { .. }) => false,
         Some(ControllerRef::TriggeringPlayer) => false,
@@ -8865,6 +8957,141 @@ fn replacement_active_player_matches(
     }
 }
 
+/// CR 400.7d + CR 702.138b: read the paid variant of the exact spell
+/// resolving into this permanent. The copy finisher consults the same entry
+/// after the move, when the arrival record ties it to the resolving Stack pin.
+fn entry_was_cast_with_escape(state: &GameState, event: &ProposedEvent) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        to: Zone::Battlefield,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let (Some(entry), Some(stack_pin), Some(entrant)) = (
+        state.resolving_stack_entry.as_ref(),
+        state.resolving_stack_object,
+        state.objects.get(object_id),
+    ) else {
+        return false;
+    };
+    if entry.id != *object_id
+        || stack_pin.object_id != *object_id
+        || entrant.zone != *from
+        || entrant.cast_origin_zone() != Some(Zone::Graveyard)
+        || !matches!(
+            &entry.kind,
+            StackEntryKind::Spell {
+                casting_variant: CastingVariant::Escape,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+
+    let current = ObjectIncarnationRef::from_object(entrant);
+    match from {
+        Zone::Stack => stack_pin == current,
+        Zone::Battlefield => state
+            .incarnation_entry_record(current)
+            .is_some_and(|arrival| {
+                arrival.from_zone == Some(Zone::Stack)
+                    && arrival.trigger_source_context().is_some_and(|departure| {
+                        departure.identity.reference == stack_pin
+                            && departure.identity.expected_zone == Zone::Stack
+                    })
+                    && arrival.recorded_zone_change_successor() == Some(current)
+            }),
+        _ => false,
+    }
+}
+
+/// CR 614.1c: the fixed counter modifier of a mandatory self-entry replacement.
+fn fixed_self_entry_counter_body(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityDefinition, &CounterType)> {
+    if definition.event != ReplacementEvent::Moved
+        || definition.destination_zone != Some(Zone::Battlefield)
+        || definition.valid_card != Some(TargetFilter::SelfRef)
+        || !matches!(definition.mode, ReplacementMode::Mandatory)
+        || definition.runtime_execute.is_some()
+    {
+        return None;
+    }
+
+    let body = definition.execute.as_deref()?;
+    let Effect::PutCounter {
+        counter_type,
+        count: QuantityExpr::Fixed { .. },
+        target: TargetFilter::SelfRef,
+    } = body.effect.as_ref()
+    else {
+        return None;
+    };
+
+    (body.sub_ability.is_none() && body.else_ability.is_none()).then_some((body, counter_type))
+}
+
+/// CR 616.1 + CR 702.138c: an older pending entry can still list the ordinary
+/// counter replacement or already include its counters. Its ordinal still
+/// identifies the ordinary replacement, but that effect cannot apply here.
+pub(crate) fn has_ambiguous_legacy_escape_entry(state: &GameState) -> bool {
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return false;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to: Zone::Battlefield,
+        ..
+    } = &pending.proposed
+    else {
+        return false;
+    };
+    if !entry_was_cast_with_escape(state, &pending.proposed) {
+        return false;
+    }
+
+    state.objects[object_id]
+        .replacement_definitions
+        .iter_all()
+        .as_slice()
+        .windows(2)
+        .enumerate()
+        .any(|(index, pair)| {
+            let [ordinary, escape] = pair else {
+                return false;
+            };
+            let id = ReplacementId {
+                source: *object_id,
+                index: index as u64,
+            };
+            if ordinary.condition.is_some()
+                || escape.condition != Some(ReplacementCondition::CastViaEscape)
+                || !(pending.proposed.already_applied(&id)
+                    || pending.candidates.contains(&id)
+                    || pending.ordering_peers.contains(&id))
+            {
+                return false;
+            }
+
+            match (
+                fixed_self_entry_counter_body(ordinary),
+                fixed_self_entry_counter_body(escape),
+            ) {
+                (Some((ordinary, ordinary_counter)), Some((escape, escape_counter))) => {
+                    ordinary.condition.is_none()
+                        && escape.condition.is_none()
+                        && ordinary_counter == escape_counter
+                }
+                _ => false,
+            }
+        })
+}
+
 fn evaluate_replacement_condition(
     condition: &ReplacementCondition,
     controller: PlayerId,
@@ -8874,6 +9101,19 @@ fn evaluate_replacement_condition(
     event: &ProposedEvent,
 ) -> bool {
     match condition {
+        ReplacementCondition::Not { condition } => {
+            // Preserve the bare legacy enters-tapped fallback without letting
+            // an unsupported predicate authorize a negated replacement.
+            condition.first_unrecognized().is_none()
+                && !evaluate_replacement_condition(
+                    condition,
+                    controller,
+                    source_id,
+                    state,
+                    affected_object_id,
+                    event,
+                )
+        }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
             evaluate_replacement_condition(
                 condition,
@@ -8993,7 +9233,7 @@ fn evaluate_replacement_condition(
                 // CR 120.1 + CR 109.4: the damage recipient's controller.
                 Some(ControllerRef::EventTargetController) => false,
                 Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer) => false,
+                Some(ControllerRef::DefendingPlayer { .. }) => false,
                 // CR 613.1: "the chosen player" is undefined at replacement-check
                 // time here. Fail closed.
                 Some(ControllerRef::SourceChosenPlayer) => false,
@@ -9053,7 +9293,7 @@ fn evaluate_replacement_condition(
                 // CR 120.1 + CR 109.4: the damage recipient's controller.
                 Some(ControllerRef::EventTargetController) => false,
                 Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer) => false,
+                Some(ControllerRef::DefendingPlayer { .. }) => false,
                 // CR 613.1: "the chosen player" is undefined at replacement-check
                 // time here. Fail closed.
                 Some(ControllerRef::SourceChosenPlayer) => false,
@@ -9099,12 +9339,8 @@ fn evaluate_replacement_condition(
             super::layers::evaluate_condition(state, condition, controller, source_id)
         }
         ReplacementCondition::HasMaxSpeed => super::speed::has_max_speed(state, controller),
-        // CR 702.138c: "escapes with" — applies only when the source was cast via escape.
-        // Check cast_from_zone on the entering permanent as a proxy for escape.
-        ReplacementCondition::CastViaEscape => state
-            .objects
-            .get(&source_id)
-            .is_some_and(|o| o.cast_from_zone == Some(Zone::Graveyard)),
+        // CR 702.138b–c: check whether the entering permanent escaped.
+        ReplacementCondition::CastViaEscape => entry_was_cast_with_escape(state, event),
         // CR 702.188a: applies only when the source permanent's spell was cast
         // using the named alternative cost. Mirrors
         // `TriggerCondition::CastVariantPaid` (triggers.rs).
@@ -9113,8 +9349,8 @@ fn evaluate_replacement_condition(
             .get(&source_id)
             .is_some_and(|o| o.cast_variant_paid == Some((*variant, state.turn_number))),
         // CR 603.4: "if you cast it from [zone]" — applies only when the source
-        // permanent was cast from the gated zone. Equivalent to CastViaEscape
-        // for arbitrary zones (Hand for Myojin, Exile for foretell-style, etc.).
+        // permanent was cast from the gated zone (Hand for Myojin, Exile
+        // for foretell-style, etc.).
         ReplacementCondition::CastFromZone { zone } => state
             .objects
             .get(&source_id)
@@ -9253,7 +9489,7 @@ fn evaluate_replacement_condition(
                 | ControllerRef::ParentTargetController
                 | ControllerRef::EventTargetController
                 | ControllerRef::ParentTargetOwner
-                | ControllerRef::DefendingPlayer
+                | ControllerRef::DefendingPlayer { .. }
                 | ControllerRef::SourceChosenPlayer
                 | ControllerRef::ChosenPlayer { .. }
                 | ControllerRef::TriggeringPlayer
@@ -9537,7 +9773,7 @@ fn apply_state_level_gates(
                 // check does not have. Fails closed like the parent-target refs.
                 | crate::types::ability::ControllerRef::EventTargetController
                 | crate::types::ability::ControllerRef::ParentTargetOwner
-                | crate::types::ability::ControllerRef::DefendingPlayer
+                | crate::types::ability::ControllerRef::DefendingPlayer { .. }
                 | crate::types::ability::ControllerRef::SourceChosenPlayer
                 | crate::types::ability::ControllerRef::ChosenPlayer { .. }
                 | crate::types::ability::ControllerRef::TriggeringPlayer
@@ -10186,7 +10422,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                 // refs.
                 | crate::types::ability::ControllerRef::EventTargetController
                 | crate::types::ability::ControllerRef::ParentTargetOwner
-                | crate::types::ability::ControllerRef::DefendingPlayer
+                | crate::types::ability::ControllerRef::DefendingPlayer { .. }
                 | crate::types::ability::ControllerRef::SourceChosenPlayer
                 | crate::types::ability::ControllerRef::ChosenPlayer { .. }
                 | crate::types::ability::ControllerRef::TriggeringPlayer
@@ -10666,6 +10902,7 @@ fn stage_transformed_entry_projection(
     state.liminal_entries.insert(
         entrant,
         LiminalEntry {
+            blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Card(projected),
             name,
@@ -11178,6 +11415,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
                 fingerprint as u32
             )
         }
+        MatchedProtectionQuality::RingBearers => "protection from Ring-bearers".to_string(),
     }
 }
 
@@ -11328,12 +11566,13 @@ fn find_applicable_replacements_for_batch(
                             // else its exit last-known information, else the
                             // event's latched name alone. A departed target still
                             // binds nothing (no bearer to shelter).
-                            let source_ref = crate::game::keywords::damage_protection_source(
+                            let source_ref = crate::game::keywords::protection_source(
                                 state,
                                 Some(*source_id),
                                 *source_incarnation,
                             );
                             crate::game::keywords::all_preventing_protection_qualities(
+                                state,
                                 target_obj,
                                 source_ref,
                                 source_name.as_deref(),
@@ -13641,6 +13880,7 @@ fn apply_single_replacement(
     mut proposed: ProposedEvent,
     rid: ReplacementId,
     branch: ReplacementBranch,
+    compound_adjustment: Option<CompoundTokenAdjustment>,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ProposedEvent, ApplyResult> {
@@ -14355,6 +14595,8 @@ fn apply_single_replacement(
             && !matches!(proposed, ProposedEvent::Discard { .. })
         {
             ApplyResult::Modified(proposed)
+        } else if compound_adjustment.is_some() {
+            apply_create_token_replacement(proposed, rid, state, compound_adjustment)
         } else {
             (handler.applier)(proposed, rid, state, events)
         };
@@ -14408,8 +14650,20 @@ fn apply_single_replacement(
                             to,
                             cause,
                             library_placement,
+                            enter_with_counters,
                             ..
                         } => {
+                            // CR 614.6 + CR 614.1c + CR 122.6a: an event replaced by
+                            // a move to another zone never happens, so a "enters with
+                            // ... counters" entry modifier is never applied — the
+                            // object never enters the battlefield. A battlefield-bound
+                            // event's counters are entry counters by definition;
+                            // counters an instruction puts on a non-battlefield
+                            // destination ("exile it with three time counters") have
+                            // `to` outside the battlefield already and are untouched.
+                            if *to == Zone::Battlefield && zone != Zone::Battlefield {
+                                enter_with_counters.clear();
+                            }
                             *to = zone;
                             // CR 614.6: the replacement destination supersedes the
                             // original placement, even when both name Library.
@@ -14510,10 +14764,24 @@ fn apply_single_replacement(
                 // CR 614.1c: Applied branch carries ETB counter data; add to the zone change.
                 if !modifiers.etb_counters.is_empty() {
                     match &mut new_event {
+                        // CR 614.6 + CR 122.6a: an event this replacement redirected
+                        // away from the battlefield never enters, so the entry
+                        // counters another replacement supplied for that abandoned
+                        // entry are never placed. CR 122.1 + CR 614.1c: counters a
+                        // redirecting replacement itself puts on the new
+                        // destination (Dauthi Voidwalker: "instead exile it with a
+                        // void counter on it") are not entry counters of the
+                        // abandoned battlefield entry; they ride the event this
+                        // replacement substituted.
                         ProposedEvent::ZoneChange {
+                            to,
                             enter_with_counters,
                             ..
-                        } => enter_with_counters.extend(modifiers.etb_counters.iter().cloned()),
+                        } => {
+                            if *to == Zone::Battlefield || modifiers.redirect_zone.is_some() {
+                                enter_with_counters.extend(modifiers.etb_counters.iter().cloned());
+                            }
+                        }
                         ProposedEvent::TokenEntry {
                             enter_with_counters,
                             ..
@@ -14884,7 +15152,7 @@ pub(crate) fn compound_token_choice_plan(
         .collect();
     let chosen = per_owner
         .iter()
-        .find(|(_, reaching)| owner_demands_choice(state, proposed, reaching))
+        .find(|(owner, reaching)| owner_demands_choice(state, proposed, *owner, reaching, registry))
         .or_else(|| per_owner.first());
     match chosen {
         Some((actor, offered)) => CompoundChoicePlan {
@@ -14901,12 +15169,14 @@ pub(crate) fn compound_token_choice_plan(
 fn owner_demands_choice(
     state: &GameState,
     proposed: &ProposedEvent,
+    owner: PlayerId,
     subset: &[ReplacementId],
+    registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> bool {
     match subset {
         [] => false,
         [only] => replacement_is_optional(state, *only),
-        _ => replacement_ordering_is_material(state, subset, proposed),
+        _ => token_replacement_ordering_is_material(state, subset, proposed, owner, registry, 0),
     }
 }
 
@@ -14934,6 +15204,79 @@ pub(crate) fn compound_optional_decider(
         };
     }
     replacement_choice_player(state, proposed, rid)
+}
+
+/// CR 614.1a + CR 111.1: Halving Season rounds down once per kind.
+fn halved_token_batch_counts(
+    state: &GameState,
+    views: &[ProposedEvent],
+    admits: &[bool],
+) -> Vec<Option<u32>> {
+    let mut remainders = Vec::new();
+    views
+        .iter()
+        .zip(admits)
+        .map(|(view, admitted)| {
+            let ProposedEvent::CreateToken {
+                spec, copy, count, ..
+            } = view
+            else {
+                unreachable!("a token batch view is a CreateToken event");
+            };
+            if !admitted {
+                return None;
+            }
+            let carry = if count.is_multiple_of(2) {
+                0
+            } else if let Some(index) = remainders.iter().position(|&(other_spec, other_copy)| {
+                same_token_kind(state, spec, copy.as_deref(), other_spec, other_copy)
+            }) {
+                remainders.swap_remove(index);
+                1
+            } else {
+                remainders.push((spec.as_ref(), copy.as_deref()));
+                0
+            };
+            Some(count / 2 + carry)
+        })
+        .collect()
+}
+
+// CR 707.2: compare the copiable bodies using the same materialization as
+// entry. Keep the other face and any deferred exceptions in the comparison.
+fn same_token_kind<'a>(
+    state: &GameState,
+    spec: &TokenSpec,
+    copy: Option<&'a CopyTokenSpec>,
+    other_spec: &TokenSpec,
+    other_copy: Option<&'a CopyTokenSpec>,
+) -> bool {
+    let copied_face =
+        |copy: Option<&'a CopyTokenSpec>| copy.and_then(|copy| copy.double_faced.as_ref());
+    let deferred = |copy: Option<&'a CopyTokenSpec>| {
+        copy.into_iter().flat_map(|copy| {
+            copy.additional_modifications.iter().filter_map(
+                move |modification| match modification {
+                    ContinuousModification::SetPowerDynamic { .. }
+                    | ContinuousModification::SetToughnessDynamic { .. } => {
+                        Some((modification, copy.donor))
+                    }
+                    _ => None,
+                },
+            )
+        })
+    };
+    if copied_face(copy) != copied_face(other_copy) || !deferred(copy).eq(deferred(other_copy)) {
+        return false;
+    }
+    if spec == other_spec && copy == other_copy {
+        return true;
+    }
+    let values = |spec: &TokenSpec, copy: Option<&CopyTokenSpec>| match copy {
+        Some(copy) => crate::game::effects::token::copy_token_copiable_values(state, copy),
+        None => crate::game::effects::token::token_spec_copiable_values(state, spec),
+    };
+    values(spec, copy) == values(other_spec, other_copy)
 }
 
 /// CR 614.1a + CR 616.1 + CR 101.4 + CR 614.5 + CR 616.1f: apply one chosen
@@ -14989,13 +15332,43 @@ fn apply_replacement_to_token_batches(
         return Ok(ProposedEvent::from_token_batch_views(views)
             .expect("a compound token event's views reassemble"));
     }
+    // CR 614.5 + CR 616.1f: the chosen appender acts once on the owner's
+    // current admitted batches. Its output stays in the same pending event.
+    let mut append_count = token_append_definition(state, rid).map(|(definition, controller)| {
+        let admitted_count = views
+            .iter()
+            .zip(&admits)
+            .filter(|(_, admitted)| **admitted)
+            .filter_map(|(view, _)| view.create_token_count())
+            .fold(0u32, u32::saturating_add);
+        resolve_token_append_count(state, rid, controller, &definition.count, admitted_count)
+    });
+    let reduced_counts = stored_replacement_definition(state, rid)
+        .filter(|def| def.quantity_modification == Some(QuantityModification::Half))
+        .map(|_| halved_token_batch_counts(state, &views, &admits));
     let mut survivors = Vec::with_capacity(views.len());
-    for (view, admitted) in views.into_iter().zip(admits) {
+    for (index, (view, admitted)) in views.into_iter().zip(admits).enumerate() {
         if !admitted {
             survivors.push(view);
             continue;
         }
-        match apply_single_replacement(state, view, rid, work.branch(), registry, events) {
+        let reduced_count = reduced_counts.as_ref().and_then(|counts| counts[index]);
+        let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
+            CompoundTokenAdjustment {
+                append_count,
+                reduced_count,
+            },
+        );
+        append_count = append_count.map(|_| 0);
+        match apply_single_replacement(
+            state,
+            view,
+            rid,
+            work.branch(),
+            adjustment,
+            registry,
+            events,
+        ) {
             Ok(applied) => match &work {
                 ChosenReplacementWork::Branch(_) => survivors.push(applied),
                 ChosenReplacementWork::TokenSubstitute(sub) => {
@@ -15099,6 +15472,7 @@ trait SubstituteEntryTarget {
     fn enters_attacking(&self) -> bool;
     fn set_enters_attacking(&mut self, enters_attacking: bool);
     fn set_attack_request(&mut self, request: TokenAttackRequest);
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
 }
 
@@ -15118,6 +15492,10 @@ impl SubstituteEntryTarget for TokenSpec {
     fn set_attack_request(&mut self, request: TokenAttackRequest) {
         self.attack_request = request;
     }
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
+        self.set_blocking_attacker_ref(Some(attacker));
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
@@ -15139,6 +15517,10 @@ impl SubstituteEntryTarget for CopyTokenSpec {
     fn set_attack_request(&mut self, request: TokenAttackRequest) {
         self.attack_request = request;
     }
+    fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
+        self.blocking_attacker = Some(attacker);
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
@@ -15154,6 +15536,9 @@ fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEn
     sub.set_enters_attacking(sub.enters_attacking() | orig.enters_attacking);
     if !orig.attack_request.is_unspecified() {
         sub.set_attack_request(orig.attack_request.clone());
+    }
+    if let Some(attacker) = orig.blocking_attacker_ref() {
+        sub.set_blocking_attacker(attacker);
     }
     if orig.sacrifice_at.is_some() {
         sub.set_sacrifice_at(orig.sacrifice_at.clone());
@@ -15213,6 +15598,7 @@ fn substitute_token_batch(
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
+            spec.set_blocking_attacker_ref(copy.blocking_attacker);
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -15284,13 +15670,21 @@ fn apply_chosen_replacement(
             {
                 Ok(proposed)
             } else {
-                apply_single_replacement(state, proposed, rid, work.branch(), registry, events)
-                    .and_then(|event| match &work {
-                        ChosenReplacementWork::Branch(_) => Ok(event),
-                        ChosenReplacementWork::TokenSubstitute(sub) => {
-                            substitute_token_batch(event, sub)
-                        }
-                    })
+                apply_single_replacement(
+                    state,
+                    proposed,
+                    rid,
+                    work.branch(),
+                    None,
+                    registry,
+                    events,
+                )
+                .and_then(|event| match &work {
+                    ChosenReplacementWork::Branch(_) => Ok(event),
+                    ChosenReplacementWork::TokenSubstitute(sub) => {
+                        substitute_token_batch(event, sub)
+                    }
+                })
             }
         }
         // `apply_replacement_to_token_batches` marks `owner`'s batches itself,
@@ -15401,6 +15795,525 @@ pub(crate) fn replacement_last_applied_decides(
     saw_overwrite
 }
 
+/// CR 616.1e + CR 616.1f: compare completed sequences of the offered token
+/// replacements, rediscovering applicability after each application. Pairwise
+/// agreement at the initial count can disappear after another effect acts.
+fn token_replacement_ordering_is_material(
+    state: &GameState,
+    candidates: &[ReplacementId],
+    proposed: &ProposedEvent,
+    owner: PlayerId,
+    registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
+    depth: u16,
+) -> bool {
+    const MAX_PROBE_STEPS: usize = 128;
+    const MAX_PROBE_CANDIDATES: usize = MAX_REPLACEMENT_DEPTH as usize;
+    let candidates: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|rid| {
+            token_batch_owners_admitting(state, proposed, *rid, registry).contains(&owner)
+        })
+        .collect();
+    if candidates.len() < 2 {
+        return false;
+    }
+    // Each candidate spends a live pass. If the pipeline can stop before
+    // they all apply, neither the prune nor the full probe models the cutoff.
+    // Let the player choose which effects apply first.
+    let passes_left = replacement_depth_limit(proposed).saturating_sub(depth);
+    if candidates.len() > usize::from(passes_left) {
+        return true;
+    }
+    let _probe = super::engine::SimulationProbeGuard::enter();
+    let _recorder =
+        ProposedEventRecorderGuard(PROPOSED_EVENT_RECORDER.with(|cell| cell.borrow_mut().take()));
+    let pruned = fixed_token_entry_prefix(state, proposed, owner, registry, &candidates);
+    let (probe_state, proposed, interacting) = match &pruned {
+        Some((scratch, event, interacting)) => (scratch, event, interacting.as_slice()),
+        None => (state, proposed, candidates.as_slice()),
+    };
+    if interacting.is_empty() {
+        return false;
+    }
+    if interacting.len() > MAX_PROBE_CANDIDATES
+        || interacting
+            .iter()
+            .filter(|&&rid| replacement_is_optional(state, rid))
+            .take(2)
+            .count()
+            == 2
+    {
+        return true;
+    }
+
+    let Some(work_options) = interacting
+        .iter()
+        .map(|&rid| token_replacement_probe_work(state, rid))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    // Compare orders with the same work choices. Different choices of token
+    // substitute or optional branch are independent of the ordering prompt.
+    let Some(assignments) = work_options.iter().try_fold(1usize, |total, works| {
+        total
+            .checked_mul(works.len())
+            .filter(|&count| (1..=MAX_PROBE_STEPS).contains(&count))
+    }) else {
+        return true;
+    };
+
+    let mut equivalent_effects = Vec::new();
+    let groups: Vec<_> = interacting
+        .iter()
+        .enumerate()
+        .map(|(index, &rid)| {
+            let Some(effect) = source_independent_token_order_effect(state, rid) else {
+                return index;
+            };
+            if let Some((_, representative)) = equivalent_effects
+                .iter()
+                .find(|(other, _)| *other == effect)
+            {
+                return *representative;
+            }
+            equivalent_effects.push((effect, index));
+            index
+        })
+        .collect();
+
+    let mut probe = TokenReplacementOrderProbe {
+        original_state: state,
+        candidates: interacting,
+        known_candidates: &candidates,
+        groups: &groups,
+        owner,
+        registry,
+        steps_left: MAX_PROBE_STEPS,
+    };
+    let remaining = (1 << interacting.len()) - 1;
+    (0..assignments).any(|mut assignment| {
+        let work: Vec<_> = work_options
+            .iter()
+            .map(|options| {
+                let choice = &options[assignment % options.len()];
+                assignment /= options.len();
+                choice
+            })
+            .collect();
+        !probe.all_orders_agree(probe_state, Some(proposed), remaining, &work, &mut None)
+    })
+}
+
+// On a single ordinary token batch, identical tap writes stamp the same field.
+// Keep the proof narrow: another entry modifier may only append a fixed
+// counter payload, and there may be at most one such append. In particular,
+// substitution, copy, prevention, and competing tap states stay in the probe.
+fn fixed_token_entry_prefix(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    owner: PlayerId,
+    registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
+    candidates: &[ReplacementId],
+) -> Option<(GameState, ProposedEvent, Vec<ReplacementId>)> {
+    if !matches!(proposed, ProposedEvent::CreateToken { copy: None, .. })
+        || proposed.has_appended_token_batches()
+    {
+        return None;
+    }
+
+    let mut taps = Vec::new();
+    let mut tap_class = None;
+    let mut counter = None;
+    for &rid in candidates {
+        let def = replacement_definition_for_id(state, rid)?;
+        if state.replacement_rider(def).is_some() {
+            return None;
+        }
+        let effect = pure_token_entry_modifier(def)?;
+        match candidate_materiality(state, rid, proposed) {
+            CandidateMateriality::Writes {
+                field: EventField::EnterTapped,
+                commute,
+            } if enter_tapped_commute_class(effect) == Some(commute)
+                && tap_class.is_none_or(|previous| commute.commutes_with(previous)) =>
+            {
+                tap_class = Some(commute);
+                taps.push(rid);
+            }
+            CandidateMateriality::Disjoint
+                if matches!(
+                    effect,
+                    Effect::PutCounter {
+                        target: TargetFilter::SelfRef,
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                ) && counter.is_none() =>
+            {
+                counter = Some(rid);
+            }
+            _ => return None,
+        }
+    }
+    let [first, rest @ ..] = taps.as_slice() else {
+        return None;
+    };
+    if rest.is_empty() {
+        return None;
+    }
+
+    let apply = |scratch: &mut GameState, event, rid| {
+        apply_chosen_replacement(
+            scratch,
+            event,
+            rid,
+            owner,
+            ChosenReplacementWork::Branch(ReplacementBranch::Execute),
+            registry,
+            &mut Vec::new(),
+        )
+        .ok()
+    };
+    let same_remaining = |scratch: &GameState, event: &ProposedEvent| {
+        let found = choosable_replacement_candidates(
+            scratch,
+            event,
+            find_applicable_replacements(scratch, event, registry),
+        );
+        found.iter().all(|rid| candidates.contains(rid))
+            && candidates
+                .iter()
+                .all(|rid| found.contains(rid) != event.already_applied(rid))
+    };
+
+    // The first tap is the only tap that can change the projection. Check that
+    // neither it nor a counter changes the remaining choices, including when
+    // both have applied. A fixed counter append and the tap stamp then produce
+    // the same event in either order. Subsequent taps only mark themselves applied.
+    if let Some(rid) = counter {
+        let mut scratch = state.clone();
+        let event = apply(&mut scratch, proposed.clone(), rid)?;
+        if !same_remaining(&scratch, &event) {
+            return None;
+        }
+        let event = apply(&mut scratch, event, *first)?;
+        if !same_remaining(&scratch, &event) {
+            return None;
+        }
+    }
+    let mut scratch = state.clone();
+    let mut event = apply(&mut scratch, proposed.clone(), *first)?;
+    if !same_remaining(&scratch, &event) {
+        return None;
+    }
+    for &rid in rest {
+        event = apply(&mut scratch, event, rid)?;
+    }
+    Some((scratch, event, counter.into_iter().collect()))
+}
+
+fn pure_token_entry_modifier(def: &ReplacementDefinition) -> Option<&Effect> {
+    if def.event != ReplacementEvent::ChangeZone {
+        return None;
+    }
+    let execute = def.execute.as_deref()?;
+    let mut modifier = ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+        .destination_zone(Zone::Battlefield)
+        .execute(AbilityDefinition::new(
+            crate::types::ability::AbilityKind::Spell,
+            execute.effect.as_ref().clone(),
+        ));
+    modifier.valid_card = def.valid_card.clone();
+    modifier.description = def.description.clone();
+    (def == &modifier).then_some(execute.effect.as_ref())
+}
+
+// Only merge sibling search branches for definitions whose behavior is
+// independent of source identity. Each copy still has its own application.
+fn source_independent_token_order_effect(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<(&ReplacementDefinition, PlayerId)> {
+    let def = replacement_definition_for_id(state, rid)?;
+    if !matches!(
+        def.token_owner_scope,
+        None | Some(ControllerRef::You | ControllerRef::Opponent)
+    ) {
+        return None;
+    }
+    let mut modifier_only = ReplacementDefinition::new(def.event.clone());
+    modifier_only.description = def.description.clone();
+    match def.event {
+        ReplacementEvent::CreateToken => {
+            modifier_only.quantity_modification = Some(def.quantity_modification.clone()?);
+            modifier_only.token_owner_scope = def.token_owner_scope.clone();
+            if matches!(
+                def.condition,
+                Some(ReplacementCondition::TokenCoreTypeMatches { .. })
+            ) {
+                modifier_only.condition = def.condition.clone();
+            }
+        }
+        ReplacementEvent::ChangeZone => {
+            enter_tapped_commute_class(pure_token_entry_modifier(def)?)?;
+            if let Some(filter) = def.valid_card.as_ref() {
+                let TargetFilter::Typed(filter) = filter else {
+                    return None;
+                };
+                if !filter.properties.is_empty()
+                    || !matches!(
+                        filter.controller,
+                        None | Some(ControllerRef::You | ControllerRef::Opponent)
+                    )
+                {
+                    return None;
+                }
+            }
+            return Some((def, replacement_ability_controller(state, rid, def)));
+        }
+        _ => return None,
+    }
+    (def == &modifier_only).then(|| (def, replacement_ability_controller(state, rid, def)))
+}
+
+struct TokenReplacementOrderProbe<'a> {
+    original_state: &'a GameState,
+    candidates: &'a [ReplacementId],
+    known_candidates: &'a [ReplacementId],
+    groups: &'a [usize],
+    owner: PlayerId,
+    registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
+    steps_left: usize,
+}
+
+impl TokenReplacementOrderProbe<'_> {
+    fn all_orders_agree(
+        &mut self,
+        state: &GameState,
+        event: Option<&ProposedEvent>,
+        remaining: u64,
+        work: &[&ChosenReplacementWork],
+        expected: &mut Option<Vec<TokenBatch>>,
+    ) -> bool {
+        if let Some(event) = event.filter(|_| remaining != 0) {
+            let scope = token_batch_scope(event, self.owner);
+            let applicable = choosable_replacement_candidates(
+                state,
+                event,
+                find_applicable_replacements(state, event, self.registry),
+            );
+            let reaches_owner = |rid| {
+                scope == TokenBatchScope::WholeEvent
+                    || token_batch_owners_admitting(state, event, rid, self.registry)
+                        .contains(&self.owner)
+            };
+            let applicable: Vec<_> = applicable
+                .into_iter()
+                .filter(|&rid| reaches_owner(rid))
+                .collect();
+            // A newly eligible effect can interrupt this sequence. A proof
+            // over the original set cannot account for that interaction.
+            if applicable
+                .iter()
+                .any(|rid| !self.known_candidates.contains(rid))
+            {
+                return false;
+            }
+            let mut seen_groups = 0;
+            for (index, &rid) in self.candidates.iter().enumerate() {
+                let bit = 1 << index;
+                let group = 1 << self.groups[index];
+                if remaining & bit == 0 || seen_groups & group != 0 || !applicable.contains(&rid) {
+                    continue;
+                }
+
+                seen_groups |= group;
+                let Some(steps_left) = self.steps_left.checked_sub(1) else {
+                    return false;
+                };
+                self.steps_left = steps_left;
+                let mut scratch = state.clone();
+                let next = match apply_chosen_replacement(
+                    &mut scratch,
+                    event.clone(),
+                    rid,
+                    self.owner,
+                    work[index].clone(),
+                    self.registry,
+                    &mut Vec::new(),
+                ) {
+                    Ok(event) => Some(event),
+                    Err(ApplyResult::Prevented) => None,
+                    Err(ApplyResult::Modified(_)) => return false,
+                };
+                if !self.all_orders_agree(&scratch, next.as_ref(), remaining & !bit, work, expected)
+                {
+                    return false;
+                }
+            }
+            if seen_groups != 0 {
+                return true;
+            }
+        }
+
+        let outcome = match event {
+            Some(event) => {
+                let Some(batches) = event.clone().into_token_batches() else {
+                    return false;
+                };
+                batches
+            }
+            None => Vec::new(),
+        };
+        match expected {
+            Some(first) => token_batch_outcomes_equal(self.original_state, first, outcome),
+            None => {
+                *expected = Some(outcome);
+                true
+            }
+        }
+    }
+}
+
+/// The possible works for this candidate. A large or unrecognized choice
+/// remains a real ordering choice instead of spending unbounded probe work.
+fn token_replacement_probe_work(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<Vec<ChosenReplacementWork>> {
+    const MAX_PROBE_CHOICES: usize = 16;
+    let def = replacement_definition_for_id(state, rid)?;
+    if matches!(def.mode, ReplacementMode::MayCost { .. })
+        || replacement_mode_decline(&def.mode).is_some()
+    {
+        return None;
+    }
+    let controller = replacement_ability_controller(state, rid, def);
+    let execute = ChosenReplacementWork::Branch(ReplacementBranch::Execute);
+    let one = |sub| Some(vec![ChosenReplacementWork::TokenSubstitute(sub)]);
+    let mut works = match token_substitute_shape(def) {
+        Some(TokenSubstituteShape::Fixed(work)) => {
+            one(fixed_copy_substitute(state, rid, &work, controller))
+        }
+        Some(TokenSubstituteShape::Branch { branches }) if branches.len() <= MAX_PROBE_CHOICES => {
+            branches
+                .iter()
+                .map(|branch| {
+                    let work = EventModifiers::first_non_modifier_ability(Some(branch))?;
+                    let resolved = build_resolved_from_def(work, rid.source, controller);
+                    let (spec, _, _, _) =
+                        crate::game::effects::token::resolve_token_spec(state, &resolved)?;
+                    Some(ChosenReplacementWork::TokenSubstitute(
+                        TokenSubstitute::Token(Box::new(spec)),
+                    ))
+                })
+                .collect()
+        }
+        Some(TokenSubstituteShape::CopySource { filter, tail }) => {
+            let mut donors = super::engine_replacement::find_copy_targets(
+                state, &filter, rid.source, controller, None,
+            );
+            if donors.len() > MAX_PROBE_CHOICES {
+                return None;
+            }
+            donors.sort_unstable();
+            if donors.is_empty() {
+                one(TokenSubstitute::Nothing)
+            } else {
+                Some(
+                    donors
+                        .into_iter()
+                        .map(|id| {
+                            let sub =
+                                chosen_copy_substitute(state, rid.source, controller, &tail, id)
+                                    .unwrap_or(TokenSubstitute::Nothing);
+                            ChosenReplacementWork::TokenSubstitute(sub)
+                        })
+                        .collect(),
+                )
+            }
+        }
+        Some(TokenSubstituteShape::Branch { .. }) => None,
+        None => {
+            let execute_ability =
+                EventModifiers::first_non_modifier_ability(def.execute.as_deref());
+            if state.replacement_rider(def).is_some()
+                || execute_ability.is_some_and(|ability| {
+                    !matches!(ability.effect.as_ref(), Effect::Token { .. })
+                        || ability.sub_ability.is_some()
+                        || ability.else_ability.is_some()
+                })
+            {
+                return None;
+            }
+            Some(vec![execute])
+        }
+    }?;
+    if replacement_mode_is_optional(&def.mode) {
+        works.push(ChosenReplacementWork::Branch(ReplacementBranch::Decline));
+    }
+    Some(works)
+}
+
+fn copy_token_entry_counters(
+    copy: Option<&CopyTokenSpec>,
+) -> impl Iterator<Item = &ContinuousModification> {
+    copy.into_iter()
+        .flat_map(|copy| &copy.additional_modifications)
+        .filter(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::AddCounterOnEnter { .. }
+            )
+        })
+}
+
+fn token_batch_outcomes_equal(
+    state: &GameState,
+    left: &[crate::types::proposed_event::TokenBatch],
+    mut right: Vec<crate::types::proposed_event::TokenBatch>,
+) -> bool {
+    for batch in left {
+        let mut remaining = batch.count;
+        for other in &mut right {
+            if remaining == 0 {
+                break;
+            }
+            if other.count == 0
+                || batch.owner != other.owner
+                || batch.redirected_to != other.redirected_to
+                || batch.enter_tapped.resolve(batch.spec.tapped)
+                    != other.enter_tapped.resolve(other.spec.tapped)
+                || batch.spec.enter_with_counters != other.spec.enter_with_counters
+                || !copy_token_entry_counters(batch.copy.as_deref())
+                    .eq(copy_token_entry_counters(other.copy.as_deref()))
+                || batch.spec.enters_attacking != other.spec.enters_attacking
+                || batch.spec.attack_request != other.spec.attack_request
+                || batch.spec.attach_to != other.spec.attach_to
+                || batch.spec.sacrifice_at != other.spec.sacrifice_at
+                || !same_token_kind(
+                    state,
+                    &batch.spec,
+                    batch.copy.as_deref(),
+                    &other.spec,
+                    other.copy.as_deref(),
+                )
+            {
+                continue;
+            }
+            let matched = remaining.min(other.count);
+            remaining -= matched;
+            other.count -= matched;
+        }
+        if remaining != 0 {
+            return false;
+        }
+    }
+    right.iter().all(|batch| batch.count == 0)
+}
+
 pub(crate) fn replacement_ordering_is_material(
     state: &GameState,
     candidates: &[ReplacementId],
@@ -15410,6 +16323,14 @@ pub(crate) fn replacement_ordering_is_material(
     // competitor reads makes the order the affected player's choice.
     if as_enters_choice_changes_applicability(state, candidates, proposed) {
         return true;
+    }
+    if matches!(proposed, ProposedEvent::CreateToken { .. }) {
+        let registry = replacement_registry();
+        let views = proposed.clone().into_token_batch_views();
+        return views.iter().any(|view| {
+            let owner = view.affected_player(state);
+            token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
+        });
     }
     let mut seen_writes: Vec<(EventField, CommuteClass)> = Vec::new();
     for rid in candidates {
@@ -17676,8 +18597,9 @@ fn pipeline_loop(
     count_replacement_work(|work| work.pipeline_entries += 1);
 
     loop {
-        // Engine numeric capacity: an applier recorded that the modified life,
-        // player-counter or energy event is unrepresentable. Stop this pipeline
+        // Engine numeric capacity: an applier recorded that the modified
+        // player-counter or energy event is unrepresentable (a life applier
+        // saturates instead and never records). Stop this pipeline
         // before applying further replacements or asking another ordering
         // prompt; that event's settle step takes the record and the public action owner rejects and restores.
         // Outside a public boundary, the existing compatibility policy logs and
@@ -17857,7 +18779,18 @@ fn pipeline_loop(
                 }
             }
         } else if state.replacement_auto_choice_tail.is_some()
-            || replacement_ordering_is_material(state, &candidates, &proposed)
+            || if matches!(proposed, ProposedEvent::CreateToken { .. }) {
+                token_replacement_ordering_is_material(
+                    state,
+                    &candidates,
+                    &proposed,
+                    actor,
+                    registry,
+                    depth,
+                )
+            } else {
+                replacement_ordering_is_material(state, &candidates, &proposed)
+            }
         {
             // CR 616.1: If multiple replacement effects apply, the affected player
             // or controller of the affected object chooses which one to apply first,
@@ -17914,13 +18847,18 @@ fn pipeline_loop(
             });
             return replay_pending_replacement(state, actor, events);
         } else {
-            // CR 616.1: the choice is degenerate here — every candidate ordering
-            // yields an observationally identical outcome — so the prompt is
-            // skipped. Auto-resolve: apply candidates[0] and re-loop, which
-            // preserves the CR 616.1f repeat semantics (apply one, then repeat
-            // over the still-applicable effects). All candidates still apply
-            // exactly once.
-            let rid = candidates[0];
+            // CR 616.1f: every complete ordering yields the same outcome.
+            // Auto-apply one candidate, then rediscover what still applies.
+            // CR 614.5: each replacement still gets only one opportunity.
+            let rid = if matches!(proposed, ProposedEvent::CreateToken { .. }) {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|rid| !replacement_is_optional(state, *rid))
+                    .unwrap_or(candidates[0])
+            } else {
+                candidates[0]
+            };
             // CR 614.12a: an as-enters choice is made before the permanent enters.
             if let Some(choice) = as_enters_named_choice(state, &proposed, rid) {
                 return park_as_enters_named_choice(state, proposed, depth, rid, choice, events);
@@ -18977,6 +19915,28 @@ fn accept_token_substitute(
     }
 }
 
+fn chosen_copy_substitute(
+    state: &GameState,
+    source: ObjectId,
+    controller: PlayerId,
+    tail: &AbilityDefinition,
+    donor: ObjectId,
+) -> Option<TokenSubstitute> {
+    let resolved = build_resolved_from_def_with_targets(
+        tail,
+        source,
+        controller,
+        vec![TargetRef::Object(donor)],
+    );
+    let (_, entry) = crate::game::effects::token_copy::CopyEntryState::resolve(state, &resolved)?;
+    let spec = crate::game::effects::token_copy::resolve_copy_token_specs(state, &resolved, entry)
+        .ok()
+        .and_then(|specs| specs.into_iter().next());
+    Some(spec.map_or(TokenSubstitute::Nothing, |spec| {
+        TokenSubstitute::Copy(Box::new(spec))
+    }))
+}
+
 /// CR 614.6 + CR 616.1f: answer a parked token substitute: build it from the
 /// decider's answer, rewrite the decider's batches, mark, and resume the
 /// pipeline. The drain stack is untouched, as at the accept. A record or
@@ -19048,29 +20008,12 @@ fn continue_token_substitute(
                     return ReplacementResult::NeedsChoice(decider);
                 }
             };
-            let resolved = build_resolved_from_def_with_targets(
-                &tail,
-                rec.replacement.source,
-                decider,
-                vec![TargetRef::Object(id)],
-            );
-            let entry =
-                match crate::game::effects::token_copy::CopyEntryState::resolve(state, &resolved) {
-                    Some((_, entry)) => entry,
-                    None => {
-                        state.pending_replacement = Some(pending);
-                        return ReplacementResult::NeedsChoice(decider);
-                    }
-                };
-            match crate::game::effects::token_copy::resolve_copy_token_specs(
-                state, &resolved, entry,
-            ) {
-                Ok(specs) => match specs.into_iter().next() {
-                    Some(spec) => TokenSubstitute::Copy(Box::new(spec)),
-                    // CR 609.3: the answered source supplies nothing to copy.
-                    None => TokenSubstitute::Nothing,
-                },
-                Err(_) => TokenSubstitute::Nothing,
+            match chosen_copy_substitute(state, rec.replacement.source, decider, &tail, id) {
+                Some(sub) => sub,
+                None => {
+                    state.pending_replacement = Some(pending);
+                    return ReplacementResult::NeedsChoice(decider);
+                }
             }
         }
         _ => {
@@ -20333,6 +21276,7 @@ mod tests {
         walker.base_card_types.core_types = vec![CoreType::Planeswalker];
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &walker,
             )),
@@ -20967,6 +21911,64 @@ mod tests {
         state
     }
 
+    /// The parsed replacements of the printed card `name`, from the card data
+    /// (`shared_card_db`). Reach guard: the card is there and has one.
+    fn printed_replacements(name: &str) -> &'static [ReplacementDefinition] {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("reach guard: {name} is in the card data"));
+        assert!(
+            !face.replacements.is_empty(),
+            "reach guard: {name} has a parsed replacement"
+        );
+        &face.replacements
+    }
+
+    /// Puts one P0 battlefield object named `name` into `state`, carrying the
+    /// printed card's parsed replacements (`printed_replacements`) on its live and
+    /// base definitions, as `engine_debug.rs`'s `add_bloodletters` builds a
+    /// Bloodletter of Aclazotz. Returns its id.
+    fn add_printed_replacement_source(state: &mut GameState, name: &str) -> ObjectId {
+        let replacements = printed_replacements(name);
+        let card_id = CardId(state.next_object_id);
+        let id = crate::game::zones::create_object(
+            state,
+            card_id,
+            PlayerId(0),
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&id).unwrap();
+        object.replacement_definitions = replacements.to_vec().into();
+        object.base_replacement_definitions = std::sync::Arc::new(replacements.to_vec());
+        id
+    }
+
+    /// Reach guard: Bloodletter of Aclazotz's one replacement in the card data,
+    /// "If an opponent would lose life during your turn, they lose twice that much
+    /// life instead.", is a `LoseLife` `Times { 2 }` for an opponent's loss during
+    /// its controller's turn.
+    fn assert_bloodletter_parse() {
+        let [bloodletter] = printed_replacements("Bloodletter of Aclazotz") else {
+            panic!("reach guard: Bloodletter of Aclazotz has one replacement");
+        };
+        assert!(
+            bloodletter.event == ReplacementEvent::LoseLife
+                && bloodletter.quantity_modification
+                    == Some(QuantityModification::Times { factor: 2 })
+                && bloodletter.valid_player == Some(ReplacementPlayerScope::Opponent)
+                && matches!(
+                    bloodletter.condition,
+                    Some(ReplacementCondition::OnlyIfQuantity {
+                        active_player_req: Some(ControllerRef::You),
+                        ..
+                    })
+                ),
+            "Bloodletter of Aclazotz parses to an opponent's doubled loss during your turn: \
+             {bloodletter:?}"
+        );
+    }
+
     fn reset_indexed_replacement_consults() {
         INDEXED_OBJECT_REPLACEMENT_CANDIDATE_CONSULTS.with(|consults| consults.set(0));
     }
@@ -21084,6 +22086,7 @@ mod tests {
             entry,
             rid,
             ReplacementBranch::Execute,
+            None,
             registry,
             &mut events,
         )
@@ -21723,6 +22726,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
@@ -23862,7 +24866,21 @@ mod tests {
         u32,
         Option<crate::types::game_state::ReplacementQuantityOverflow>,
     ) {
-        let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, defs);
+        replace_life_amount_in(
+            test_state_with_object(ObjectId(10), Zone::Battlefield, defs),
+            event,
+        )
+    }
+
+    /// Runs `event` through `replace_event` on `state`; returns the resulting
+    /// amount and the overflow record.
+    fn replace_life_amount_in(
+        mut state: GameState,
+        event: ProposedEvent,
+    ) -> (
+        u32,
+        Option<crate::types::game_state::ReplacementQuantityOverflow>,
+    ) {
         let mut events = Vec::new();
         let result = replace_event(&mut state, event, &mut events);
         let (ReplacementResult::Execute(ProposedEvent::LifeGain { amount, .. })
@@ -24027,11 +25045,21 @@ mod tests {
         );
     }
 
-    /// A `Times` / `Plus` or computed gain beyond engine numeric capacity is
-    /// recorded for the settle step and the event is left unchanged (never
-    /// clamped to `u32::MAX` or wrapped through `i32`).
+    /// Engine limit, not a rule: a `Times` / `Plus` or computed life gain past `u32` lands on
+    /// `u32::MAX` and records nothing (a player-counter or energy count still
+    /// records: `add_counter_applier_player_and_energy_overflow_is_recorded_not_clamped`).
+    /// Results within `u32` are exact.
+    ///
+    /// The Branch 2 rows run Boon Reflection ("If you would gain life, you gain twice that much
+    /// life instead.") from the card data, on an object named for it; `times` and `plus` are
+    /// that doubling and Angel of Vitality's plus 1 ("If you would gain life, you gain that much
+    /// life plus 1 instead.") in Branch 1's `Times` / `Plus` form, which no printed card parses to
+    /// (both cards parse to Branch 2), and the test needs that form to pin Branch 1's saturation.
+    /// The `Half` / `Minus` siblings and `not_static` are synthetic: no printed card halves a life
+    /// gain, subtracts from one, or gains an amount read from the board. The nearest printed cards
+    /// are Boon Reflection and Angel of Vitality.
     #[test]
-    fn gain_life_applier_overflow_sets_the_carrier_and_leaves_the_event_unchanged() {
+    fn gain_life_applier_saturates_past_u32_and_records_nothing() {
         let times = || life_qmod_def(ReplacementEvent::GainLife, QuantityModification::DOUBLE);
         let plus = || {
             life_qmod_def(
@@ -24039,27 +25067,39 @@ mod tests {
                 QuantityModification::Plus { value: 1 },
             )
         };
-        let branch2 = || {
-            ReplacementDefinition::new(ReplacementEvent::GainLife).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::GainLife {
-                    amount: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(event_amount_expr()),
-                    },
-                    player: TargetFilter::Controller,
-                },
-            ))
+        // Reach guard: Boon Reflection's one replacement in the card data is
+        // Branch 2's parsed `GainLife { Multiply { 2, EventContextAmount } }`.
+        let [boon_reflection] = printed_replacements("Boon Reflection") else {
+            panic!("reach guard: Boon Reflection has one replacement");
         };
-        let src = ObjectId(10);
+        assert!(
+            boon_reflection.event == ReplacementEvent::GainLife
+                && boon_reflection
+                    .execute
+                    .as_deref()
+                    .is_some_and(|ability| matches!(
+                        &*ability.effect,
+                        Effect::GainLife {
+                            amount: QuantityExpr::Multiply { factor: 2, inner },
+                            ..
+                        } if **inner == event_amount_expr()
+                    )),
+            "Boon Reflection parses to Branch 2's doubled gain: {boon_reflection:?}"
+        );
+        // P0 controls Boon Reflection and `life_gain_event` is P0's, so "you" holds.
+        let boon_reflection_state = || {
+            let mut state = GameState::new_two_player(42);
+            add_printed_replacement_source(&mut state, "Boon Reflection");
+            state
+        };
 
         // Branch 1, Times: 2^31 x 2 does not fit a u32.
         assert_eq!(
             replace_life_amount(vec![times()], life_gain_event(2_147_483_648)),
-            (2_147_483_648, overflow_from(src))
+            (u32::MAX, None)
         );
-        // A u32 above i32::MAX is representable in the applier; the settle
-        // step, not the applier, decides.
+        // A u32 above i32::MAX is exact in the applier; the settle step applies
+        // it and the life total saturates.
         assert_eq!(
             replace_life_amount(vec![times()], life_gain_event(2_000_000_000)),
             (4_000_000_000, None)
@@ -24067,26 +25107,27 @@ mod tests {
         // Branch 1, Plus.
         assert_eq!(
             replace_life_amount(vec![plus()], life_gain_event(u32::MAX)),
-            (u32::MAX, overflow_from(src))
+            (u32::MAX, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_gain_event(u32::MAX - 1)),
             (u32::MAX, None)
         );
-        // Branch 2 (parsed `Multiply { 2, EventContextAmount }`): 2.4e9 > i32::MAX.
+        // Branch 2 (Boon Reflection's `Multiply { 2, EventContextAmount }`):
+        // 2.4e9 > i32::MAX.
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(1_200_000_000)),
-            (1_200_000_000, overflow_from(src))
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(1_200_000_000)),
+            (2_400_000_000, None)
         );
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(1_000_000_000)),
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(1_000_000_000)),
             (2_000_000_000, None)
         );
         // Branch 2 on an event amount that is itself above i32::MAX: the old
         // `as i32` wrapped it into a silent 0 gain.
         assert_eq!(
-            replace_life_amount(vec![branch2()], life_gain_event(3_000_000_000)),
-            (3_000_000_000, overflow_from(src))
+            replace_life_amount_in(boon_reflection_state(), life_gain_event(3_000_000_000)),
+            (u32::MAX, None)
         );
         // Siblings: `Half` and `Minus` never record.
         for modification in [
@@ -24119,9 +25160,26 @@ mod tests {
     }
 
     /// Loss twin of the gain row, including Branch 3 (`LoseLife { Multiply }`).
+    ///
+    /// The `times` rows run Bloodletter of Aclazotz ("If an opponent would lose life during your
+    /// turn, they lose twice that much life instead.") from the card data, on an object named for
+    /// it, during its controller's turn against an opponent's loss; on the opponent's turn it does
+    /// not apply. `branch3` is the same doubling in Branch 3's `LoseLife` execute form, which no
+    /// printed card parses to (Bloodletter parses to a `Times { 2 }` quantity modification, and
+    /// the parser does not yet read the replacement of Selenia, the Cursed Heart's Curse token),
+    /// and the test needs it to pin that branch's saturation. `plus` is synthetic: no printed card
+    /// adds to a life loss. The nearest printed card is Bloodletter of Aclazotz.
     #[test]
-    fn lose_life_applier_overflow_sets_the_carrier_and_leaves_the_event_unchanged() {
-        let times = || life_qmod_def(ReplacementEvent::LoseLife, QuantityModification::DOUBLE);
+    fn lose_life_applier_saturates_past_u32_and_records_nothing() {
+        assert_bloodletter_parse();
+        // P0 controls Bloodletter and `life_loss_event` is P1's, so "an
+        // opponent" holds; `active` decides "during your turn".
+        let bloodletter_state = |active: PlayerId| {
+            let mut state = GameState::new_two_player(42);
+            state.active_player = active;
+            add_printed_replacement_source(&mut state, "Bloodletter of Aclazotz");
+            state
+        };
         let plus = || {
             life_qmod_def(
                 ReplacementEvent::LoseLife,
@@ -24144,19 +25202,34 @@ mod tests {
             repl.valid_player = Some(ReplacementPlayerScope::AnyPlayer);
             repl
         };
-        let src = ObjectId(10);
 
+        // The `times` rows, on P0's turn: 2^31 x 2 does not fit a u32.
         assert_eq!(
-            replace_life_amount(vec![times()], life_loss_event(2_147_483_648)),
-            (2_147_483_648, overflow_from(src))
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(0)),
+                life_loss_event(2_147_483_648)
+            ),
+            (u32::MAX, None)
         );
         assert_eq!(
-            replace_life_amount(vec![times()], life_loss_event(2_000_000_000)),
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(0)),
+                life_loss_event(2_000_000_000)
+            ),
             (4_000_000_000, None)
+        );
+        // On P1's turn Bloodletter does not apply; the rows above are its reach
+        // guard.
+        assert_eq!(
+            replace_life_amount_in(
+                bloodletter_state(PlayerId(1)),
+                life_loss_event(2_000_000_000)
+            ),
+            (2_000_000_000, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_loss_event(u32::MAX)),
-            (u32::MAX, overflow_from(src))
+            (u32::MAX, None)
         );
         assert_eq!(
             replace_life_amount(vec![plus()], life_loss_event(u32::MAX - 1)),
@@ -24164,11 +25237,15 @@ mod tests {
         );
         assert_eq!(
             replace_life_amount(vec![branch3()], life_loss_event(1_200_000_000)),
-            (1_200_000_000, overflow_from(src))
+            (2_400_000_000, None)
         );
         assert_eq!(
             replace_life_amount(vec![branch3()], life_loss_event(1_000_000_000)),
             (2_000_000_000, None)
+        );
+        assert_eq!(
+            replace_life_amount(vec![branch3()], life_loss_event(3_000_000_000)),
+            (u32::MAX, None)
         );
     }
 
@@ -24176,7 +25253,6 @@ mod tests {
     /// wrapping; representable boundaries and non-static refs are unchanged.
     #[test]
     fn try_resolve_event_replacement_quantity_reports_overflow_per_arm() {
-        use crate::types::ability::RoundingMode;
         let fixed = |value: i32| QuantityExpr::Fixed { value };
         let event = Box::new(event_amount_expr());
         let overflow = Err(EventQuantityError::Overflow);
@@ -24192,11 +25268,11 @@ mod tests {
             offset: 1,
         };
         assert_eq!(
-            try_resolve_event_replacement_quantity(&offset, i32::MAX as u32),
+            try_resolve_event_replacement_quantity(&offset, i32::MAX.unsigned_abs()),
             overflow
         );
         assert_eq!(
-            try_resolve_event_replacement_quantity(&offset, i32::MAX as u32 - 1),
+            try_resolve_event_replacement_quantity(&offset, i32::MAX.unsigned_abs() - 1),
             Ok(i32::MAX)
         );
         // Multiply.
@@ -24217,7 +25293,7 @@ mod tests {
             exprs: vec![event_amount_expr(), fixed(1)],
         };
         assert_eq!(
-            try_resolve_event_replacement_quantity(&sum, i32::MAX as u32),
+            try_resolve_event_replacement_quantity(&sum, i32::MAX.unsigned_abs()),
             overflow
         );
         // DivideRounded Up: `value + divisor - 1` overflowed in the base.
@@ -24298,8 +25374,155 @@ mod tests {
         );
     }
 
+    /// CR 119.3 + CR 614.1a: the life evaluator computes every arm in `i64`,
+    /// saturating, and lands the result in `u32` (a negative result floors at
+    /// 0). Each row past `i32` is paired with the checked non-life evaluator's
+    /// `Overflow` on the same expression, so the two ranges differ only there.
+    #[test]
+    fn life_replacement_amount_saturates_per_arm() {
+        let fixed = |value: i32| QuantityExpr::Fixed { value };
+        let event = || Box::new(event_amount_expr());
+        let overflow = Err(EventQuantityError::Overflow);
+        // (name, expression, event amount, life result, checked result)
+        type Row = (
+            &'static str,
+            QuantityExpr,
+            u32,
+            Option<u32>,
+            Result<i32, EventQuantityError>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "event amount past i32",
+                event_amount_expr(),
+                3_000_000_000,
+                Some(3_000_000_000),
+                overflow,
+            ),
+            (
+                "offset +1 on i32::MAX",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: 1,
+                },
+                i32::MAX.unsigned_abs(),
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "offset +1 on u32::MAX",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: 1,
+                },
+                u32::MAX,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "offset -5 on 3 floors at 0",
+                QuantityExpr::Offset {
+                    inner: event(),
+                    offset: -5,
+                },
+                3,
+                Some(0),
+                Ok(-2),
+            ),
+            (
+                "multiply 2 on 1.1e9",
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event(),
+                },
+                1_100_000_000,
+                Some(2_200_000_000),
+                overflow,
+            ),
+            (
+                "multiply 2 on u32::MAX",
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event(),
+                },
+                u32::MAX,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "sum past i32",
+                QuantityExpr::Sum {
+                    exprs: vec![event_amount_expr(), fixed(1)],
+                },
+                i32::MAX.unsigned_abs(),
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "divide i32::MAX by 2 rounding up",
+                QuantityExpr::DivideRounded {
+                    inner: Box::new(fixed(i32::MAX)),
+                    divisor: 2,
+                    rounding: RoundingMode::Up,
+                },
+                0,
+                Some(1_073_741_824),
+                overflow,
+            ),
+            (
+                "2^31",
+                QuantityExpr::Power {
+                    base: 2,
+                    exponent: Box::new(fixed(31)),
+                },
+                0,
+                Some(2_147_483_648),
+                overflow,
+            ),
+            (
+                "2^40",
+                QuantityExpr::Power {
+                    base: 2,
+                    exponent: Box::new(fixed(40)),
+                },
+                0,
+                Some(u32::MAX),
+                overflow,
+            ),
+            (
+                "difference of i32::MIN and 1",
+                QuantityExpr::Difference {
+                    left: Box::new(fixed(i32::MIN)),
+                    right: Box::new(fixed(1)),
+                },
+                0,
+                Some(2_147_483_649),
+                overflow,
+            ),
+            (
+                "not statically resolvable",
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Any,
+                    },
+                },
+                0,
+                None,
+                Err(EventQuantityError::NotStatic),
+            ),
+        ];
+        for (name, expr, count, life, checked) in rows {
+            assert_eq!(life_replacement_amount(&expr, count), life, "life: {name}");
+            assert_eq!(
+                try_resolve_event_replacement_quantity(&expr, count),
+                checked,
+                "checked: {name}"
+            );
+        }
+    }
+
     /// Non-life count replacements keep the lenient fallback: an overflowing
-    /// mill count stays unchanged (no ingress contract for a non-life count).
+    /// mill count stays unchanged (a mill count has no ingress contract).
     #[test]
     fn mill_applier_overflow_falls_back_to_the_unchanged_count() {
         let repl =
@@ -24343,46 +25566,101 @@ mod tests {
         assert_eq!(state.replacement_quantity_overflow, None);
     }
 
-    /// The engine-capacity guard stops the loop at the replacement whose result
-    /// is unrepresentable. One source carries three `Times { 30000 }` loss
-    /// multipliers (commuting, so no ordering prompt and the pipeline applies
-    /// them in turn); the first takes 100,000 to 3,000,000,000 (fits a `u32`),
-    /// the second overflows and is the last one applied (it is marked applied
-    /// before its applier runs), and the third never applies. A bare 3-def
-    /// source keeps the row to at most three pipeline passes, and the
-    /// pipeline's own depth bound (`MAX_REPLACEMENT_DEPTH`) caps it regardless.
+    /// Fourteen Bloodletter of Aclazotz ("If an opponent would lose life during
+    /// your turn, they lose twice that much life instead."), each from the card
+    /// data on its own P0 object named for it, apply on P0's turn to P1's loss
+    /// of 1,000,000 (their `Times { 2 }` quantity modifications commute, so no
+    /// ordering prompt): doubled twelve times it is 4,096,000,000, the
+    /// thirteenth doubling passes `u32` and lands on `u32::MAX`, and the
+    /// fourteenth applies there; every replacement applies and nothing is
+    /// recorded (CR 119.3 + CR 616.1f).
     #[test]
-    fn lose_life_times_overflow_stops_the_loop_at_the_overflowing_replacement() {
-        let defs: Vec<_> = (0..3)
-            .map(|_| {
-                life_qmod_def(
-                    ReplacementEvent::LoseLife,
-                    QuantityModification::Times { factor: 30_000 },
-                )
-            })
-            .collect();
-        let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, defs);
+    fn lose_life_times_saturates_and_applies_every_replacement() {
+        assert_bloodletter_parse();
+        let mut state = GameState::new_two_player(42);
+        state.active_player = PlayerId(0);
+        for _ in 0..14 {
+            add_printed_replacement_source(&mut state, "Bloodletter of Aclazotz");
+        }
         let mut events = Vec::new();
-        let result = replace_event(&mut state, life_loss_event(100_000), &mut events);
+        let result = replace_event(&mut state, life_loss_event(1_000_000), &mut events);
         let ReplacementResult::Execute(ProposedEvent::LifeLoss {
             amount, applied, ..
         }) = result
         else {
-            panic!("expected Execute of the unchanged LifeLoss, got {result:?}");
+            panic!("expected Execute of the LifeLoss, got {result:?}");
         };
-        assert_eq!(
-            amount, 3_000_000_000,
-            "the event as left by the one representable application"
-        );
-        assert_eq!(
-            applied.len(),
-            2,
-            "the overflowing second is marked applied, the third never is"
-        );
-        assert_eq!(
-            state.replacement_quantity_overflow,
-            overflow_from(ObjectId(10))
-        );
+        assert_eq!(amount, u32::MAX, "the loss saturates at `u32::MAX`");
+        assert_eq!(applied.len(), 14, "every replacement applies");
+        assert_eq!(state.replacement_quantity_overflow, None);
+    }
+
+    /// CR 122.1 + CR 107.14: the engine-capacity guard stops the loop at the
+    /// replacement whose player-counter or energy count is unrepresentable.
+    /// Fourteen Innkeeper's Talents at level 3 ("If you would put one or more
+    /// counters on a permanent or player, put twice that many of each of those
+    /// kinds of counters on that permanent or player instead."; the Talent is
+    /// not legendary), each from the card data on its own P0 object named for
+    /// it, double P0's 1,000,000 (their `Times { 2 }` quantity modifications
+    /// commute, so no ordering prompt and the pipeline applies them in turn):
+    /// twelve take it to 4,096,000,000 (fits a `u32`), the thirteenth overflows
+    /// and is the last one applied (it is marked applied before its applier
+    /// runs), and the fourteenth never applies, so the loop stops at the
+    /// overflow, not at the depth limit.
+    #[test]
+    fn player_and_energy_times_overflow_stops_the_loop_at_the_overflowing_replacement() {
+        for event in [
+            energy_counter_event(1_000_000),
+            player_counter_event(1_000_000),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            let talents: Vec<ObjectId> = (0..14)
+                .map(|_| {
+                    let talent = add_printed_replacement_source(&mut state, "Innkeeper's Talent");
+                    state.objects.get_mut(&talent).unwrap().class_level = Some(3);
+                    talent
+                })
+                .collect();
+            let mut events = Vec::new();
+            let result = replace_event(&mut state, event, &mut events);
+            let ReplacementResult::Execute(ProposedEvent::AddCounter { count, applied, .. }) =
+                result
+            else {
+                panic!("expected Execute of the unchanged AddCounter, got {result:?}");
+            };
+            assert_eq!(
+                count, 4_096_000_000,
+                "the event as left by the twelve representable applications"
+            );
+            assert_eq!(
+                applied.len(),
+                13,
+                "the overflowing thirteenth is marked applied, the fourteenth never is"
+            );
+            let applied_sources: HashSet<ObjectId> = applied
+                .iter()
+                .filter_map(|key| match key {
+                    AppliedReplacementKey::Object { source, .. } => Some(*source),
+                    _ => None,
+                })
+                .collect();
+            let overflow = state
+                .replacement_quantity_overflow
+                .as_ref()
+                .map(|overflow| overflow.source);
+            assert!(
+                overflow.is_some_and(|source| applied_sources.contains(&source)),
+                "the overflow names an applied Talent: {overflow:?}"
+            );
+            assert_eq!(
+                talents
+                    .iter()
+                    .filter(|talent| !applied_sources.contains(talent))
+                    .count(),
+                1,
+                "exactly one Talent never applies"
+            );
+        }
     }
 
     #[test]
@@ -25520,6 +26798,8 @@ mod tests {
             state.command_zone.push_back(host);
 
             let spec = TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: "Soldier".to_string(),
                     power: Some(1),
@@ -26975,6 +28255,7 @@ mod tests {
             MatchedProtectionQuality::ChosenName(u64::MAX),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
+            MatchedProtectionQuality::RingBearers,
         ] {
             let rid = protection_replacement_id(quality);
             assert_eq!(
@@ -27007,6 +28288,17 @@ mod tests {
             }),
             None,
             "sentinel source with an out-of-range Color minor is foreign"
+        );
+        assert_eq!(
+            protection_quality_from_rid(ReplacementId {
+                source: ObjectId(
+                    crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_BASE
+                        + crate::types::identifiers::PROTECTION_REPLACEMENT_SOURCE_COUNT,
+                ),
+                index: 0,
+            }),
+            None,
+            "the first source past the sentinel range is foreign"
         );
     }
 
@@ -27618,6 +28910,8 @@ mod tests {
     ) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Test Token".to_string(),
                 power: Some(1),
@@ -28750,6 +30044,32 @@ mod tests {
     }
 
     #[test]
+    fn negated_replacement_condition_fails_closed_for_unsupported_predicates() {
+        let state = test_state_with_object(ObjectId(10), Zone::Battlefield, Vec::new());
+        let event = dummy_begin_turn_event();
+        let applies = |condition: &ReplacementCondition| {
+            evaluate_replacement_condition(
+                condition,
+                PlayerId(0),
+                ObjectId(10),
+                &state,
+                None,
+                &event,
+            )
+        };
+        let unknown = ReplacementCondition::Unrecognized {
+            text: "unsupported".into(),
+        };
+        assert!(applies(&unknown));
+        let double_negation = ReplacementCondition::Not {
+            condition: Box::new(ReplacementCondition::Not {
+                condition: Box::new(unknown),
+            }),
+        };
+        assert!(!applies(&double_negation));
+    }
+
+    #[test]
     fn cast_variant_paid_condition_matches_web_slinging_tag() {
         // CR 702.188a: Scarlet Spider's "Sensational Save" replacement applies
         // only when the source's spell was cast using web-slinging.
@@ -29116,6 +30436,7 @@ mod tests {
                 index: 0,
             },
             ReplacementBranch::Execute,
+            None,
             &registry,
             &mut events,
         )
@@ -29156,6 +30477,7 @@ mod tests {
                 index: 0,
             },
             ReplacementBranch::Execute,
+            None,
             &registry,
             &mut events,
         )
@@ -29173,6 +30495,7 @@ mod tests {
                 index: 0,
             },
             ReplacementBranch::Execute,
+            None,
             &registry,
             &mut events,
         )
@@ -29190,6 +30513,7 @@ mod tests {
                 index: 0,
             },
             ReplacementBranch::Execute,
+            None,
             &registry,
             &mut events,
         )
@@ -29543,6 +30867,7 @@ mod tests {
         liminal_state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                blocking_attacker: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
                 ),
@@ -32237,6 +33562,8 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let chatterfang = ObjectId(500);
         let squirrel_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -32261,11 +33588,16 @@ mod tests {
         };
         let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
             .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(squirrel_spec);
+            .additional_token_spec(
+                squirrel_spec,
+                crate::types::ability::AdditionalTokenSpec::proportional_count(),
+            );
         let mut state = test_state_with_object(chatterfang, Zone::Battlefield, vec![repl]);
         let mut events = Vec::new();
 
         let plant_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Plant".to_string(),
                 power: Some(0),
@@ -32342,6 +33674,8 @@ mod tests {
         fn artifact_spec(name: &str) -> TokenSpec {
             use crate::types::proposed_event::TokenCharacteristics;
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -32434,6 +33768,8 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let creature = core == CoreType::Creature;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: creature.then_some(1),
@@ -32665,6 +34001,8 @@ mod tests {
         state.battlefield.push_back(primal_vigor);
 
         let food_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Food".to_string(),
                 power: None,
@@ -32810,6 +34148,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(power),
                     toughness: PtValue::Fixed(toughness),
@@ -32826,6 +34165,7 @@ mod tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             )
         }
@@ -33012,6 +34352,7 @@ mod tests {
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
+            blocking_attacker: None,
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -33124,6 +34465,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: "Beast".to_string(),
                     power: PtValue::Fixed(3),
                     toughness: PtValue::Fixed(3),
@@ -33140,6 +34482,7 @@ mod tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             ));
 
@@ -33195,6 +34538,8 @@ mod tests {
     fn token_spec_of(name: &str, core: CoreType, subtype: &str) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: (core == CoreType::Creature).then_some(1),
@@ -33450,6 +34795,8 @@ mod tests {
         state.battlefield.push_back(halving_season);
 
         let soldier_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(1),
@@ -33986,6 +35333,8 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -34108,6 +35457,8 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -34293,6 +35644,8 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Token".to_string(),
                     power: None,
@@ -35144,6 +36497,7 @@ mod tests {
             event,
             ReplacementId { source, index: 0 },
             ReplacementBranch::Decline,
+            None,
             &registry,
             &mut events,
         );
@@ -35171,6 +36525,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),
                     toughness: PtValue::Fixed(2),
@@ -35187,6 +36542,7 @@ mod tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             )
         }

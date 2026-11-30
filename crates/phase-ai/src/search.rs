@@ -1938,6 +1938,8 @@ pub fn fallback_action(
         | WaitingFor::WardDiscardChoice { .. }
         | WaitingFor::WardSacrificeChoice { .. }
         | WaitingFor::UnlessBounceChoice { .. } => issued_selection(contract),
+        WaitingFor::UnlessBlightChoice { .. } => issued_selection(contract)
+            .or(Some(GameAction::PayUnlessCost { pay: false })),
         // CR 701.4a + CR 608.2d: Behold requires EXACTLY one beholdable object —
         // an empty selection is illegal. Take the first candidate (any legal pick
         // resolves the prompt; the evaluated candidate enumerator picks properly).
@@ -8099,7 +8101,7 @@ mod tests {
             },
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
         ] {
@@ -16685,15 +16687,15 @@ mod tests {
     /// beam answer the legality gate admitted without simulating it whose
     /// simulation fails: it returns that answer, simulates (and so evaluates)
     /// no beam answer after it, and records rung 0 as not completed. The board
-    /// is Luminescent Rain (its Oracle text verbatim) for a P0 at
-    /// `i32::MAX - 1` life controlling an Ally and an Elf, so those two types
-    /// fail and Advisor and Angel apply. The paired reach guard runs the same
-    /// beam under `EachCandidate`.
+    /// is the synthetic Energy Rain (`ENERGY_RAIN_ORACLE` in `planner::tests`)
+    /// for a P0 at `u32::MAX - 1` energy controlling an Ally and an Elf, so
+    /// those two types fail and Advisor and Angel apply. The paired reach guard
+    /// runs the same beam under `EachCandidate`.
     ///
     /// Fails if rung 0 goes on past the failure, or reports a later failure.
     #[test]
     fn rung_zero_stops_at_the_first_admitted_answer_that_fails() {
-        let state = crate::planner::tests::luminescent_rain_prompt_rejecting(&["Ally", "Elf"]);
+        let state = crate::planner::tests::energy_rain_prompt_rejecting(&["Ally", "Elf"]);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(7);
         assert!(
             matches!(config.search.planner_mode, PlannerMode::BeamPlusRollout)

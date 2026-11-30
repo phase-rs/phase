@@ -131,9 +131,11 @@ pub(crate) fn lower_rule_static(
             }])
             .description(description.to_string()),
         RuleStaticPredicate::MayLookAtTopOfLibrary => {
-            StaticDefinition::new(StaticMode::MayLookAtTopOfLibrary)
-                .affected(affected)
-                .description(description.to_string())
+            StaticDefinition::new(StaticMode::MayLookAtTopOfLibrary {
+                library: crate::types::ability::ControllerRef::You,
+            })
+            .affected(affected)
+            .description(description.to_string())
         }
         RuleStaticPredicate::LoseAllAbilities => StaticDefinition::continuous()
             .affected(affected)
@@ -171,7 +173,7 @@ pub(crate) fn rule_static_affected_is_player_scope(affected: &TargetFilter) -> b
             | TargetFilter::TriggeringSpellController
             | TargetFilter::TriggeringSpellOwner
             | TargetFilter::TriggeringPlayer
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
     ) || matches!(
         affected,
         TargetFilter::Typed(TypedFilter {
@@ -1875,7 +1877,7 @@ pub(crate) fn parse_quoted_ability(text: &str) -> AbilityDefinition {
     if let Some(colon_pos) = find_cost_separator(text) {
         let cost_text = text[..colon_pos].trim();
         let effect_text = text[colon_pos + 1..].trim();
-        let cost = parse_oracle_cost(cost_text);
+        let cost = crate::parser::oracle_cost::parse_activation_cost(cost_text);
         // CR 602.5c: When an object acquires an activated ability with a
         // use restriction (e.g. "Activate only as a sorcery", "Activate only
         // once each turn") from another object, that restriction applies to

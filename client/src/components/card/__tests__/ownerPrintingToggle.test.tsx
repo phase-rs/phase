@@ -952,6 +952,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} from={{ x: 10, y: 10 }}
       to={{ x: 100, y: 100 }} mode="cast" onComplete={vi.fn()} />
       : <MillRevealAnimation cards={[{ objectId: object.id, snapshot, colors: [] }]}
+        timing={{ index: 0, size: 1, stepMs: 0 }}
         from={{ x: 10, y: 10 }} to={{ x: 100, y: 100 }} onComplete={vi.fn()} />);
     await toggleCycle(env, surface.container);
   });

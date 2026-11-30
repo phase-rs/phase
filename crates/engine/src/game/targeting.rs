@@ -1,4 +1,6 @@
 use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
+use crate::game::keywords::ProtectionSourceRef;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
     TypeFilter, TypedFilter,
@@ -10,7 +12,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{
     ObjectId, ObjectIncarnationRef, TrackedSetId, TriggeringObjectRef,
 };
-use crate::types::keywords::{HexproofFilter, Keyword};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::resolution::CapturedDeclarationPayload;
 use crate::types::zones::Zone;
@@ -197,9 +199,10 @@ pub fn find_legal_targets_for_ability(
     ability: &ResolvedAbility,
 ) -> Vec<TargetRef> {
     let target_ctx = ability_target_filter_context(state, ability);
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     find_legal_targets_with_context(
         state,
-        filter,
+        &filter,
         ability.controller,
         ability.source_id,
         &target_ctx,
@@ -212,9 +215,10 @@ pub(crate) fn has_legal_target_for_ability(
     ability: &ResolvedAbility,
 ) -> bool {
     let target_ctx = ability_target_filter_context(state, ability);
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     has_legal_target_with_context(
         state,
-        filter,
+        &filter,
         ability.controller,
         ability.source_id,
         &target_ctx,
@@ -229,9 +233,10 @@ pub(crate) fn find_legal_targets_for_ability_with_controller(
 ) -> Vec<TargetRef> {
     let target_ctx =
         ability_target_filter_context_with_controller(state, ability, source_controller);
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     find_legal_targets_with_context(
         state,
-        filter,
+        &filter,
         source_controller,
         ability.source_id,
         &target_ctx,
@@ -254,9 +259,10 @@ pub(crate) fn find_legal_targets_for_ability_with_controller_and_trigger_context
         source_controller,
         trigger_context,
     );
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     find_legal_targets_with_context(
         state,
-        filter,
+        &filter,
         source_controller,
         ability.source_id,
         &target_ctx,
@@ -278,9 +284,10 @@ pub(crate) fn find_legal_targets_for_ability_with_view(
     let target_ctx =
         ability_target_filter_context_with_controller(state, ability, source_controller)
             .with_declared_slot_view(view);
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     find_legal_targets_with_context(
         state,
-        filter,
+        &filter,
         source_controller,
         ability.source_id,
         &target_ctx,
@@ -304,9 +311,10 @@ pub(crate) fn find_legal_targets_for_ability_with_view_and_trigger_context(
         trigger_context,
     )
     .with_declared_slot_view(view);
+    let filter = super::ability_utils::per_object_target_filter(ability, filter);
     find_legal_targets_with_context(
         state,
-        filter,
+        &filter,
         source_controller,
         ability.source_id,
         &target_ctx,
@@ -364,6 +372,68 @@ pub fn player_is_legal_target(
     source_controller: PlayerId,
 ) -> bool {
     player_is_legal_target_with_source_name(state, player, source_id, source_controller, None)
+}
+
+/// CR 113.7a + CR 608.2b + CR 608.2h: the characteristics a targeting source
+/// contributes to protection (CR 702.16b). A trigger reads the exact source
+/// that put it on the stack: live while it is still that object, otherwise its
+/// last known information as it left (a dies trigger's source, which may have
+/// been a Ring-bearer). An activated ability reads the incarnation that
+/// activated it the same way (its announcement epoch, taken before costs), so
+/// a source that left before the resolution recheck answers from its exit
+/// snapshot (Royal Assassin chosen as a Ring-bearer, then killed in response).
+/// Anything else (a spell, or an ability that is source-less at gameplay such
+/// as a one-time boon) and a source that left a zone that records no last
+/// known information are read live. Only the announcement epoch is read:
+/// delayed and boon abilities also carry `source_incarnation`.
+fn source_projection_characteristics<'a>(
+    state: &'a GameState,
+    target_ctx: &'a super::filter::FilterContext,
+    source_id: ObjectId,
+) -> ProtectionSourceRef<'a> {
+    // A trigger's provenance describes its gameplay source only when it names
+    // the same object: a one-time boon keeps its creator's provenance but is
+    // source-less at gameplay (`ObjectId(0)`, `effects::create_boon`).
+    match target_ctx
+        .trigger_source
+        .filter(|source| source.identity.reference.object_id == source_id)
+        .map(|source| source.source_read(state))
+    {
+        Some(crate::types::game_state::TriggerSourceRead::ExactLive(obj)) => {
+            ProtectionSourceRef::Live(obj)
+        }
+        Some(crate::types::game_state::TriggerSourceRead::Latched(latched)) => {
+            ProtectionSourceRef::Lki(
+                crate::game::filter::exit_lki_for_incarnation(
+                    state,
+                    latched.identity.reference.object_id,
+                    latched.identity.reference.incarnation,
+                )
+                .unwrap_or(&latched.lki),
+            )
+        }
+        None => {
+            let activated = target_ctx
+                .ability
+                .and_then(|ability| ability.announced_source_incarnation)
+                .map(|incarnation| {
+                    crate::game::keywords::protection_source(
+                        state,
+                        Some(source_id),
+                        Some(incarnation),
+                    )
+                });
+            match activated {
+                Some(source @ (ProtectionSourceRef::Live(_) | ProtectionSourceRef::Lki(_))) => {
+                    source
+                }
+                Some(ProtectionSourceRef::NameOnly) | None => state
+                    .objects
+                    .get(&source_id)
+                    .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+            }
+        }
+    }
 }
 
 /// CR 608.2h + CR 702.16: The name protection checks compare a target source against.
@@ -647,7 +717,7 @@ fn find_legal_targets_with_context(
                     // Fail closed, mirroring the parent-target refs above.
                     Some(ControllerRef::EventTargetController) => false,
                     Some(ControllerRef::ParentTargetOwner) => false,
-                    Some(ControllerRef::DefendingPlayer) => false,
+                    Some(ControllerRef::DefendingPlayer { .. }) => false,
                     // CR 613.1: a persisted chosen player isn't a target
                     // candidate here. Fail closed.
                     Some(ControllerRef::SourceChosenPlayer) => false,
@@ -678,8 +748,15 @@ fn find_legal_targets_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b, Detection Tower):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
-    let source_ignores_hexproof =
-        crate::game::static_abilities::player_ignores_hexproof(state, source_controller);
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
 
@@ -689,35 +766,29 @@ fn find_legal_targets_with_context(
             match zone {
                 Zone::Battlefield => {
                     for &obj_id in &state.battlefield {
-                        if super::filter::matches_target_filter(state, obj_id, filter, target_ctx) {
-                            let obj = match state.objects.get(&obj_id) {
-                                Some(o) => o,
-                                None => continue,
-                            };
-                            if can_target_with_source_name(
-                                obj,
-                                source_controller,
-                                source_id,
-                                source_ignores_hexproof,
-                                source_projection_name,
-                                state,
-                            ) {
-                                targets.push(TargetRef::Object(obj_id));
-                            }
+                        if battlefield_target_is_legal(state, obj_id, filter, target_ctx, &source) {
+                            targets.push(TargetRef::Object(obj_id));
                         }
                     }
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
                 // exile; the CR 722.3c retained prepare copy is not one.
-                Zone::Exile => add_zone_targets(
-                    state,
-                    Zone::Exile,
-                    zone_card_ids(state, Zone::Exile),
-                    filter,
-                    source_controller,
-                    target_ctx,
-                    &mut targets,
-                ),
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership
+                // reads the link store once for the exile scan, not once per exile
+                // card.
+                Zone::Exile => {
+                    super::filter::with_scan_linked_pile(state, filter, target_ctx, |scan_ctx| {
+                        add_zone_targets(
+                            state,
+                            Zone::Exile,
+                            zone_card_ids(state, Zone::Exile),
+                            filter,
+                            source_controller,
+                            scan_ctx,
+                            &mut targets,
+                        )
+                    })
+                }
                 Zone::Graveyard => {
                     for player in &state.players {
                         add_zone_targets(
@@ -795,21 +866,8 @@ fn find_legal_targets_with_context(
         }
 
         for &obj_id in &state.battlefield {
-            if super::filter::matches_target_filter(state, obj_id, filter, target_ctx) {
-                let obj = match state.objects.get(&obj_id) {
-                    Some(o) => o,
-                    None => continue,
-                };
-                if can_target_with_source_name(
-                    obj,
-                    source_controller,
-                    source_id,
-                    source_ignores_hexproof,
-                    source_projection_name,
-                    state,
-                ) {
-                    targets.push(TargetRef::Object(obj_id));
-                }
+            if battlefield_target_is_legal(state, obj_id, filter, target_ctx, &source) {
+                targets.push(TargetRef::Object(obj_id));
             }
         }
     }
@@ -847,29 +905,23 @@ fn has_legal_target_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b) hoisted ONCE per
     // enumeration and threaded into every `can_target` below (mirrors
     // `find_legal_targets_with_context`).
-    let source_ignores_hexproof =
-        crate::game::static_abilities::player_ignores_hexproof(state, source_controller);
-
     let source_projection_name = source_projection_name(state, target_ctx, source_id);
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
     if !explicit_zones.is_empty() {
         if explicit_zones.contains(&Zone::Battlefield) {
             for &obj_id in &state.battlefield {
-                if super::filter::matches_target_filter(state, obj_id, filter, target_ctx) {
-                    let Some(obj) = state.objects.get(&obj_id) else {
-                        continue;
-                    };
-                    if can_target_with_source_name(
-                        obj,
-                        source_controller,
-                        source_id,
-                        source_ignores_hexproof,
-                        source_projection_name,
-                        state,
-                    ) {
-                        return true;
-                    }
+                if battlefield_target_is_legal(state, obj_id, filter, target_ctx, &source) {
+                    return true;
                 }
             }
         }
@@ -884,20 +936,8 @@ fn has_legal_target_with_context(
     }
 
     for &obj_id in &state.battlefield {
-        if super::filter::matches_target_filter(state, obj_id, filter, target_ctx) {
-            let Some(obj) = state.objects.get(&obj_id) else {
-                continue;
-            };
-            if can_target_with_source_name(
-                obj,
-                source_controller,
-                source_id,
-                source_ignores_hexproof,
-                source_projection_name,
-                state,
-            ) {
-                return true;
-            }
+        if battlefield_target_is_legal(state, obj_id, filter, target_ctx, &source) {
+            return true;
         }
     }
 
@@ -1111,6 +1151,47 @@ pub(crate) fn triggering_activation(state: &GameState) -> Option<TriggeringActiv
     )
 }
 
+/// CR 113.1c + CR 608.2h: what an observer trigger's "that ability" currently
+/// names, per [`triggering_observed_ability`]. `Departed` is the observed
+/// triggered ability as it last existed on the stack once it was removed
+/// without resolving (countered, CR 701.6a). `Gone` is distinct from "no
+/// observed stack entry at all" (that case is `None` on the function's own
+/// return type): the event names a stack object with neither a live entry nor
+/// a departed record (it resolved, or the record ended with its step).
+pub(crate) enum TriggeringObservedAbility<'a> {
+    OnStack(&'a StackEntry),
+    Departed(&'a StackEntry),
+    Gone,
+}
+
+/// CR 608.2h + CR 707.10: an observer trigger's "that ability" is the stack
+/// object its trigger event names. Authoritative whenever the event names one:
+/// once that object has left the stack without resolving (countered,
+/// CR 701.6a) the answer is its departed record (CR 113.1c + CR 608.2h), and
+/// `Gone` only when no record exists — never another object that merely shares
+/// its source. `None` when the trigger event is not an observed ability that
+/// reached the stack (an occurrence removed during placement names no stack
+/// object, CR 603.3d). The single lookup of the named observed entry, beside
+/// its activation analog [`triggering_activation`].
+pub(crate) fn triggering_observed_ability(
+    state: &GameState,
+) -> Option<TriggeringObservedAbility<'_>> {
+    let Some(GameEvent::AbilityTriggered {
+        stack_entry: Some(entry_id),
+        ..
+    }) = state.current_trigger_event.as_ref()
+    else {
+        return None;
+    };
+    if let Some(entry) = state.stack.iter().find(|entry| entry.id == *entry_id) {
+        return Some(TriggeringObservedAbility::OnStack(entry));
+    }
+    Some(state.departed_triggered_abilities.get(entry_id).map_or(
+        TriggeringObservedAbility::Gone,
+        TriggeringObservedAbility::Departed,
+    ))
+}
+
 /// CR 707.10a: Resolve the triggering spell's `ResolvedAbility` for legality
 /// checks. Prefer the live stack entry; fall back to `resolving_stack_entry`
 /// (spell mid-resolution) or reconstruct from the spell object when the stack
@@ -1186,7 +1267,9 @@ pub fn resolve_event_context_target(
         | TargetFilter::PostReplacementDamageTargetOwner => {
             resolve_event_context_target_for_event_or_state(state, filter, source_id, None)
         }
-        TargetFilter::DefendingPlayer
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        }
         | TargetFilter::ParentTarget
         | TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner => {
@@ -1554,6 +1637,14 @@ pub(crate) fn affected_event_context_target(
     ability: &ResolvedAbility,
     filter: &TargetFilter,
 ) -> Option<TargetRef> {
+    // CR 508.7a + CR 508.5: the as-declared attacked player, and inside a
+    // triggered ability the current defending player, need the ability's
+    // trigger source, so they are read here (where the ability is in hand)
+    // through the single context-ref player door.
+    if crate::game::effects::defending_player_reads_attack_authority(ability, filter) {
+        return crate::game::effects::resolve_player_for_context_ref(state, ability, filter)
+            .map(TargetRef::Player);
+    }
     match resolve_event_referent(state, ability, filter) {
         EventReferentBinding::Found(id) => Some(TargetRef::Object(id)),
         EventReferentBinding::Unfindable => None,
@@ -1831,6 +1922,16 @@ pub(crate) fn resolved_targets_with(
         )
         .into_iter()
         .collect();
+    }
+    // CR 508.7a + CR 508.5: the player the triggering attack declared, or inside
+    // a triggered ability the current defending player, read by the single
+    // context-ref player door. An absent referent is the empty set; it must not
+    // fall through to `ability.targets`, the source, or a controller.
+    if crate::game::effects::defending_player_reads_attack_authority(ability, target_filter) {
+        return crate::game::effects::resolve_player_for_context_ref(state, ability, target_filter)
+            .map(TargetRef::Player)
+            .into_iter()
+            .collect();
     }
     if matches!(target_filter, TargetFilter::SourceOrPaired) {
         return state
@@ -2488,7 +2589,7 @@ pub(crate) fn is_pure_event_context_filter(target_filter: &TargetFilter) -> bool
             | TargetFilter::TriggeringPlayer
             | TargetFilter::TriggeringSource
             | TargetFilter::EventTarget
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::AttachedTo
             | TargetFilter::ParentTargetController
             | TargetFilter::ParentTargetOwner
@@ -2533,7 +2634,8 @@ fn target_ref_matches_resolved_filter(
     target: &TargetRef,
 ) -> bool {
     let ctx = super::filter::FilterContext::from_ability(ability);
-    target_ref_matches_resolved_filter_with_context(state, target_filter, target, &ctx)
+    let target_filter = super::ability_utils::per_object_target_filter(ability, target_filter);
+    target_ref_matches_resolved_filter_with_context(state, &target_filter, target, &ctx)
 }
 
 fn target_ref_matches_resolved_filter_with_context(
@@ -2964,12 +3066,22 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
                 }
                 _ => state.battlefield.iter().copied().collect(),
             };
-            target_ids
-                .into_iter()
-                .filter(|id| {
-                    super::filter::matches_target_filter(state, *id, &effective_filter, ctx)
-                })
-                .collect()
+            // CR 607.2a: a tracked set can hold exile cards; a pile filter over it reads
+            // direct `ExiledBySource` membership from the link store once for the scan, not
+            // per candidate.
+            super::filter::with_scan_linked_pile(state, &effective_filter, ctx, |scan_ctx| {
+                target_ids
+                    .into_iter()
+                    .filter(|id| {
+                        super::filter::matches_target_filter(
+                            state,
+                            *id,
+                            &effective_filter,
+                            scan_ctx,
+                        )
+                    })
+                    .collect()
+            })
         }
         TargetFilter::Any | TargetFilter::None | TargetFilter::Player => {
             object_targets(&ability.targets).collect()
@@ -3153,6 +3265,14 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
             {
                 return event_referent_controller(state, event).map(TargetRef::Player);
             }
+            // CR 603.3a: on an ability-triggered event, "that ability's
+            // controller" is the event's carried controller — the player who
+            // controlled the source when it triggered. Ability stack entries
+            // carry no GameObject, so this cannot go through
+            // `extract_source_from_event` + a live-object read.
+            if let GameEvent::AbilityTriggered { controller, .. } = event {
+                return Some(TargetRef::Player(*controller));
+            }
             let source_obj_id = extract_source_from_event(event)?;
             let controller = state.objects.get(&source_obj_id)?.controller;
             Some(TargetRef::Player(controller))
@@ -3330,29 +3450,46 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
             // the trigger, not an intervening triggered ability above it.
             extract_source_from_event(event).map(TargetRef::Object)
         }
-        // CR 508.5 + CR 508.5a: "defending player" is the player the *attacking creature*
-        // is attacking, determined individually per attacker. resolve_defending_player
-        // tries the source as the attacker first (a creature's own attack trigger), then
-        // falls back to the attacker carried by the current triggering event (a separate
-        // permanent's attack trigger — Leeching Sliver watching another Sliver, or an
-        // Equipment). When combat state is no longer available, the triggering event's
-        // captured defender remains the resolution-time authority.
-        TargetFilter::DefendingPlayer => {
-            crate::game::combat::resolve_defending_player(state, source_id)
-                .or_else(|| match event? {
-                    GameEvent::AttackersDeclared {
-                        defending_player, ..
-                    } => Some(*defending_player),
-                    _ => None,
-                })
-                .map(TargetRef::Player)
-        }
+        // CR 508.5 + CR 508.5a: The attack named by the firing determines its
+        // defender, even when the ability's source attacked a different player.
+        // Each named creature's current defending player answers before its
+        // declared entry (CR 508.5: the reselected one, or the one recorded when
+        // it was removed from combat). When no attack event is bound, live
+        // combat (`resolve_defending_player`) answers, then the triggering
+        // event's captured defender.
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        } => event
+            .and_then(|event| {
+                crate::game::combat::defending_player_in_attack_event(
+                    state,
+                    event,
+                    source_id,
+                    AttackRelationReading::Current,
+                )
+            })
+            .or_else(|| crate::game::combat::resolve_defending_player(state, source_id))
+            .or_else(|| match event? {
+                GameEvent::AttackersDeclared {
+                    defending_player, ..
+                } => Some(*defending_player),
+                _ => None,
+            })
+            .map(TargetRef::Player),
         // CR 506.3 + CR 115.10a: "the player or planeswalker it's attacking" is read by
         // `combat::resolve_attacked_player_or_planeswalker`, which needs the ability's
         // trigger source (the latch) as well as the bound event. This event-and-state
         // door carries neither the ability nor the latch, so it names no referent;
         // `resolved_targets` and the DealDamage recipient binding call the authority.
         TargetFilter::AttackedPlayerOrPlaneswalker => None,
+        // CR 508.7a: the as-declared attacked player is read by
+        // `combat::attack_defender_cr508`, which needs the ability's trigger
+        // source; this door carries none, so it names no referent.
+        // `affected_event_context_target`, `resolved_targets` and the DealDamage
+        // recipient binding read it through `resolve_player_for_context_ref`.
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::AsDeclared,
+        } => None,
         TargetFilter::AttachedTo => {
             let host = resolve_source_attached_to(state, source_id)?;
             match host {
@@ -3918,6 +4055,12 @@ pub(crate) fn extract_source_from_event(
         GameEvent::CreatureNoLongerSuspected { object_id } => Some(*object_id),
         GameEvent::Detained { object_id } => Some(*object_id),
         GameEvent::CaseSolved { object_id } => Some(*object_id),
+        // CR 904.9 + CR 701.32b: "that scheme" in a set-in-motion trigger
+        // (My Laughter Echoes: "set that scheme in motion again") is the
+        // scheme the event set in motion. Self-triggers are unaffected: their
+        // ability source IS the event scheme, which is also what every
+        // resolution-site fallback reads on `None`.
+        GameEvent::SchemeSetInMotion { scheme_id, .. } => Some(*scheme_id),
         GameEvent::AttackersDeclared { attacker_ids, .. } if attacker_ids.len() == 1 => {
             attacker_ids.first().copied()
         }
@@ -4161,6 +4304,20 @@ pub(crate) fn extract_target_object_from_event(
     }
 }
 
+/// CR 508.3d: The declaring controller is fixed by the declaration snapshot.
+/// Older events without snapshots can still read the live attacker.
+pub(super) fn attack_declaration_controller(
+    state: &GameState,
+    records: &[crate::types::game_state::AttackDeclarationRecord],
+    attacker: ObjectId,
+) -> Option<PlayerId> {
+    records
+        .iter()
+        .find(|record| record.object_id == attacker)
+        .map(|record| record.lki.controller)
+        .or_else(|| state.objects.get(&attacker).map(|object| object.controller))
+}
+
 /// Extract the relevant player from a trigger event.
 pub(crate) fn extract_player_from_event(
     event: &crate::types::events::GameEvent,
@@ -4211,12 +4368,15 @@ pub(crate) fn extract_player_from_event(
         // Un-card touch: "that player" is the player who touched the object.
         GameEvent::ObjectTouched { player, .. } => Some(*player),
         GameEvent::PlayerEliminated { player_id, .. } => Some(*player_id),
-        // CR 506.2 + CR 508.1: The attacking player is the common controller of the
-        // declared attackers in this batch. All attackers in one AttackersDeclared
-        // batch share the active player as their controller.
-        GameEvent::AttackersDeclared { attacker_ids, .. } => attacker_ids
+        // CR 508.3d + CR 805.10b: A player-led occurrence carries that
+        // player's declared attackers. Read the actor at declaration time.
+        GameEvent::AttackersDeclared {
+            attacker_ids,
+            declaration_records,
+            ..
+        } => attacker_ids
             .iter()
-            .find_map(|id| state.objects.get(id).map(|obj| obj.controller)),
+            .find_map(|&id| attack_declaration_controller(state, declaration_records, id)),
         GameEvent::BecomesTarget {
             target,
             source_controller,
@@ -4536,7 +4696,7 @@ fn stack_entry_controller_matches(
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::TriggeringPlayer
@@ -4660,7 +4820,7 @@ fn can_target_off_battlefield(
 /// is scoped from the static's controller (CR 109.5): `obj`'s controller for a
 /// printed ability of `obj`, or the granting source's controller for one
 /// grafted onto it (`StaticDefinition::source_controller`). The one read of `obj`'s own targeting
-/// prohibition for both the permanent check ([`can_target_with_source_name`])
+/// prohibition for both the permanent check ([`can_target_from`])
 /// and the off-battlefield check ([`can_target_off_battlefield`]).
 pub fn own_cant_be_targeted_prohibits(
     obj: &crate::game::game_object::GameObject,
@@ -4863,34 +5023,70 @@ fn add_specific_player(
     targets.push(TargetRef::Player(player_id));
 }
 
-/// CR 702.16b + CR 608.2h: Protection prevents targeting from sources with the relevant quality.
-fn is_protected_from(
-    obj: &crate::game::game_object::GameObject,
-    source_id: ObjectId,
-    source_name: Option<&str>,
-    state: &GameState,
-) -> bool {
-    crate::game::keywords::protection_prevents_from_with_source_name(
-        obj,
-        state.objects.get(&source_id),
-        source_name,
-    )
+struct BattlefieldTargetingSource<'a> {
+    controller: PlayerId,
+    // CR 113.8: available when rechecking a specific ability on the stack.
+    stack_ability_controller: Option<PlayerId>,
+    characteristics: ProtectionSourceRef<'a>,
+    name: Option<&'a str>,
+    ignores_hexproof: bool,
 }
 
-/// CR 702.11d: Check if a source matches a HexproofFilter.
-///
-/// The filter-vs-source match itself lives in
-/// `keywords::source_matches_hexproof_filter`, shared with the player path
-/// (`static_abilities::player_has_hexproof_from`); this wrapper resolves the
-/// source object from its id for the object targeting path.
-fn hexproof_filter_matches(
-    filter: &HexproofFilter,
-    source_id: ObjectId,
+impl<'a> BattlefieldTargetingSource<'a> {
+    fn live(
+        state: &'a GameState,
+        controller: PlayerId,
+        id: ObjectId,
+        name: Option<&'a str>,
+    ) -> Self {
+        Self {
+            controller,
+            stack_ability_controller: None,
+            characteristics: state
+                .objects
+                .get(&id)
+                .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+            name,
+            ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
+                state, controller,
+            ),
+        }
+    }
+}
+
+fn battlefield_target_is_legal(
     state: &GameState,
+    target: ObjectId,
+    filter: &TargetFilter,
+    ctx: &super::filter::FilterContext,
+    source: &BattlefieldTargetingSource,
 ) -> bool {
-    state.objects.get(&source_id).is_some_and(|source_obj| {
-        crate::game::keywords::source_matches_hexproof_filter(filter, source_obj)
-    })
+    super::filter::matches_target_filter(state, target, filter, ctx)
+        && state.objects.get(&target).is_some_and(|object| {
+            object.is_phased_in_permanent() && can_target_from(object, source, state)
+        })
+}
+
+/// CR 608.2b + CR 400.7: the battlefield target must still be the announced
+/// object. A departed source contributes its last known characteristics.
+pub(crate) fn pinned_battlefield_target_is_legal(
+    state: &GameState,
+    target: ObjectIncarnationRef,
+    filter: &TargetFilter,
+    controller: PlayerId,
+    source_id: ObjectId,
+    characteristics: ProtectionSourceRef<'_>,
+) -> bool {
+    let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
+    let source = BattlefieldTargetingSource {
+        controller,
+        stack_ability_controller: Some(controller),
+        characteristics,
+        name: None,
+        ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(state, controller),
+    };
+    target.is_current(state)
+        && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
 
 /// Full battlefield targeting check: shroud + hexproof + protection (CR 702.16b).
@@ -4902,14 +5098,11 @@ fn can_target(
     source_ignores_hexproof: bool,
     state: &GameState,
 ) -> bool {
-    can_target_with_source_name(
-        obj,
-        source_controller,
-        source_id,
-        source_ignores_hexproof,
-        None,
-        state,
-    )
+    let source = BattlefieldTargetingSource {
+        ignores_hexproof: source_ignores_hexproof,
+        ..BattlefieldTargetingSource::live(state, source_controller, source_id, None)
+    };
+    can_target_from(obj, &source, state)
 }
 
 /// CR 113.6 + CR 113.6b: whether a functioning `StaticMode::CantBeTargeted` of
@@ -4917,7 +5110,7 @@ fn can_target(
 /// control" restriction) prohibits `source_controller` from targeting `obj`. The
 /// static's source functions where its own zones of function say (the battlefield
 /// by default); `obj` may be anywhere. The single scan authority for both
-/// [`can_target_with_source_name`] (battlefield) and
+/// [`can_target_from`] (battlefield) and
 /// [`can_target_off_battlefield`] (stack, graveyard, exile, ...).
 ///
 /// CR 109.2 + CR 109.2a: a filter that names no zone ("creatures you control",
@@ -4985,14 +5178,12 @@ fn functioning_static_cant_be_targeted_prohibits(
 
 /// CR 702.16b + CR 608.2h: Full battlefield targeting check taking an optional source name
 /// into account for `ProtectionTarget::ChosenCardName`.
-fn can_target_with_source_name(
+fn can_target_from(
     obj: &crate::game::game_object::GameObject,
-    source_controller: PlayerId,
-    source_id: ObjectId,
-    source_ignores_hexproof: bool,
-    source_name: Option<&str>,
+    source: &BattlefieldTargetingSource,
     state: &GameState,
 ) -> bool {
+    let source_controller = source.controller;
     // CR 702.18a: Shroud prevents targeting by any player.
     if obj.has_keyword(&Keyword::Shroud) {
         return false;
@@ -5010,7 +5201,7 @@ fn can_target_with_source_name(
     //     opens the permanents to ANY player; a "you control" qualifier (Glaring
     //     Spotlight) restricts the bypass to the static controller. This half is
     //     per-object (and now per-source-controller) and stays inside the loop.
-    let ignores_hexproof = source_ignores_hexproof
+    let ignores_hexproof = source.ignores_hexproof
         || crate::game::static_abilities::target_ignores_hexproof(state, obj.id, source_controller);
     // CR 702.11b + CR 102.3: Hexproof on a permanent prevents targeting by opponents.
     if !ignores_hexproof
@@ -5024,14 +5215,23 @@ fn can_target_with_source_name(
     if !ignores_hexproof && super::players::is_opponent(state, obj.controller, source_controller) {
         for kw in &obj.keywords {
             if let Keyword::HexproofFrom(ref filter) = kw {
-                if hexproof_filter_matches(filter, source_id, state) {
+                if crate::game::keywords::source_ref_matches_hexproof_filter(
+                    filter,
+                    source.characteristics,
+                ) {
                     return false;
                 }
             }
         }
     }
     // Per-object (depends on `obj`) — correctly NOT hoisted out of the enumeration loop.
-    if is_protected_from(obj, source_id, source_name, state) {
+    if crate::game::keywords::protection_prevents_from_source(
+        state,
+        obj,
+        source.characteristics,
+        source.name,
+        source.stack_ability_controller,
+    ) {
         return false;
     }
     // CR 702.18a / CR 702.11b / CR 109.5: A static "can't be the target of spells or abilities
@@ -7899,10 +8099,10 @@ mod tests {
             source_id,
             controller: PlayerId(1),
             kind: crate::types::game_state::StackEntryKind::KeywordAction {
-                action: crate::types::ability::KeywordAction::Equip {
-                    equipment_id: source_id,
-                    target_creature_id: creature,
-                },
+                action: crate::types::ability::KeywordAction::equip(
+                    &state.objects[&source_id],
+                    &state.objects[&creature],
+                ),
             },
         });
 
@@ -7987,10 +8187,10 @@ mod tests {
             source_id,
             controller: PlayerId(1),
             kind: crate::types::game_state::StackEntryKind::KeywordAction {
-                action: crate::types::ability::KeywordAction::Equip {
-                    equipment_id: source_id,
-                    target_creature_id: creature,
-                },
+                action: crate::types::ability::KeywordAction::equip(
+                    &state.objects[&source_id],
+                    &state.objects[&creature],
+                ),
             },
         });
 
@@ -9291,7 +9491,13 @@ mod tests {
             PlayerId(0),
         ));
         let ability = make_resolved_with_targets(vec![], c1);
-        let result = resolved_targets(&ability, &TargetFilter::DefendingPlayer, &state);
+        let result = resolved_targets(
+            &ability,
+            &TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            &state,
+        );
         assert_eq!(
             result,
             vec![TargetRef::Player(PlayerId(0))],
@@ -9313,7 +9519,13 @@ mod tests {
         ));
 
         let ability = make_resolved_with_targets(vec![TargetRef::Object(chosen_target)], attacker);
-        let result = resolved_targets(&ability, &TargetFilter::DefendingPlayer, &state);
+        let result = resolved_targets(
+            &ability,
+            &TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            &state,
+        );
 
         assert_eq!(
             result,
@@ -9369,8 +9581,11 @@ mod tests {
             declaration_records: Vec::new(),
         });
 
-        let filter =
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::DefendingPlayer));
+        let filter = TargetFilter::Typed(TypedFilter::creature().controller(
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ));
         // Filter is evaluated with the Equipment as source — NOT the attacker.
         let ctx = FilterContext::from_source(&state, equipment);
 
@@ -10150,6 +10365,98 @@ mod tests {
         assert!(
             triggering_activation(&state).is_none(),
             "a spell-cast event is not an activation"
+        );
+    }
+
+    /// CR 608.2h + CR 707.10: the named-observed-entry lookup answers the entry
+    /// the event names (not the top, not a later same-source entry), `Departed`
+    /// once it left the stack without resolving, `Gone` with no record, and
+    /// `None` for an occurrence removed during placement or a non-observer
+    /// event.
+    #[test]
+    fn triggering_observed_ability_answers_the_named_entry_departed_gone_or_none() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(10);
+        let observed = |id| StackEntry {
+            id: ObjectId(id),
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: source,
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    source,
+                    PlayerId(0),
+                )),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        };
+        state.stack.push_back(observed(100));
+        state.stack.push_back(observed(102));
+        let trigger = |stack_entry| GameEvent::AbilityTriggered {
+            stack_entry,
+            source_id: source,
+            controller: PlayerId(0),
+            origin: crate::types::events::TriggeredAbilityOrigin::SourceAbility,
+            causes: vec![],
+        };
+
+        state.current_trigger_event = Some(trigger(Some(ObjectId(100))));
+        assert!(
+            matches!(
+                triggering_observed_ability(&state),
+                Some(TriggeringObservedAbility::OnStack(entry)) if entry.id == ObjectId(100)
+            ),
+            "the named entry, not the top or a later same-source entry"
+        );
+
+        state
+            .departed_triggered_abilities
+            .insert(ObjectId(103), observed(103));
+        state.current_trigger_event = Some(trigger(Some(ObjectId(103))));
+        assert!(
+            matches!(
+                triggering_observed_ability(&state),
+                Some(TriggeringObservedAbility::Departed(entry)) if entry.id == ObjectId(103)
+            ),
+            "a countered observed trigger is still that ability (CR 113.1c + 608.2h), never the live same-source entries 100 or 102"
+        );
+
+        state.current_trigger_event = Some(trigger(Some(ObjectId(104))));
+        assert!(
+            matches!(
+                triggering_observed_ability(&state),
+                Some(TriggeringObservedAbility::Gone)
+            ),
+            "an entry with neither a live entry nor a record is gone"
+        );
+
+        state.current_trigger_event = Some(trigger(None));
+        assert!(
+            triggering_observed_ability(&state).is_none(),
+            "an occurrence removed during placement (CR 603.3d) names no entry"
+        );
+
+        state.current_trigger_event = Some(GameEvent::SpellCast {
+            controller: PlayerId(0),
+            object_id: ObjectId(100),
+            card_id: CardId(1),
+            cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
+        });
+        assert!(
+            triggering_observed_ability(&state).is_none(),
+            "a spell-cast event is not an observer event"
         );
     }
 
@@ -11299,6 +11606,7 @@ mod counter_event_amount_tests {
             counter_type: CounterType::Plus1Plus1,
             count,
             actor: PlayerId(0),
+            instruction_lead: None,
         }
     }
 

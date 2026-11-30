@@ -2106,7 +2106,7 @@ fn optional_effect_choice_accept_preserves_nested_effect_zone_choice_continuatio
     let mut ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Any,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![],
@@ -2294,6 +2294,7 @@ fn static_prison_unless_pay_sacrifice_returns_exiled_permanent() {
         kind: ExileLinkKind::UntilSourceLeaves {
             return_zone: Zone::Battlefield,
         },
+        supplier: None,
     });
 
     // The "sacrifice this enchantment unless you pay {E}" trigger has
@@ -2301,7 +2302,7 @@ fn static_prison_unless_pay_sacrifice_returns_exiled_permanent() {
     let sacrifice = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![],
@@ -2460,7 +2461,7 @@ fn unless_pay_success_sub_ability_fires_triggers_from_events() {
     let mut alternative = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Any,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![TargetRef::Object(doomed)],
@@ -2951,7 +2952,7 @@ fn multi_target_selection_preserves_nested_effect_zone_choice_continuation() {
     let mut sacrifice_ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Any,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![TargetRef::Player(PlayerId(0))],
@@ -3354,7 +3355,7 @@ fn choose_one_of_scoped_player_sacrifice_prompts_faced_opponent() {
             target: TargetFilter::Typed(
                 TypedFilter::creature().controller(ControllerRef::ScopedPlayer),
             ),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -3400,13 +3401,14 @@ fn choose_one_of_controller_token_branch_ignores_faced_opponent() {
             target: TargetFilter::Typed(
                 TypedFilter::creature().controller(ControllerRef::ScopedPlayer),
             ),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
     let token_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            enters_blocking: None,
             name: "b_3_3_a_dalek_menace".to_string(),
             power: crate::types::ability::PtValue::Fixed(0),
             toughness: crate::types::ability::PtValue::Fixed(0),
@@ -3422,6 +3424,7 @@ fn choose_one_of_controller_token_branch_ignores_faced_opponent() {
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         },
     );
     let ability = ResolvedAbility::new(
@@ -3500,7 +3503,7 @@ fn player_scope_all_uses_apnap_order_and_resumes_remaining_players() {
     let mut ability = ResolvedAbility::new(
         Effect::Sacrifice {
             target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
         vec![],

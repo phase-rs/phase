@@ -492,6 +492,7 @@ fn finish_simultaneous_token_clause(state: &mut GameState, events: &mut Vec<Game
     // linked-exile batch).
     let template = ResolvedAbility::new(
         Effect::Token {
+            enters_blocking: None,
             name: String::new(),
             power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(0),
@@ -507,6 +508,7 @@ fn finish_simultaneous_token_clause(state: &mut GameState, events: &mut Vec<Game
             supertypes: Vec::new(),
             static_abilities: Vec::new(),
             enter_with_counters: Vec::new(),
+            additional_members: Vec::new(),
         },
         Vec::new(),
         source_id,
@@ -1067,8 +1069,8 @@ fn handle_replacement_choice_body(
 ) -> Result<WaitingFor, EngineError> {
     let action_event_start = events.len();
     // A record stamped for rejection came from an action-ingress player-resource
-    // change. Resume it inside an ingress window so every life, player-counter
-    // and energy settlement the handler reaches (a substitute's drain,
+    // change. Resume it inside an ingress window so every player-counter and
+    // energy settlement the handler reaches (a substitute's drain,
     // post-replacement continuations, nested parks) is held to the same rule;
     // the window closes before the combat lifelink batch resumes.
     let parked_for_rejection = state.pending_replacement.as_ref().is_some_and(|pending| {
@@ -1685,18 +1687,27 @@ fn finish_replacement_execute_epilogue(
         }
     }
 
+    let cost_boundary = match boundary {
+        ReplacementEpilogueBoundary::Answer => {
+            super::engine::CostMoveDrainBoundary::ReplacementDelivered {
+                action_event_start: replacement_action_event_start,
+            }
+        }
+        ReplacementEpilogueBoundary::Departure => {
+            super::engine::CostMoveDrainBoundary::ReplacementAbandoned {
+                action_event_start: replacement_action_event_start,
+            }
+        }
+    };
+
     // CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: A delivered cost
     // move resumes through the single typed dispatcher after the first
     // continuation drain, which defers unpaid ManaAbilityPayment roots.
     // Foretell completed at its dedicated delivery boundary above.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        if let Some(resumed) = super::engine::drain_pending_cost_move_resume(
-            state,
-            events,
-            super::engine::CostMoveDrainBoundary::ReplacementDelivered {
-                action_event_start: replacement_action_event_start,
-            },
-        )? {
+        if let Some(resumed) =
+            super::engine::drain_pending_cost_move_resume(state, events, cost_boundary)?
+        {
             waiting_for = resumed;
         }
     }
@@ -1730,13 +1741,9 @@ fn finish_replacement_execute_epilogue(
     if matches!(waiting_for, WaitingFor::Priority { .. })
         && state.counter_cost_root_subtree() == CounterCostRootSubtree::Retired
     {
-        if let Some(resumed) = super::engine::drain_pending_cost_move_resume(
-            state,
-            events,
-            super::engine::CostMoveDrainBoundary::ReplacementDelivered {
-                action_event_start: replacement_action_event_start,
-            },
-        )? {
+        if let Some(resumed) =
+            super::engine::drain_pending_cost_move_resume(state, events, cost_boundary)?
+        {
             waiting_for = resumed;
         }
     }
@@ -1749,6 +1756,26 @@ fn finish_replacement_execute_epilogue(
         && (state.pending_cast.is_some() || state.pending_discard_for_cost.is_some())
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
     {
+        // CR 800.4a + CR 701.68a + CR 733.1: losing the recipient abandons
+        // the placement. The payer cannot finish casting with that cost unpaid.
+        if matches!(
+            cost_boundary,
+            super::engine::CostMoveDrainBoundary::ReplacementAbandoned { .. }
+        ) {
+            if let Some(cast) = state
+                .pending_cast
+                .as_ref()
+                .filter(|cast| cast.blight_in_flight.is_some())
+                .cloned()
+            {
+                return super::engine_casting::cancel_pending_cast(
+                    state,
+                    cast.ability.controller,
+                    &cast,
+                    events,
+                );
+            }
+        }
         let resume_cost_event_start = state
             .pending_discard_for_cost
             .is_some()
@@ -1896,6 +1923,22 @@ fn handle_replacement_choice_inner(
         super::replacement::proposed_draw_cannot_happen(state, &pending.proposed)
     });
     let replacement_action_event_start = events.len();
+    let pending_cast_blight = state.pending_cast.as_ref().and_then(|cast| {
+        let recipient = cast.blight_in_flight?;
+        let pending = state.pending_replacement.as_ref()?;
+        matches!(
+            pending.proposed,
+            ProposedEvent::AddCounter {
+                placement: crate::types::proposed_event::CounterPlacement::Object {
+                    object_id,
+                    counter_type: crate::types::counter::CounterType::Minus1Minus1,
+                    ..
+                },
+                ..
+            } if object_id == recipient.object_id
+        )
+        .then_some(recipient)
+    });
     let parked_search_found_replacement = state
         .pending_replacement
         .as_ref()
@@ -3677,6 +3720,20 @@ fn handle_replacement_choice_inner(
                     return Ok(wf);
                 }
             }
+            // CR 601.2h: a prevented Blight placement leaves this casting cost unpaid.
+            if pending_cast_blight.is_some() {
+                let cast = state
+                    .pending_cast
+                    .as_ref()
+                    .expect("parked Blight cast")
+                    .clone();
+                return super::engine_casting::cancel_pending_cast(
+                    state,
+                    cast.ability.controller,
+                    &cast,
+                    events,
+                );
+            }
             // CR 118.11 + CR 614.11a: a skipped draw that interrupted a bare
             // cast or activation cost payment resumes through the same authority
             // the delivered arm uses; a prevented event still leaves the cost
@@ -4806,11 +4863,17 @@ fn complete_token_entry_after_copy(
     // The entry's `name` / `source_id` ride the parked `pending_token_battlefield_entry` that
     // the `Suppress` commit installs, so only the liminal entry's PRESENCE matters here.
     let has_liminal_entry = state.liminal_entries.contains_key(&source_id);
-    // CR 508.4: how many tokens of the batch exist once this entry is realized.
-    let entrants_through_this_entry = state
+    let attack_on_entry = state
         .liminal_entries
         .get(&source_id)
-        .map_or(0, |entry| entry.created_ids.len() + 1);
+        .filter(|entry| entry.enters_attacking)
+        .map(|entry| {
+            (
+                entry.source_id,
+                entry.controller,
+                entry.attack_destination.clone(),
+            )
+        });
     // Captured before the settlement may rewrite the entry's copy description.
     let copy_continuation = token::liminal_copy_token_continuation(state, source_id);
     // CR 403.3 + CR 603.6a: the commit applies the token's enter-with-counters, which can
@@ -4877,7 +4940,11 @@ fn complete_token_entry_after_copy(
                 return Ok(state.waiting_for.clone());
             }
             state.finish_active_paused_post_replacement_dispatch();
-            token::continue_liminal_copy_token_batch(state, copy_continuation, events);
+            token::continue_liminal_copy_token_batch(
+                state,
+                copy_continuation.map(|continuation| continuation.after_entry()),
+                events,
+            );
             return Ok(state.waiting_for.clone());
         }
         TokenEntrySettlement::Prevented => {
@@ -4915,6 +4982,12 @@ fn complete_token_entry_after_copy(
     ) {
         return Ok(state.waiting_for.clone());
     }
+    // CR 508.4: advance only if this destination's copy was created.
+    let copy_continuation = if state.last_created_token_ids.contains(&source_id) {
+        copy_continuation.map(|continuation| continuation.after_entry())
+    } else {
+        copy_continuation
+    };
     let entrant_pin = state
         .objects
         .get(&source_id)
@@ -4966,6 +5039,24 @@ fn complete_token_entry_after_copy(
             let _ = effects::resolve_ability_chain(state, ability, events, 0);
         }
     }
+    // CR 506.3a + CR 508.4: the parked token's initial projection may have a
+    // different type from the object it becomes. Assign combat membership
+    // after the selected copy has installed its characteristics.
+    if let Some((creator, controller, destination)) = attack_on_entry {
+        if state
+            .pending_token_battlefield_entry
+            .as_ref()
+            .is_some_and(|pending| pending.object_id == source_id)
+        {
+            super::combat::enter_attacking_at_destination(
+                state,
+                source_id,
+                creator,
+                controller,
+                &destination,
+            );
+        }
+    }
     // CR 707.9f: type-gated exceptions apply only to an installed copy,
     // not to the uncopied entrant if installation failed.
     let copy_applied =
@@ -4988,7 +5079,6 @@ fn complete_token_entry_after_copy(
     if let Some(continuation) = copy_continuation.clone() {
         counter_pause_post_actions.push(token::liminal_copy_token_continuation_post_action(
             continuation,
-            entrants_through_this_entry,
         ));
     }
     let entry_counters = match settled_counters {
@@ -5128,6 +5218,7 @@ fn apply_copy_target_choice(
                     EngineError::InvalidAction("Copy target has no copiable values".into())
                 })?;
             let copy = crate::types::proposed_event::CopyTokenSpec {
+                blocking_attacker: None,
                 values: Box::new(values),
                 display: target.display_identity(),
                 extra_keywords: Vec::new(),
@@ -8118,7 +8209,7 @@ fn ability_definition_uses_post_replacement_event_target(ability: &AbilityDefini
             | TargetFilter::PostReplacementSourceController
             | TargetFilter::PostReplacementDamageSource
             | TargetFilter::PostReplacementDamageTargetOwner
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::HasChosenName
             | TargetFilter::ChosenDamageSource { .. }
             | TargetFilter::Named { .. }
@@ -8912,6 +9003,9 @@ pub fn find_copy_targets(
     // Clone / Phantasmal Image / Vesuvan Doppelganger / Cackling Counterpart behaviour.
     let source_zone = filter.extract_in_zone().unwrap_or(Zone::Battlefield);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = super::filter::scan_linked_pile(state, filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     state
         .objects
         .iter()
@@ -11070,6 +11164,8 @@ mod tests {
         install_optional_replacement(&mut state, ReplacementEvent::CreateToken);
 
         let spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(2),
@@ -11163,6 +11259,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),
                     toughness: PtValue::Fixed(2),
@@ -11179,6 +11276,7 @@ mod tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
             )
         };
@@ -11202,6 +11300,8 @@ mod tests {
         state.battlefield.push_back(replacement_source);
 
         let treasure_spec = TokenSpec {
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
             characteristics: TokenCharacteristics {
                 display_name: "Treasure".to_string(),
                 power: None,
@@ -11327,6 +11427,7 @@ mod tests {
         let branch = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                enters_blocking: None,
                 name: "Cat".to_string(),
                 power: PtValue::Fixed(2),
                 toughness: PtValue::Fixed(2),
@@ -11343,6 +11444,7 @@ mod tests {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             },
         );
         jinnie.replacement_definitions.push(
@@ -11366,6 +11468,8 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: TokenCharacteristics {
                     display_name: "Treasure".to_string(),
                     power: None,
@@ -11446,6 +11550,7 @@ mod tests {
         let instruction = |source_id| {
             ResolvedAbility::new(
                 Effect::Token {
+                    enters_blocking: None,
                     name: "Soldier".to_string(),
                     power: PtValue::Fixed(1),
                     toughness: PtValue::Fixed(1),
@@ -11462,6 +11567,7 @@ mod tests {
                     supertypes: vec![],
                     static_abilities: vec![],
                     enter_with_counters: vec![],
+                    additional_members: Vec::new(),
                 },
                 vec![],
                 source_id,
@@ -12729,7 +12835,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::Sacrifice {
                 target: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
         );
@@ -13406,6 +13512,7 @@ mod tests {
         let continuation = PendingCounterPostAction::ContinueCopyTokenCreation {
             owner: PlayerId(0),
             copy: Box::new(CopyTokenSpec {
+                blocking_attacker: None,
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,
@@ -14080,6 +14187,7 @@ mod tests {
         state.liminal_entries.insert(
             liminal_id,
             LiminalEntry {
+                blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),

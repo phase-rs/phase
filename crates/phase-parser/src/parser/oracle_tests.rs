@@ -7,18 +7,236 @@ use crate::parser::oracle_ir::doc::{
 };
 use crate::parser::oracle_ir::static_ir::StaticIr;
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
-    CoinFlipRun, CombatRelation, CombatRelationSubject, CountScope, CounterAdjustment,
-    DamageKindFilter, DoorLockOp, PlayerRelation, SpellStackToGraveyardReplacement, SubAbilityLink,
-    TargetReadOrigin,
+    CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
+    CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::{CompanionCondition, Keyword};
+use crate::types::keywords::{CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy};
 use crate::types::phase::{PhaseGroup, TurnSegment};
 use crate::types::triggers::AttackTargetFilter;
+
+#[test]
+fn soul_immolation_parses_the_complete_blight_cap_and_shared_damage_x() {
+    use crate::types::ability::{BlightCount, CardTypeSetSource, PlayerFilter, PropertyAggregate};
+
+    let text = "As an additional cost to cast this spell, blight X. X can't be greater than the greatest toughness among creatures you control. (Put X -1/-1 counters on a creature you control.)\nSoul Immolation deals X damage to each opponent and each creature they control.";
+    let parse_card = |oracle: &str| {
+        parse_oracle_text(
+            oracle,
+            "Soul Immolation",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+    };
+    let parsed = parse_card(text);
+    let Some(AdditionalCost::Required(AbilityCost::Blight {
+        count: BlightCount::AnnouncedX { maximum },
+    })) = parsed.additional_cost
+    else {
+        panic!(
+            "expected announced Blight X, got {:?}",
+            parsed.additional_cost
+        );
+    };
+    let creatures_you_control =
+        TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::You));
+    assert_eq!(
+        *maximum,
+        QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                PropertyAggregate::new(
+                    AggregateFunction::Max,
+                    ObjectProperty::Toughness,
+                    CardTypeSetSource::Objects {
+                        filter: creatures_you_control,
+                    },
+                )
+                .unwrap(),
+            ),
+        }
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    assert!(matches!(
+        parsed.abilities[0].effect.as_ref(),
+        Effect::DamageAll {
+            amount: QuantityExpr::Ref { qty: QuantityRef::Variable { name } },
+            target: TargetFilter::Typed(filter),
+            player_filter: Some(PlayerFilter::Opponent),
+            ..
+        } if name == "X" && filter.controller == Some(ControllerRef::Opponent)
+            && filter.type_filters == [TypeFilter::Creature]
+    ));
+
+    for malformed in [
+        text.replace(
+            " X can't be greater than the greatest toughness among creatures you control.",
+            "",
+        ),
+        text.replace("creatures you control.", "creatures."),
+        text.replace("you control.", "you control nonsense."),
+        text.replace("blight X.", "blight Xylophone."),
+        text.replace("blight X.", "blight 2."),
+    ] {
+        assert!(
+            matches!(
+                parse_card(&malformed).additional_cost,
+                Some(AdditionalCost::Required(AbilityCost::Unimplemented { .. }))
+            ),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn auntie_ool_blight_ward_is_a_fixed_payload_and_rejects_malformed_legs() {
+    use crate::types::keywords::WardCost;
+
+    let text = "Ward—Blight 2. (To blight 2, a player puts two -1/-1 counters on a creature they control.)\nWhenever one or more -1/-1 counters are put on a creature, draw a card if you control that creature. If you don't control it, its controller loses 1 life.";
+    let parse_card = |oracle: &str| {
+        parse_oracle_text(
+            oracle,
+            "Auntie Ool, Cursewretch",
+            &["Ward".to_string()],
+            &["Creature".to_string()],
+            &["Goblin".to_string(), "Warlock".to_string()],
+        )
+    };
+    let printed = parse_card(text);
+    assert_eq!(
+        printed.extracted_keywords,
+        [Keyword::Ward(WardCost::Blight(2))]
+    );
+    assert!(printed.abilities.is_empty(), "{:?}", printed.abilities);
+    assert_eq!(printed.triggers.len(), 1);
+    for bad_cost in [
+        "Blight",
+        "Blight X",
+        "Blight 4294967296",
+        "Blight 2x",
+        "Blight 2, nonsense",
+        "{2}, Blight 2",
+        "Blight 2, Pay 2 life",
+    ] {
+        let mutated = text.replace("Blight 2.", &format!("{bad_cost}."));
+        let parsed = parse_card(&mutated);
+        assert!(parsed.extracted_keywords.is_empty(), "{bad_cost}");
+        assert!(parsed.abilities.iter().any(has_unimplemented), "{bad_cost}");
+    }
+}
+
+#[test]
+fn sinister_gnarlbark_draw_and_blight_is_a_sequential_chain() {
+    let text = "At the beginning of your end step, draw a card and blight 1. (Put a -1/-1 counter on a creature you control.)";
+    let parse_card = |oracle: &str| {
+        parse_oracle_text(
+            oracle,
+            "Sinister Gnarlbark",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        )
+    };
+    let parsed = parse_card(text);
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one end-step trigger, got {:?}", parsed.triggers);
+    };
+    let draw = trigger
+        .execute
+        .as_deref()
+        .expect("trigger must execute the draw");
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }));
+    let blight = draw
+        .sub_ability
+        .as_deref()
+        .expect("draw must chain into Blight");
+    assert!(matches!(
+        blight.effect.as_ref(),
+        Effect::BlightEffect {
+            count: 1,
+            player: TargetFilter::Controller
+        }
+    ));
+    assert!(blight.sub_ability.is_none());
+
+    for bad in [
+        "blight 1 nonsense",
+        "blight count",
+        "blight 1x",
+        "blight 4294967296",
+    ] {
+        let bad = text.replace("blight 1.", &format!("{bad}."));
+        let malformed = parse_card(&bad);
+        let effect = malformed.triggers[0].execute.as_deref().unwrap();
+        assert!(has_unimplemented(effect), "{bad}");
+    }
+}
+
+#[test]
+fn delayed_this_turn_head_requires_a_terminal_word_boundary_and_keeps_body_case() {
+    use crate::parser::oracle_effect::parse_delayed_this_turn_head;
+    use crate::parser::oracle_util::TextPair;
+
+    let original = "When that creature dies  this turn, Create a Wraith.";
+    assert_eq!(
+        parse_delayed_this_turn_head(TextPair::new(original, &original.to_ascii_lowercase())),
+        Some(("that creature dies", "Create a Wraith."))
+    );
+    for text in [
+        "when that creature dies this turn again, draw a card.",
+        "when that creature dies\tthis turn, draw a card.",
+    ] {
+        assert_eq!(
+            parse_delayed_this_turn_head(TextPair::new(text, text)),
+            None
+        );
+    }
+}
+
+#[test]
+fn declared_death_watcher_requires_a_unique_numbered_creature_and_exact_head() {
+    use crate::types::ability::{DelayedTriggerCondition, WheneverEventExpiry};
+
+    let exact = "When that creature dies this turn, you draw a card.";
+    for (prefix, head, slot) in [
+        ("Target creature gets +2/+0 until end of turn. ", exact, Some(0)),
+        ("Exile target artifact. Return that card to the battlefield under its owner's control. Target creature gets +2/+0 until end of turn. ", exact, Some(1)),
+        ("Target creature gets +2/+0 until end of turn. Target creature gets +1/+1 until end of turn. ", exact, None),
+        ("Draw a card. ", exact, None),
+        ("Target creature gets +2/+0 until end of turn. ", "When that creature you control dies this turn, you draw a card.", None),
+        ("Target creature gets +2/+0 until end of turn. ", "When that creature dies, you draw a card.", None),
+    ] {
+        let parsed = parse(&format!("{prefix}{head}"), "Watcher grammar", &[], &["Instant"], &[]);
+        let watcher = std::iter::successors(parsed.abilities.first(), |node| node.sub_ability.as_deref())
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::CreateDelayedTrigger { condition, effect, uses_tracked_set } => {
+                    Some((condition, effect, uses_tracked_set))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected a delayed trigger for {prefix}{head}"));
+        assert!(matches!(watcher.1.effect.as_ref(), Effect::Draw { .. }));
+        if let Some(index) = slot {
+            let DelayedTriggerCondition::WheneverEvent { trigger, expiry } = watcher.0 else {
+                panic!("expected the declared death watcher for {prefix}{head}");
+            };
+            assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+            assert_eq!(trigger.origin, Some(Zone::Battlefield));
+            assert_eq!(trigger.destination, Some(Zone::Graveyard));
+            assert_eq!(trigger.valid_card, Some(TargetFilter::ParentTargetSlot { index }));
+            assert!(trigger.execute.is_none());
+            assert!(!watcher.2);
+        } else {
+            assert!(matches!(watcher.0, DelayedTriggerCondition::WhenDies { .. }));
+        }
+    }
+}
 
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
 const DIAGNOSTIC_JULIUS: &str = "Dr. Julius Jumblemorph is every creature type (even if this card isn't on the battlefield).\nWhenever a host you control enters, you may search your library and/or graveyard for a card with augment and combine it with that host. If you search your library this way, shuffle.";
@@ -1279,7 +1497,24 @@ fn clockspinning_parses_choose_counter_adjustment_with_zero_unimplemented() {
     };
     assert_eq!(filters.len(), 2, "permanent + suspended card legs");
 
-    let sub = ability
+    // CR 608.2d + CR 122.1: sentence 1 chooses the counter on its own target.
+    let choice = ability
+        .sub_ability
+        .as_ref()
+        .expect("sentence-1 ChooseCounterKind over the declared target");
+    assert!(
+        matches!(
+            choice.effect.as_ref(),
+            Effect::ChooseCounterKind {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "got {:?}",
+        choice.effect
+    );
+
+    let sub = choice
         .sub_ability
         .as_ref()
         .expect("sentence-2 ChooseCounterAdjustment sub-ability");
@@ -1302,6 +1537,59 @@ fn clockspinning_parses_choose_counter_adjustment_with_zero_unimplemented() {
     assert!(
         !has_unimpl(ability),
         "no Unimplemented expected: {ability:?}"
+    );
+}
+
+/// CR 122.1 + CR 608.2d. Animation Module — printed Artifact, {1} (MTGJSON
+/// KLD), full printed Oracle text: sentence 1 ("Choose a counter on
+/// target permanent or player.") reaches the same declared-target counter-kind
+/// chain Clockspinning uses, but sentence 2 ("Give that permanent or player
+/// another counter of that kind.") has no parser. The card must stay an honest
+/// gap (`Effect::Unimplemented` in the chain), never a silently half-supported
+/// activation: the REACH assertions prove the chain was built, so the
+/// unimplemented tail is not a vacuous result of sentence 1 failing.
+#[test]
+fn animation_module_choose_counter_chain_keeps_its_give_clause_unimplemented() {
+    let parsed = parse_oracle_text(
+        "Whenever one or more +1/+1 counters are put on a permanent you control, you may pay {1}. If you do, create a 1/1 colorless Servo artifact creature token.\n{3}, {T}: Choose a counter on target permanent or player. Give that permanent or player another counter of that kind.",
+        "Animation Module",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let ability = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(ability.effect.as_ref(), Effect::TargetOnly { .. }))
+        .unwrap_or_else(|| {
+            panic!(
+                "sentence 1 lowers to a TargetOnly head: {:?}",
+                parsed.abilities
+            )
+        });
+    let choice = ability
+        .sub_ability
+        .as_deref()
+        .expect("sentence 1 chains its counter-kind choice under the declared target");
+    assert!(
+        matches!(
+            choice.effect.as_ref(),
+            Effect::ChooseCounterKind {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "REACH: the chain was built: {:?}",
+        choice.effect
+    );
+
+    fn has_unimpl(def: &AbilityDefinition) -> bool {
+        matches!(def.effect.as_ref(), Effect::Unimplemented { .. })
+            || def.sub_ability.as_deref().is_some_and(has_unimpl)
+    }
+    assert!(
+        has_unimpl(ability),
+        "the give-another-counter sentence has no parser and must stay a gap: {ability:?}"
     );
 }
 
@@ -5022,16 +5310,6 @@ fn brine_hag_durationless_descriptor_base_pt_effect_remains_unimplemented() {
     );
 }
 
-/// CR 106.6 + CR 702.6a: Hydraulic Helper — the full card must parse with
-/// zero `Effect::Unimplemented` parts. "Defender" extracts as a keyword and
-/// the `{T}: Add {U}` mana ability carries the negative spend restriction
-/// ("This mana can't be spent to cast a nonartifact spell") lowered to
-/// `ManaSpendRestriction::SpellTypeOrAbilityActivation { spell_type:
-/// "Artifact", ability: Any }`. The restriction governs only what *spells*
-/// the mana may cast (artifact spells); it must leave ability activation
-/// UNRESTRICTED. This is the discriminating assertion: a `SpellType("Artifact")`
-/// lowering would wrongly forbid paying for any ability, so the `ability: Any`
-/// scope is exactly what keeps ability activation payable.
 /// CR 613.4c + CR 701.10a: Tifa's Limit Break (Tiered) — all three tiers
 /// parse with zero Unimplemented. Somersault → `Pump`, Meteor Strikes →
 /// `DoublePT factor:2`, Final Heaven → `DoublePT factor:3`. The discriminating
@@ -5162,6 +5440,8 @@ fn crew_history_quantity_guard_is_typed_and_position_independent() {
     );
 }
 
+/// CR 106.6 + CR 702.3a: Hydraulic Helper parses Defender and retains its
+/// nonartifact spell prohibition as `AnyNonSpellPayment` on the mana ability.
 #[test]
 fn hydraulic_helper_full_card_supported_with_artifact_spend_restriction() {
     use crate::types::ability::{ManaProduction, ManaSpendRestriction};
@@ -5204,10 +5484,9 @@ fn hydraulic_helper_full_card_supported_with_artifact_spend_restriction() {
         restrictions,
         &[ManaSpendRestriction::SpellTypeOrAbilityActivation {
             spell_type: "Artifact".to_string(),
-            ability: AbilityActivationScope::Any,
+            ability: AbilityActivationScope::AnyNonSpellPayment,
         }],
-        "negative nonartifact restriction must lower to \
-             SpellTypeOrAbilityActivation so ability activation stays unrestricted"
+        "negative nonartifact restriction must leave all non-spell payments eligible"
     );
 }
 
@@ -7239,6 +7518,114 @@ fn eldritch_evolution_parses_sacrifice_cost_and_dynamic_search_filter() {
     );
 }
 
+/// Anchor to Reality: required artifact-or-creature sacrifice + tutor to the
+/// battlefield, with scry 2 gated by "it has mana value less than the
+/// sacrificed permanent's mana value" — the subject-verb dynamic-threshold
+/// surface. Without the surface the guard is swallowed and the scry fires
+/// unconditionally (a `Condition_If` warning instead of a gate).
+#[test]
+fn anchor_to_reality_parses_dynamic_it_has_mana_value_gate() {
+    let r = parse(
+        "As an additional cost to cast this spell, sacrifice an artifact or creature.\n\
+         Search your library for an Equipment or Vehicle card, put that card onto the battlefield, then shuffle. \
+         If it has mana value less than the sacrificed permanent's mana value, scry 2.",
+        "Anchor to Reality",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert!(
+        r.parse_warnings.is_empty(),
+        "unexpected parse warnings: {:?}",
+        r.parse_warnings
+    );
+    match r.additional_cost.expect("additional cost") {
+        AdditionalCost::Required(AbilityCost::Sacrifice(ref sac)) => {
+            assert_eq!(sac.requirement.fixed_count(), Some(1));
+            assert!(
+                matches!(sac.target, TargetFilter::Or { .. }),
+                "sacrifice must accept an artifact or a creature, got {:?}",
+                sac.target
+            );
+        }
+        other => panic!("expected required sacrifice cost, got {other:?}"),
+    }
+    assert_eq!(r.abilities.len(), 1);
+    let root = &r.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::SearchLibrary { .. }),
+        "expected SearchLibrary root, got {:?}",
+        root.effect
+    );
+    let battlefield = root.sub_ability.as_deref().expect("change-zone sub");
+    assert!(
+        matches!(
+            battlefield.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "expected ChangeZone to battlefield, got {:?}",
+        battlefield.effect
+    );
+    let shuffle = battlefield.sub_ability.as_deref().expect("shuffle sub");
+    assert!(
+        matches!(shuffle.effect.as_ref(), Effect::Shuffle { .. }),
+        "expected Shuffle, got {:?}",
+        shuffle.effect
+    );
+    let scry = shuffle.sub_ability.as_deref().expect("scry sub");
+    assert!(
+        matches!(
+            scry.effect.as_ref(),
+            Effect::Scry {
+                count: QuantityExpr::Fixed { value: 2 },
+                ..
+            }
+        ),
+        "expected Scry 2, got {:?}",
+        scry.effect
+    );
+    let AbilityCondition::TargetMatchesFilter {
+        filter,
+        use_lki,
+        subject,
+        ..
+    } = scry
+        .condition
+        .as_ref()
+        .expect("scry must carry the MV gate")
+    else {
+        panic!(
+            "expected TargetMatchesFilter gate on scry, got {:?}",
+            scry.condition
+        );
+    };
+    assert!(!*use_lki, "present-tense gate reads live, not LKI");
+    assert_eq!(*subject, ObjectScope::Target);
+    let TargetFilter::Typed(typed) = filter else {
+        panic!("expected typed MV filter, got {filter:?}");
+    };
+    let (comparator, value) = typed
+        .properties
+        .iter()
+        .find_map(|p| match p {
+            FilterProp::Cmc { comparator, value } => Some((comparator, value)),
+            _ => None,
+        })
+        .expect("gate must carry a Cmc property");
+    assert_eq!(*comparator, Comparator::LT);
+    assert_eq!(
+        *value,
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: ObjectScope::CostPaidObject,
+            },
+        }
+    );
+}
+
 #[test]
 fn sift_through_sands_condition_requires_both_named_spells() {
     let r = parse(
@@ -9179,7 +9566,9 @@ fn top_of_library_peek_routes_to_static_parser() {
     assert_eq!(r.statics.len(), 1);
     assert_eq!(
         r.statics[0].mode,
-        crate::types::statics::StaticMode::MayLookAtTopOfLibrary
+        crate::types::statics::StaticMode::MayLookAtTopOfLibrary {
+            library: crate::types::ability::ControllerRef::You
+        }
     );
 }
 
@@ -9751,7 +10140,13 @@ fn spell_targets_attacking_or_blocking_creature_as_disjunction() {
     };
     assert_eq!(filters.len(), 2);
     for (filter, property) in [
-        (&filters[0], FilterProp::Attacking { defender: None }),
+        (
+            &filters[0],
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
+        ),
         (&filters[1], FilterProp::Blocking),
     ] {
         let TargetFilter::Typed(typed) = filter else {
@@ -10277,6 +10672,47 @@ You may pay {0} rather than pay the equip cost of the first equip ability you ac
     assert_eq!(alt.condition, None, "\"each turn\" carries no turn gate");
 }
 
+// CR 101.1 + CR 611.3a + CR 702.6a: Forge Anew lifts equip timing only while
+// its turn window holds. Leonin Shikari's permission has no turn window.
+#[test]
+fn printed_equip_timing_permissions_preserve_their_turn_scope() {
+    let forge = parse(
+        "When this enchantment enters, return target Equipment card from your graveyard to the battlefield.\nDuring your turn, you may activate equip abilities any time you could cast an instant.\nYou may pay {0} rather than pay the equip cost of the first equip ability you activate during each of your turns.",
+        "Forge Anew",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    let shikari = parse(
+        "You may activate equip abilities any time you could cast an instant.",
+        "Leonin Shikari",
+        &[],
+        &["Creature"],
+        &["Cat", "Soldier"],
+    );
+
+    for (parsed, expected_condition) in [
+        (forge, Some(StaticCondition::DuringYourTurn)),
+        (shikari, None),
+    ] {
+        assert!(parsed.abilities.iter().all(|def| !has_unimplemented(def)));
+        let permission = parsed
+            .statics
+            .iter()
+            .find(|def| {
+                matches!(
+                    def.mode,
+                    StaticMode::ActivateAsInstant {
+                        keyword: Some(crate::types::ability::AbilityTag::Equip),
+                        ..
+                    }
+                )
+            })
+            .expect("the printed equip timing permission should parse");
+        assert_eq!(permission.condition, expected_condition);
+    }
+}
+
 // CR 118.9 + CR 702.6a: Forge Anew — "during each of your turns" is a your-turn
 // gate on the once-per-turn grant, not a droppable tail.
 #[test]
@@ -10471,21 +10907,56 @@ fn elspeth_tirel_minus_five_excludes_lands_and_tokens() {
     );
 }
 
-// GitHub #4710 CI hostile fixture (Flame Sweep, caught by CI's parse-diff
-// coverage report on the PR fixing this class): "Flame Sweep deals 2 damage
-// to each creature except for creatures you control with flying." The
-// exception here is a FILTERED SUBSET ("creatures you control with flying"),
-// not a bare type list — the naive suffix parser accepted "creatures" as a
-// recognized type word and stopped at "you" (not a valid list separator),
-// silently emitting `Non(Creature)` alongside the base `Creature` filter: a
-// self-contradictory filter matching zero creatures, breaking the card's
-// damage effect entirely. `parse_except_for_type_list_suffix` must decline
-// the whole clause when trailing text remains after the parsed list items
-// (this card's flying-exception itself stays an out-of-scope, pre-existing
-// gap — the base filter must simply be left as `Creature`, matching
-// pre-fix/baseline behavior, not made worse).
+fn assert_controlled_subset_damage(ability: &AbilityDefinition, damage: i32, subset: TypedFilter) {
+    assert_eq!(
+        ability.effect.as_ref(),
+        &Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: damage },
+            target: TargetFilter::And {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(
+                            subset.controller(ControllerRef::You)
+                        )),
+                    },
+                ],
+            },
+            player_filter: None,
+            damage_source: None,
+        }
+    );
+    assert!(ability.sub_ability.is_none());
+}
+
+// SHAPE: CR 608.2c + CR 109.5. The −3 excludes the tokens its activating
+// player controls from the positive creature population.
 #[test]
-fn flame_sweep_filtered_subset_exception_does_not_corrupt_base_filter() {
+fn ajani_unrelenting_minus_three_parses_controlled_token_exception() {
+    let r = parse(
+        "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.",
+        "Ajani Unrelenting",
+        &[],
+        &["Planeswalker"],
+        &["Ajani"],
+    );
+    let minus_three = r
+        .abilities
+        .iter()
+        .find(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -3 })))
+        .expect("Ajani's parsed −3 loyalty ability");
+    assert_controlled_subset_damage(
+        minus_three,
+        4,
+        TypedFilter::default().properties(vec![FilterProp::Token]),
+    );
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
+}
+
+// SHAPE: CR 608.2c + CR 109.5. All three exception criteria belong inside
+// one negated filter. The base remains the positive creature type (issue #4710).
+#[test]
+fn flame_sweep_parses_controlled_flying_exception() {
     let r = parse(
         "Flame Sweep deals 2 damage to each creature except for creatures you control with flying.",
         "Flame Sweep",
@@ -10494,18 +10965,14 @@ fn flame_sweep_filtered_subset_exception_does_not_corrupt_base_filter() {
         &[],
     );
     assert_eq!(r.abilities.len(), 1, "got {:#?}", r.abilities);
-    let Effect::DamageAll { target, .. } = &*r.abilities[0].effect else {
-        panic!("expected DamageAll effect, got {:?}", r.abilities[0].effect);
-    };
-    let TargetFilter::Typed(typed) = target else {
-        panic!("expected Typed filter, got {target:?}");
-    };
-    assert_eq!(
-        typed.type_filters,
-        vec![TypeFilter::Creature],
-        "the type-list suffix must decline this filtered-subset exception, \
-         not emit a self-contradictory Non(Creature) alongside Creature"
+    assert_controlled_subset_damage(
+        &r.abilities[0],
+        2,
+        TypedFilter::creature().properties(vec![FilterProp::WithKeyword {
+            value: Keyword::Flying,
+        }]),
     );
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
 }
 
 #[test]
@@ -11414,7 +11881,7 @@ fn jetfire_front_face_activated_ability() {
         restrictions,
         &vec![ManaSpendRestriction::SpellTypeOrAbilityActivation {
             spell_type: "Artifact".to_string(),
-            ability: AbilityActivationScope::Any,
+            ability: AbilityActivationScope::AnyNonSpellPayment,
         }],
         "the following sentence must fold in the 'nonartifact' spend restriction"
     );
@@ -15382,6 +15849,61 @@ fn damage_to_self_counter_instead_is_replacement_not_spell_ability() {
 }
 
 #[test]
+fn thunder_of_unity_chapters_keep_both_life_instructions_in_the_watcher_shape() {
+    use crate::types::ability::{DelayedTriggerCondition, WheneverEventExpiry};
+
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You draw two cards and you lose 2 life.\nII, III — Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.",
+        "Thunder of Unity",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    assert_eq!(parsed.triggers.len(), 3);
+    for (index, chapter) in parsed.triggers.iter().enumerate() {
+        assert_eq!(
+            chapter.counter_filter.as_ref().unwrap().threshold,
+            Some(index as u32 + 1)
+        );
+        let root = chapter.execute.as_deref().expect("chapter effect");
+        if index == 0 {
+            assert!(matches!(root.effect.as_ref(), Effect::Draw { .. }));
+            assert!(matches!(
+                root.sub_ability.as_ref().unwrap().effect.as_ref(),
+                Effect::LoseLife { .. }
+            ));
+            continue;
+        }
+        let Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::WheneverEvent { trigger, expiry },
+            effect,
+            ..
+        } = root.effect.as_ref()
+        else {
+            panic!("expected chapter watcher, got {:?}", root.effect);
+        };
+        assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+        assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+        assert_eq!(trigger.destination, Some(Zone::Battlefield));
+        assert_eq!(
+            trigger.valid_card,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You)
+            ))
+        );
+        assert!(matches!(effect.effect.as_ref(), Effect::LoseLife { .. }));
+        assert!(matches!(
+            effect.sub_ability.as_ref().unwrap().effect.as_ref(),
+            Effect::GainLife { .. }
+        ));
+        assert!(
+            root.sub_ability.is_none(),
+            "gain belongs inside the watcher"
+        );
+    }
+}
+
+#[test]
 fn parse_saga_multi_chapter_line() {
     let oracle = "(Reminder text.)\nI, II — Draw a card.\nIII — Discard a card.";
     let result = parse_oracle_text(
@@ -19209,7 +19731,11 @@ fn parse_for_each_one_life_changed_full_cards() {
         &[],
     );
     let sac = execute_effect(&lichs_tomb, &|e| matches!(e, Effect::Sacrifice { .. }));
-    let Effect::Sacrifice { count, .. } = sac else {
+    let Effect::Sacrifice {
+        count: crate::types::ability::SacrificeSelection::Count(count),
+        ..
+    } = sac
+    else {
         unreachable!()
     };
     assert_eq!(
@@ -21048,10 +21574,8 @@ fn mana_spend_restriction_spell_only() {
 #[test]
 fn mana_spend_restriction_negative_nonartifact() {
     // CR 106.6: "this mana can't be spent to cast nonartifact spells" (Karn,
-    // Legacy Reforged) restricts spell-casting to artifact spells but leaves
-    // ability activation unrestricted — so it lowers to the OR variant with
-    // `ability: Any`, NOT a spells-only `SpellType` (which would wrongly
-    // forbid paying for abilities).
+    // Legacy Reforged) restricts spell-casting to artifact spells and leaves
+    // all non-spell payments eligible.
     use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
     use crate::types::ability::ManaSpendRestriction;
     use crate::types::mana::AbilityActivationScope;
@@ -21062,7 +21586,7 @@ fn mana_spend_restriction_negative_nonartifact() {
             .then(|| restrictions.pop().expect("one restriction"))),
         Some(ManaSpendRestriction::SpellTypeOrAbilityActivation {
             spell_type: "Artifact".to_string(),
-            ability: AbilityActivationScope::Any,
+            ability: AbilityActivationScope::AnyNonSpellPayment,
         })
     );
 }
@@ -21081,7 +21605,7 @@ fn mana_spend_restriction_negative_article_singular_nonartifact() {
         Some(
             crate::types::ability::ManaSpendRestriction::SpellTypeOrAbilityActivation {
                 spell_type: "Artifact".to_string(),
-                ability: crate::types::mana::AbilityActivationScope::Any,
+                ability: crate::types::mana::AbilityActivationScope::AnyNonSpellPayment,
             }
         )
     );
@@ -21101,7 +21625,7 @@ fn mana_spend_restriction_negative_noncreature() {
             .then(|| restrictions.pop().expect("one restriction"))),
         Some(ManaSpendRestriction::SpellTypeOrAbilityActivation {
             spell_type: "Creature".to_string(),
-            ability: AbilityActivationScope::Any,
+            ability: AbilityActivationScope::AnyNonSpellPayment,
         })
     );
 }
@@ -21128,7 +21652,7 @@ At the beginning of your upkeep, add {C} for each artifact you control. This man
         if let Effect::Mana { restrictions, .. } = effect {
             if restrictions.contains(&ManaSpendRestriction::SpellTypeOrAbilityActivation {
                 spell_type: "Artifact".to_string(),
-                ability: AbilityActivationScope::Any,
+                ability: AbilityActivationScope::AnyNonSpellPayment,
             }) {
                 *found = true;
             }
@@ -21569,6 +22093,151 @@ fn mana_spend_restriction_color_count_or_fewer() {
             comparator: Comparator::LE,
             count: 2,
         })
+    );
+}
+
+// CR 106.6 + CR 903.3d: Jeweled Lotus / Queen's Diamond — "Spend this mana
+// only to cast your commander."
+#[test]
+fn mana_spend_restriction_your_commander() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, grants) =
+        parse_mana_spend_restriction("spend this mana only to cast your commander")
+            .expect("commander clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::Commander
+        )]
+    );
+    assert!(grants.is_empty());
+}
+
+// CR 106.6 + CR 108.3: Thieving Varmint — "spend this mana only to cast spells
+// you don't own".
+#[test]
+fn mana_spend_restriction_not_owned() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, _) =
+        parse_mana_spend_restriction("spend this mana only to cast spells you don't own")
+            .expect("ownership clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::NotOwnedByCaster
+        )]
+    );
+}
+
+// MTGJSON Oracle text is not apostrophe-normalized; the curly U+2019 form must
+// lower to the same restriction as the ASCII form.
+#[test]
+fn mana_spend_restriction_not_owned_curly_apostrophe() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, _) =
+        parse_mana_spend_restriction("spend this mana only to cast spells you don’t own")
+            .expect("curly-apostrophe ownership clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::NotOwnedByCaster
+        )]
+    );
+}
+
+// CR 106.6 + CR 113.1 + CR 113.3: Jasmine Boreal of the Seven — "creature spells
+// with no abilities" is a type AND an ability census.
+#[test]
+fn mana_spend_restriction_no_abilities() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, _) = parse_mana_spend_restriction(
+        "spend this mana only to cast creature spells with no abilities",
+    )
+    .expect("no-abilities clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![
+            ManaSpendRestriction::SpellType("Creature".to_string()),
+            ManaSpendRestriction::SpellProperty(SpellProperty::NoAbilities),
+        ]
+    );
+}
+
+// CR 106.6 + CR 702.114a: Corrupted Crossroads — "spend this mana only to cast
+// a spell with devoid".
+#[test]
+fn mana_spend_restriction_devoid() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    let (restrictions, _) =
+        parse_mana_spend_restriction("spend this mana only to cast a spell with devoid")
+            .expect("devoid clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![ManaSpendRestriction::SpellWithKeywordKind(
+            KeywordKind::Devoid
+        )]
+    );
+}
+
+// CR 106.6 + CR 105.2 + CR 107.3 + CR 202.1: Titans' Nest — one or more colors
+// AND no {X} in the printed mana cost.
+#[test]
+fn mana_spend_restriction_colors_without_x() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::ability::Comparator;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, _) = parse_mana_spend_restriction(
+        "spend this mana only to cast a spell that's one or more colors without {x} in its mana cost",
+    )
+    .expect("colors-without-X clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![
+            ManaSpendRestriction::SpellWithColorCount {
+                comparator: Comparator::GE,
+                count: 1,
+            },
+            ManaSpendRestriction::SpellProperty(SpellProperty::WithoutXInManaCost),
+        ]
+    );
+}
+
+#[test]
+fn mana_spend_restriction_colors_without_x_curly_apostrophe() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::ability::Comparator;
+    use crate::types::mana::SpellProperty;
+    let (restrictions, _) = parse_mana_spend_restriction(
+        "spend this mana only to cast a spell that’s one or more colors without {x} in its mana cost",
+    )
+    .expect("curly-apostrophe colors-without-X clause should parse");
+    assert_eq!(
+        restrictions,
+        vec![
+            ManaSpendRestriction::SpellWithColorCount {
+                comparator: Comparator::GE,
+                count: 1,
+            },
+            ManaSpendRestriction::SpellProperty(SpellProperty::WithoutXInManaCost),
+        ]
+    );
+}
+
+// CR 106.6: Volshe Tideturner is deferred with the `Kicked` follow-up — its
+// three-clause disjunction fails on the first fragment ("an instant"), so the
+// clause stays a loud gap rather than silently dropping the kicked branch.
+#[test]
+fn mana_spend_restriction_volshe_trailing_disjunction_stays_gap() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    assert_eq!(
+        parse_mana_spend_restriction(
+            "spend this mana only to cast an instant or sorcery spell or a kicked spell"
+        ),
+        None
     );
 }
 
@@ -22760,30 +23429,52 @@ fn overencumbered_etb_assigns_each_token_to_the_enchanted_opponent() {
     let oracle = "Enchant opponent\nWhen this Aura enters, enchanted opponent creates a Clue token, a Food token, and a Junk token.\nAt the beginning of combat on enchanted opponent's turn, that player may pay {1} for each artifact they control. If they don't, creatures can't attack this combat.";
     let parsed = parse(oracle, "Overencumbered", &[], &["Enchantment"], &["Aura"]);
 
-    let mut node = Some(
-        parsed
-            .triggers
-            .iter()
-            .filter_map(|trigger| trigger.execute.as_deref())
-            .find(
-                |execute| matches!(&*execute.effect, Effect::Token { name, .. } if name == "Clue"),
-            )
-            .expect("the ETB trigger must begin with the Clue token"),
+    let execute = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| matches!(&*execute.effect, Effect::Token { name, .. } if name == "Clue"))
+        .expect("the ETB trigger must begin with the Clue token");
+    assert!(execute.sub_ability.is_none(), "the list is one instruction");
+    assert!(
+        matches!(&*execute.effect, Effect::Token { owner, .. } if *owner == TargetFilter::AttachedTo)
     );
+    let names: Vec<_> = execute
+        .effect
+        .token_creation_members()
+        .map(|member| {
+            let Effect::Token { name, .. } = member else {
+                unreachable!("a token creation member is a token effect");
+            };
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(names, ["Clue", "Food", "Junk"]);
+}
 
-    for expected_name in ["Clue", "Food", "Junk"] {
-        let current = node.expect("expected another token in the shared ETB chain");
-        let Effect::Token { name, owner, .. } = &*current.effect else {
-            panic!(
-                "expected {expected_name} token in ETB chain, got {:?}",
-                current.effect
-            );
-        };
-        assert_eq!(name, expected_name);
-        assert_eq!(owner, &TargetFilter::AttachedTo);
-        node = current.sub_ability.as_deref();
-    }
-    assert!(node.is_none(), "no extra token should follow Junk");
+#[test]
+fn farmer_cotton_binds_cost_x_for_every_token_creation_member() {
+    let oracle = "When this creature enters, create X 1/1 white Halfling creature tokens and X Food tokens. (They're artifacts with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")";
+    let parsed = parse(
+        oracle,
+        "Farmer Cotton",
+        &[],
+        &["Creature"],
+        &["Halfling", "Peasant"],
+    );
+    let execute = parsed.triggers[0].execute.as_ref().expect("printed ETB");
+    assert!(execute.sub_ability.is_none());
+    let counts: Vec<_> = execute
+        .effect
+        .token_creation_members()
+        .map(Effect::count_expr)
+        .collect();
+    assert_eq!(
+        counts,
+        [Some(&QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid
+        }); 2]
+    );
 }
 
 /// CR 701.26b + CR 613.1f: Frozen in Ice — "Enchanted creature loses all
@@ -24573,16 +25264,17 @@ fn parse_mbaku() -> ParsedAbilities {
     )
 }
 
-/// CR 603.4 + CR 508.5 + CR 725.1: M'Baku's second trigger must retain its
-/// intervening-if, bound to the ATTACKED player (CR 508.5), not dropped as a
-/// swallowed clause and not left anchored to the attacking player.
+/// CR 603.4 + CR 508.7a + CR 725.1: M'Baku's second trigger must retain its
+/// intervening-if, bound to the player the attack DECLARED (CR 508.7a: a
+/// reselection does not change it), not dropped as a swallowed clause and not
+/// left anchored to the attacking player.
 ///
 /// Revert-failing three ways: without the parser subject axis the condition is
 /// `None`; without the `PlayerScope` parameterization the bridge cannot carry a
 /// subject at all; without the attack anaphor rebind the condition is
 /// `IsMonarch { ScopedPlayer }`, which resolves to the ATTACKING player.
 #[test]
-fn mbaku_attack_trigger_keeps_monarch_intervening_if_bound_to_defending_player() {
+fn mbaku_attack_trigger_keeps_monarch_intervening_if_bound_to_attacked_player() {
     let result = parse_mbaku();
 
     assert!(
@@ -24600,9 +25292,11 @@ fn mbaku_attack_trigger_keeps_monarch_intervening_if_bound_to_defending_player()
     assert_eq!(
         attack.condition,
         Some(TriggerCondition::IsMonarch {
-            player: PlayerScope::DefendingPlayer,
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            },
         }),
-        "intervening-if must bind the attacked player (CR 508.5), got {:?}",
+        "intervening-if must bind the attacked player (CR 508.7a), got {:?}",
         attack.condition
     );
 
@@ -24778,7 +25472,7 @@ fn untargeted_become_monarch_keeps_the_controller_default_cr_109_5() {
 /// with `valid_target: None`.
 #[test]
 fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
-    use crate::parser::oracle_trigger::attack_intervening_if_anaphor_is_defending_player;
+    use crate::parser::oracle_trigger::attack_intervening_if_anaphor_is_attacked_player;
 
     let base = |filter: Option<AttackTargetFilter>| {
         let mut def = TriggerDefinition::new(TriggerMode::Attacks);
@@ -24819,13 +25513,13 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
             | AttackTargetFilter::PlayerAttackedBySourceThisTurn => false,
         };
         assert_eq!(
-            attack_intervening_if_anaphor_is_defending_player(&base(Some(scope.clone()))),
+            attack_intervening_if_anaphor_is_attacked_player(&base(Some(scope.clone()))),
             expected_rebind,
             "{scope:?} rebind classification must be exhaustive"
         );
     }
     // No attack-target clause at all (Goblin Guide / Ulamog shape).
-    assert!(!attack_intervening_if_anaphor_is_defending_player(&base(
+    assert!(!attack_intervening_if_anaphor_is_attacked_player(&base(
         None
     )));
 
@@ -24839,12 +25533,12 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
     let mut monarch_production_shape = base(Some(AttackTargetFilter::Monarch));
     monarch_production_shape.valid_target = None;
     assert!(
-        attack_intervening_if_anaphor_is_defending_player(&monarch_production_shape),
+        attack_intervening_if_anaphor_is_attacked_player(&monarch_production_shape),
         "the monarch designation IS the attacked-player noun; requiring \
          `valid_target` makes this arm unreachable: {monarch_production_shape:?}"
     );
     // …and it still rebinds in the redundant belt-and-braces shape.
-    assert!(attack_intervening_if_anaphor_is_defending_player(&base(
+    assert!(attack_intervening_if_anaphor_is_attacked_player(&base(
         Some(AttackTargetFilter::Monarch)
     )));
 
@@ -24859,7 +25553,7 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
         let mut no_target = base(Some(scope.clone()));
         no_target.valid_target = None;
         assert!(
-            !attack_intervening_if_anaphor_is_defending_player(&no_target),
+            !attack_intervening_if_anaphor_is_attacked_player(&no_target),
             "{scope:?} without a named attacked player must not rebind"
         );
     }
@@ -24874,7 +25568,7 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
         properties: vec![],
     }));
     assert!(
-        attack_intervening_if_anaphor_is_defending_player(&object_source),
+        attack_intervening_if_anaphor_is_attacked_player(&object_source),
         "an object-shaped valid_source must still rebind"
     );
 
@@ -24882,7 +25576,7 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
     // candidate antecedent, so the rebind must not fire (Suppressor Skyguard).
     let mut player_source = base(Some(AttackTargetFilter::Player));
     player_source.valid_source = Some(TargetFilter::Player);
-    assert!(!attack_intervening_if_anaphor_is_defending_player(
+    assert!(!attack_intervening_if_anaphor_is_attacked_player(
         &player_source
     ));
 
@@ -24890,7 +25584,7 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
     // antecedent (Ghirapur Orrery).
     let mut phase_mode = base(Some(AttackTargetFilter::Player));
     phase_mode.mode = TriggerMode::Phase;
-    assert!(!attack_intervening_if_anaphor_is_defending_player(
+    assert!(!attack_intervening_if_anaphor_is_attacked_player(
         &phase_mode
     ));
 }
@@ -24901,7 +25595,7 @@ fn attack_anaphor_rebind_gate_covers_only_player_yielding_attack_scopes() {
 /// cannot make the negative pass vacuously.
 #[test]
 fn attack_anaphor_rebind_leaves_sibling_trigger_shapes_untouched() {
-    use crate::parser::oracle_trigger::attack_intervening_if_anaphor_is_defending_player;
+    use crate::parser::oracle_trigger::attack_intervening_if_anaphor_is_attacked_player;
 
     // "Whenever a PLAYER attacks you" — player-scope `valid_source`, so the
     // attacking player is also a candidate antecedent.
@@ -24924,7 +25618,7 @@ fn attack_anaphor_rebind_leaves_sibling_trigger_shapes_untouched() {
         "Suppressor Skyguard must keep its intervening-if"
     );
     assert!(
-        !attack_intervening_if_anaphor_is_defending_player(skyguard_trigger),
+        !attack_intervening_if_anaphor_is_attacked_player(skyguard_trigger),
         "an attacking-PLAYER clause supplies its own antecedent; the rebind must \
          not fire: {skyguard_trigger:?}"
     );
@@ -24947,7 +25641,7 @@ fn attack_anaphor_rebind_leaves_sibling_trigger_shapes_untouched() {
         "Ghirapur Orrery must keep its intervening-if"
     );
     assert!(
-        !attack_intervening_if_anaphor_is_defending_player(orrery_trigger),
+        !attack_intervening_if_anaphor_is_attacked_player(orrery_trigger),
         "a non-attack mode must not reach the attack anaphor rebind: {orrery_trigger:?}"
     );
 
@@ -24971,7 +25665,7 @@ fn attack_anaphor_rebind_leaves_sibling_trigger_shapes_untouched() {
         "Aerial Surveyor must keep its intervening-if"
     );
     assert!(
-        !attack_intervening_if_anaphor_is_defending_player(surveyor_trigger),
+        !attack_intervening_if_anaphor_is_attacked_player(surveyor_trigger),
         "Aerial Surveyor names no attacked player and must not be rebound: \
          {surveyor_trigger:?}"
     );
@@ -26341,7 +27035,11 @@ fn pox_plague_full_parse() {
     // as count, and the same Typed filter lifted into target.
     let sacrifice = discard.sub_ability.as_ref().expect("sacrifice sub_ability");
     match &*sacrifice.effect {
-        Effect::Sacrifice { target, count, .. } => {
+        Effect::Sacrifice {
+            target,
+            count: crate::types::ability::SacrificeSelection::Count(count),
+            ..
+        } => {
             assert!(!count.is_up_to(), "expected non-UpTo sacrifice count");
             match count {
                 QuantityExpr::DivideRounded {
@@ -28068,6 +28766,91 @@ fn thespians_stage_emits_retain_printed_ability_from_source() {
         }
         other => panic!("expected BecomeCopy on second activated ability, got {other:?}"),
     }
+}
+
+/// SHAPE: Hall of Echoes has a mana ability and a two-instruction copy activation.
+#[test]
+fn hall_of_echoes_parses_copy_and_timed_legend_rule_exemption() {
+    let parsed = parse(
+        "{T}: Add {C}.\n{5}: This land becomes a copy of target creature you control until end of turn. The \"legend rule\" doesn't apply to permanents you control this turn.",
+        "Hall of Echoes",
+        &[],
+        &["Land"],
+        &[],
+    );
+    let [mana, copy] = parsed.abilities.as_slice() else {
+        panic!("expected two activated abilities: {:?}", parsed.abilities);
+    };
+    // CR 605.1a: the separate tap ability adds one colorless mana without a target.
+    assert_eq!(mana.kind, AbilityKind::Activated);
+    assert!(matches!(
+        mana.effect.as_ref(),
+        Effect::Mana {
+            produced: ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: 1 }
+            },
+            target: None,
+            ..
+        }
+    ));
+    assert!(mana.sub_ability.is_none());
+
+    // CR 115.1c + CR 707.2 + CR 514.2: copy the chosen donor onto the source until cleanup.
+    assert_eq!(copy.kind, AbilityKind::Activated);
+    let Effect::BecomeCopy {
+        target,
+        recipient: CopyRecipient::Source,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = copy.effect.as_ref()
+    else {
+        panic!("expected a temporary self copy: {:?}", copy.effect);
+    };
+    assert_eq!(
+        *target,
+        TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+    );
+
+    // CR 608.2c + CR 704.5j + CR 514.2: the exemption is the second,
+    // untargeted instruction and also ends at cleanup.
+    let exemption = copy
+        .sub_ability
+        .as_deref()
+        .expect("legend rule instruction");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        target: None,
+        end_cost: None,
+    } = exemption.effect.as_ref()
+    else {
+        panic!(
+            "expected a temporary untargeted rule effect: {:?}",
+            exemption.effect
+        );
+    };
+    let [definition] = static_abilities.as_slice() else {
+        panic!("expected only the legend rule exemption: {static_abilities:?}");
+    };
+    assert_eq!(definition.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        definition.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::permanent().controller(ControllerRef::You),
+        )),
+    );
+    assert_eq!(
+        definition.modifications,
+        [ContinuousModification::AddStaticMode {
+            mode: StaticMode::LegendRuleDoesntApply,
+        }],
+    );
+    assert!(exemption.sub_ability.is_none());
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
 }
 
 /// Regression: pin Puresteel Paladin's Metalcraft static-grant-of-equip line
@@ -31259,6 +32042,161 @@ fn t123_kicker_family_valid_lines_still_route() {
     );
 }
 
+#[test]
+fn printed_non_mana_replicate_extracts_the_cost_and_keeps_the_spell() {
+    let reminder = "(When you cast this spell, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)";
+    for (name, subtype, effect, expected_effects) in [
+        (
+            "Exterminate!",
+            Some("Dalek"),
+            "Destroy target creature. Its controller loses 3 life.",
+            &["Destroy", "LoseLife"][..],
+        ),
+        (
+            "Psionic Ritual",
+            Some("Horror"),
+            "Exile target instant or sorcery card from a graveyard and copy it. You may cast the copy without paying its mana cost.\nExile Psionic Ritual.",
+            &["ChangeZone", "CastCopyOfCard", "ChangeZone"][..],
+        ),
+        (
+            "Reiterating Bolt",
+            None,
+            "Reiterating Bolt deals 3 damage to target creature or planeswalker.",
+            &["DealDamage"][..],
+        ),
+    ] {
+        let (cost_text, expected) = match subtype {
+            Some(subtype) => (
+                format!("Tap an untapped {subtype} you control"),
+                ReplicateCost::TapOne(Box::new(TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Subtype(subtype.into()))
+                        .controller(ControllerRef::You),
+                ))),
+            ),
+            None => (
+                "Pay {E}{E}{E}".into(),
+                ReplicateCost::PayEnergy(ReplicateEnergy::new(3).unwrap()),
+            ),
+        };
+        let text = format!("Replicate—{cost_text}. {reminder}\n{effect}");
+        let parsed =
+            parse_oracle_text(&text, name, &["replicate".into()], &["Sorcery".into()], &[]);
+        assert_eq!(parsed.extracted_keywords, [Keyword::Replicate(expected)], "{name}");
+        let effects: Vec<_> = parsed
+            .abilities
+            .iter()
+            .flat_map(|ability| std::iter::successors(Some(ability), |def| def.sub_ability.as_deref()))
+            .map(|ability| crate::types::ability::effect_variant_name(&ability.effect))
+            .collect();
+        assert!(!effects.contains(&"Unimplemented"), "{name}: {parsed:#?}");
+        assert_eq!(effects, expected_effects, "{name}");
+    }
+}
+
+#[test]
+fn unsupported_replicate_costs_stay_strict_gaps_even_with_keyword_metadata() {
+    for declaration in [
+        "Replicate",
+        "Replicate—Tap an untapped Dalek you control, Discard a card.",
+        "Replicate—Tap X untapped Daleks you control.",
+        "Replicate—Tap two untapped Daleks you control.",
+        "Replicate—Tap an untapped Wug you control.",
+        "Replicate—Tap an untapped Dalek you control if it attacked.",
+        "Replicate—Pay X {E}.",
+        "Replicate—Pay three energy {E}.",
+        "Replicate—Pay {E}{E}{E} and discard a card.",
+        "Replicate {1}{R} and discard a card.",
+        "Replicate {4294967295}{1}",
+    ] {
+        let parsed = t123_parse(declaration, &["replicate"], &["Sorcery"]);
+        t123_assert_not_swallowed(declaration, &parsed);
+        assert!(parsed.extracted_keywords.is_empty(), "{declaration}");
+    }
+}
+
+#[test]
+fn printed_and_granted_mana_replicate_keep_their_individual_prices() {
+    for (name, oracle, keywords, types, subtypes, printed, granted) in [
+        (
+            "Pyromatics",
+            "Replicate {1}{R} (When you cast this spell, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)\nPyromatics deals 1 damage to any target.",
+            &[][..],
+            &["Instant"][..],
+            &[][..],
+            Some("{1}{R}"),
+            None,
+        ),
+        (
+            "Djinn Illuminatus",
+            "({U/R} can be paid with either {U} or {R}.)\nFlying\nEach instant and sorcery spell you cast has replicate. The replicate cost is equal to its mana cost. (When you cast it, copy it for each time you paid its replicate cost. You may choose new targets for the copies.)",
+            &[Keyword::Flying][..],
+            &["Creature"][..],
+            &["Djinn"][..],
+            None,
+            Some(ManaCost::SelfManaCost),
+        ),
+        (
+            "Hatchery Sliver",
+            "Replicate {1}{G} (When you cast this spell, copy it for each time you paid its replicate cost.)\nEach Sliver spell you cast has replicate. The replicate cost is equal to its mana cost. (A copy of a permanent spell becomes a token.)",
+            &[][..],
+            &["Creature"][..],
+            &["Sliver"][..],
+            Some("{1}{G}"),
+            Some(ManaCost::SelfManaCost),
+        ),
+        (
+            "Hugh, First of Many",
+            "Artifact spells you cast have replicate {2}{U}. (Whenever you cast an artifact spell, copy it for each time you paid its replicate cost. Each copy becomes a token.)",
+            &[][..],
+            &["Creature"][..],
+            &["Human"][..],
+            None,
+            Some(crate::types::mana::parse_mtgjson_mana_cost("{2}{U}")),
+        ),
+        (
+            "Threefold Signal",
+            "When this artifact enters, scry 3.\nEach spell you cast that's exactly three colors has replicate {3}. (When you cast it, copy it for each time you paid its replicate cost. You may choose new targets for the copies. A copy of a permanent spell becomes a token.)",
+            &[][..],
+            &["Artifact"][..],
+            &[][..],
+            None,
+            Some(crate::types::mana::parse_mtgjson_mana_cost("{3}")),
+        ),
+    ] {
+        let parsed = parse(oracle, name, keywords, types, subtypes);
+        assert_eq!(t123_unimplemented_count(&parsed), 0, "{name}: {parsed:#?}");
+        let prices: Vec<_> = parsed
+            .extracted_keywords
+            .iter()
+            .filter_map(|keyword| {
+                let Keyword::Replicate(ReplicateCost::Mana(price)) = keyword else {
+                    return None;
+                };
+                Some(price.clone())
+            })
+            .collect();
+        assert_eq!(
+            prices,
+            printed.map(crate::types::mana::parse_mtgjson_mana_cost).as_slice(),
+            "{name}"
+        );
+        let grants: Vec<_> = parsed
+            .statics
+            .iter()
+            .filter_map(|definition| {
+                let StaticMode::CastWithKeyword {
+                    keyword: Keyword::Replicate(ReplicateCost::Mana(price)),
+                } = &definition.mode
+                else {
+                    return None;
+                };
+                Some(price.clone())
+            })
+            .collect();
+        assert_eq!(grants, granted.as_slice(), "{name}");
+    }
+}
+
 /// THE SHADOW witness (priority 1b). This is the finding the census did not
 /// record: priority 1b runs LONG before the strict routers at priority 9/13, so
 /// whenever MTGJSON names the keyword — the common case — it is 1b, not those,
@@ -31575,7 +32513,9 @@ fn depletion_land_rider_sacrifice_binds_self_ref() {
             rider.effect.as_ref(),
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed {
+                    value: 1
+                }),
                 ..
             }
         ),
@@ -31662,7 +32602,9 @@ fn typed_trigger_source_counter_rider_binds_self_ref_not_triggering_source() {
             rider.effect.as_ref(),
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed {
+                    value: 1
+                }),
                 ..
             }
         ),
@@ -32665,17 +33607,42 @@ fn namor_attack_trigger(parsed: &ParsedAbilities) -> &TriggerDefinition {
         .expect("Namor must have an Attacks trigger")
 }
 
-fn target_filter_has_defending_player_anaphor(filter: &TargetFilter) -> bool {
+/// Whether `filter` carries an `Attacking { defender }` property whose defender
+/// satisfies `accept`.
+fn target_filter_has_attacking_defender(
+    filter: &TargetFilter,
+    accept: &dyn Fn(&ControllerRef) -> bool,
+) -> bool {
     match filter {
-        TargetFilter::Typed(typed) => typed.properties.contains(&FilterProp::Attacking {
-            defender: Some(ControllerRef::DefendingPlayer),
+        TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| {
+            matches!(prop, FilterProp::Attacking { defender: Some(defender), .. } if accept(defender))
         }),
-        TargetFilter::Not { filter } => target_filter_has_defending_player_anaphor(filter),
+        TargetFilter::Not { filter } => target_filter_has_attacking_defender(filter, accept),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
             .iter()
-            .any(target_filter_has_defending_player_anaphor),
+            .any(|filter| target_filter_has_attacking_defender(filter, accept)),
         _ => false,
     }
+}
+
+/// The "attacking that player" anaphor in either form: the context-free
+/// `DefendingPlayer` placeholder, or the `DefendingPlayer { reading: AsDeclared }` an attack-declaration
+/// head rebinds it to (CR 508.7a). Matching both keeps the exclusion negatives
+/// discriminating for rebound and non-rebound heads alike.
+fn target_filter_has_defending_player_anaphor(filter: &TargetFilter) -> bool {
+    target_filter_has_attacking_defender(filter, &|defender| {
+        matches!(defender, ControllerRef::DefendingPlayer { .. })
+    })
+}
+
+/// The anaphor as rebound by an attack-declaration head (CR 508.7a), exactly.
+fn target_filter_has_attacked_player_anaphor(filter: &TargetFilter) -> bool {
+    target_filter_has_attacking_defender(filter, &|defender| {
+        *defender
+            == ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            }
+    })
 }
 
 /// V2 — Namor's effect body must scope the pump to the co-attackers on the
@@ -32688,7 +33655,7 @@ fn target_filter_has_defending_player_anaphor(filter: &TargetFilter) -> bool {
 /// `Effect::Pump { target: TargetFilter::Any }` sentinel — a board-wide pump
 /// that hits both players' permanents, lands included.
 #[test]
-fn namor_pump_scopes_to_other_attackers_of_the_defending_player() {
+fn namor_pump_scopes_to_other_attackers_of_the_attacked_player() {
     let result = parse_namor();
 
     // Positive reach-guard: the card parses with zero Unimplemented, so the
@@ -32731,9 +33698,12 @@ fn namor_pump_scopes_to_other_attackers_of_the_defending_player() {
     );
     assert!(
         typed.properties.contains(&FilterProp::Attacking {
-            defender: Some(ControllerRef::DefendingPlayer),
+            scope: Default::default(),
+            defender: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            }),
         }),
-        "pump filter must carry the CR 508.5 defending-player anaphor, got {:?}",
+        "pump filter must carry the CR 508.7a attacked-player anaphor, got {:?}",
         typed.properties
     );
     assert!(
@@ -32745,10 +33715,10 @@ fn namor_pump_scopes_to_other_attackers_of_the_defending_player() {
 
 /// V10 — the anaphor covers the CLASS, not just Namor: both printed cards that
 /// place "attacking that player" in a genuine TARGET filter must now carry the
-/// CR 508.5 property. Echoing Assault additionally exercises an EXCLUDED
-/// position in its second sentence, so one card proves both halves.
+/// CR 508.7a attacked-player property. Echoing Assault additionally exercises
+/// an EXCLUDED position in its second sentence, so one card proves both halves.
 #[test]
-fn attacking_that_player_target_filters_carry_the_defending_player_anaphor() {
+fn attacking_that_player_target_filters_carry_the_attacked_player_anaphor() {
     // Verbatim Oracle text (MTGJSON); a paraphrase can take a different parser
     // branch and go green while the real card stays broken.
     let ordruun = parse(
@@ -32763,7 +33733,7 @@ fn attacking_that_player_target_filters_carry_the_defending_player_anaphor() {
             .triggers
             .iter()
             .filter_map(|t| t.execute.as_deref())
-            .any(definition_chain_has_defending_player_anaphor),
+            .any(definition_chain_has_attacked_player_anaphor),
         "Ordruun Mentor's target filter must scope to the attacked player: {ordruun:#?}"
     );
 
@@ -32779,23 +33749,32 @@ fn attacking_that_player_target_filters_carry_the_defending_player_anaphor() {
             .triggers
             .iter()
             .filter_map(|t| t.execute.as_deref())
-            .any(definition_chain_has_defending_player_anaphor),
+            .any(definition_chain_has_attacked_player_anaphor),
         "Echoing Assault's target filter must scope to the attacked player: {echoing:#?}"
     );
 }
 
-fn definition_chain_has_defending_player_anaphor(def: &AbilityDefinition) -> bool {
-    def.effect
-        .target_filter()
-        .is_some_and(target_filter_has_defending_player_anaphor)
+fn definition_chain_has_filter(
+    def: &AbilityDefinition,
+    has: &dyn Fn(&TargetFilter) -> bool,
+) -> bool {
+    def.effect.target_filter().is_some_and(has)
         || def
             .sub_ability
             .as_deref()
-            .is_some_and(definition_chain_has_defending_player_anaphor)
+            .is_some_and(|sub| definition_chain_has_filter(sub, has))
         || def
             .else_ability
             .as_deref()
-            .is_some_and(definition_chain_has_defending_player_anaphor)
+            .is_some_and(|branch| definition_chain_has_filter(branch, has))
+}
+
+fn definition_chain_has_defending_player_anaphor(def: &AbilityDefinition) -> bool {
+    definition_chain_has_filter(def, &target_filter_has_defending_player_anaphor)
+}
+
+fn definition_chain_has_attacked_player_anaphor(def: &AbilityDefinition) -> bool {
+    definition_chain_has_filter(def, &target_filter_has_attacked_player_anaphor)
 }
 
 /// V9 — the anaphor must not steal the token-spec / battlefield-entry /
@@ -33968,6 +34947,8 @@ fn render_net_reaches_every_nested_description_carrier() {
                 },
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             },
             target: TargetFilter::Any,
             grantee: PermissionGrantee::AbilityController,
@@ -34043,9 +35024,11 @@ fn render_net_reaches_every_nested_description_carrier() {
         attach_to: None,
         enters_attacking: false,
         attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
+        enters_blocking: None,
         supertypes: vec![],
         static_abilities: vec![token_static],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     }));
     tags.extend(["token_static", "token_static_mod"]);
 
@@ -34226,6 +35209,8 @@ fn guard_walk_reaches_every_continuous_modification_carrier() {
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 },
                 target: TargetFilter::Any,
                 grantee: PermissionGrantee::AbilityController,
@@ -35860,6 +36845,7 @@ fn choice_of_fortunes_shuffles_the_sought_set_into_the_library() {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::TerminalShuffle,
@@ -37684,8 +38670,10 @@ fn ltb_return_promotion_keeps_the_actor() {
 /// the clause means — the announced target in a resolving spell ("that spell" after "Counter target
 /// spell"; "that permanent" after "Destroy/Exile target ..."), the trigger event's spell in a
 /// triggered ability ("Whenever you cast a creature spell, ... that spell has mana value 5 or
-/// greater"). Grammatical tense sets the `use_lki` hint; CR 608.2h governs the runtime
-/// read. The gate sits on the instruction the printed text conditions and on nothing else.
+/// greater"), or the selected card in a dig/reveal chain ("that card" after "Look at the top N ...",
+/// read through the gated node's own target chain). Grammatical tense sets the `use_lki` hint;
+/// CR 608.2h governs the runtime read. The gate sits on the instruction the printed text
+/// conditions and on nothing else.
 #[test]
 fn mana_value_referent_gate_binds_the_object_the_clause_names() {
     use crate::types::ability::{Comparator, ObjectScope};
@@ -37786,6 +38774,20 @@ fn mana_value_referent_gate_binds_the_object_the_clause_names() {
             &[Keyword::Trample][..],
             "Trample\nWhenever you cast a creature spell, put two +1/+1 counters on this creature. If that spell has mana value 5 or greater, this creature deals damage equal to the number of counters on it to each opponent.",
             ("DamageEachPlayer", ObjectScope::EventSource, false, Comparator::GE, 5),
+        ),
+        (
+            "Break Out",
+            "Sorcery",
+            &[][..],
+            "Look at the top six cards of your library. You may reveal a creature card from among them. If that card has mana value 2 or less, you may put it onto the battlefield and it gains haste until end of turn. If you didn't put the revealed card onto the battlefield this way, put it into your hand. Put the rest on the bottom of your library in a random order.",
+            ("ChangeZone", ObjectScope::Target, false, Comparator::LE, 2),
+        ),
+        (
+            "Turntimber Symbiosis",
+            "Sorcery",
+            &[][..],
+            "Look at the top seven cards of your library. You may put a creature card from among them onto the battlefield. If that card has mana value 3 or less, it enters with three additional +1/+1 counters on it. Put the rest on the bottom of your library in a random order.",
+            ("Unimplemented", ObjectScope::Target, false, Comparator::LE, 3),
         ),
     ] {
         let found = gates_of(text, name, type_line, keywords);
@@ -38115,5 +39117,890 @@ fn cross_line_population_condition_does_not_rebind_sequential_sibling() {
         grant_affected_filter(sibling),
         &TargetFilter::ParentTarget,
         "the independent sibling must not inherit the producer population"
+    );
+}
+
+/// Break Out (verbatim MKM Oracle text): the revealed creature card may be put
+/// onto the battlefield only "if that card has mana value 2 or less" — the noun
+/// surface's "that card" leg. Before it existed the #2277 structural fallback
+/// stripped the head (the body starts with "you may") and the Condition_If
+/// detector stayed silent (the hand branch's own condition counts as a populated
+/// slot for the whole unit), so the put — and the haste — fired for any mana
+/// value with zero warnings.
+#[test]
+fn break_out_that_card_mana_value_gate() {
+    let r = parse(
+        "Look at the top six cards of your library. You may reveal a creature card from among them. \
+         If that card has mana value 2 or less, you may put it onto the battlefield and it gains haste until end of turn. \
+         If you didn't put the revealed card onto the battlefield this way, put it into your hand. \
+         Put the rest on the bottom of your library in a random order.",
+        "Break Out",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert!(
+        r.parse_warnings.is_empty(),
+        "unexpected parse warnings: {:?}",
+        r.parse_warnings
+    );
+    assert_eq!(r.abilities.len(), 1);
+    let root = &r.abilities[0];
+    assert!(
+        !has_unimplemented(root),
+        "Break Out must parse without gaps: {root:#?}"
+    );
+    let Effect::Dig {
+        count,
+        keep_count,
+        up_to,
+        filter,
+        reveal,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("expected Dig root, got {:?}", root.effect);
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 6 });
+    assert_eq!(*keep_count, Some(1));
+    assert!(*up_to);
+    assert!(
+        matches!(filter, TargetFilter::Typed(t) if t.type_filters == vec![TypeFilter::Creature]),
+        "dig must keep a creature card, got {filter:?}"
+    );
+    assert!(*reveal);
+    // The gated put: optional, forwarding its result to the haste tail.
+    let put = root.sub_ability.as_deref().expect("battlefield put sub");
+    assert!(
+        matches!(
+            put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "expected ChangeZone to battlefield, got {:?}",
+        put.effect
+    );
+    assert!(put.optional, "the put keeps its may-choice");
+    assert!(put.forward_result, "the put forwards to the haste tail");
+    let AbilityCondition::TargetMatchesFilter {
+        filter,
+        use_lki,
+        subject,
+        ..
+    } = put.condition.as_ref().expect("put must carry the MV gate")
+    else {
+        panic!(
+            "expected TargetMatchesFilter gate on put, got {:?}",
+            put.condition
+        );
+    };
+    assert!(!*use_lki, "present-tense gate reads live, not LKI");
+    assert_eq!(*subject, ObjectScope::Target);
+    let TargetFilter::Typed(typed) = filter else {
+        panic!("expected typed MV filter, got {filter:?}");
+    };
+    let (comparator, value) = typed
+        .properties
+        .iter()
+        .find_map(|p| match p {
+            FilterProp::Cmc { comparator, value } => Some((comparator, value)),
+            _ => None,
+        })
+        .expect("gate must carry a Cmc property");
+    assert_eq!(*comparator, Comparator::LE);
+    assert_eq!(*value, QuantityExpr::Fixed { value: 2 });
+    // The compound tail: no gate of its own — the head's `forward_result`
+    // binding leaves it a no-op when the put is skipped, and the hand branch
+    // below fires instead. Either moved-card encoding (legacy embedded
+    // `SelfRef`, rewired by `bind_forwarded_generic_self_ref`, or direct
+    // `ParentTarget`) resolves to the put creature.
+    let haste = put.sub_ability.as_deref().expect("haste tail");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = haste.effect.as_ref()
+    else {
+        panic!("expected haste grant tail, got {:?}", haste.effect);
+    };
+    assert_eq!(
+        *duration,
+        Some(crate::types::ability::Duration::UntilEndOfTurn)
+    );
+    assert_eq!(static_abilities.len(), 1);
+    let grant = &static_abilities[0];
+    assert!(
+        matches!(
+            grant.affected,
+            Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
+        ),
+        "haste must name the moved card, got {:?}",
+        grant.affected
+    );
+    assert!(
+        grant
+            .modifications
+            .contains(&ContinuousModification::AddKeyword {
+                keyword: Keyword::Haste,
+            }),
+        "tail must grant haste, got {:?}",
+        grant.modifications
+    );
+    // The decline branch and the rest instruction are untouched by the gate.
+    let hand = haste.sub_ability.as_deref().expect("hand branch");
+    assert!(
+        matches!(
+            hand.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "expected ChangeZone to hand, got {:?}",
+        hand.effect
+    );
+    assert!(
+        matches!(hand.condition, Some(AbilityCondition::Not { .. })),
+        "hand branch keeps its did-not-put gate, got {:?}",
+        hand.condition
+    );
+    let rest = hand.sub_ability.as_deref().expect("rest branch");
+    assert!(
+        matches!(rest.effect.as_ref(), Effect::PutAtLibraryPosition { .. }),
+        "expected rest-to-bottom, got {:?}",
+        rest.effect
+    );
+    assert!(rest.sub_ability.is_none());
+}
+
+/// Turntimber Symbiosis (verbatim ZNR sorcery face): the same "that card has
+/// mana value N or less" gate, here over the "it enters with three additional
+/// +1/+1 counters" rider. The rider itself stays the explicit gap the primary-
+/// mover test pins (CR 608.2c + CR 614.12: a preceding mover's subject is not a
+/// replacement on the sorcery) — the fix only represents the gate on it.
+#[test]
+fn turntimber_that_card_mana_value_gate_on_counters_gap() {
+    let r = parse(
+        "Look at the top seven cards of your library. You may put a creature card from among them \
+         onto the battlefield. If that card has mana value 3 or less, it enters with three \
+         additional +1/+1 counters on it. Put the rest on the bottom of your library in a random order.",
+        "Turntimber Symbiosis",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert!(
+        r.parse_warnings.is_empty(),
+        "unexpected parse warnings: {:?}",
+        r.parse_warnings
+    );
+    assert_eq!(r.abilities.len(), 1);
+    assert!(
+        r.replacements.is_empty(),
+        "the rider is not a replacement on the sorcery: {r:?}"
+    );
+    let root = &r.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::Dig { .. }),
+        "expected Dig root, got {:?}",
+        root.effect
+    );
+    let rider = root.sub_ability.as_deref().expect("counters rider");
+    assert!(
+        rider
+            .effect
+            .unimplemented_description()
+            .is_some_and(|text| text.contains("enters with")),
+        "the rider stays an explicit gap: {r:?}"
+    );
+    let AbilityCondition::TargetMatchesFilter {
+        filter,
+        use_lki,
+        subject,
+        ..
+    } = rider
+        .condition
+        .as_ref()
+        .expect("rider must carry the MV gate")
+    else {
+        panic!(
+            "expected TargetMatchesFilter gate on rider, got {:?}",
+            rider.condition
+        );
+    };
+    assert!(!*use_lki, "present-tense gate reads live, not LKI");
+    assert_eq!(*subject, ObjectScope::Target);
+    let TargetFilter::Typed(typed) = filter else {
+        panic!("expected typed MV filter, got {filter:?}");
+    };
+    let (comparator, value) = typed
+        .properties
+        .iter()
+        .find_map(|p| match p {
+            FilterProp::Cmc { comparator, value } => Some((comparator, value)),
+            _ => None,
+        })
+        .expect("gate must carry a Cmc property");
+    assert_eq!(*comparator, Comparator::LE);
+    assert_eq!(*value, QuantityExpr::Fixed { value: 3 });
+}
+
+/// Fling (verbatim Oracle text): sacrifice-a-creature additional cost plus
+/// "deals damage equal to the sacrificed creature's power to any target" — the
+/// cost-paid power quantity in a damage amount. Regression pin: the damage path
+/// must reach the cost-paid quantity arm rather than failing `unparsed_quantity`.
+#[test]
+fn fling_damage_equal_to_sacrificed_power() {
+    let r = parse(
+        "As an additional cost to cast this spell, sacrifice a creature.\n\
+         Fling deals damage equal to the sacrificed creature's power to any target.",
+        "Fling",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert!(
+        r.parse_warnings.is_empty(),
+        "unexpected parse warnings: {:?}",
+        r.parse_warnings
+    );
+    match r.additional_cost.expect("additional cost") {
+        AdditionalCost::Required(AbilityCost::Sacrifice(ref sac)) => {
+            assert_eq!(sac.requirement.fixed_count(), Some(1));
+            assert!(
+                matches!(
+                    sac.target,
+                    TargetFilter::Typed(ref t) if t.type_filters == vec![TypeFilter::Creature]
+                ),
+                "sacrifice must take a creature, got {:?}",
+                sac.target
+            );
+        }
+        other => panic!("expected required sacrifice cost, got {other:?}"),
+    }
+    assert_eq!(r.abilities.len(), 1);
+    let root = &r.abilities[0];
+    assert!(
+        !has_unimplemented(root),
+        "Fling must parse without gaps: {root:#?}"
+    );
+    let Effect::DealDamage { amount, target, .. } = root.effect.as_ref() else {
+        panic!("expected DealDamage root, got {:?}", root.effect);
+    };
+    assert_eq!(
+        *amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::CostPaidObject,
+            },
+        }
+    );
+    assert_eq!(*target, TargetFilter::Any);
+}
+
+/// Every `Effect::Token` reachable through each trigger's `execute` chain, in
+/// trigger order.
+fn created_token_effects(parsed: &ParsedAbilities) -> Vec<&Effect> {
+    let mut tokens = Vec::new();
+    for trigger in &parsed.triggers {
+        let mut link = trigger.execute.as_deref();
+        while let Some(definition) = link {
+            if matches!(definition.effect.as_ref(), Effect::Token { .. }) {
+                tokens.push(definition.effect.as_ref());
+            }
+            link = definition.sub_ability.as_deref();
+        }
+    }
+    tokens
+}
+
+/// SHAPE — Volo, Itinerant Scholar stays unsupported (its `{2}, {T}` ability
+/// and the note mechanic are unimplemented), so this is parser-level. CR 111.4:
+/// the ETB's preamble head names the token "Volo's Journal". Restoring the
+/// printed possessive also removes the stray `"` chunk the `~'s` apostrophe
+/// used to split off, so the quoted note trigger now reaches the token as a
+/// granted trigger, and that trigger's note effect must stay honestly
+/// unimplemented.
+#[test]
+fn volo_itinerant_scholar_names_volos_journal() {
+    let parsed = parse_oracle_text(
+        "When Volo enters, create Volo's Journal, a legendary colorless Book artifact token with hexproof and \"Whenever you cast a creature spell, note one of its creature types that hasn't been noted for Volo's Journal.\"\n{2}, {T}: Draw a card for each creature type noted for target permanent you control named Volo's Journal.\nChoose a Background",
+        "Volo, Itinerant Scholar",
+        &["Choose a background".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let etb = parsed
+        .triggers
+        .first()
+        .and_then(|trigger| trigger.execute.as_deref())
+        .expect("Volo's ETB trigger has an execute body");
+    let Effect::Token {
+        name,
+        keywords,
+        supertypes,
+        types,
+        static_abilities,
+        ..
+    } = etb.effect.as_ref()
+    else {
+        panic!("expected the ETB to create a token, got {:?}", etb.effect);
+    };
+    assert_eq!(name, "Volo's Journal");
+    assert!(keywords.contains(&Keyword::Hexproof), "got {keywords:?}");
+    assert!(
+        supertypes.contains(&crate::types::card_type::Supertype::Legendary),
+        "got {supertypes:?}"
+    );
+    assert!(
+        types.iter().any(|t| t == "Artifact") && types.iter().any(|t| t == "Book"),
+        "got {types:?}"
+    );
+
+    // Reach guard: no clause of the ETB chain is the stray `"` chunk.
+    let mut link = Some(etb);
+    while let Some(definition) = link {
+        assert!(
+            !matches!(
+                definition.effect.as_ref(),
+                Effect::Unimplemented { description: Some(text), .. } if text.trim() == "\""
+            ),
+            "the ETB chain must not split off a bare quote: {etb:#?}"
+        );
+        link = definition.sub_ability.as_deref();
+    }
+
+    // The note trigger is granted to the token, and its body stays red.
+    let granted: Vec<&TriggerDefinition> = static_abilities
+        .iter()
+        .flat_map(|static_def| static_def.modifications.iter())
+        .filter_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => Some(trigger.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        granted.len(),
+        1,
+        "the token must carry the note trigger: {static_abilities:#?}"
+    );
+    assert_eq!(granted[0].mode, TriggerMode::SpellCast);
+    let note = granted[0]
+        .execute
+        .as_deref()
+        .expect("the granted note trigger has a body");
+    assert!(
+        has_unimplemented(note),
+        "the note mechanic has no engine model and must stay unimplemented: {note:#?}"
+    );
+}
+
+/// SHAPE — Planechase planeswalk runtime is out of scope and the card's chaos
+/// ability is unimplemented, so this is parser-level. CR 111.4: the preamble
+/// head names the token "Li'l Giri", a word prefix of the plane's own name.
+#[test]
+fn lil_giri_saves_the_day_names_lil_giri() {
+    let parsed = parse_oracle_text(
+        "Legendary Food tokens you control have hexproof and indestructible.\nWhen you planeswalk to this plane, create Li'l Giri, a legendary 1/1 colorless Food Warrior artifact creature token.\nWhenever chaos ensues, put X +1/+1 counters on target legendary artifact creature you control, where X is the number of times you've rolled the planar die this turn.",
+        "Li'l Giri Saves the Day",
+        &["Food".to_string()],
+        &["Plane".to_string()],
+        &["Secret Lair".to_string()],
+    );
+    let tokens = created_token_effects(&parsed);
+    assert_eq!(tokens.len(), 1, "got {tokens:#?}");
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        supertypes,
+        ..
+    } = tokens[0]
+    else {
+        unreachable!("created_token_effects yields only tokens");
+    };
+    assert_eq!(name, "Li'l Giri");
+    assert_eq!((power, toughness), (&PtValue::Fixed(1), &PtValue::Fixed(1)));
+    assert!(
+        supertypes.contains(&crate::types::card_type::Supertype::Legendary),
+        "got {supertypes:?}"
+    );
+    for expected in ["Artifact", "Creature", "Food", "Warrior"] {
+        assert!(
+            types.iter().any(|t| t == expected),
+            "missing {expected} in {types:?}"
+        );
+    }
+}
+
+/// SHAPE — CR 111.4: in the descriptor form ("create a Black Lotus artifact
+/// token") the word before the types names the token, even when it is a word
+/// prefix of the creating card's name. Black Lotus Lounge is a Plane (no
+/// planeswalk runtime here) and Windmill Slam's reflexive damage misreads its
+/// source (tracked misparse), so both stay parser-level. Their subtype vectors
+/// have no rules-defined reading (neither word is an artifact type, CR 205.3g)
+/// and are not asserted; only the name and the absence of `~` are.
+#[test]
+fn descriptor_head_keeps_fallback_name_word() {
+    let lounge = parse_oracle_text(
+        "When you planeswalk here and at the beginning of your upkeep, create a Black Lotus artifact token.\nWhenever Chaos ensues, each player draws a card for each artifact token they control.",
+        "Black Lotus Lounge",
+        &[],
+        &["Plane".to_string()],
+        &["MagicCon".to_string()],
+    );
+    let lounge_tokens = created_token_effects(&lounge);
+    assert_eq!(
+        lounge_tokens.len(),
+        2,
+        "both the planeswalk and the upkeep trigger create the token: {lounge_tokens:#?}"
+    );
+    for token in lounge_tokens {
+        let Effect::Token { name, types, .. } = token else {
+            unreachable!("created_token_effects yields only tokens");
+        };
+        assert_eq!(name, "Black Lotus");
+        assert!(types.iter().all(|t| !t.contains('~')), "got {types:?}");
+        assert!(types.iter().any(|t| t == "Artifact"), "got {types:?}");
+    }
+
+    let slam = parse_oracle_text(
+        "Create a 4/4 Windmill artifact creature token with defender. When you do, it deals damage equal to its power to any target.\nMiracle {0} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)",
+        "Windmill Slam",
+        &["Miracle".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let root = slam
+        .abilities
+        .first()
+        .expect("Windmill Slam's spell ability");
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        keywords,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!(
+            "expected the spell to create a token, got {:?}",
+            root.effect
+        );
+    };
+    assert_eq!(name, "Windmill");
+    assert_eq!((power, toughness), (&PtValue::Fixed(4), &PtValue::Fixed(4)));
+    assert!(keywords.contains(&Keyword::Defender), "got {keywords:?}");
+    assert!(types.iter().all(|t| !t.contains('~')), "got {types:?}");
+    for expected in ["Artifact", "Creature"] {
+        assert!(
+            types.iter().any(|t| t == expected),
+            "missing {expected} in {types:?}"
+        );
+    }
+}
+
+#[test]
+fn printed_activated_tap_x_is_bound_before_payment() {
+    use crate::types::ability::{TapCreaturesRequirement, TypeFilter};
+
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        usize,
+        Vec<TypeFilter>,
+        Vec<FilterProp>,
+    );
+    let cases: [Case<'_>; 9] = [
+        (
+            "Vigilance\nWhenever you attack, you create a Food token for each player being attacked. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\n{W}, {T}, Tap X untapped Foods you control: Create X 1/1 white Human creature tokens.",
+            "Apothecary White",
+            &["Food", "Vigilance"],
+            &["Creature"],
+            &["Human", "Cleric"],
+            0,
+            vec![TypeFilter::Subtype(String::from("Food"))],
+            vec![],
+        ),
+        (
+            "Vigilance\n{2}{W}, {T}: Create a 2/2 white Knight creature token with vigilance.\n{B}, {T}, Tap X untapped Knights you control: Destroy target creature with power X or less.",
+            "Aryel, Knight of Windgrace",
+            &["Vigilance"],
+            &["Creature"],
+            &["Human", "Knight"],
+            1,
+            vec![TypeFilter::Subtype(String::from("Knight"))],
+            vec![],
+        ),
+        (
+            "Ultima Founding — {T}, Tap two untapped artifacts you control: Create a 2/2 white Astartes Warrior creature token with vigilance.\nMaster of Machines — {T}, Tap X untapped creatures you control: Look at the top X cards of your library. You may reveal an artifact card from among them and put it into your hand. Put the rest on the bottom of your library in a random order.",
+            "Belisarius Cawl",
+            &["Master of Machines", "Ultima Founding"],
+            &["Artifact", "Creature"],
+            &["Human"],
+            1,
+            vec![TypeFilter::Creature],
+            vec![],
+        ),
+        (
+            "{T}, Tap X untapped artifacts you control: Look at the top X cards of your library. Put one of those cards into your hand and the rest into your graveyard.\nPartner (You can have two commanders if both have partner.)",
+            "Glacian, Powerstone Engineer",
+            &["Partner"],
+            &["Creature"],
+            &["Human", "Artificer"],
+            0,
+            vec![TypeFilter::Artifact],
+            vec![],
+        ),
+        (
+            "{T}, Pay 2 life, Tap X untapped tokens you control: Add X mana in any combination of colors.\nAt the beginning of your end step, create a token that's a copy of target token you control. If that token is a Squirrel, instead create two tokens that are copies of it.",
+            "Hazel of the Rootbloom",
+            &[],
+            &["Creature"],
+            &["Squirrel", "Druid"],
+            0,
+            vec![],
+            vec![FilterProp::Token],
+        ),
+        (
+            "{3}{U}, {T}, Tap X untapped artifacts you control: Look at the top X cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order.",
+            "Merchant's Dockhand",
+            &[],
+            &["Artifact", "Creature"],
+            &["Construct"],
+            0,
+            vec![TypeFilter::Artifact],
+            vec![],
+        ),
+        (
+            "Relentless March — {X}, {T}, Tap X untapped artifacts you control: Target opponent loses X life.",
+            "Necron Overlord",
+            &["Relentless March"],
+            &["Artifact", "Creature"],
+            &["Necron", "Noble"],
+            0,
+            vec![TypeFilter::Artifact],
+            vec![],
+        ),
+        (
+            "Flying\nWhen this creature enters, you may discard a card. If you do, investigate twice.\n{T}, Tap X untapped artifacts you control: Copy target instant or sorcery spell you control with mana value X. You may choose new targets for the copy.",
+            "Resonance Technician",
+            &["Flying", "Investigate"],
+            &["Creature"],
+            &["Weird", "Detective"],
+            0,
+            vec![TypeFilter::Artifact],
+            vec![],
+        ),
+        (
+            "{T}: Add {C}.\n{2}, {T}, Tap X untapped artifacts you control: Target creature gets +X/+0 until end of turn. Activate only as a sorcery.\n{5}, {T}: Create a 2/2 colorless Robot artifact creature token.",
+            "Secluded Starforge",
+            &[],
+            &["Land"],
+            &[],
+            1,
+            vec![TypeFilter::Artifact],
+            vec![],
+        ),
+    ];
+    for (oracle, name, keywords, types, subtypes, index, type_filters, properties) in cases {
+        let parsed = parse_oracle_text(
+            oracle,
+            name,
+            &keywords
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+            &types
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+            &subtypes
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+        );
+        let ability = &parsed.abilities[index];
+        let Some(AbilityCost::Composite { costs }) = ability.cost.as_ref() else {
+            panic!("{name}: expected a composite activation cost");
+        };
+        assert_eq!(
+            costs.last(),
+            Some(&AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::AnnouncedX,
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters,
+                    controller: Some(ControllerRef::You),
+                    properties,
+                }),
+            }),
+            "{name}"
+        );
+        let wire = serde_json::to_value(costs.last().unwrap()).unwrap();
+        assert_eq!(
+            wire["requirement"],
+            serde_json::json!({"requirement": "announced_x"}),
+            "{name}"
+        );
+        if name == "Belisarius Cawl" {
+            let Some(AbilityCost::Composite { costs }) = &parsed.abilities[0].cost else {
+                panic!("Ultima Founding must keep both cost legs");
+            };
+            assert!(matches!(
+                costs.as_slice(),
+                [
+                    AbilityCost::Tap,
+                    AbilityCost::TapCreatures {
+                        requirement: TapCreaturesRequirement::Count { count: 2 },
+                        ..
+                    }
+                ]
+            ));
+        }
+        if name == "Secluded Starforge" {
+            assert_eq!(
+                ability.activation_restrictions,
+                [crate::types::ability::ActivationRestriction::AsSorcery],
+            );
+        }
+    }
+}
+
+#[test]
+fn printed_attack_tap_x_is_bound_by_resolution_payment() {
+    use crate::types::ability::{TapCreaturesRequirement, TypeFilter};
+
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        TypeFilter,
+    );
+    let cases: [Case<'_>; 2] = [
+        (
+            "When this creature enters, create four 1/1 colorless Myr artifact creature tokens.\nWhenever this creature attacks, you may tap X untapped Myr you control. If you do, this creature gets +X/+0 until end of turn and deals X damage to the player or planeswalker it's attacking.",
+            "Myr Battlesphere",
+            &[],
+            &["Artifact", "Creature"],
+            &["Myr", "Construct"],
+            TypeFilter::Subtype(String::from("Myr")),
+        ),
+        (
+            "When Battle Myrsphere enters the battlefield, reveal cards from the top of your library until you reveal a battle card. Put it onto the battlefield, and the rest on the bottom of your library in a random order.\nWhenever Battle Myrsphere attacks, you may tap X untapped battles you control (so they're oriented like a regular Magic card). If you do, Battle Myrsphere gets +X/+0 until end of turn and deals X damage to the player or permanent.",
+            "Battle Myrsphere",
+            &[],
+            &["Artifact", "Creature"],
+            &["Phyrexian", "Myr"],
+            TypeFilter::Battle,
+        ),
+    ];
+    for (oracle, name, keywords, types, subtypes, type_filter) in cases {
+        let parsed = parse_oracle_text(
+            oracle,
+            name,
+            &keywords
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+            &types
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+            &subtypes
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+        );
+        let attack = parsed.triggers[1].execute.as_deref().unwrap();
+        let Effect::PayCost { cost, payer, .. } = &*attack.effect else {
+            panic!("{name}: expected the attack trigger to request payment");
+        };
+        assert_eq!(
+            cost,
+            &AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::ResolutionX,
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![type_filter],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![],
+                }),
+            },
+            "{name}"
+        );
+        assert_eq!(payer, &TargetFilter::Controller, "{name}");
+        assert!(attack.optional, "{name}");
+        let pump = attack.sub_ability.as_deref().unwrap();
+        assert_eq!(pump.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(pump.duration, Some(Duration::UntilEndOfTurn));
+        assert!(
+            matches!(
+                &*pump.effect,
+                Effect::Pump {
+                    power: PtValue::Variable(value),
+                    toughness: PtValue::Fixed(0),
+                    target: TargetFilter::SelfRef,
+                } if value == "X"
+            ),
+            "{name}"
+        );
+        let damage = pump.sub_ability.as_deref().unwrap();
+        assert!(
+            matches!(
+                &*damage.effect,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Ref { qty: QuantityRef::Variable { name: variable } },
+                    ..
+                } if variable == "X"
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn malformed_symbolic_tap_cost_keeps_the_failed_leg_and_parses_its_sibling() {
+    use crate::types::ability::TapCreaturesRequirement;
+
+    // Grammar-only mutations of Secluded Starforge. No printed activation
+    // has these malformed tap clauses. Keep its printed mana ability as the
+    // adjacent reach guard through the full Oracle entry point.
+    for tap_cost in [
+        "Tap X untapped artifacts you control with hypothetically",
+        "Tap X untapped you control",
+        "Tap up to X untapped artifacts you control",
+    ] {
+        let parsed = parse_oracle_text(
+            &format!("{{T}}: Add {{C}}.\n{{2}}, {{T}}, {tap_cost}: Target creature gets +X/+0 until end of turn. Activate only as a sorcery."),
+            "Secluded Starforge",
+            &[],
+            &[String::from("Land")],
+            &[],
+        );
+        assert!(matches!(parsed.abilities[0].cost, Some(AbilityCost::Tap)));
+        assert!(matches!(&*parsed.abilities[0].effect, Effect::Mana { .. }));
+        let Some(AbilityCost::Composite { costs }) = &parsed.abilities[1].cost else {
+            panic!("expected composite activation cost for {tap_cost}");
+        };
+        assert!(
+            matches!(
+                costs.last(),
+                Some(AbilityCost::Unimplemented { description }) if description == tap_cost
+            ),
+            "{tap_cost}: {costs:?}"
+        );
+    }
+
+    assert!(matches!(
+        super::super::oracle_cost::parse_oracle_cost("Tap X untapped artifacts you control"),
+        AbilityCost::Unimplemented { .. }
+    ));
+    let AbilityCost::TapCreatures {
+        requirement: TapCreaturesRequirement::AnnouncedX,
+        filter: TargetFilter::Typed(filter),
+    } = parse_activation_cost("Tap X other untapped artifacts you control")
+    else {
+        panic!("expected source-excluding symbolic tap requirement");
+    };
+    assert!(filter.properties.contains(&FilterProp::Another));
+
+    let gridlock = parse_oracle_text(
+        "Tap X target nonland permanents.",
+        "Gridlock",
+        &[],
+        &[String::from("Instant")],
+        &[],
+    );
+    assert!(matches!(
+        &*gridlock.abilities[0].effect,
+        Effect::SetTapState { .. }
+    ));
+    assert!(gridlock.abilities[0].cost.is_none());
+}
+
+/// CR 706.1 + CR 602.2b + CR 608.2c: Mr. House, President and CEO. The
+/// activation rolls one die plus one per Treasure mana spent on THIS activation,
+/// and the trigger's "If you rolled 6 or higher, instead create that token and a
+/// Treasure token" replaces the Robot creation with one creation of both tokens.
+#[test]
+fn mr_house_rolls_per_treasure_mana_and_trades_up_on_a_six() {
+    use crate::types::ability::{
+        CastManaObjectScope, CastManaSpentMetric, Comparator, QuantityExpr, QuantityRef,
+    };
+    let parsed = parse_oracle_text(
+        "Whenever you roll a 4 or higher, create a 3/3 colorless Robot artifact creature token. \
+         If you rolled 6 or higher, instead create that token and a Treasure token.\n\
+         {4}, {T}: Roll a six-sided die plus an additional six-sided die for each mana from \
+         Treasures spent to activate this ability.",
+        "Mr. House, President and CEO",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+
+    let activated = parsed.abilities.first().expect("the activated ability");
+    let Effect::RollDie { count, sides, .. } = &*activated.effect else {
+        panic!("expected RollDie, got {:?}", activated.effect);
+    };
+    assert_eq!(*sides, 6);
+    let QuantityExpr::Sum { exprs } = count else {
+        panic!("expected 1 + per-Treasure-mana, got {count:?}");
+    };
+    assert_eq!(exprs[0], QuantityExpr::Fixed { value: 1 });
+    assert!(matches!(
+        &exprs[1],
+        QuantityExpr::Ref {
+            qty: QuantityRef::ManaSpentToCast {
+                scope: CastManaObjectScope::ResolvingActivation,
+                metric: CastManaSpentMetric::FromSource { .. },
+            },
+        }
+    ));
+
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::RolledDieOnce)
+        .expect("the roll trigger");
+    let body = trigger.execute.as_deref().expect("trigger body");
+    assert!(
+        matches!(&*body.effect, Effect::Token { name, additional_members, .. }
+        if name == "Robot" && additional_members.is_empty())
+    );
+    let instead = body.sub_ability.as_deref().expect("the instead override");
+    assert_eq!(
+        instead.condition,
+        Some(AbilityCondition::ConditionInstead {
+            inner: Box::new(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 6 },
+            }),
+        })
+    );
+    let Effect::Token {
+        name,
+        additional_members,
+        ..
+    } = &*instead.effect
+    else {
+        panic!("expected the restated creation, got {:?}", instead.effect);
+    };
+    assert_eq!(name, "Robot");
+    assert_eq!(additional_members.len(), 1);
+    assert!(
+        matches!(additional_members[0].effect(), Effect::Token { name, .. } if name == "Treasure")
     );
 }

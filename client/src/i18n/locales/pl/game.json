@@ -658,6 +658,7 @@
     "onlyForXCosts": "Wydaj tylko na koszty zawierające {X}",
     "onlyForAny": "Wydaj tylko na jedno z wymienionych zastosowań",
     "onlyForSpecialAction": "Wydaj tylko na określoną akcję specjalną",
+    "onlyForSpellProperty": "Wydaj tylko na rzucanie czarów o określonej właściwości",
     "impossible": "Ta mana nie może zostać wydana",
     "convokePayment": "Płatność Convoke",
     "grantsProperty": "Nadaje czarowi właściwość",
@@ -1290,9 +1291,17 @@
       "onlyForSpellColor": "Tylko na czary w kolorze {{color}}.",
       "onlyForSpellFromZone": "Tylko na czary {{polarity}} {{zone}}.",
       "cannotCastSpellFromZone": "Nie można wydać na rzucanie czarów z {{zone}}.",
+      "cannotCastSpellsOutsideType": "Nie można wydać tej many na rzucanie czarów, które nie są typu {{spellType}}.",
       "onlyForFaceDownSpell": "Tylko na czary zakryte.",
       "onlyForAny": "Tylko do jednego z tych zastosowań: {{restrictions}}",
       "onlyForSpecialAction": "Tylko do specjalnej akcji {{action}}.",
+      "onlyForSpellProperty": "Tylko dla {{property}}.",
+      "spellProperty": {
+        "commander": "twojego dowódcy",
+        "notOwnedByCaster": "czarów, których nie posiadasz",
+        "noAbilities": "czarów bez zdolności",
+        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+      },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
       "anySpell": "dowolny"
@@ -1347,6 +1356,8 @@
         "Ticket": "biletu"
       },
       "generic": "koszt",
+      "blight": "Blight {{count}}",
+      "blightBoundedX": "Blight X (do najwyższej wytrzymałości wśród stworów, które kontrolujesz)",
       "pay": "Zapłać {{cost}}",
       "draw": "dobierz kartę",
       "drawCount_one": "dobierz {{count}} kartę",
@@ -1446,6 +1457,9 @@
       "poisonCounters": "Znaczniki trucizny",
       "players": "Gracze",
       "whoGoesFirst": "Kto zaczyna",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "Ty",
+      "archenemyOpponent": "Przeciwnik {{number}}",
       "firstPlayer": {
         "random": "Losowo",
         "play": "Zagrywanie",
@@ -2174,6 +2188,14 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "Zapłacić koszt replikacji?",
+      "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
+      "decline": "Gotowe",
+      "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "tapCreature": "Przekręć nieprzekręconą istotę",
+      "payEnergy": "Zapłać {{amount}} energii"
+    },
     "gift": {
       "title": "Obiecać prezent?",
       "pay": "Obiecaj {{gift}}",
@@ -2244,7 +2266,17 @@
     "decline": "Odmów",
     "discoverDeclineSuffix": "(połóż resztę na spód)",
     "cascadeDeclineSuffix": "(przetasuj wszystkie wygnane karty na spód)",
-    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)"
+    "graveyardPaidDeclineSuffix": "(zostaw ją na cmentarzu)",
+    "alternativePaidEyebrow": "Koszt alternatywny",
+    "subtitleAlternativePaid": "Rzuć {{name}}, {{cost}} zamiast płacić jej koszt many. Albo odmów i zostaw ją tam, gdzie jest.",
+    "castAlternativeSuffix": "({{cost}} zamiast jej kosztu many)",
+    "alternativePaidDeclineSuffix": "(zostaw ją tam, gdzie jest)",
+    "altCostEnergyAmount": "płacąc {{amount}} energii",
+    "altCostEnergyManaValue": "płacąc energię równą jej wartości many",
+    "altCostLifeAmount": "płacąc {{amount}} życia",
+    "altCostLifeManaValue": "płacąc życie równe jej wartości many",
+    "altCostDiscard": "odrzucając kartę",
+    "altCostGeneric": "płacąc koszt alternatywny"
   },
   "freeCastWindow": {
     "eyebrow": "Darmowe rzucenie",
@@ -2800,6 +2832,9 @@
       "single": "{{action}} a permanent",
       "exactCount_one": "{{action}} {{count}} permanent",
       "exactCount_other": "{{action}} {{count}} permanents",
+      "protectedObject": "Zapłać, aby ochronić {{object}}",
+      "blightCounters_one": "Połóż znacznik -1/-1 na stworze, którego kontrolujesz",
+      "blightCounters_other": "Połóż {{count}} znaczników -1/-1 na stworze, którego kontrolujesz",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3106,5 +3141,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "+{{n}} więcej"
   }
 }

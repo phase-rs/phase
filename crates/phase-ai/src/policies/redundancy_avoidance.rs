@@ -569,6 +569,10 @@ fn redundancy_delta(
         // onto the bottom of its owner's scheme deck — no target and no
         // static redundancy signal.
         | Effect::AbandonScheme
+        // CR 701.32b: SetSchemeInMotion re-fires a face-up scheme's abilities —
+        // no static redundancy signal (whether it is redundant depends on the
+        // scheme's own text).
+        | Effect::SetSchemeInMotion { .. }
         // CR 119.7 + CR 119.8: RedistributeLifeTotals is a one-time interactive life
         // permutation — no target and no static redundancy signal.
         | Effect::RedistributeLifeTotals
@@ -654,6 +658,9 @@ fn redundancy_delta(
         // CR 509.1h: "becomes blocked" has no static redundancy signal (the
         // target's blocked state is combat-scoped) — leave it to the resolver.
         | Effect::BecomeBlocked { .. }
+        // CR 508.7: a reselection's destinations depend on live combat; no
+        // static redundancy signal — leave it to the resolver.
+        | Effect::ReselectAttackTarget { .. }
         // CR 702.95c-d: PairWith mutates the source/target pair relationship;
         // redundancy depends on trigger timing and revalidation, so this policy
         // leaves it to the resolver.
@@ -1420,6 +1427,9 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CantBeTargeted { .. }
         | StaticMode::CantBeCast { .. }
         | StaticMode::CantBeActivated { .. }
+        // A sacrifice prohibition is not decided as attackers or blockers are
+        // declared (CR 508.1), so a quoted grant of it has no combat redundancy.
+        | StaticMode::CantSacrifice { .. }
         | StaticMode::CantSearchLibrary { .. }
         | StaticMode::RestrictLibrarySearchToTop { .. }
         | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
@@ -1496,7 +1506,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CantCrew
         | StaticMode::CantPhaseIn
         | StaticMode::CrewContribution { .. }
-        | StaticMode::MayLookAtTopOfLibrary
+        | StaticMode::MayLookAtTopOfLibrary { .. }
         | StaticMode::MayLookAtFaceDown
         | StaticMode::CantBeTurnedFaceUp
         | StaticMode::MayChooseNotToUntap
@@ -1525,7 +1535,8 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
-        | StaticMode::CountsAsNamed { .. } => false,
+        | StaticMode::CountsAsNamed { .. }
+        | StaticMode::CantSetSchemeInMotion => false,
     }
 }
 

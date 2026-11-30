@@ -419,17 +419,27 @@ pub fn mana_actions_for_player(
 ) -> Vec<GameAction> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let mana_activation_gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
+    let suspend_hand = super::casting::reserved_suspend_card(state, player)
+        .map(|_| &state.players[player.0 as usize].hand);
     let mut actions = Vec::new();
-    for &object_id in &state.battlefield {
+    for &object_id in state
+        .battlefield
+        .iter()
+        .chain(suspend_hand.into_iter().flatten())
+    {
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.controller != player {
+        if !matches!(object.zone, Zone::Battlefield | Zone::Hand)
+            || object.controller_or_owner() != player
+        {
             continue;
         }
 
         let mut handled_indices = std::collections::HashSet::new();
-        if object.card_types.core_types.contains(&CoreType::Land) {
+        if object.zone == Zone::Battlefield
+            && object.card_types.core_types.contains(&CoreType::Land)
+        {
             let options = activatable_land_mana_options_indexed_gated(
                 state,
                 object_id,
@@ -1313,6 +1323,7 @@ pub(crate) fn activate_mana_source_option_with_output(
         // CR 305.6 + CR 605.3: tapping a basic land for mana activates its
         // intrinsic mana ability; observe its triggers at that boundary. Its
         // activation cost is the intrinsic "{T}" (CR 305.6).
+        mana_abilities::retire_mana_activation_look(state, player, option.object_id, &resume);
         let activation_event = super::casting_targets::emit_ability_activated(
             state,
             player,
@@ -1687,6 +1698,41 @@ pub(crate) fn player_mana_ability_reach(state: &GameState, player: PlayerId) -> 
         }
     }
     reach
+}
+
+/// CR 605.1a + CR 118.3: the hand and graveyard cards the costs of `player`'s
+/// battlefield mana abilities could consume (Rubble Rouser's graveyard exile,
+/// Skirge Familiar's discard), for holding cards for another leg of a cost.
+/// Whether an ability can be activated now isn't asked: a larger set only costs
+/// the caller more probes.
+pub(crate) fn mana_ability_card_fodder(
+    state: &GameState,
+    player: PlayerId,
+) -> std::collections::HashSet<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| obj.controller == player)
+        .flat_map(|obj| {
+            obj.abilities
+                .iter()
+                .filter(|ability| {
+                    ability.kind == AbilityKind::Activated
+                        && mana_abilities::is_mana_ability(ability)
+                })
+                .filter_map(|ability| ability.cost.as_ref())
+                .flat_map(|cost| {
+                    super::cost_payability::object_cost_candidates(state, player, obj.id, cost)
+                })
+        })
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|card| matches!(card.zone, Zone::Hand | Zone::Graveyard))
+        })
+        .collect()
 }
 
 /// CR 118.3: whether paying this cost sacrifices, exiles or returns an object
@@ -3045,6 +3091,7 @@ pub(crate) fn spell_being_cast(state: &GameState, player: PlayerId) -> Option<Ob
         .pending_cast
         .as_ref()
         .filter(|pending| pending.ability.controller == player)
+        .filter(|pending| super::casting::pending_suspend(pending, player).is_none())
         .map(|pending| pending.object_id)
 }
 
@@ -4506,6 +4553,16 @@ fn is_active_tap_mana_ability(
         return false;
     }
     if !has_tap_component(&ability.cost) && !has_unambiguous_self_sacrifice_component(&ability.cost)
+    {
+        return false;
+    }
+    // CR 107.3a + CR 605.3a: an announced tap count needs an amount and
+    // a disjoint object assignment. Leave it on the explicit activation route.
+    if payability_mode == ManaPayabilityMode::Planning
+        && ability
+            .cost
+            .as_ref()
+            .is_some_and(super::casting_costs::activation_has_announced_tap_count)
     {
         return false;
     }

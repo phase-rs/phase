@@ -1260,7 +1260,7 @@ fn filter_may_name_another_creature(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementSourceController
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::ParentTarget
         | TargetFilter::ParentTargetSlot { .. }
@@ -1483,7 +1483,8 @@ fn type_names_a_creature(filter: &TypeFilter) -> bool {
         | TypeFilter::Sorcery
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
-        | TypeFilter::Kindred => false,
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme => false,
     }
 }
 
@@ -1504,7 +1505,8 @@ fn type_excludes_creatures(filter: &TypeFilter) -> bool {
         | TypeFilter::Sorcery
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
-        | TypeFilter::Kindred => false,
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme => false,
     }
 }
 
@@ -1604,7 +1606,7 @@ fn may_be_opposing_creature(filter: &TargetFilter) -> bool {
         | TargetFilter::OriginalController
         | TargetFilter::PostReplacementSourceController
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::Owner
         | TargetFilter::AllPlayers => false,
     }
@@ -1678,7 +1680,7 @@ fn sacrifice_scope_can_be_opposing(scope: &ControllerRef) -> bool {
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::SourceChosenPlayer
@@ -5254,7 +5256,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::Sacrifice {
                     target,
-                    count: QuantityExpr::Fixed { value: 1 },
+                    count: QuantityExpr::Fixed { value: 1 }.into(),
                     min_count: 0,
                 },
             )
@@ -5281,7 +5283,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
         );

@@ -658,6 +658,7 @@
     "onlyForXCosts": "Spendi solo su costi che includono {X}",
     "onlyForAny": "Spendi solo per uno degli usi elencati",
     "onlyForSpecialAction": "Spendi solo per un'azione speciale specifica",
+    "onlyForSpellProperty": "Spendi solo per lanciare magie con una proprietà specifica",
     "impossible": "Questo mana non può essere speso",
     "convokePayment": "Pagamento di Convocare",
     "grantsProperty": "Concede una proprietà alla magia",
@@ -1290,9 +1291,17 @@
       "onlyForSpellColor": "Solo per magie del colore {{color}}.",
       "onlyForSpellFromZone": "Solo per magie {{polarity}} {{zone}}.",
       "cannotCastSpellFromZone": "Non può essere speso per lanciare magie da {{zone}}.",
+      "cannotCastSpellsOutsideType": "Non può essere speso per lanciare magie che non siano del tipo {{spellType}}.",
       "onlyForFaceDownSpell": "Solo per magie a faccia in giù.",
       "onlyForAny": "Solo per uno di questi usi: {{restrictions}}",
       "onlyForSpecialAction": "Solo per l'azione speciale {{action}}.",
+      "onlyForSpellProperty": "Solo per {{property}}.",
+      "spellProperty": {
+        "commander": "il tuo comandante",
+        "notOwnedByCaster": "le magie che non possiedi",
+        "noAbilities": "le magie senza abilità",
+        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana"
+      },
       "impossible": "Questo mana non può essere speso.",
       "convokePayment": "Solo per questo pagamento di convocazione.",
       "anySpell": "qualsiasi"
@@ -1347,6 +1356,8 @@
         "Ticket": "ticket"
       },
       "generic": "un costo",
+      "blight": "Putrefazione {{count}}",
+      "blightBoundedX": "Putrefazione X (fino alla costituzione più alta tra le creature che controlli)",
       "pay": "Paga {{cost}}",
       "draw": "pesca una carta",
       "drawCount_one": "pesca {{count}} carta",
@@ -1446,6 +1457,9 @@
       "poisonCounters": "Segnalini veleno",
       "players": "Giocatori",
       "whoGoesFirst": "Chi inizia",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "Tu",
+      "archenemyOpponent": "Avversario {{number}}",
       "firstPlayer": {
         "random": "Casuale",
         "play": "Gioca",
@@ -2174,6 +2188,14 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "Pagare il costo di replicare?",
+      "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
+      "decline": "Fatto",
+      "tapSubtype": "Tappa un {{subtype}} STAPpato che controlli",
+      "tapCreature": "Tappa una creatura STAPpata",
+      "payEnergy": "Paga {{amount}} energia"
+    },
     "gift": {
       "title": "Promettere un dono?",
       "pay": "Prometti {{gift}}",
@@ -2244,7 +2266,17 @@
     "decline": "Rifiuta",
     "discoverDeclineSuffix": "(metti il resto in fondo)",
     "cascadeDeclineSuffix": "(rimescola tutte le carte esiliate in fondo)",
-    "graveyardPaidDeclineSuffix": "(lasciala nel cimitero)"
+    "graveyardPaidDeclineSuffix": "(lasciala nel cimitero)",
+    "alternativePaidEyebrow": "Costo alternativo",
+    "subtitleAlternativePaid": "Lancia {{name}} {{cost}} anziché pagare il suo costo di mana. Oppure rifiuta e lasciala dov'è.",
+    "castAlternativeSuffix": "({{cost}} anziché il suo costo di mana)",
+    "alternativePaidDeclineSuffix": "(lasciala dov'è)",
+    "altCostEnergyAmount": "pagando {{amount}} energia",
+    "altCostEnergyManaValue": "pagando energia pari al suo valore di mana",
+    "altCostLifeAmount": "pagando {{amount}} punti vita",
+    "altCostLifeManaValue": "pagando punti vita pari al suo valore di mana",
+    "altCostDiscard": "scartando una carta",
+    "altCostGeneric": "pagando un costo alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Lancio gratuito",
@@ -2800,6 +2832,9 @@
       "single": "{{action}} a permanent",
       "exactCount_one": "{{action}} {{count}} permanent",
       "exactCount_other": "{{action}} {{count}} permanents",
+      "protectedObject": "Paga per proteggere {{object}}",
+      "blightCounters_one": "Metti un segnalino -1/-1 su una creatura che controlli",
+      "blightCounters_other": "Metti {{count}} segnalini -1/-1 su una creatura che controlli",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3106,5 +3141,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "+{{n}} altri"
   }
 }

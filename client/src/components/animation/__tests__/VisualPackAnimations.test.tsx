@@ -418,6 +418,7 @@ describe("visual-pack animation consumers", () => {
           { objectId: first.id, snapshot: snapshot(first), colors: ["#fff"] },
           { objectId: second.id, snapshot: snapshot(second), colors: ["#000"] },
         ]}
+        timing={{ index: 0, size: 2, stepMs: 0 }}
         from={{ x: 0, y: 0 }}
         to={{ x: 100, y: 100 }}
         onComplete={complete}

@@ -356,18 +356,7 @@ pub(crate) fn parse_quantity_ref_with_context(
 
     // Aggregate patterns: "the greatest X among" / "the total power of"
     if let Ok((rest, (func, prop))) = alt((
-        value(
-            (AggregateFunction::Max, ObjectProperty::Power),
-            tag::<_, _, OracleError<'_>>("the greatest power among "),
-        ),
-        value(
-            (AggregateFunction::Max, ObjectProperty::Toughness),
-            tag("the greatest toughness among "),
-        ),
-        value(
-            (AggregateFunction::Max, ObjectProperty::ManaValue),
-            tag("the greatest mana value among "),
-        ),
+        parse_greatest_among_prefix,
         value(
             (AggregateFunction::Sum, ObjectProperty::Power),
             tag("the total power of "),
@@ -1220,6 +1209,28 @@ fn parse_greatest_among_prefix(
         ),
     ))
     .parse(input)
+}
+
+pub(crate) fn parse_toughness_cap(input: &str) -> OracleResult<'_, QuantityExpr> {
+    let (input, (function, property)) =
+        nom::combinator::verify(parse_greatest_among_prefix, |&(_, property)| {
+            property == ObjectProperty::Toughness
+        })
+        .parse(input)?;
+    let (input, population) = tag("creatures you control").parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(population);
+    if !remainder.is_empty() {
+        return Err(super::oracle_nom::error::oracle_err(remainder));
+    }
+    let aggregate =
+        PropertyAggregate::new(function, property, CardTypeSetSource::Objects { filter })
+            .expect("statically valid toughness aggregate");
+    Ok((
+        input,
+        QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(aggregate),
+        },
+    ))
 }
 
 /// CR 202.3 + CR 208.2a: "the greatest <prop> among <A> and <B>" → Max of two
@@ -4251,6 +4262,7 @@ fn with_target_controller(filter: TargetFilter, controller: ControllerRef) -> Op
 mod tests {
     use super::*;
     use crate::parser::oracle_ir::context::{ChainPriorPublishers, ChosenColorQualifierScope};
+    use crate::types::ability::AttackRelationReading;
     use crate::types::ability::ChoiceType;
     use crate::types::ability::{
         CardTypeSetSource, Comparator, ControllerRef, FilterProp, PtStat, PtValueScope,
@@ -5712,6 +5724,7 @@ mod tests {
             QuantityRef::ObjectCount {
                 filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
                     FilterProp::Attacking {
+                        scope: Default::default(),
                         defender: Some(ControllerRef::You)
                     }
                 ])),
@@ -6595,7 +6608,9 @@ mod tests {
     #[test]
     fn cda_quantity_uses_relative_player_scope_for_they_control() {
         let mut ctx = ParseContext {
-            relative_player_scope: Some(ControllerRef::DefendingPlayer),
+            relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             ..Default::default()
         };
         let qty = parse_cda_quantity_with_context("the number of artifacts they control", &mut ctx)
@@ -6607,7 +6622,10 @@ mod tests {
                     QuantityRef::ObjectCount {
                         filter:
                             TargetFilter::Typed(TypedFilter {
-                                controller: Some(ControllerRef::DefendingPlayer),
+                                controller:
+                                    Some(ControllerRef::DefendingPlayer {
+                                        reading: AttackRelationReading::Current,
+                                    }),
                                 type_filters,
                                 ..
                             }),
@@ -7477,7 +7495,9 @@ mod tests {
                 exprs: vec![
                     QuantityExpr::Ref {
                         qty: QuantityRef::HandSize {
-                            player: PlayerScope::DefendingPlayer,
+                            player: PlayerScope::DefendingPlayer {
+                                reading: AttackRelationReading::Current
+                            },
                         },
                     },
                     // CR 402: "the number of cards in your hand" inside
@@ -7650,6 +7670,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::CommanderManaValue {
                     owner: ControllerRef::You,
+                    zones: vec![Zone::Battlefield, Zone::Command],
                 },
             })
         );
@@ -10688,16 +10709,20 @@ mod tests {
     fn number_of_counters_on_creatures_they_control_binds_the_context_player() {
         let text = "the number of +1/+1 counters on creatures they control";
         let mut defending = ParseContext {
-            relative_player_scope: Some(ControllerRef::DefendingPlayer),
+            relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             ..Default::default()
         };
         assert_eq!(
             parse_quantity_ref_with_context(text, &mut defending),
             Some(QuantityRef::CountersOnObjects {
                 counter_type: Some(CounterType::Plus1Plus1),
-                filter: TargetFilter::Typed(
-                    TypedFilter::creature().controller(ControllerRef::DefendingPlayer)
-                ),
+                filter: TargetFilter::Typed(TypedFilter::creature().controller(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }
+                )),
             })
         );
         assert_eq!(
@@ -10710,14 +10735,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(parse_quantity_ref_with_context(text, &mut acting), None);
-        acting.relative_player_scope = Some(ControllerRef::DefendingPlayer);
+        acting.relative_player_scope = Some(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        });
         assert_eq!(
             parse_quantity_ref_with_context(text, &mut acting),
             Some(QuantityRef::CountersOnObjects {
                 counter_type: Some(CounterType::Plus1Plus1),
-                filter: TargetFilter::Typed(
-                    TypedFilter::creature().controller(ControllerRef::DefendingPlayer)
-                ),
+                filter: TargetFilter::Typed(TypedFilter::creature().controller(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }
+                )),
             })
         );
         // "the total number of" heads the same census.
@@ -10725,15 +10754,19 @@ mod tests {
             parse_quantity_ref_with_context(
                 "the total number of +1/+1 counters on creatures they control",
                 &mut ParseContext {
-                    relative_player_scope: Some(ControllerRef::DefendingPlayer),
+                    relative_player_scope: Some(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }),
                     ..Default::default()
                 },
             ),
             Some(QuantityRef::CountersOnObjects {
                 counter_type: Some(CounterType::Plus1Plus1),
-                filter: TargetFilter::Typed(
-                    TypedFilter::creature().controller(ControllerRef::DefendingPlayer)
-                ),
+                filter: TargetFilter::Typed(TypedFilter::creature().controller(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }
+                )),
             })
         );
     }

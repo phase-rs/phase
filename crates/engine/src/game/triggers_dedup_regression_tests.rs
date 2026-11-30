@@ -1,5 +1,6 @@
 use super::*;
 use crate::game::zones::create_object;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, ModalChoice, QuantityExpr,
     ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
@@ -2844,7 +2845,9 @@ fn defending_player_life_quantity_reads_attack_event_player_target() {
         comparator: Comparator::LE,
         rhs: QuantityExpr::Ref {
             qty: QuantityRef::LifeTotal {
-                player: PlayerScope::DefendingPlayer,
+                player: PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
             },
         },
     };
@@ -3074,6 +3077,7 @@ fn optional_draw_effect() -> Effect {
 /// than `Effect::Draw`, so it independently exercises the context-ref guard.
 fn optional_create_token_effect() -> Effect {
     Effect::Token {
+        enters_blocking: None,
         name: "Sliver".into(),
         power: crate::types::ability::PtValue::Fixed(1),
         toughness: crate::types::ability::PtValue::Fixed(1),
@@ -3089,6 +3093,7 @@ fn optional_create_token_effect() -> Effect {
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     }
 }
 
@@ -3102,7 +3107,7 @@ fn optional_create_token_effect() -> Effect {
 fn optional_sacrifice_effect() -> Effect {
     Effect::Sacrifice {
         target: TargetFilter::Typed(TypedFilter::creature()),
-        count: QuantityExpr::Fixed { value: 1 },
+        count: QuantityExpr::Fixed { value: 1 }.into(),
         min_count: 0,
     }
 }

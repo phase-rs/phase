@@ -644,6 +644,8 @@ fn synthesize_prepared_copy_object(
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         });
     state.objects.insert(copy_id, copy_obj);
     // allow-raw-zone: registers CR 722.3c copy birth in exile; there is no source-zone move.
@@ -783,7 +785,7 @@ pub fn cast_prepared_copy(
         }
     };
 
-    // CR 601.2i + CR 722.3c: If the cast is cancelled before completion,
+    // CR 601.2 + CR 733.1 + CR 722.3c: If the cast is cancelled before completion,
     // restore the source's prepared marker and leave the linked copy waiting in
     // exile (the cast announcement never moved it).
     mark_prepare_copy_cancel_rollback(state, &mut waiting, source_id, copy_id);
@@ -1879,6 +1881,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             source.back_face = Some(BackFaceForTest::prepare_with_cost(ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],

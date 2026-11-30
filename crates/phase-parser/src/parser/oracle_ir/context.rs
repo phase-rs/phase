@@ -559,6 +559,8 @@ pub enum ConditionObjectAntecedent {
 /// Callers set only the fields they need; all fields are Default-able (D-02).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParseContext {
+    /// CR 509.3b: the trigger condition binds the attacker in a block pair.
+    pub blocking_rider_antecedent: Option<TargetFilter>,
     /// The current subject (resolved target — "it", "that creature").
     pub subject: Option<TargetFilter>,
     /// Card name for self-reference (~) normalization.
@@ -1041,6 +1043,8 @@ pub struct ParseContext {
     /// accumulator; defaults to `Absent` via `derive(Default)` so standalone
     /// clause parsing is unaffected.
     pub chain_prior_publishers: ChainPriorPublishers,
+    /// Producer action for a bare, during-resolution cast from the prior batch.
+    pub bare_cast_batch_cause: Option<crate::types::ability::ThisWayCause>,
     /// CR 608.2c: The current effect-chain chunk's MOST-RECENT prior object
     /// referent is a just-created token (Token/CopyTokenOf/Populate), so a bare
     /// "it" anaphor in this chunk binds to that token (`TargetFilter::LastCreated`)
@@ -1588,6 +1592,7 @@ impl ParseContext {
 mod tests {
     use super::*;
     use crate::parser::oracle_nom::target::{ControllerForm, ControllerTense};
+    use crate::types::ability::AttackRelationReading;
     use crate::types::ability::TypedFilter;
 
     fn fallback(text: &str) -> OracleDiagnostic {
@@ -1911,10 +1916,14 @@ mod tests {
             assert_eq!(
                 bind(
                     ctx,
-                    ControllerSubject::Direct(ControllerRef::DefendingPlayer),
+                    ControllerSubject::Direct(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }),
                     ControllerTense::Past
                 ),
-                Some(ControllerRef::DefendingPlayer)
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })
             );
         }
 

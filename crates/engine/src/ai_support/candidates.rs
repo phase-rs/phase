@@ -2742,17 +2742,40 @@ pub fn candidate_actions_broad_with_probe(
             .collect(),
         // CR 701.68a: AI selects exactly one creature to put N -1/-1 counters on as cost.
         WaitingFor::BlightChoice {
-            player, creatures, ..
-        } => creatures
-            .iter()
-            .map(|id| {
-                candidate(
-                    GameAction::SelectCards { cards: vec![*id] },
-                    TacticalClass::Selection,
-                    Some(*player),
+            player,
+            counters,
+            creatures,
+            ..
+        }
+        | WaitingFor::UnlessBlightChoice {
+            player,
+            counters,
+            creatures,
+            ..
+        } => {
+            let eligible =
+                crate::game::effects::blight::eligible_blight_creatures(state, *player, *counters);
+            creatures
+                .iter()
+                .filter(|id| eligible.contains(id))
+                .map(|id| {
+                    candidate(
+                        GameAction::SelectCards { cards: vec![*id] },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .chain(
+                    matches!(state.waiting_for, WaitingFor::UnlessBlightChoice { .. }).then(|| {
+                        candidate(
+                            GameAction::PayUnlessCost { pay: false },
+                            TacticalClass::Selection,
+                            Some(*player),
+                        )
+                    }),
                 )
-            })
-            .collect(),
+                .collect()
+        }
         WaitingFor::CollectEvidenceChoice {
             player,
             minimum_mana_value,
@@ -2853,10 +2876,19 @@ pub fn candidate_actions_broad_with_probe(
                         _ => None,
                     })
             });
+            let library_spell_choice = resolution_permission.is_none()
+                && crate::game::casting::library_spell_face_choice(state, *object_id);
             let mut actions: Vec<_> = [false, true]
                 .into_iter()
                 .filter(|back_face| {
                     legal_faces.is_none_or(|faces| faces.face(*back_face).is_some())
+                        && (!library_spell_choice
+                            || crate::game::casting::library_spell_face_is_castable(
+                                state,
+                                *player,
+                                *object_id,
+                                crate::game::casting::ModalCardFace::from_back_face(*back_face),
+                            ))
                 })
                 .map(|back_face| {
                     candidate(
@@ -4755,9 +4787,7 @@ pub(crate) fn priority_actions_with_probe(
         // CR 401.5 + CR 305.1: Land on top of library playable via
         // `TopOfLibraryCastPermission { play_mode: Play }` (Future Sight,
         // Bolas's Citadel, Magus of the Future).
-        if let Some((top_id, _source)) =
-            casting::top_of_library_land_playable_by_permission(state, player)
-        {
+        for top_id in casting::top_of_library_lands_playable_by_permission(state, player) {
             if let Some(obj) = state.objects.get(&top_id) {
                 if !casting::is_blocked_by_cant_play_lands(state, player, obj) {
                     actions.push(candidate(
@@ -5767,6 +5797,58 @@ fn select_cards_variants(
             }
             actions
         }
+    }
+}
+
+/// A failed Suspend offer search may rule out payment only across domains it
+/// can fully enumerate. Other carriers can still supply a positive witness.
+pub(super) fn suspend_payment_candidates_are_exhaustive(
+    state: &GameState,
+    actions: &[GameAction],
+) -> bool {
+    match &state.waiting_for {
+        WaitingFor::ManaPayment {
+            convoke_mode: None, ..
+        } => actions.iter().all(|action| match action {
+            // Candidate mana activations use Auto. A nested mana leg can have
+            // a different manually funded route that this list doesn't offer.
+            GameAction::ActivateAbility { .. } => {
+                casting::activates_mana_ability_without_mana_payment(state, action)
+            }
+            GameAction::TapLandForMana { selection } => {
+                selection.ability_index.is_none_or(|ability_index| {
+                    state
+                        .objects
+                        .get(&selection.source.object_id)
+                        .and_then(|source| source.abilities.get(ability_index))
+                        .is_some_and(|ability| {
+                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
+                        })
+                })
+            }
+            GameAction::PassPriority | GameAction::CancelCast => true,
+            _ => false,
+        }),
+        WaitingFor::PayCost {
+            kind:
+                PayCostKind::Discard | PayCostKind::Sacrifice | PayCostKind::ExileFromManaZone { .. },
+            choices,
+            count: 1,
+            resume: CostResume::ManaAbility { .. },
+            ..
+        } => {
+            // Single-object choices are exhaustive if the pool fits. With
+            // multiple objects, the mana ability can use the first selection
+            // and the candidate generator lists combinations without ordering.
+            choices.len() <= SELECTION_POOL_CAP
+        }
+        WaitingFor::ChooseManaColor {
+            choice:
+                crate::types::game_state::ManaChoicePrompt::SingleColor { .. }
+                | crate::types::game_state::ManaChoicePrompt::Combination { .. },
+            ..
+        } => true,
+        _ => false,
     }
 }
 

@@ -44,7 +44,7 @@ use crate::types::interaction::{
     InteractionChoiceStatus, InteractionDamageAssignmentMode, InteractionGroupConstraint,
     InteractionId, InteractionIntentCode, InteractionManaAbilityActivationScope,
     InteractionManaColor, InteractionManaComparator, InteractionManaRestriction,
-    InteractionManaSpecialAction, InteractionManaSpellCostCriterion,
+    InteractionManaSpecialAction, InteractionManaSpellCostCriterion, InteractionManaSpellProperty,
     InteractionManaZoneSpendPolarity, InteractionObjectProperty, InteractionOpportunity,
     InteractionOpportunityResponse, InteractionOutcomeCode, InteractionPresentationSurface,
     InteractionPreview, InteractionPreviewRequest, InteractionPreviewStatus, InteractionProgress,
@@ -60,7 +60,7 @@ use crate::types::interaction::{
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
-    SpecialAction, SpellCostCriterion, ZoneSpendPolarity,
+    SpecialAction, SpellCostCriterion, SpellProperty, ZoneSpendPolarity,
 };
 use crate::types::match_config::DeckCardCount;
 use crate::types::player::PlayerId;
@@ -356,6 +356,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::MiracleReveal { .. }
         | WaitingFor::OpponentMayChoice { .. }
         | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
         | WaitingFor::UnlessPaymentChooseCost { .. }
         | WaitingFor::ChooseRoomDoor { .. }
         | WaitingFor::ChooseDungeon { .. }
@@ -615,6 +616,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::OpponentMayChoice { .. }
         | WaitingFor::PrecastCopyShortcutOffer { .. }
         | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
         | WaitingFor::UnlessPaymentChooseCost { .. }
         | WaitingFor::ChooseRoomDoor { .. }
         | WaitingFor::ChooseDungeon { .. }
@@ -2216,6 +2218,40 @@ fn shortcut_reply_projection(waiting_for: &WaitingFor) -> Option<ShortcutReplyPr
     })
 }
 
+fn payment_window_mana_actions(state: &GameState, player: PlayerId) -> Vec<GameAction> {
+    let mut actions = super::mana_sources::mana_actions_for_player(state, player, EXPLICIT_MANA);
+    let has_written_tap_announcement = |source: ObjectId, index: usize| {
+        state
+            .objects
+            .get(&source)
+            .and_then(|object| object.abilities.get(index))
+            .and_then(|ability| ability.cost.as_ref())
+            .is_some_and(super::casting_costs::activation_has_announced_tap_count)
+    };
+    if actions.iter().any(|action| {
+        matches!(action, GameAction::ActivateAbility { source_id, ability_index, .. }
+            if has_written_tap_announcement(*source_id, *ability_index))
+    }) {
+        actions.extend(
+            super::mana_sources::mana_source_selections(state, player, EXPLICIT_MANA)
+                .into_iter()
+                .filter(|selection| {
+                    selection.ability_index.is_some_and(|index| {
+                        has_written_tap_announcement(selection.source.object_id, index)
+                    })
+                })
+                .filter(|selection| {
+                    !matches!(
+                        super::mana_sources::priority_mana_route(state, selection),
+                        Some(super::mana_sources::PriorityManaRoute::LandTap)
+                    )
+                })
+                .map(|selection| GameAction::ActivateManaSource { selection }),
+        );
+    }
+    actions
+}
+
 fn mana_payment_direct_actions(
     state: &GameState,
     player: PlayerId,
@@ -2239,7 +2275,7 @@ fn mana_payment_direct_actions(
     if activation_upper_bound.is_none_or(|count| count > MAX_INTERACTION_LIST_LEN) {
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
-    let mut actions = super::mana_sources::mana_actions_for_player(state, player, EXPLICIT_MANA);
+    let mut actions = payment_window_mana_actions(state, player);
     let tapped_for_mana = state
         .lands_tapped_for_mana
         .get(&player)
@@ -2485,8 +2521,7 @@ fn direct_choice_projection(
             if *player != semantic_owner {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            let mut actions =
-                super::mana_sources::mana_actions_for_player(state, *player, EXPLICIT_MANA);
+            let mut actions = payment_window_mana_actions(state, *player);
             // CR 601.2g-h + CR 118.3a: a manual window adds confirming and
             // directing pool units.
             if super::casting::payment_mode_pays_mana_manually(pending_mana_ability.payment_mode) {
@@ -4609,7 +4644,8 @@ fn selection_projection(
         | WaitingFor::HarmonizeTapChoice {
             eligible_creatures, ..
         } => eligible_creatures.len(),
-        WaitingFor::BlightChoice { creatures, .. } => creatures.len(),
+        WaitingFor::BlightChoice { creatures, .. }
+        | WaitingFor::UnlessBlightChoice { creatures, .. } => creatures.len(),
         WaitingFor::ChooseRingBearer { candidates, .. } => candidates.len(),
         WaitingFor::ChooseUntapSubset { group, .. } => group.len(),
         WaitingFor::ScryChoice { cards, .. }
@@ -5312,6 +5348,7 @@ fn selection_projection(
         | WaitingFor::PrecastCopyShortcutOffer { .. }
         | WaitingFor::RespondToPrecastCopyShortcut { .. }
         | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
         | WaitingFor::UnlessPaymentChooseCost { .. }
         | WaitingFor::ChooseRoomDoor { .. }
         | WaitingFor::ChooseDungeon { .. }
@@ -5622,6 +5659,9 @@ fn interaction_mana_ability_activation_scope(
     match scope {
         AbilityActivationScope::OfSpellType => InteractionManaAbilityActivationScope::OfSpellType,
         AbilityActivationScope::Any => InteractionManaAbilityActivationScope::Any,
+        AbilityActivationScope::AnyNonSpellPayment => {
+            InteractionManaAbilityActivationScope::AnyNonSpellPayment
+        }
     }
 }
 
@@ -5634,6 +5674,7 @@ fn interaction_mana_special_action(action: SpecialAction) -> InteractionManaSpec
         SpecialAction::RollPlanarDie => InteractionManaSpecialAction::RollPlanarDie,
         SpecialAction::EndContinuousEffect => InteractionManaSpecialAction::EndContinuousEffect,
         SpecialAction::Foretell => InteractionManaSpecialAction::Foretell,
+        SpecialAction::Suspend => InteractionManaSpecialAction::Suspend,
     }
 }
 
@@ -5659,6 +5700,17 @@ fn interaction_keyword_kind_code(keyword: crate::types::keywords::KeywordKind) -
         .as_str()
         .expect("fieldless keyword kinds serialize as strings")
         .to_owned()
+}
+
+/// CR 106.6: Project the runtime spell-property leaf into the viewer DTO. One
+/// arm per variant, no wildcard, so a new property must choose a wire spelling.
+fn interaction_mana_spell_property(property: SpellProperty) -> InteractionManaSpellProperty {
+    match property {
+        SpellProperty::Commander => InteractionManaSpellProperty::Commander,
+        SpellProperty::NotOwnedByCaster => InteractionManaSpellProperty::NotOwnedByCaster,
+        SpellProperty::NoAbilities => InteractionManaSpellProperty::NoAbilities,
+        SpellProperty::WithoutXInManaCost => InteractionManaSpellProperty::WithoutXInManaCost,
+    }
 }
 
 fn interaction_mana_restriction(restriction: &ManaRestriction) -> InteractionManaRestriction {
@@ -5741,6 +5793,11 @@ fn interaction_mana_restriction(restriction: &ManaRestriction) -> InteractionMan
             }
         }
         ManaRestriction::OnlyForFaceDownSpell => InteractionManaRestriction::OnlyForFaceDownSpell,
+        ManaRestriction::OnlyForSpellProperty(property) => {
+            InteractionManaRestriction::OnlyForSpellProperty {
+                property: interaction_mana_spell_property(*property),
+            }
+        }
         ManaRestriction::OnlyForAny(restrictions) => InteractionManaRestriction::OnlyForAny {
             restrictions: restrictions
                 .iter()
@@ -9994,6 +10051,8 @@ fn bound_outbound_mana_restriction(
         | InteractionManaRestriction::OnlyForActivation
         | InteractionManaRestriction::OnlyForXCosts
         | InteractionManaRestriction::OnlyForFaceDownSpell
+        // CR 106.6: the payload is a fieldless enum, not a variable-length string.
+        | InteractionManaRestriction::OnlyForSpellProperty { .. }
         | InteractionManaRestriction::Impossible
         | InteractionManaRestriction::ConvokePayment => {}
         InteractionManaRestriction::OnlyForSpellType { spell_type }
@@ -12204,6 +12263,35 @@ mod tests {
     use super::*;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::game_state::{DistributionScope, DistributionUnit};
+
+    #[test]
+    fn typed_mana_restriction_preserves_non_spell_payment_scope() {
+        for (ability, serialized_scope) in [
+            (AbilityActivationScope::Any, "any"),
+            (
+                AbilityActivationScope::AnyNonSpellPayment,
+                "anyNonSpellPayment",
+            ),
+        ] {
+            let projected =
+                interaction_mana_restriction(&ManaRestriction::OnlyForTypeSpellsOrAbilities {
+                    spell_type: "Artifact".to_string(),
+                    ability,
+                });
+            let wire = serde_json::to_value(&projected).unwrap();
+            assert_eq!(
+                wire,
+                serde_json::json!({
+                    "type": "onlyForTypeSpellsOrAbilities",
+                    "data": { "spellType": "Artifact", "ability": serialized_scope }
+                })
+            );
+            assert_eq!(
+                serde_json::from_value::<InteractionManaRestriction>(wire).unwrap(),
+                projected
+            );
+        }
+    }
 
     /// V5i: CR 608.2d — a resolution-time division is among ANY number of its
     /// candidates, so a response assigning the whole total to a strict subset

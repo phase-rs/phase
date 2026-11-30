@@ -6,9 +6,10 @@ use nom::combinator::{
     all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value, verify,
 };
 use nom::multi::separated_list1;
-use nom::sequence::{pair, preceded, terminated};
+use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
+use super::super::oracle_cost::parse_fixed_blight;
 use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::enters_under::{
@@ -178,19 +179,27 @@ fn strip_search_result_subject(lower: &str) -> &str {
 }
 
 fn is_search_result_reveal_clause(lower: &str) -> bool {
-    all_consuming((
+    search_result_reveal_number(lower).is_some()
+}
+
+pub(super) fn search_result_reveal_number(lower: &str) -> Option<AnaphorNumber> {
+    all_consuming(delimited(
         tag::<_, _, OracleError<'_>>("reveal "),
         alt((
-            tag("that card"),
-            tag("those cards"),
-            tag("the card"),
-            tag("them"),
-            tag("it"),
+            value(
+                AnaphorNumber::Singular,
+                alt((tag("that card"), tag("the card"), tag("it"))),
+            ),
+            value(
+                AnaphorNumber::Plural,
+                alt((tag("those cards"), tag("them"))),
+            ),
         )),
         opt(tag(".")),
     ))
     .parse(lower.trim())
-    .is_ok()
+    .ok()
+    .map(|(_, number)| number)
 }
 
 /// CR 701.23a + CR 406.3: compose the optional continuation connector, the
@@ -224,30 +233,75 @@ fn parse_exile_search_result_clause(lower: &str) -> Option<bool> {
     .map(|(_, face_down)| face_down)
 }
 
-fn parse_search_result_referent(input: &str) -> OracleResult<'_, &str> {
+#[derive(Clone, Copy)]
+pub(super) enum SearchResultReferent {
+    ThatCard,
+    It,
+    Them,
+    ThoseCards,
+}
+
+fn parse_search_result_referent(input: &str) -> OracleResult<'_, SearchResultReferent> {
     alt((
-        tag("that card "),
-        tag("it "),
-        tag("them "),
-        tag("those cards "),
+        value(SearchResultReferent::ThatCard, tag("that card ")),
+        value(SearchResultReferent::It, tag("it ")),
+        value(SearchResultReferent::Them, tag("them ")),
+        value(SearchResultReferent::ThoseCards, tag("those cards ")),
     ))
     .parse(input)
 }
 
-/// CR 701.23a + CR 701.18a: Bare "put it onto the battlefield" restatement
-/// after a search compound — library-only (Assassin's Trophy comma-split) or
-/// multi-zone (The Hunger Tide Rises: "library and/or graveyard … and put it
-/// onto the battlefield"). Composed from independent verb/pronoun/tapped axes
-/// so Field-of-Ruin "puts it" and Winds-of-Abandon "those cards tapped" share
-/// one grammar instead of N! enumerated sentences.
+pub(super) fn parse_put_into_your_hand_prefix(
+    input: &str,
+) -> OracleResult<'_, SearchResultReferent> {
+    let (input, _) = tag("put ").parse(input)?;
+    let (input, referent) = parse_search_result_referent(input)?;
+    let (input, _) = tag("into your hand").parse(input)?;
+    Ok((input, referent))
+}
+
+#[derive(Clone, Copy)]
+enum PutAgreement {
+    Bare,
+    ThirdPerson,
+}
+
+/// CR 701.23a + CR 608.2c: The common prefix of a search-result Battlefield
+/// delivery, retaining agreement and referent for the continuation's caller.
 fn parse_search_result_put_onto_battlefield_restatement(
     input: &str,
-) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
-    let (input, _) = alt((tag::<_, _, OracleError<'_>>("put "), tag("puts "))).parse(input)?;
-    let (input, _) = parse_search_result_referent(input)?;
+) -> OracleResult<'_, (PutAgreement, SearchResultReferent, bool)> {
+    let (input, agreement) = alt((
+        value(PutAgreement::Bare, tag("put ")),
+        value(PutAgreement::ThirdPerson, tag("puts ")),
+    ))
+    .parse(input)?;
+    let (input, referent) = parse_search_result_referent(input)?;
     let (input, _) = tag("onto the battlefield").parse(input)?;
-    let (input, _) = opt(tag(" tapped")).parse(input)?;
-    Ok((input, ()))
+    let (input, tapped) = opt(tag(" tapped")).parse(input)?;
+    Ok((input, (agreement, referent, tapped.is_some())))
+}
+
+pub(super) fn inherited_search_delivery_counters(
+    source: &str,
+) -> Option<Vec<(CounterType, QuantityExpr)>> {
+    let lower = source
+        .trim()
+        .trim_end_matches('.')
+        .trim_end()
+        .to_ascii_lowercase();
+    let (rest, (PutAgreement::ThirdPerson, SearchResultReferent::It, true)) =
+        parse_search_result_put_onto_battlefield_restatement(&lower).ok()?
+    else {
+        return None;
+    };
+    let (_, counters) = all_consuming(preceded(
+        tag(" "),
+        super::lower::parse_enter_counters_clause_body,
+    ))
+    .parse(rest)
+    .ok()?;
+    Some(counters)
 }
 
 /// CR 701.23a + CR 701.18a: Bare "put it onto the battlefield" restatement
@@ -1053,7 +1107,7 @@ fn append_definition_to_sub_chain(ability: &mut AbilityDefinition, mut next: Abi
             {
                 super::lower::normalize_linked_exile_cast_bottom_cleanup(&mut next.effect);
                 cursor.else_ability = Some(Box::new(next.clone()));
-            } else if super::lower::is_exile_until_cast_bottom_cleanup(
+            } else if super::lower::is_exile_until_hit_bottom_cleanup(
                 &head_effect,
                 &cursor.effect,
                 &next.effect,
@@ -1062,7 +1116,7 @@ fn append_definition_to_sub_chain(ability: &mut AbilityDefinition, mut next: Abi
                 // the hit whether the cast is a resolution-time offer or a standing
                 // permission — the rewrite is a property of the WORDING, not of the
                 // cast's optionality, so it runs either way.
-                super::lower::normalize_exile_until_cast_bottom_cleanup(&mut next.effect);
+                super::lower::normalize_exile_until_hit_bottom_cleanup(&mut next.effect);
                 // CR 608.2d: the decline branch exists only where there is a
                 // decline — a resolution-time optional cast. A lingering permission
                 // (The Day of the Doctor: "for as long as this Saga remains on the
@@ -1112,6 +1166,101 @@ pub(super) fn patch_reveal_until_for_library_category_exile(def: &mut AbilityDef
             *rest_destination = Zone::Library;
         }
     }
+}
+
+/// CR 701.20a + CR 608.2c: a reveal-until whose revealed set is immediately
+/// chosen from ("Choose one of the revealed creature cards", Dance, Pathetic
+/// Marionette) reveals in place — the choose reads the library-resident
+/// cards, and a later sweep ("Put all other cards revealed this way …")
+/// places the rest. Flip the construction defaults (`KeepEach` + into-hand +
+/// shuffled-into-library, which would phantom-move the kept match and shuffle
+/// the rest) to `RevealOnly` + Library/Library, mirroring the Sanar patch
+/// above.
+///
+/// Fires only on the untouched default tuple (`KeepEach`, kept Hand, rest
+/// Library, `Random` order): any printed placement differs in at least one
+/// slot — except a card printing exactly the default tuple, which is
+/// indistinguishable and accepted as the documented residual risk. A
+/// `Direct` zone scan does not read the revealed set, so only a `Legacy`-pool
+/// choose (the reveal-pool anaphor's lowering) triggers the flip.
+pub(super) fn patch_reveal_until_for_tracked_set_choose(def: &mut AbilityDefinition) {
+    if let Some(sub) = def.sub_ability.as_mut() {
+        patch_reveal_until_for_tracked_set_choose(sub);
+        if let (
+            Effect::RevealUntil {
+                matched_disposition,
+                kept_destination,
+                rest_destination,
+                rest_order,
+                ..
+            },
+            Effect::ChooseFromZone {
+                candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
+                ..
+            },
+        ) = (&mut *def.effect, &*sub.effect)
+        {
+            let is_default_tuple = matches!(
+                (
+                    &*matched_disposition,
+                    &*kept_destination,
+                    &*rest_destination,
+                    &*rest_order
+                ),
+                (
+                    RevealUntilDisposition::KeepEach,
+                    Zone::Hand,
+                    Zone::Library,
+                    crate::types::ability::DigRestOrder::Random,
+                )
+            );
+            if is_default_tuple {
+                *matched_disposition = RevealUntilDisposition::RevealOnly;
+                *kept_destination = Zone::Library;
+                *rest_destination = Zone::Library;
+            }
+        }
+    }
+}
+
+/// CR 701.20a + CR 608.2c + CR 608.2d: "all OTHER cards revealed this way"
+/// after a choice FROM the revealed set ("Choose one of the revealed
+/// creature cards", Dance, Pathetic Marionette) excludes the PICK, not the
+/// ability's source. The target parser lowers "other" to `FilterProp::Another`
+/// (source exclusion — vacuous here, the source is never revealed), so
+/// rewrite it to `DistinctFrom{ParentTarget}` (the Radiance exclusion, which
+/// reads the resolving ability's targets) whenever a `Legacy`-pool choose —
+/// the reveal-pool anaphor's lowering — precedes the sweep in the chain.
+///
+/// `Legacy`-only on purpose: a `Direct` zone-scan pick is not a member of
+/// the reveal set, so excluding it would be wrong (and a no-choose sweep
+/// keeps its vacuous `Another`, byte-identical to today). Sweeps without an
+/// "other" carry no `Another` and pass through untouched.
+pub(super) fn rewrite_revealed_sweep_other_as_pick_exclusion(def: &mut AbilityDefinition) {
+    fn walk(node: &mut AbilityDefinition, seen_legacy_choose: bool) {
+        let mut seen = seen_legacy_choose;
+        if matches!(
+            &*node.effect,
+            Effect::ChooseFromZone {
+                candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
+                ..
+            }
+        ) {
+            seen = true;
+        }
+        if seen {
+            if let Effect::ChangeZoneAll { target, .. } = &mut *node.effect {
+                crate::parser::oracle_target::exclude_parent_target_from_others(target);
+            }
+        }
+        if let Some(sub) = node.sub_ability.as_mut() {
+            walk(sub, seen);
+        }
+        if let Some(else_ability) = node.else_ability.as_mut() {
+            walk(else_ability, seen);
+        }
+    }
+    walk(def, false);
 }
 
 /// CR 608.2c + CR 205.2a: A bare "choose land or nonland" is an opaque
@@ -1549,6 +1698,73 @@ fn parse_exile_n_of_them_face_down(lower: &str) -> Option<(u32, Vec<(CounterType
     }
 }
 
+// CR 603.7b + CR 608.2c: keep both life instructions in the creature-entry
+// watcher. The recursive body split sees no event head and splits them normally.
+fn keeps_delayed_entry_life_body(before: TextPair<'_>, after: &str) -> bool {
+    if terminated(
+        tag::<_, _, OracleError<'_>>("whenever"),
+        nom::character::complete::space1,
+    )
+    .parse(before.lower)
+    .is_err()
+    {
+        return false;
+    }
+    let Some((head, loss)) = super::parse_delayed_this_turn_head(before) else {
+        return false;
+    };
+    if !super::super::oracle_trigger::is_singular_controlled_creature_entry_head(head) {
+        return false;
+    }
+    let gain = take_until::<_, _, OracleError<'_>>(". ")
+        .parse(after)
+        .map_or(after, |(_, sentence)| sentence);
+    // allow-noncombinator: remove sentence punctuation after isolating the clause.
+    let gain = gain.strip_suffix('.').unwrap_or(gain);
+    let (scope, loss) = super::lower::strip_player_scope_subject(loss, false);
+    scope == Some(PlayerFilter::Opponent)
+        && all_consuming(preceded(
+            nom::bytes::complete::tag_no_case("lose "),
+            super::imperative::parse_fixed_life_amount,
+        ))
+        .parse(loss.trim())
+        .is_ok()
+        && all_consuming(preceded(
+            nom::bytes::complete::tag_no_case("you gain "),
+            super::imperative::parse_fixed_life_amount,
+        ))
+        .parse(gain.trim())
+        .is_ok()
+}
+
+// CR 603.7b + CR 608.2c: the installer owns the complete damage-trigger body,
+// including unsupported instructions that must prevent a partial installation.
+fn keeps_delayed_player_damage_body(text: TextPair<'_>) -> bool {
+    use super::{delayed_player_damage_admission, DelayedPlayerDamageAdmission};
+
+    super::parse_delayed_this_turn_head(text).is_some_and(|(head, _)| {
+        !matches!(
+            delayed_player_damage_admission(head),
+            DelayedPlayerDamageAdmission::OutsideFamily
+        )
+    })
+}
+
+pub(super) fn parse_delayed_body_separator(input: &str) -> OracleResult<'_, ClauseBoundary> {
+    alt((
+        value(
+            ClauseBoundary::Then,
+            preceded(opt(tag(",")), preceded(tag(" "), parse_then_connector)),
+        ),
+        value(
+            ClauseBoundary::Comma,
+            alt((tag(", and "), tag(", "), tag(" and "))),
+        ),
+        value(ClauseBoundary::Sentence, tag(". ")),
+    ))
+    .parse(input)
+}
+
 pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
     let mut chunks = Vec::new();
     let mut current = String::new();
@@ -1588,6 +1804,12 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
     // of turn."), so it stays in the trigger's chunk and reaches the delayed
     // parser with its anaphors bound. See `continues_inline_delayed_body`.
     let mut inline_delayed_sticky = false;
+    // CR 608.2c: once a self-reference possessive (`~'s`) appears in the
+    // current chunk, a bare " and " in that chunk stays inside it ("~'s
+    // controller sacrifices it and draws a card" is one instruction for one
+    // subject). Cleared whenever a chunk is pushed and at every sentence
+    // boundary. See the bare-and site below.
+    let mut self_possessive_holds_bare_and = false;
 
     while let Some(ch) = chars.next() {
         match ch {
@@ -1600,21 +1822,32 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 current.push(ch);
             }
             '\'' if !in_double_quote => {
-                if is_possessive_apostrophe(&current, chars.peek().copied()) {
-                    current.push(ch);
-                } else {
-                    if in_single_quote {
-                        in_single_quote = false;
-                        single_quote_is_ability = false;
-                    } else {
-                        in_single_quote = true;
-                        // Anchor mirrors `extract_token_static_abilities`'s
-                        // single-quote pass: only `with '` / `and '` / `or '` /
-                        // `, '` opens a genuine nested ability span.
-                        single_quote_is_ability = ends_with_single_quote_ability_anchor(&current);
+                match classify_apostrophe(&current, chars.peek().copied()) {
+                    Apostrophe::WordPossessive => {}
+                    // CR 201.5 + CR 201.5c: `~` is the normalized name of the
+                    // object the text is on, so `~'s` is that object's
+                    // possessive, not quoted text (an opening quote follows a
+                    // space or an anchor, never `~`). It opens no quote span;
+                    // it only holds bare-and splitting for the rest of the
+                    // chunk.
+                    Apostrophe::SelfReferencePossessive => {
+                        self_possessive_holds_bare_and = true;
                     }
-                    current.push(ch);
+                    Apostrophe::QuoteMark => {
+                        if in_single_quote {
+                            in_single_quote = false;
+                            single_quote_is_ability = false;
+                        } else {
+                            in_single_quote = true;
+                            // Anchor mirrors `extract_token_static_abilities`'s
+                            // single-quote pass: only `with '` / `and '` / `or '` /
+                            // `, '` opens a genuine nested ability span.
+                            single_quote_is_ability =
+                                ends_with_single_quote_ability_anchor(&current);
+                        }
+                    }
                 }
+                current.push(ch);
             }
             '"' if !in_single_quote => {
                 in_double_quote = !in_double_quote;
@@ -1624,6 +1857,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     if quote_closes_sentence_before_sequence(&current, &remainder) {
                         push_clause_chunk(&mut chunks, &current, Some(ClauseBoundary::Sentence));
                         current.clear();
+                        self_possessive_holds_bare_and = false;
                         while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
                             chars.next();
                         }
@@ -1646,14 +1880,17 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 // each draw a card, then discard a card" — every named player does
                 // both), so it is not a clause boundary. Splitting would strand the
                 // trailing verb on the controller alone.
+                let lower = current.to_ascii_lowercase();
                 let comma_split =
                     split_comma_clause_boundary(&current, &remainder).filter(|(boundary, _)| {
                         !(compound_subject_each_sticky && matches!(boundary, ClauseBoundary::Then))
+                            && !keeps_delayed_player_damage_body(TextPair::new(&current, &lower))
                     });
                 if let Some((boundary, chars_to_skip)) = comma_split {
                     push_clause_chunk(&mut chunks, &current, Some(boundary));
                     current.clear();
                     compound_subject_each_sticky = false;
+                    self_possessive_holds_bare_and = false;
                     for _ in 0..chars_to_skip {
                         chars.next();
                     }
@@ -1662,12 +1899,14 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 }
             }
             // A sentence-ending period closes the clause (text-structure rule;
-            // no governing CR). Real quoted ability text in Oracle text always
-            // uses DOUBLE quotes, so a dangling single-quote here can only have
-            // been opened by a possessive/contraction apostrophe (e.g. "~'s
-            // power gains skulk until end of turn. Goad it." — The Master,
-            // Mesmerist). Such a "quote" must not swallow a sentence boundary:
-            // split here and reset the phantom single-quote state.
+            // no governing CR). Top-level quoted ability text uses DOUBLE
+            // quotes, so an open single quote here is either an apostrophe
+            // `classify_apostrophe` reads as a quote mark or an unanchored
+            // nested ability quote (Bloodrage Alpha's "it gains 'When this
+            // creature enters, …'"). Either way the period splits here and the
+            // single-quote state resets; splitting inside such a nested quote
+            // is a known gap. A self-reference possessive (`~'s`) never opens
+            // a quote (see `classify_apostrophe`).
             // `in_double_quote` (a genuine quoted ability) still suppresses the
             // split.
             // CR 111.3 (issue #4605): inside a genuine nested ability quote
@@ -1682,6 +1921,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
             {
                 in_single_quote = false;
                 single_quote_is_ability = false;
+                self_possessive_holds_bare_and = false;
                 let remainder = chars.clone().collect::<String>();
                 if (inline_delayed_sticky
                     || opens_inline_delayed_trigger(&current.to_ascii_lowercase()))
@@ -1723,13 +1963,15 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 if paren_depth == 0 && !in_double_quote && current_ends_with_bare_and(&current) {
                     let remainder: String = chars.clone().collect();
                     let remainder_trimmed = remainder.trim_start();
-                    // CR 608.2c: Card-name possessives like "~'s controller …" open
-                    // quote mode on the apostrophe; suppress bare-and splitting inside
-                    // that quote so "~'s controller sacrifices it and draws a card"
-                    // stays one clause (Hold for Ransom). Zack Fair's counter-move +
-                    // attach tail is the sole exception: split at " and attach an
-                    // Equipment that was attached …" even inside quote mode.
-                    let allow_single_quote_attach_split = in_single_quote
+                    // CR 608.2c: Card-name possessives like "~'s controller …" hold
+                    // bare-and splitting for the rest of their chunk, so "~'s
+                    // controller sacrifices it and draws a card" stays one clause
+                    // (Hold for Ransom); an open single quote holds it too. Zack
+                    // Fair's counter-move + attach tail is the sole exception:
+                    // split at " and attach an Equipment that was attached …" even
+                    // while bare-and splitting is held.
+                    let holds_bare_and = in_single_quote || self_possessive_holds_bare_and;
+                    let allow_held_bare_and_split = holds_bare_and
                         && (starts_attach_equipment_was_attached_clause(remainder_trimmed)
                             // CR 608.2c + CR 113.7a: `~'s controller` is a
                             // complete player predicate, so its chained action
@@ -1740,7 +1982,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 &current,
                                 remainder_trimmed,
                             ));
-                    if !in_single_quote || allow_single_quote_attach_split {
+                    if !holds_bare_and || allow_held_bare_and_split {
                         // Suppress split when "and put" follows "from among" — the
                         // "put into hand / onto battlefield" is part of the same
                         // compound action, not a separate clause.
@@ -2026,6 +2268,11 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         let suppress = (nom_primitives::scan_contains(&before_lower, "from among")
                         && !sacrifice_rest_remainder)
                         || is_inside_temporal_prefix(&before_lower)
+                        || keeps_delayed_entry_life_body(
+                            TextPair::new(before_and, &before_lower),
+                            remainder_trimmed,
+                        )
+                        || keeps_delayed_player_damage_body(TextPair::new(before_and, &before_lower))
                         || targeted_compound_continuation
                         || prevent_then_put_continuation
                         || search_with_that_name
@@ -2055,6 +2302,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                             push_clause_chunk(&mut chunks, before_and, Some(ClauseBoundary::Comma));
                             current.clear();
                             compound_subject_each_sticky = false;
+                            self_possessive_holds_bare_and = false;
                         } else if !suppress {
                             // CR 508.1d / CR 509.1c: "<subj> gains <keyword> until end
                             // of turn and <attack|must-be-blocked> ... if able" — the
@@ -2092,6 +2340,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 );
                                 current.clear();
                                 compound_subject_each_sticky = false;
+                                self_possessive_holds_bare_and = false;
                                 current.push_str(&prepend);
                             }
                         }
@@ -2629,6 +2878,32 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return Some((ClauseBoundary::Then, whitespace_len + "then ".len()));
         }
+        // Digital-only Alchemy (no CR entry): "draft a card from ~'s spellbook,
+        // then exile it" (Arms Scavenger, Tibalt, Wicked Tormentor) — the
+        // destination rider completes the draft and is consumed by
+        // `try_parse_spellbook_draft`, exactly like the bare-"and" form guarded
+        // by `spellbook_draft_continuation` in `split_clause_sequence`.
+        if is_spellbook_draft_bare_and_prefix(&current_lower)
+            && parse_spellbook_draft_destination_rider(after_then_lower).is_ok()
+        {
+            return None;
+        }
+        // CR 608.2c: "~'s controller sacrifices it, then draws two cards" (Soul
+        // Ransom) / "~'s owner draws a card, then that player may put …"
+        // (Pendant of Prosperity) — the continuation belongs to the source's
+        // controller or owner, a player the chain anchor cannot carry into a
+        // split chunk. Splitting would hand the continuation to the ability's
+        // controller, so keep it glued to its subject (like the Vulcan Mind-Meld
+        // guard above).
+        if alt((
+            tag::<_, _, OracleError<'_>>("~'s controller "),
+            tag("~'s owner "),
+        ))
+        .parse(current_lower.as_str())
+        .is_ok()
+        {
+            return None;
+        }
         if starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
@@ -2804,15 +3079,15 @@ fn is_for_each_copy_token_continuation(
     )
 }
 
+fn parse_then_connector(input: &str) -> OracleResult<'_, &str> {
+    alt((tag("then, "), tag("then "))).parse(input)
+}
+
 fn strip_sequence_connector_lower(input: &str) -> &str {
     let trimmed = input.trim();
-    alt((
-        tag::<_, _, OracleError<'_>>("then, "),
-        tag::<_, _, OracleError<'_>>("then "),
-    ))
-    .parse(trimmed)
-    .map(|(rest, _)| rest.trim_start())
-    .unwrap_or(trimmed)
+    parse_then_connector(trimmed)
+        .map(|(rest, _)| rest.trim_start())
+        .unwrap_or(trimmed)
 }
 
 /// CR 120.2b: True when the closing chunk text contains a `damage to `
@@ -3356,6 +3631,8 @@ fn starts_clause_text_lower(s: &str) -> bool {
         value((), tag("seek ")),
         value((), tag("connive")),
         value((), tag("they ")),
+        // CR 701.33a-b + CR 608.2c: "abandon ..." starts its own clause (', then abandon this scheme' tails on ongoing schemes). Placed in this 20-arm group to stay within nom's 21-tuple limit.
+        value((), tag("abandon ")),
     )))
     .parse(s)
     .is_ok()
@@ -3443,7 +3720,7 @@ fn controlled_creature_each_subject_starts(lower: &str) -> bool {
 }
 
 /// CR 608.2c: Zack Fair — "put ~'s counters … and attach an Equipment that was
-/// attached …". Recognized as a bare-and tail even when ~'s quote mode is active.
+/// attached …". Recognized as a bare-and tail even while a self-reference possessive holds bare-and splitting (`self_possessive_holds_bare_and`).
 fn starts_attach_equipment_was_attached_clause(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let result = tag::<_, _, OracleError<'_>>("attach an equipment that was attached ")
@@ -3480,7 +3757,7 @@ pub(crate) fn starts_bare_and_clause(text: &str) -> bool {
 }
 
 /// CR 608.2c + CR 113.7a: `~'s controller loses 2 life and you draw a card`
-/// contains two actions. Card-name possessives otherwise keep quote mode to
+/// contains two actions. Card-name possessives otherwise hold bare-and splitting to
 /// protect object predicates such as "~'s controller sacrifices it and draws a
 /// card"; admit only the self-source player predicate followed by a normal
 /// imperative clause start.
@@ -3849,6 +4126,19 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // trailing space; keep it in the bare-and splitter instead of letting the
     // Draw parser swallow it as an ignored tail.
     .or(value((), tag("proliferate")))
+    // CR 608.2c + CR 701.68a: Sinister Gnarlbark's draw and Blight are
+    // distinct instructions. Confirm the number ends at a word boundary.
+    .or(value(
+        (),
+        terminated(
+            parse_fixed_blight,
+            peek(alt((
+                value((), multispace1),
+                value((), one_of(".,;")),
+                value((), eof),
+            ))),
+        ),
+    ))
     // CR 701.47a + CR 608.2c: "you lose 1 life and amass Zombies 1"
     // (Dreadhorde Invasion — issue #5341) is two independent instructions.
     // Without this arm the LoseLife half greedily swallows the whole chunk and
@@ -4715,13 +5005,32 @@ fn ends_with_single_quote_ability_anchor(current: &str) -> bool {
         .any(|anchor| current.ends_with(anchor))
 }
 
-pub(super) fn is_possessive_apostrophe(current: &str, next: Option<char>) -> bool {
-    let prev = current.chars().last();
-    matches!(
-        (prev, next),
-        (Some(prev), Some(next)) if prev.is_alphanumeric() && next.is_alphanumeric()
-            || prev == 's' && next.is_whitespace()
-    )
+/// How `split_clause_sequence` reads an apostrophe in the text it scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Apostrophe {
+    /// A word's possessive or contraction ("opponent's", "can't", "players'").
+    WordPossessive,
+    /// CR 201.5 + CR 201.5c: the possessive of `~`, the normalized name of the
+    /// object the text is on ("~'s power").
+    SelfReferencePossessive,
+    /// A single quotation mark that opens or closes quoted text.
+    QuoteMark,
+}
+
+/// Classifies the apostrophe that follows `current` (the chunk scanned so far)
+/// and precedes `next`. A structural character test inside the char scanner,
+/// not phrase dispatch.
+fn classify_apostrophe(current: &str, next: Option<char>) -> Apostrophe {
+    match (current.chars().last(), next) {
+        (Some('~'), Some(next)) if next.is_alphanumeric() => Apostrophe::SelfReferencePossessive,
+        (Some(prev), Some(next))
+            if prev.is_alphanumeric() && next.is_alphanumeric()
+                || prev == 's' && next.is_whitespace() =>
+        {
+            Apostrophe::WordPossessive
+        }
+        _ => Apostrophe::QuoteMark,
+    }
 }
 
 pub(super) fn push_clause_chunk(
@@ -5585,6 +5894,8 @@ pub(super) fn apply_clause_continuation(
             enters_under,
             reveal,
             attach_host,
+            actor,
+            entry_counters,
         } => {
             // CR 110.2a: fail closed before touching either representation of
             // the put step. Search lowering may already have installed a
@@ -5645,7 +5956,7 @@ pub(super) fn apply_clause_continuation(
                 Some(Zone::Library)
             };
             let put_effect = Effect::ChangeZone {
-                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                actor,
                 library_shuffle: Default::default(),
                 origin: put_origin,
                 destination,
@@ -5656,7 +5967,7 @@ pub(super) fn apply_clause_continuation(
                 enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enters_attacking: false,
                 up_to: false,
-                enter_with_counters: vec![],
+                enter_with_counters: entry_counters,
                 conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 enters_modified_if: None,
@@ -6105,6 +6416,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -6153,6 +6465,7 @@ pub(super) fn apply_clause_continuation(
                             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                             enters_attacking: false,
                             enter_with_counters: vec![],
+                            conditional_enter_with_counters: vec![],
                             face_down_profile: None,
                             library_position,
                             library_shuffle: Default::default(),
@@ -6289,6 +6602,7 @@ pub(super) fn apply_clause_continuation(
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: (destination == Zone::Library)
                         .then_some(LibraryPosition::Bottom),
@@ -6631,6 +6945,7 @@ pub(super) fn apply_clause_continuation(
                                 ),
                                 enters_attacking,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile,
                                 library_position: None,
                                 library_shuffle: Default::default(),
@@ -6990,6 +7305,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -7396,6 +7712,7 @@ pub(super) fn apply_clause_continuation(
                                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                                 enters_attacking: false,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile: None,
                                 library_position: (destination == Zone::Library)
                                     .then_some(LibraryPosition::Bottom),
@@ -8079,6 +8396,8 @@ pub(super) fn parse_intrinsic_continuation_ast(
                 ),
                 reveal: *reveal,
                 attach_host,
+                actor: Default::default(),
+                entry_counters: Vec::new(),
             })
         }
         _ => None,
@@ -9114,6 +9433,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::BecomeUnprepared { .. }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::CreateDelayedTrigger { .. }
         | Effect::CreateBoon { .. }
@@ -9142,6 +9462,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
+        | Effect::SetSchemeInMotion { .. }
         | Effect::ChaosEnsues
         | Effect::RedistributeLifeTotals
         | Effect::ReverseTurnOrder
@@ -13116,6 +13437,148 @@ mod tests {
         );
     }
 
+    /// Building block: the apostrophe classifier separates the three readings
+    /// across its input range.
+    #[test]
+    fn classify_apostrophe_reads_self_reference_word_possessives_and_quote_marks() {
+        // CR 201.5 + CR 201.5c: `~` is the object's normalized name.
+        assert_eq!(
+            classify_apostrophe("where X is ~", Some('s')),
+            Apostrophe::SelfReferencePossessive
+        );
+        assert_eq!(
+            classify_apostrophe("an opponent", Some('s')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("can", Some('t')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("your opponents", Some(' ')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("a token with ", Some('W')),
+            Apostrophe::QuoteMark
+        );
+        assert_eq!(classify_apostrophe("~", Some(' ')), Apostrophe::QuoteMark);
+        assert_eq!(classify_apostrophe("~", None), Apostrophe::QuoteMark);
+    }
+
+    /// CR 608.2c + CR 701.24a: a self-reference possessive no longer hides the
+    /// ", then shuffle" boundary (Rampant Rejuvenator's dies trigger; Sisay,
+    /// Weatherlight Captain's activated ability).
+    #[test]
+    fn self_reference_possessive_keeps_later_comma_then_boundary() {
+        assert_eq!(
+            clause_texts(
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield, then shuffle"
+            ),
+            vec![
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield",
+                "shuffle",
+            ]
+        );
+        assert_eq!(
+            clause_texts(
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield, then shuffle"
+            ),
+            vec![
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Parity control (Boundless Realms): the same search with no `~'s` has
+    /// the same two-chunk shape.
+    #[test]
+    fn where_x_search_without_self_possessive_splits_then_shuffle() {
+        assert_eq!(
+            clause_texts(
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped, then shuffle"
+            ),
+            vec![
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Building block: double quotes after `~'s` are tracked, so a period
+    /// inside a granted ability's quotes does not cut a stray `"` chunk. No
+    /// printed card reaches the splitter with this shape: the created-token
+    /// head span keeps the printed name in the nearest printed card, Tamiyo,
+    /// Compleated Sage's −7 ("Create Tamiyo's Notebook, … with "Spells you
+    /// cast cost {2} less to cast" and "{T}: Draw a card.""), and Volo,
+    /// Itinerant Scholar's `~'s` sits inside a double-quoted grant.
+    #[test]
+    fn self_reference_possessive_keeps_double_quote_tracking() {
+        let chunks = clause_texts(
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\"",
+        );
+        assert_eq!(chunks.len(), 1, "one token-creation chunk: {chunks:?}");
+        assert_eq!(
+            chunks[0],
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\""
+        );
+    }
+
+    /// Digital-only Alchemy (no CR entry): the draft's destination rider stays
+    /// in the draft chunk on the comma path too (Arms Scavenger, Tibalt,
+    /// Wicked Tormentor), while a non-rider continuation still splits (Key to
+    /// the Archive).
+    #[test]
+    fn spellbook_draft_then_exile_rider_stays_one_chunk() {
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then exile it"),
+            vec!["draft a card from ~'s spellbook, then exile it"]
+        );
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then discard a card"),
+            vec!["draft a card from ~'s spellbook", "discard a card"]
+        );
+    }
+
+    /// CR 608.2c: a ", then" continuation of a source-possessive player head
+    /// stays glued to that head (Soul Ransom; Pendant of Prosperity).
+    #[test]
+    fn source_possessive_player_head_keeps_then_continuation() {
+        assert_eq!(
+            clause_texts("~'s controller sacrifices it, then draws two cards"),
+            vec!["~'s controller sacrifices it, then draws two cards"]
+        );
+        assert_eq!(
+            clause_texts(
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ),
+            vec![
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ]
+        );
+    }
+
+    /// CR 608.2c: a bare "and" in the chunk that holds `~'s` stays held
+    /// (Sokrates, Athenian Teacher; Lesser Werewolf).
+    #[test]
+    fn self_reference_possessive_holds_bare_and_in_its_chunk() {
+        assert_eq!(
+            clause_texts(
+                "~'s controller and that player each draw half that many cards, rounded down"
+            ),
+            vec!["~'s controller and that player each draw half that many cards, rounded down"]
+        );
+        assert_eq!(
+            clause_texts(
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ),
+            vec![
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ]
+        );
+    }
+
     #[test]
     fn bare_and_starts_attach_clause() {
         assert!(starts_bare_and_clause(
@@ -13803,9 +14266,11 @@ mod tests {
             attach_to: None,
             enters_attacking: false,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
+            enters_blocking: None,
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         };
         assert_eq!(
             parse_followup_continuation_ast(
@@ -13837,9 +14302,11 @@ mod tests {
             attach_to: None,
             enters_attacking: false,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
+            enters_blocking: None,
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         };
         assert_eq!(
             parse_followup_continuation_ast(
@@ -13869,9 +14336,11 @@ mod tests {
             attach_to: None,
             enters_attacking: false,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
+            enters_blocking: None,
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         };
         assert_eq!(
             parse_followup_continuation_ast(
@@ -16535,6 +17004,30 @@ mod tests {
         assert_eq!(
             chunks,
             vec!["each opponent discards a card", "you gain 3 life"]
+        );
+    }
+
+    #[test]
+    fn delayed_entry_life_body_shape_preserves_only_a_singular_complete_watcher() {
+        let admitted = "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.";
+        assert_eq!(split_clause_sequence(admitted).len(), 1);
+        assert_eq!(
+            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
+            2
+        );
+        for refused in [
+            "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+            "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+            "Whenever a creature you control enters this turn, each opponent loses 1 life instead and you gain 1 life.",
+            "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
+            "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life for each player.",
+            "Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.",
+        ] {
+            assert_eq!(split_clause_sequence(refused).len(), 2, "{refused}");
+        }
+        assert_eq!(
+            split_clause_sequence("Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.").len(),
+            2
         );
     }
 

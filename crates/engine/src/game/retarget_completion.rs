@@ -164,7 +164,7 @@ pub(crate) fn retarget_dependencies(filter: &TargetFilter) -> RetargetDeps {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -203,6 +203,7 @@ fn type_filter_deps(filter: &TypeFilter) -> RetargetDeps {
         | TypeFilter::Kindred
         | TypeFilter::Permanent
         | TypeFilter::Card
+        | TypeFilter::Scheme
         | TypeFilter::Any
         | TypeFilter::Subtype(_) => RetargetDeps::Independent,
     }
@@ -221,7 +222,7 @@ fn controller_deps(controller: &ControllerRef) -> RetargetDeps {
         | ControllerRef::Opponent
         | ControllerRef::ScopedPlayer
         | ControllerRef::EventTargetController
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
@@ -271,7 +272,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
             }
             CombatRelationSubject::Source => RetargetDeps::Independent,
         },
-        FilterProp::Attacking { defender } => defender
+        FilterProp::Attacking { defender, .. } => defender
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
         FilterProp::CastThisTurn { caster: controller }

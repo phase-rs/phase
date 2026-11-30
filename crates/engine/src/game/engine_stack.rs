@@ -13,7 +13,10 @@ use super::ability_utils::{
 };
 use super::casting_targets::extract_distribution_total;
 use super::effects;
-use super::engine::{resume_pending_continuation_if_priority, EngineError};
+use super::engine::{
+    finish_trigger_construction_at_priority_boundary, resume_pending_continuation_if_priority,
+    EngineError,
+};
 use super::triggers::PendingTrigger;
 use super::{casting, priority, triggers};
 
@@ -38,9 +41,9 @@ pub(super) fn finalize_trigger_target_selection(
 ) -> WaitingFor {
     let span_start = events.len();
     let placement = place_trigger_targets(state, trigger, ability, events);
-    // CR 603.2e: match the finisher's own span now, before any drain.
-    let held = triggers::hold_construction_span(state, events, span_start, span_owner);
-    let produced = match placement {
+    // CR 603.2e + CR 603.3b: match the finisher's own span now and queue what it triggered before the drain. Those abilities triggered during the placement process under way, so the drain places that process first and then these together with the other abilities that triggered during it. While an instant or sorcery is still resolving, the drain is refused (CR 608.2n) and these are placed later together with that resolution's other triggered abilities, not after them.
+    triggers::queue_construction_span(state, events, span_start, span_owner);
+    match placement {
         FinalizedPlacement::Returned(waiting_for) => *waiting_for,
         FinalizedPlacement::OnStack { controller } => {
             priority::clear_priority_passes(state);
@@ -70,10 +73,7 @@ pub(super) fn finalize_trigger_target_selection(
                 }
             }
         }
-    };
-    // CR 603.3b: what triggered during this process waits until the drain returned.
-    triggers::release_construction_span(state, held);
-    produced
+    }
 }
 
 /// Private control flow of the finisher, not a rules or wire enum.
@@ -259,10 +259,10 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     // Round-20 seam 3: wrapping at the action seam — not per return inside
     // `finalize_trigger_target_selection` — covers all five of its returns
     // uniformly and keeps the `engine_modes` delegation, which runs inside
-    // trigger dispatch, from consuming the recipient.
-    Ok(triggers::finish_trigger_construction_action(
-        state, events, produced,
-    ))
+    // trigger dispatch, from consuming the recipient. CR 603.12a: the last
+    // target of a reflexive sized by a completed repeated-payment frame retires
+    // that frame and resumes its still-resolving owner.
+    finish_trigger_construction_at_priority_boundary(state, events, produced)
 }
 
 pub(super) fn handle_trigger_target_selection_choose_target(
@@ -424,10 +424,10 @@ pub(super) fn handle_trigger_target_selection_choose_target(
                 events,
                 triggers::ConstructionSpanOwner::Finisher,
             );
-            // Round-20 seam 3, step-by-step walk completion.
-            Ok(triggers::finish_trigger_construction_action(
-                state, events, produced,
-            ))
+            // Round-20 seam 3, step-by-step walk completion. CR 603.12a: the
+            // last manual target of a reflexive sized by a completed
+            // repeated-payment frame retires that frame and resumes its owner.
+            finish_trigger_construction_at_priority_boundary(state, events, produced)
         }
     }
 }

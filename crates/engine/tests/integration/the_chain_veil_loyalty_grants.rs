@@ -220,7 +220,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         target_reads: Default::default(),
         entry_onset: Default::default(),
         sibling_condition: SiblingCondition::Dependent,
-        instruction_join: engine::types::ability::InstructionJoin::Own,
+        instruction_join: Some(engine::types::ability::InstructionJoin::Own),
         modal: None,
         mode_abilities: vec![],
         parent_target_missing_reason: None,
@@ -342,7 +342,7 @@ fn targeted_loyalty_activation_records_once_across_target_selection() {
     );
 }
 
-/// CR 606.3 + CR 601.2i: Cancelling a targeted loyalty activation before its
+/// CR 606.3 + CR 733.1: Cancelling a targeted loyalty activation before its
 /// target is locked in does not count as activating that planeswalker's loyalty
 /// ability for the turn.
 #[test]

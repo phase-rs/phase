@@ -10,7 +10,8 @@ use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::ManaTapState;
 use super::game_state::{
-    CastOccurrence, CyclingOccurrence, LKISnapshot, MayTriggerOrigin, TriggerSourceContext,
+    CastOccurrence, CyclingOccurrence, LKISnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin,
+    TriggerSourceContext,
 };
 use super::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use super::identifiers::{
@@ -390,14 +391,16 @@ pub enum ResolutionCastCost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         additional_cost: Option<crate::types::mana::ManaCost>,
     },
-    /// CR 118.9 + CR 702.62a: Cast paying a specific alternative mana cost
-    /// borrowed from a keyword (e.g., The Face of Boe's suspend cost). The
-    /// mana cost is explicit (not `SelfManaCost`) and payment is `Auto` so the
-    /// pool is drained automatically during resolution (the triggering player's
-    /// pool already holds the keyword cost before the trigger resolves). `None`
-    /// from `effective_keyword_mana_cost` aborts before this is constructed
-    /// (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
-    AlternativeMana { cost: crate::types::mana::ManaCost },
+    /// CR 118.9: Cast paying an alternative cost instead of the mana cost, with
+    /// `Auto` payment. A mana alternative (`AbilityCost::Mana`) is borrowed from
+    /// a keyword (The Face of Boe's suspend cost; the triggering player's pool
+    /// already holds it) and becomes the permission's mana cost. A non-mana one
+    /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+    /// Mindrender's life) zeroes the mana cost and rides the permission as its
+    /// `alt_ability_cost`, which the cast pays through the additional-cost
+    /// authority. `None` from `effective_keyword_mana_cost` aborts before this
+    /// is constructed (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
+    Alternative { cost: AbilityCost },
 }
 
 #[cfg(test)]
@@ -724,6 +727,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
             enter_tapped: _,
             enters_attacking: _,
             enter_with_counters: _,
+            conditional_enter_with_counters: _,
             face_down_profile: _,
             library_position: _,
             library_shuffle: _,
@@ -876,6 +880,9 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         // CR 701.33b: abandoning moves command-zone→scheme-deck, never a
         // battlefield departure.
         | Effect::AbandonScheme
+        // CR 701.32b: re-firing a face-up scheme's abilities moves nothing off
+        // the battlefield.
+        | Effect::SetSchemeInMotion { .. }
         | Effect::ChaosEnsues
         | Effect::ReverseTurnOrder
         | Effect::RedistributeLifeTotals
@@ -959,6 +966,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -1548,11 +1556,64 @@ pub(crate) fn cost_paid_object_snapshot_ids_eq(
 /// `GameObject::incarnation` at that same moment — a companion "note the
 /// type of mana spent to pay this activation cost" effect (Jeweled Amulet)
 /// must refuse to act if the object's live incarnation no longer matches
-/// (CR 400.7: bounced/flickered since).
+/// (CR 400.7: bounced/flickered since). `mana_spent_source_snapshots` names
+/// the source of each mana unit at payment time, which "mana from a Treasure
+/// was spent to activate this ability" reads (CR 602.2b applies CR 601.2h's
+/// payment to activation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotedManaPayment {
     pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
     pub source_incarnation: u64,
+}
+
+/// CR 601.2h + CR 602.2b: the mana that paid one activation's mana sub-cost —
+/// each unit's type and its source at payment time. The shape of the source's
+/// transient `GameObject::mana_spent_to_activate` latch, drained into that
+/// activation's `NotedManaPayment` by `push_ability_entry`. A save written before
+/// the latch named sources holds the bare type list; it decodes with no sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ActivationManaSpend {
+    pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+}
+
+impl<'de> Deserialize<'de> for ActivationManaSpend {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Current {
+            types: Vec<ManaType>,
+            #[serde(default)]
+            mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(Vec<ManaType>),
+            Current(Current),
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Legacy(types) => Self {
+                types,
+                mana_spent_source_snapshots: Vec::new(),
+            },
+            Wire::Current(Current {
+                types,
+                mana_spent_source_snapshots,
+            }) => Self {
+                types,
+                mana_spent_source_snapshots,
+            },
+        })
+    }
+}
+
+impl ActivationManaSpend {
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty() && self.mana_spent_source_snapshots.is_empty()
+    }
 }
 
 pub fn is_x_remove_counter_cost_count(count: u32) -> bool {
@@ -2035,6 +2096,11 @@ pub enum DamageInstructionResult {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
+    /// The queued firing retains it to follow the recorded departure's split
+    /// components. The move's target pin still names the graveyard arrival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delayed_watch_incarnation: Option<ObjectIncarnationRef>,
     /// CR 608.2f + CR 700.1: guards read for the simultaneous damage batch this node is a
     /// remaining portion of. Node-local: a later instruction reads live (CR 700.1). Lazily
     /// boxed, like `parked_damage_batch`, so the common empty case keeps every
@@ -2247,6 +2313,8 @@ pub struct SpellContext {
     /// leaves or loses the ability during casting. `None` for every other cast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graveyard_permission_latch: Option<crate::types::game_state::GraveyardPermissionLatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_of_library_cast_latch: Option<Box<crate::types::game_state::TopOfLibraryCastLatch>>,
     /// CR 601.2b/f/h: Number of non-kicker additional-cost payments declared
     /// while casting this spell. Used by keyword abilities such as Squad
     /// (CR 702.157a), whose repeatable payment count is not a kicker count.
@@ -2743,8 +2811,19 @@ pub enum CopyTargetPurpose {
 pub enum KeywordAction {
     /// CR 702.6a: attach source equipment to target creature.
     Equip {
-        equipment_id: ObjectId,
-        target_creature_id: ObjectId,
+        /// CR 400.7: the permanent whose ability was activated. Legacy bare ids
+        /// cannot identify a permanent to move.
+        #[serde(alias = "equipment_id", serialize_with = "serialize_equip_pin")]
+        equipment: ObjectIncarnationRef,
+        /// CR 702.6a + CR 601.2c + CR 400.7: the creature chosen as the target,
+        /// pinned to the incarnation it had when it was chosen. A creature that
+        /// leaves the battlefield, even one that returns, is a new object, so
+        /// the pin no longer names it (CR 115.9b, CR 608.2b). A legacy bare id
+        /// decodes to `LEGACY_INCARNATION` in either field. Checked restore
+        /// refuses a pending Equip with either incarnation unknown. Completed
+        /// actions may retain these ids in the rules journal.
+        #[serde(alias = "target_creature_id", serialize_with = "serialize_equip_pin")]
+        target_creature: ObjectIncarnationRef,
     },
     /// CR 702.122a: the Vehicle becomes an artifact creature until end of turn.
     /// Paid-creature ids are captured for logging and trigger context only.
@@ -2769,16 +2848,60 @@ pub enum KeywordAction {
     },
 }
 
+// Keep historical Equip ids bare when re-exporting a checkpoint. JavaScript
+// would round the u64::MAX sentinel past the u64 range.
+fn serialize_equip_pin<S: Serializer>(
+    pin: &ObjectIncarnationRef,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if pin.incarnation == LEGACY_INCARNATION {
+        pin.object_id.serialize(serializer)
+    } else {
+        pin.serialize(serializer)
+    }
+}
+
 impl KeywordAction {
+    /// CR 702.6a + CR 601.2c: pin the Equipment and its chosen creature at activation.
+    pub fn equip(
+        equipment: &crate::game::game_object::GameObject,
+        target: &crate::game::game_object::GameObject,
+    ) -> Self {
+        KeywordAction::Equip {
+            equipment: ObjectIncarnationRef::from_object(equipment),
+            target_creature: ObjectIncarnationRef::from_object(target),
+        }
+    }
+
+    /// CR 115.1e + CR 601.2c + CR 400.7: the targets this keyword action
+    /// declared, each with the incarnation pinned when it was chosen. The
+    /// payload is the entry's only record of them: a keyword action carries
+    /// no `ResolvedAbility`.
+    pub(crate) fn declared_target_entries(
+        &self,
+    ) -> Vec<crate::game::ability_utils::DeclaredTargetEntry> {
+        match self {
+            Self::Equip {
+                target_creature, ..
+            } => {
+                vec![crate::game::ability_utils::DeclaredTargetEntry {
+                    target: TargetRef::Object(target_creature.object_id),
+                    pin: Some(*target_creature),
+                }]
+            }
+            // CR 702.122a / CR 702.171a / CR 702.184a: crew, saddle and
+            // station tap creatures as a cost and name no target.
+            Self::Crew { .. } | Self::Saddle { .. } | Self::Station { .. } => Vec::new(),
+        }
+    }
+
     /// CR 115.1e + CR 702.6a: the targets chosen for this keyword action; only
     /// equip targets (crew, saddle and station target nothing).
     pub fn targets(&self) -> Vec<TargetRef> {
-        match self {
-            Self::Equip {
-                target_creature_id, ..
-            } => vec![TargetRef::Object(*target_creature_id)],
-            Self::Crew { .. } | Self::Saddle { .. } | Self::Station { .. } => Vec::new(),
-        }
+        self.declared_target_entries()
+            .into_iter()
+            .map(|entry| entry.target)
+            .collect()
     }
 }
 
@@ -4011,9 +4134,12 @@ pub struct ResolvedAbility {
     pub sibling_condition: SiblingCondition,
     /// CR 608.2c: Copied through from the originating `AbilityDefinition`.
     /// `ListSlot` makes this node continue the instruction its preceding
-    /// sibling began (`zones::within_instruction`). See [`InstructionJoin`].
-    #[serde(default, skip_serializing_if = "InstructionJoin::is_own")]
-    pub instruction_join: InstructionJoin,
+    /// sibling began (`zones::within_instruction`). Explicit `Own` distinguishes
+    /// newly compiled instructions from a saved ability whose writer omitted
+    /// it before placements used this metadata. Those saved nodes retain
+    /// batch grouping for counter placements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_join: Option<InstructionJoin>,
     /// CR 700.2b + CR 603.3c: Modal choice for a reflexive modal trigger whose modes
     /// are gated behind an optional cost (Caesar). Carried from the def so
     /// `try_materialize_reflexive_trigger` can hand it to the PendingTrigger and
@@ -4733,6 +4859,7 @@ impl ResolvedAbility {
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
+            | Effect::SetSchemeInMotion { .. }
             | Effect::ChaosEnsues
             | Effect::ReverseTurnOrder
             | Effect::RedistributeLifeTotals
@@ -4816,6 +4943,7 @@ impl ResolvedAbility {
             | Effect::GiveControl { .. }
             | Effect::RemoveFromCombat { .. }
             | Effect::BecomeBlocked { .. }
+            | Effect::ReselectAttackTarget { .. }
             | Effect::Conjure { .. }
             | Effect::CreateCardCopyByName { .. }
             | Effect::ApplyPerpetual { .. }
@@ -4937,7 +5065,7 @@ impl ResolvedAbility {
             target_reads: TargetReadOrigin::OwnAnnouncement,
             entry_onset: ContinuousEffectOnset::WhenFollowed,
             sibling_condition: SiblingCondition::Dependent,
-            instruction_join: InstructionJoin::Own,
+            instruction_join: Some(InstructionJoin::Own),
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -5497,6 +5625,7 @@ impl ResolvedAbility {
             .target_incarnations
             .iter_mut()
             .chain(self.target_pins.iter_mut().flatten())
+            .chain(self.context.delayed_watch_incarnation.iter_mut())
             .chain(self.force_block_attacker.iter_mut())
             .chain(self.context.granting_object.iter_mut())
             .chain(self.context.creation_illegal_referents.iter_mut())
@@ -5545,8 +5674,8 @@ impl ResolvedAbility {
     /// carries, so loop normalization ranks the incarnations inside it (its
     /// attachment pins) through the same visitor it uses for the stored
     /// snapshots: the activation record's source, a discarded card's, and the
-    /// paid, effect-context and amassed-army objects', and every captured
-    /// `cost_paid_objects` record's.
+    /// paid, effect-context and amassed-army objects', every captured
+    /// `cost_paid_objects` record's, and the noted activation payment's sources.
     pub(crate) fn for_each_loop_lki_snapshot_mut(
         &mut self,
         f: &mut impl FnMut(&mut crate::types::game_state::LKISnapshot),
@@ -5569,6 +5698,11 @@ impl ResolvedAbility {
             )
         {
             f(&mut snapshot.lki);
+        }
+        if let Some(noted) = self.noted_mana_payment.as_mut() {
+            for snapshot in &mut noted.mana_spent_source_snapshots {
+                f(&mut snapshot.lki);
+            }
         }
         for (_, child) in self.child_links_mut() {
             child.for_each_loop_lki_snapshot_mut(f);
@@ -7006,6 +7140,62 @@ mod tests {
     use crate::types::events::GameEvent;
     use crate::types::game_state::{DelayedTrigger, GameState, ZoneChangeRecord};
     use crate::types::zones::{EtbTapState, Zone};
+
+    /// CR 400.7: the legacy bare source and target ids decode with
+    /// `LEGACY_INCARNATION`. The pinned shape round-trips unchanged.
+    #[test]
+    fn equip_payload_decodes_legacy_ids_and_round_trips_pinned_objects() {
+        let legacy: KeywordAction = serde_json::from_value(serde_json::json!({
+            "type": "Equip",
+            "data": { "equipment_id": 1, "target_creature_id": 2 }
+        }))
+        .expect("the legacy equip payload decodes");
+        assert_eq!(
+            legacy,
+            KeywordAction::Equip {
+                equipment: ObjectIncarnationRef::of(ObjectId(1), LEGACY_INCARNATION),
+                target_creature: ObjectIncarnationRef::of(ObjectId(2), LEGACY_INCARNATION),
+            }
+        );
+
+        let mixed: KeywordAction = serde_json::from_value(serde_json::json!({
+            "type": "Equip",
+            "data": {
+                "equipment": { "object_id": 1, "incarnation": LEGACY_INCARNATION },
+                "target_creature": { "object_id": 2, "incarnation": 3 }
+            }
+        }))
+        .expect("a previously exported full legacy pin decodes");
+        assert_eq!(
+            serde_json::to_value(&mixed).unwrap(),
+            serde_json::json!({
+                "type": "Equip",
+                "data": { "equipment": 1, "target_creature": { "object_id": 2, "incarnation": 3 } }
+            })
+        );
+
+        let pinned = serde_json::json!({
+            "type": "Equip",
+            "data": {
+                "equipment": { "object_id": 1, "incarnation": 4 },
+                "target_creature": { "object_id": 2, "incarnation": 3 }
+            }
+        });
+        let decoded: KeywordAction =
+            serde_json::from_value(pinned.clone()).expect("the pinned equip payload decodes");
+        assert_eq!(
+            decoded,
+            KeywordAction::Equip {
+                equipment: ObjectIncarnationRef::of(ObjectId(1), 4),
+                target_creature: ObjectIncarnationRef::of(ObjectId(2), 3),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the equip payload encodes"),
+            pinned,
+            "the pinned shape round-trips"
+        );
+    }
 
     /// Saved states carry the marker as `phase_turn_player`: the field's rename keeps that key,
     /// and a state written without the key still decodes to no marker.

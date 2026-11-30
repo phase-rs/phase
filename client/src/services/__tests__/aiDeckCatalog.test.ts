@@ -411,6 +411,41 @@ describe("buildLegalAiDeckCatalog", () => {
     );
   });
 
+  it("keeps Commander-tagged decks in the AI pool for Archenemy Commander", async () => {
+    // Discord report (Vesperbat): Archenemy Commander solo games "don't
+    // fire". The knownFormat pre-filter compared exact format strings, so
+    // every Commander precon and Commander-tagged saved deck was dropped
+    // before the engine compatibility check — collapsing the AI pool and
+    // aborting setup with noLegalAiDecks even though Commander decks are
+    // legal Archenemy Commander hero decks (empty scheme slot).
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      secrets: {
+        code: "SOS",
+        name: "Secrets of Strixhaven",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: deck("Precon Legal Card").main,
+        commander: [{ count: 1, name: "Zimone, Mystery Unraveler" }],
+      },
+    });
+    localStorage.setItem(
+      STORAGE_KEY_PREFIX + "Tagged Commander",
+      JSON.stringify({
+        ...deck("Sol Ring", "Atraxa, Praetors' Voice"),
+        format: "Commander",
+      }),
+    );
+
+    const catalog = await buildLegalAiDeckCatalog({
+      selectedFormat: "ArchenemyCommander",
+      selectedMatchType: "Bo1",
+    });
+    const ids = catalog.candidates.map((candidate) => candidate.id);
+
+    expect(ids).toContain("precon:secrets");
+    expect(ids).toContain("saved:Tagged Commander");
+  });
+
   it("filters out precons that contain banned/illegal cards", async () => {
     // Simulate a precon whose main board includes a card the engine flags
     // as banned in the selected format. This is exactly the user-reported
@@ -538,6 +573,47 @@ describe("useAiDeckCatalog", () => {
       expect(result.current.allCandidates.map((candidate) => candidate.id)).toContain("saved:Second");
     } finally {
       unmount();
+    }
+  });
+
+  it("ignores the keyless same-tab storage notification but still rescans on clear()", async () => {
+    saveDeck("First", deck("First Card"));
+    const addEventListener = vi.spyOn(window, "addEventListener");
+    const { result, unmount } = renderHook(() =>
+      useAiDeckCatalog({ selectedFormat: "Standard", selectedMatchType: "Bo1" }),
+    );
+    try {
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.candidates.map((candidate) => candidate.id)).toEqual(["saved:First"]);
+      const onStorage = addEventListener.mock.calls.find(([type]) => type === "storage")?.[1] as EventListener;
+      expect(onStorage).toBeTypeOf("function");
+
+      // Starting a match calls notifyActiveGameChange, which broadcasts a plain
+      // Event("storage") with no `key` at all. It must neither throw (the
+      // listener used to call `.startsWith` on undefined) nor queue a rescan:
+      // arming the debounce timer is the listener's only synchronous effect.
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      try {
+        expect(() => onStorage(new Event("storage"))).not.toThrow();
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+
+      // A real localStorage.clear() reports key === null and must still rescan.
+      saveDeck("Second", deck("Second Card"));
+      window.dispatchEvent(new StorageEvent("storage", { key: null }));
+      await waitFor(
+        () =>
+          expect(result.current.candidates.map((candidate) => candidate.id)).toEqual([
+            "saved:First",
+            "saved:Second",
+          ]),
+        { timeout: 5000 },
+      );
+    } finally {
+      unmount();
+      addEventListener.mockRestore();
     }
   });
 });

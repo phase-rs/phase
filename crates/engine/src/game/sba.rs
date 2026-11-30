@@ -807,7 +807,7 @@ fn static_affects_player(
             // Fail closed, mirroring the parent-target refs above.
             Some(ControllerRef::EventTargetController) => false,
             Some(ControllerRef::ParentTargetOwner) => false,
-            Some(ControllerRef::DefendingPlayer) => false,
+            Some(ControllerRef::DefendingPlayer { .. }) => false,
             // CR 613.1: chosen-player scope has no meaning here. Fail closed.
             Some(ControllerRef::SourceChosenPlayer) => false,
             // CR 109.4: Chosen-player scope has no resolution context here.
@@ -1214,10 +1214,7 @@ fn perform_creature_deaths(
                 }
                 performed_ids.push(object_id);
             }
-            zones::mark_simultaneous_departures(
-                events,
-                &zones::departed_subset(state, &performed_ids),
-            );
+            stamp_sba_departures(state, events, &performed_ids);
             return;
         }
 
@@ -1361,15 +1358,33 @@ fn perform_creature_deaths(
     // co-departing dies/LTB observers (Blood Artist) observe each other.
     // CR 701.19a/b: a creature whose destruction was Prevented (regeneration)
     // stays on the battlefield, so `departed_subset` excludes it from the group.
-    zones::mark_simultaneous_departures(events, &zones::departed_subset(state, &performed_ids));
+    stamp_sba_departures(state, events, &performed_ids);
 }
 
-/// CR 704.5j: A legendary permanent is exempt from the legend rule while an
-/// active `LegendRuleDoesntApply` static has an `affected` filter that matches
-/// it (Mirror Gallery's global exemption, Sakashima of a Thousand Faces /
-/// Mirror Box's "permanents you control", Cadric / Sliver Gravemother's
-/// type-scoped variants). The candidate is passed as the target object so
-/// type-scoped exemptions are evaluated per-permanent, not per-player.
+/// CR 603.2c + CR 704.3: the simultaneous-departure stamp changes the
+/// event's payload without creating a second occurrence. Stamp exact claims
+/// from the deliveries along with their events.
+fn stamp_sba_departures(state: &mut GameState, events: &mut [GameEvent], performed: &[ObjectId]) {
+    let departed = zones::departed_subset(state, performed);
+    if departed.len() < 2 {
+        return;
+    }
+    for claim in &mut state.consumed_before_priority_trigger_events {
+        if events
+            .iter()
+            .filter(|event| **event == claim.event)
+            .nth(claim.occurrence)
+            .is_some()
+        {
+            zones::mark_simultaneous_departures(std::slice::from_mut(&mut claim.event), &departed);
+        }
+    }
+    zones::mark_simultaneous_departures(events, &departed);
+}
+
+/// CR 704.5j: A legendary permanent is exempt from the legend rule while a
+/// functioning static (Mirror Box, Cadric, Soul Kindler) or a live rule effect
+/// (Hall of Echoes) exempts it. The affected filter is evaluated per permanent.
 ///
 /// This is the single authority the legend-rule SBA consults; it is public so
 /// rules-aware consumers (e.g. the AI's anti-self-harm policy) can ask the same
@@ -1380,24 +1395,29 @@ pub fn legend_rule_exempt(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
 ) -> bool {
-    let has_legend_rule_exemption_static = legend_rule_exemption_static_present(state);
-    legend_rule_exempt_with_gate(state, permanent_id, has_legend_rule_exemption_static)
+    let has_legend_rule_exemption = legend_rule_exemption_present(state);
+    legend_rule_exempt_with_gate(state, permanent_id, has_legend_rule_exemption)
 }
 
-fn legend_rule_exemption_static_present(state: &GameState) -> bool {
+fn legend_rule_exemption_present(state: &GameState) -> bool {
     crate::game::perf_counters::record_legend_rule_mode_gate_scan();
-    // Read the discriminant from the O(1) `StaticModePresence` index (Unit 1) instead of
-    // sweeping `game_functioning_statics`. A post-flush-precise superset: a spurious `true`
-    // falls through to the exact per-permanent exemption check.
+    // Read the static discriminant from the O(1) `StaticModePresence` index.
+    // A stored transient is also enough to reach the per-permanent liveness check.
     static_kind_present(state, StaticModeKind::LegendRuleDoesntApply)
+        || super::static_abilities::transient_object_rule_effects(
+            state,
+            &StaticMode::LegendRuleDoesntApply,
+        )
+        .next()
+        .is_some()
 }
 
 fn legend_rule_exempt_with_gate(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
-    has_legend_rule_exemption_static: bool,
+    has_legend_rule_exemption: bool,
 ) -> bool {
-    if !has_legend_rule_exemption_static {
+    if !has_legend_rule_exemption {
         return false;
     }
 
@@ -1408,6 +1428,10 @@ fn legend_rule_exempt_with_gate(
             target_id: Some(permanent_id),
             ..Default::default()
         },
+    ) || super::static_abilities::transient_object_rule_applies(
+        state,
+        permanent_id,
+        &StaticMode::LegendRuleDoesntApply,
     )
 }
 
@@ -1435,7 +1459,7 @@ fn check_legend_rule(
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
 ) -> SbaPassControl {
-    let has_legend_rule_exemption_static = legend_rule_exemption_static_present(state);
+    let has_legend_rule_exemption = legend_rule_exemption_present(state);
 
     // A format may declare the pre-M14 scope, which is a different rule rather
     // than a variation on this one — global and choiceless. See
@@ -1446,7 +1470,7 @@ fn check_legend_rule(
             events,
             any_performed,
             battlefield_snapshot,
-            has_legend_rule_exemption_static,
+            has_legend_rule_exemption,
         );
     }
 
@@ -1465,12 +1489,8 @@ fn check_legend_rule(
                     })
                     .unwrap_or(false)
                     // CR 704.5j: a permanent exempted by a "legend rule doesn't
-                    // apply" static is excluded from the same-name grouping.
-                    && !legend_rule_exempt_with_gate(
-                        state,
-                        *id,
-                        has_legend_rule_exemption_static,
-                    )
+                    // apply" effect is excluded from the same-name grouping.
+                    && !legend_rule_exempt_with_gate(state, *id, has_legend_rule_exemption)
             })
             .collect();
 
@@ -1523,7 +1543,7 @@ fn check_legend_rule_pre_m14(
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
-    has_legend_rule_exemption_static: bool,
+    has_legend_rule_exemption: bool,
 ) -> SbaPassControl {
     // BTreeMap (not HashMap) so the grouping is name-sorted and deterministic
     // across processes — issue #4878, same reason as the modern path.
@@ -1537,11 +1557,8 @@ fn check_legend_rule_pre_m14(
             continue;
         }
         let name = obj.name.clone();
-        // The exemption is scope-independent: a permanent a "legend rule
-        // doesn't apply" static exempts (Mirror Gallery, Sakashima, Mirror Box)
-        // is outside the grouping under either rule, so the shared filter is
-        // reused unchanged rather than re-derived.
-        if legend_rule_exempt_with_gate(state, id, has_legend_rule_exemption_static) {
+        // The same per-permanent exemption applies under either grouping rule.
+        if legend_rule_exempt_with_gate(state, id, has_legend_rule_exemption) {
             continue;
         }
         by_name.entry(name).or_default().push(id);
@@ -1577,7 +1594,7 @@ fn check_legend_rule_pre_m14(
     // CR 603.10a + CR 704.3: state-based actions are performed simultaneously,
     // so these permanents left the battlefield together — record the group so
     // co-departing leaves-the-battlefield/dies observers observe each other.
-    zones::mark_simultaneous_departures(events, &zones::departed_subset(state, &performed_ids));
+    stamp_sba_departures(state, events, &performed_ids);
     SbaPassControl::Continue
 }
 
@@ -2033,7 +2050,7 @@ fn check_world_rule(
     // CR 603.10a + CR 704.3: state-based actions are performed simultaneously, so
     // these permanents left the battlefield together — record the group so
     // co-departing leaves-the-battlefield/dies observers observe each other.
-    zones::mark_simultaneous_departures(events, &zones::departed_subset(state, &performed_ids));
+    stamp_sba_departures(state, events, &performed_ids);
 }
 
 /// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's graveyard.
@@ -2069,7 +2086,7 @@ fn check_zero_loyalty(
     // CR 603.10a + CR 704.3: state-based actions are performed simultaneously, so
     // these permanents left the battlefield together — record the group so
     // co-departing leaves-the-battlefield/dies observers observe each other.
-    zones::mark_simultaneous_departures(events, &zones::departed_subset(state, &performed_ids));
+    stamp_sba_departures(state, events, &performed_ids);
 }
 
 /// CR 704.5s + CR 704.5v + CR 704.6f + CR 603.3 + CR 704.3: is `source` the
@@ -2166,7 +2183,7 @@ fn check_zero_defense(
     // CR 603.10a + CR 704.3: state-based actions are performed simultaneously, so
     // these permanents left the battlefield together — record the group so
     // co-departing leaves-the-battlefield/dies observers observe each other.
-    zones::mark_simultaneous_departures(events, &zones::departed_subset(state, &performed_ids));
+    stamp_sba_departures(state, events, &performed_ids);
 }
 
 /// CR 704.5p (+ CR 310.10 for the battle half): the full "this permanent may not
@@ -5690,6 +5707,7 @@ mod tests {
             counter_type: CounterType::Lore,
             count: 1,
             actor: PlayerId(0),
+            instruction_lead: None,
         }];
 
         check_state_based_actions(&mut state, &mut events);

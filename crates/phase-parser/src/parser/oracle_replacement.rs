@@ -12,7 +12,7 @@ use nom::combinator::{
 };
 use nom::multi::{many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
-use nom::Parser;
+use nom::{Offset, Parser};
 
 use super::oracle_classifier::has_enters_with_counter_tokens;
 use super::oracle_effect::become_copy_except::parse_except_clause;
@@ -811,15 +811,8 @@ fn parse_replacement_line_inner(
     // those tokens plus an additional <subtype> token" (Xorn class).
     // Distinguished from the Chatterfang/Doubling-Season class above by its
     // subtype condition AND inverted "instead create" word order.
-    if nom_primitives::scan_contains(&lower, "would create one or more")
-        && nom_primitives::scan_contains(&lower, "instead create those tokens plus")
-    {
-        if let Some(def) = parse_xorn_subtype_token_replacement(&lower, &text) {
-            return Some(def);
-        }
-        if let Some(def) = parse_generic_additional_token_replacement(&lower, &text) {
-            return Some(def);
-        }
+    if let Some(def) = parse_active_additional_token_replacement(&lower, &text) {
+        return Some(def);
     }
 
     // CR 614.1a + CR 111.1: Manufactor-class ensure-all token replacement —
@@ -4993,12 +4986,10 @@ fn multi_sentence_enters_with_decline(norm_lower: &str) -> Option<EntersWithDecl
     (units.len() > 1).then(|| classify_multi_sentence(&units))
 }
 
-/// CR 614.1c + CR 608.2c: a line of several sentences whose enters-with
-/// sentence names this object or a distributive subset is the enters-with
-/// parser's, and that parser fails it closed (`EntersWithGap::Clause`). No
-/// replacement arm may claim such a line whole: whichever arm reads its first
-/// sentence would drop the enters-with sentence while the line looks
-/// supported (Power Level Analyzer, issue #9993).
+/// CR 614.1c + CR 608.2c: the enters-with parser owns a self or
+/// distributive counter placement in a multi-sentence line and an escape
+/// placement with an unpaired "instead". Other replacement parsers must
+/// not claim part of either line and drop its remaining instructions.
 ///
 /// Same normalized input and the same precondition as
 /// [`enters_with_fails_closed`], so every line this gate declines is one that
@@ -5007,8 +4998,103 @@ fn multi_sentence_enters_with_decline(norm_lower: &str) -> Option<EntersWithDecl
 /// record the line as the `enters_with_clause` gap.
 fn is_line_owned_enters_with_clause(norm_lower: &str) -> bool {
     has_enters_with_counter_tokens(norm_lower)
-        && multi_sentence_enters_with_decline(norm_lower)
+        && (multi_sentence_enters_with_decline(norm_lower)
             == Some(EntersWithDecline::FailsClosed(EntersWithGap::Clause))
+            || parse_enters_with_head(peel_enters_with_gates(norm_lower).work_text)
+                .is_some_and(|head| has_escape_counter_override_tail(&head)))
+}
+
+/// CR 614.1c + CR 614.6 + CR 702.138c: an adjacent "escapes with ...
+/// instead" sets the amount of the same self-entry replacement.
+pub(crate) fn parse_escape_entry_counter_override(
+    base: &str,
+    override_sentence: &str,
+    card_name: &str,
+) -> Option<[ReplacementIr; 2]> {
+    let mut ordinary = parse_simple_entry_counter_replacement(base, card_name, EntryVerb::Enters)?;
+    let escape =
+        parse_simple_entry_counter_replacement(override_sentence, card_name, EntryVerb::Escapes)?;
+    if ordinary.condition.is_some() || escape.condition != Some(ReplacementCondition::CastViaEscape)
+    {
+        return None;
+    }
+
+    let ordinary_body = ordinary.execute.as_deref()?;
+    let escape_body = escape.execute.as_deref()?;
+    match (ordinary_body.effect.as_ref(), escape_body.effect.as_ref()) {
+        (
+            Effect::PutCounter {
+                counter_type: ordinary,
+                count: QuantityExpr::Fixed { .. },
+                target: TargetFilter::SelfRef,
+            },
+            Effect::PutCounter {
+                counter_type: escaped,
+                count: QuantityExpr::Fixed { .. },
+                target: TargetFilter::SelfRef,
+            },
+        ) if ordinary == escaped => {}
+        _ => return None,
+    }
+
+    // Keep the definition ordinals used by saved replacement choices.
+    ordinary.condition = Some(ReplacementCondition::Not {
+        condition: Box::new(ReplacementCondition::CastViaEscape),
+    });
+    Some([
+        ReplacementIr::from_definition(base, ordinary),
+        ReplacementIr::from_definition(override_sentence, escape),
+    ])
+}
+
+/// Read one self-scoped counter-only instruction with its exact recipient.
+/// The escape sentence's terminal override marker belongs to the pair;
+/// reuse the ordinary counter reader on the sentence through its recipient.
+fn parse_simple_entry_counter_replacement(
+    original: &str,
+    card_name: &str,
+    verb: EntryVerb,
+) -> Option<ReplacementDefinition> {
+    let normalized = replace_self_refs(&strip_reminder_text(original), card_name).to_lowercase();
+    let head = parse_enters_with_head(&normalized)?;
+    if !matches!(head.subject, EntersWithSubject::Source(_))
+        || head.verb != verb
+        || head.leading_gate.is_some()
+    {
+        return None;
+    }
+    let (_, after_counter) = parse_counted_enters_counter_entry(head.after_with)?;
+    let (_, recipient) = all_consuming(terminated(
+        tag::<_, _, OracleError<'_>>(" on it"),
+        (
+            cond(verb.is_escape(), tag(" instead")),
+            opt(char('.')),
+            multispace0,
+        ),
+    ))
+    .parse(after_counter)
+    .ok()?;
+
+    let clean = &normalized[..normalized.as_str().offset(recipient) + recipient.len()];
+    let definition = enters_with_counters_outcome(clean, original).ok()?;
+    let execute = definition.execute.as_deref()?;
+    (definition.event == ReplacementEvent::Moved
+        && definition.valid_card == Some(TargetFilter::SelfRef)
+        && definition.destination_zone == Some(Zone::Battlefield)
+        && definition.mode == ReplacementMode::Mandatory
+        && is_mandatory_unconditional_node(execute)
+        && execute.sub_ability.is_none())
+    .then_some(definition)
+}
+
+/// A terminal "instead" needs the base instruction even if this particular
+/// escape counter placement is outside the pair grammar.
+fn has_escape_counter_override_tail(head: &EntersWithHead<'_>) -> bool {
+    head.verb.is_escape()
+        && nom_primitives::scan_at_word_boundaries(head.after_with, |tail| {
+            all_consuming((tag("instead"), opt(char('.')), multispace0)).parse(tail)
+        })
+        .is_some()
 }
 
 /// CR 614.1c: The "enters with [counters]" parser with a typed decline, so the
@@ -5051,6 +5137,9 @@ fn enters_with_counters_outcome(
     // CR 702.138c: "escapes with" / plural-subject "escape with" is
     // semantically "enters with" gated on escape.
     let is_escape = head.verb.is_escape();
+    if has_escape_counter_override_tail(&head) {
+        return Err(EntersWithDecline::FailsClosed(EntersWithGap::Clause));
+    }
     // The payload after the entry verb's own "with ", past any LEADING keyword
     // riders ("…enters with flying and with X +1/+1 counters on it…", Dralnu's
     // Pet). CR 614.1c makes those riders part of this one replacement; every
@@ -6234,7 +6323,7 @@ fn parse_enters_where_x_tail_quantity(qty_text: &str) -> Option<QuantityExpr> {
 ///   It binds only when the possessive-free core reading
 ///   (`parse_where_x_quantity_core`) exists and does not depend on X:
 ///   * the core reader is the one validated precisely so the shared reader's
-///     printed-name possessive arm — which would read "your Ring-bearer's
+///     printed-name possessive arm — which would read "your companion's
 ///     power" as the entering permanent's own stat — is never what admits a
 ///     definition; a foreign possessive has no core reading and declines;
 ///   * X := f(X) is circular and defines no value (CR 107.3 separates
@@ -7735,6 +7824,46 @@ pub(crate) fn parse_whenever_you_cast_enters_with_outcome(
     }
 }
 
+/// CR 400.7 + CR 614.1c + CR 603.7c: Build the floating entry rider that
+/// applies `execute` to the one cast spell occurrence the resolving carrier
+/// names.
+///
+/// Single author of the placeholder/`consume_on_apply` pairing: both the
+/// printed "whenever you cast …, that creature enters with …" trigger
+/// (`parse_whenever_you_cast_enters_with_trigger`) and the one-shot "when you
+/// next cast … this turn, that creature enters with …" delayed body
+/// (`try_parse_enters_with_additional_counters`) install through it, so the
+/// two grammars cannot drift apart.
+///
+/// CR 400.7: a spell that changes zones becomes a new object, so the rider
+/// names its recipient only through
+/// `SpecificObject(TRIGGERING_SPELL_PLACEHOLDER)`. Installation concretizes
+/// that selector and latches the resolving carrier's spell-incarnation pin
+/// (`add_target_replacement.rs`); a recast — a new incarnation — can never
+/// inherit the rider, and a missing or departed spell installs nothing.
+/// CR 614.1c: `consume_on_apply` keeps the install one-shot — one qualifying
+/// entry, then the rider is gone rather than waiting for a later cast.
+pub(crate) fn triggering_spell_entry_rider(
+    execute: AbilityDefinition,
+    description: String,
+) -> AbilityDefinition {
+    let mut replacement = ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+        .destination_zone(Zone::Battlefield)
+        .valid_card(TargetFilter::SpecificObject {
+            id: crate::types::identifiers::TRIGGERING_SPELL_PLACEHOLDER,
+        })
+        .execute(execute)
+        .description(description);
+    replacement.consume_on_apply = true;
+    AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::AddTargetReplacement {
+            replacement: Box::new(replacement),
+            target: TargetFilter::None,
+        },
+    )
+}
+
 pub(crate) fn parse_whenever_you_cast_enters_with_trigger(
     text: &str,
     card_name: &str,
@@ -7745,26 +7874,13 @@ pub(crate) fn parse_whenever_you_cast_enters_with_trigger(
 
     let (mut replacement, constraint, prelude) =
         parse_whenever_you_cast_enters_with(&norm_lower, &text)?;
-    let spell_filter = replacement.valid_card.take()?;
-    // CR 614.1c: one qualifying entry, then gone — this floating install must
-    // never persist to affect a second, later cast of the same shape.
-    replacement.consume_on_apply = true;
     // CR 603.2 + CR 109.5: "you cast" and the type/mana-value qualification
     // belong to trigger observation, not a continued-control entry predicate.
-    // CR 400.7 + CR 614.1c: the entry rider names only that spell occurrence.
-    // AddTargetReplacement binds this selector and its pin from the resolving
-    // carrier at installation; departed or missing authority installs nothing.
-    replacement.valid_card = Some(TargetFilter::SpecificObject {
-        id: crate::types::identifiers::TRIGGERING_SPELL_PLACEHOLDER,
-    });
-
-    let mut install = AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::AddTargetReplacement {
-            replacement: Box::new(replacement),
-            target: TargetFilter::None,
-        },
-    );
+    // Keep the cast filter on the trigger; the rider itself names only the one
+    // spell occurrence (see `triggering_spell_entry_rider`).
+    let spell_filter = replacement.valid_card.take()?;
+    let execute = *replacement.execute.take()?;
+    let mut install = triggering_spell_entry_rider(execute, text.to_string());
     // CR 608.2c + CR 609.3: exile first, then install even if exile is impossible.
     // A period starts a sibling instruction; the exile result is not the spell
     // referent, so neither instruction forwards its result to the other.
@@ -8079,6 +8195,7 @@ fn replacement_condition_from_static(
         | StaticCondition::SourceIsAttacking
         | StaticCondition::SourceIsBlocking
         | StaticCondition::SourceIsBlocked
+        | StaticCondition::IsDefendingPlayer { .. }
         | StaticCondition::IsInitiative
         | StaticCondition::NoMonarch
         | StaticCondition::HasCityBlessing
@@ -9594,6 +9711,7 @@ fn parse_graveyard_redirect_replacement(
         // judgement as `stated_clause_expiry` and `expiry_from_duration`.
         Some(Duration::UntilNextTurnOf { .. })
         | Some(Duration::UntilEndOfNextTurnOf { .. })
+        | Some(Duration::UntilEndOfGrantedTurn { .. })
         | Some(Duration::UntilNextStepOf { .. }) => return None,
         // CR 604.2 + CR 611.2b: these end on an event or a condition rather
         // than a turn window, so `expiry: None` is the CORRECT answer, not an
@@ -11734,6 +11852,31 @@ fn passive_damage_source_subject(norm_lower: &str) -> Option<&str> {
 fn parse_damage_source_filter(norm_lower: &str) -> Option<TargetFilter> {
     parse_damage_source_filter_active(norm_lower)
         .or_else(|| parse_damage_source_filter_passive(norm_lower))
+}
+
+/// CR 614.1a: fail-closed reader for the chain-position damage-modification
+/// lift (`try_parse_global_damage_modification_replacement`). Reports whether
+/// the antecedent's damage-source subject is printed but unreadable
+/// (`DamageSourceScope::Unrecognized` — e.g. Jeska, Thrice Reborn's anaphoric
+/// "that creature"), so the lift can decline and record the honest gap
+/// instead of emitting an unscoped replacement that would triple/double every
+/// source's damage. Mirrors the `WhileAntecedent::Unparsed` fail-closed arm in
+/// `parse_damage_modification_replacement`. Genuinely unscoped subjects ("a
+/// source" — Rankle and Torbran, Approach My Molten Realm) read `AnySource`
+/// and pass; the passive-voice fallback ("...would be dealt ... by
+/// <subject>") rescues clauses whose active subject is empty but whose "by"
+/// subject parses.
+pub(crate) fn damage_source_subject_unrecognized(norm_lower: &str) -> bool {
+    let Ok((_, (subject, _))) = nom_primitives::split_once_on(norm_lower, "would deal") else {
+        return false;
+    };
+    if !matches!(
+        damage_source_subject_scope(subject),
+        DamageSourceScope::Unrecognized
+    ) {
+        return false;
+    }
+    parse_damage_source_filter_passive(norm_lower).is_none()
 }
 
 /// CR 301.5 + CR 702.6: "equipped creature" (Equipment) and "enchanted
@@ -13944,8 +14087,8 @@ pub(crate) fn parse_token_replacement(
         TokenReplacementShape::Half => {
             def = def.quantity_modification(QuantityModification::Half);
         }
-        TokenReplacementShape::PlusSpec { spec } => {
-            def = def.additional_token_spec(*spec);
+        TokenReplacementShape::PlusSpec { payload } => {
+            def.additional_token_spec = Some(payload);
         }
         TokenReplacementShape::Substitute { token } => {
             // CR 614.1a + CR 111.1: Full token substitution (Divine Visitation).
@@ -13992,7 +14135,7 @@ enum TokenReplacementShape {
     Half,
     /// "those tokens plus [spec] are created instead" (Chatterfang, Donatello).
     PlusSpec {
-        spec: Box<crate::types::token_spec::TokenSpec>,
+        payload: Box<crate::types::ability::AdditionalTokenSpec>,
     },
     /// "that many [spec] are created instead" — full token substitution
     /// (Divine Visitation). The substitute characteristics are carried as an
@@ -14020,9 +14163,9 @@ fn parse_token_replacement_shape(lower: &str) -> Option<TokenReplacementShape> {
     }
 
     // "those tokens plus <spec> (is|are) created instead" → Chatterfang / Donatello.
-    if let Some(spec) = parse_token_plus_spec_shape(lower) {
+    if nom_primitives::scan_contains(lower, "those tokens plus ") {
         return Some(TokenReplacementShape::PlusSpec {
-            spec: Box::new(spec),
+            payload: Box::new(parse_token_plus_spec_shape(lower)?),
         });
     }
 
@@ -14071,27 +14214,21 @@ fn scan_token_multiplier_factor(lower: &str) -> Option<u32> {
 /// CR 614.1a + CR 111.1: Extract the "those tokens plus <spec> (is|are) created
 /// instead" appended-token spec (Chatterfang / Donatello). Returns the parsed
 /// `TokenSpec` for the appended token, or `None` if the phrase is absent.
-fn parse_token_plus_spec_shape(lower: &str) -> Option<crate::types::token_spec::TokenSpec> {
-    // Extract the spec descriptor between "those tokens plus " and the trailing
-    // "are/is created instead" clause using nom combinators.
-    let ((descriptor_start, descriptor_len), _rest) = nom_on_lower(lower, lower, |i| {
-        let (i, pre) = take_until::<_, _, OracleError<'_>>("those tokens plus ").parse(i)?;
-        let start_offset = pre.len() + "those tokens plus ".len();
-        let (i, _) = tag("those tokens plus ").parse(i)?;
-        let (_, descriptor) = alt((
-            take_until::<_, _, OracleError<'_>>(" are created instead"),
-            take_until::<_, _, OracleError<'_>>(" is created instead"),
-        ))
-        .parse(i)?;
-        Ok((i, (start_offset, descriptor.len())))
-    })?;
-
-    let descriptor = lower
-        .get(descriptor_start..descriptor_start + descriptor_len)?
-        .trim();
-    let descriptor = normalize_additional_token_descriptor(descriptor)?;
-    let token = super::oracle_effect::parse_token_description(&descriptor)?;
-    token_description_to_spec(&token)
+fn parse_token_plus_spec_shape(lower: &str) -> Option<crate::types::ability::AdditionalTokenSpec> {
+    let suffix = || alt((tag(" are created instead"), tag(" is created instead")));
+    let (_, descriptor) = all_consuming(terminated(
+        preceded(
+            (take_until("those tokens plus "), tag("those tokens plus ")),
+            alt((
+                take_until::<_, _, OracleError<'_>>(" are created instead"),
+                take_until(" is created instead"),
+            )),
+        ),
+        (suffix(), opt(tag("."))),
+    ))
+    .parse(lower)
+    .ok()?;
+    parse_additional_token_descriptor(descriptor)
 }
 
 /// CR 614.1a + CR 111.1: Extract the "that many <spec> (is|are) created instead"
@@ -14200,102 +14337,72 @@ fn parse_token_core_type_gate(lower: &str) -> Option<crate::types::card_type::Co
 /// CR 614.1a + CR 111.1: Normalize the optional "additional" modifier on
 /// token descriptors before delegating to `parse_token_description`, whose token
 /// grammar expects an article or numeric count prefix.
-fn normalize_additional_token_descriptor(descriptor: &str) -> Option<String> {
-    let (rest, stripped_additional) = opt(value(
-        (),
-        preceded(
-            opt(alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))),
-            tag("additional "),
-        ),
+fn parse_additional_token_descriptor(
+    descriptor: &str,
+) -> Option<crate::types::ability::AdditionalTokenSpec> {
+    let (body, (count, _)) = (
+        alt((
+            value("a ", alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))),
+            tag("that many "),
+        )),
+        opt(tag("additional ")),
+    )
+        .parse(descriptor)
+        .ok()?;
+    let (_, (_, _, keywords)) = all_consuming((
+        take_until::<_, _, OracleError<'_>>(" token"),
+        (tag(" token"), opt(tag("s"))),
+        opt(preceded(tag(" with "), nom::combinator::rest)),
     ))
-    .parse(descriptor)
+    .parse(body)
     .ok()?;
-    let descriptor = rest.trim();
-    if descriptor.is_empty() {
-        return None;
+    if let Some(keywords) = keywords {
+        super::oracle_effect::token::parse_complete_token_keyword_list(keywords)?;
     }
-    if stripped_additional.is_some() {
-        let (_, article) = peek(opt(alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))))
-            .parse(descriptor)
-            .ok()?;
-        if article.is_none() && additional_token_descriptor_needs_leading_article(descriptor) {
-            return Some(format!("a {descriptor}"));
-        }
-    }
-    Some(descriptor.to_string())
+    let token = super::oracle_effect::parse_token_description(&format!("{count}{body}"))?;
+    Some(crate::types::ability::AdditionalTokenSpec {
+        spec: token_description_to_spec(&token)?,
+        count: token.count,
+    })
 }
 
-/// True when the descriptor needs a leading `"a "` before `parse_token_description`.
-/// Subtype-only specs (`"Food token"`) have no count and require an article.
-/// P/T-led specs (`"1/1 …"`, `"10/10 …"`) also require one: without it
-/// the token count position (`oracle_util::parse_count_slot`'s `parse_count_expr`
-/// head) mis-reads the leading digits before `/` as a bare count and leaves
-/// `/toughness …`, breaking P/T parsing.
-fn additional_token_descriptor_needs_leading_article(descriptor: &str) -> bool {
-    let trimmed = descriptor.trim_start();
-    if nom_primitives::parse_pt_value(trimmed).is_ok() {
-        return true;
-    }
-    parse_count_expr(trimmed).is_none()
-}
-
-/// CR 614.1a + CR 111.1: Parse Xorn-class subtype-gated additional-token
-/// replacements. Matches the shape:
-///
-/// ```text
-/// "If you would create one or more <subtype> tokens, instead create
-///  those tokens plus an additional <subtype> token."
-/// ```
-///
-/// Differs from `parse_token_replacement` (Chatterfang) in two ways:
-/// (1) the original event already creates tokens of the listed subtype, so a
-/// `ReplacementCondition::TokenSubtypeMatches` gate is emitted; (2) the
-/// "instead create those tokens plus X" word order is inverted from
-/// Chatterfang's "those tokens plus X are created instead." Manufactor
-/// ("instead create one of each") shares the same prefix and is parsed
-/// separately in Item 5b.
-fn parse_xorn_subtype_token_replacement(
+/// CR 614.1a + CR 111.1: Parse active additional-token replacements, with
+/// an optional core-type or subtype gate on the original tokens.
+fn parse_active_additional_token_replacement(
     lower: &str,
     original_text: &str,
 ) -> Option<ReplacementDefinition> {
-    // Extract the subtype after "would create one or more ".
-    // Stops at " tokens," — the comma separator before "instead create".
-    let ((subtype_start, subtype_len), _) = nom_on_lower(lower, lower, |i| {
-        let (i, pre) = take_until::<_, _, OracleError<'_>>("would create one or more ").parse(i)?;
-        let start_offset = pre.len() + "would create one or more ".len();
-        let (i, _) = tag("would create one or more ").parse(i)?;
-        let (_, subtype) = take_until::<_, _, OracleError<'_>>(" tokens,").parse(i)?;
-        Ok((i, (start_offset, subtype.len())))
-    })?;
-
-    let subtype_phrase = lower
-        .get(subtype_start..subtype_start + subtype_len)?
-        .trim();
-    if subtype_phrase.is_empty() || subtype_phrase.contains(' ') {
-        // Multi-word subtypes (e.g., "or more Treasure") indicate the prefix
-        // didn't isolate a single canonical subtype — bail and let a future
-        // multi-subtype branch (Manufactor) handle it.
-        return None;
+    let (_, (gate, _, descriptor, _)) = all_consuming(preceded(
+        tag("if you would create one or more "),
+        (
+            opt(terminated(
+                nom::character::complete::alpha1::<_, OracleError<'_>>,
+                tag(" "),
+            )),
+            tag("tokens, instead create those tokens plus "),
+            nom::bytes::complete::take_till(|c| c == '.'),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(lower)
+    .ok()?;
+    let payload = parse_additional_token_descriptor(descriptor)?;
+    let mut def = ReplacementDefinition::new(ReplacementEvent::CreateToken)
+        .token_owner_scope(ControllerRef::You)
+        .additional_token_spec(payload.spec, payload.count)
+        .description(original_text.to_string());
+    if let Some(gate) = gate {
+        let gate = canonicalize_subtype(gate);
+        def = def.condition(match crate::types::card_type::CoreType::from_str(&gate) {
+            Ok(core) => ReplacementCondition::TokenCoreTypeMatches {
+                core_types: vec![core],
+            },
+            Err(()) => ReplacementCondition::TokenSubtypeMatches {
+                subtypes: vec![gate],
+            },
+        });
     }
-
-    let spec = parse_instead_create_those_tokens_plus_spec(lower)?;
-
-    // Capitalize the subtype to match the parser's existing convention
-    // (TokenSpec.subtypes uses title-case: "Treasure", not "treasure").
-    let canonical_subtype = canonicalize_subtype(subtype_phrase);
-
-    Some(
-        ReplacementDefinition::new(ReplacementEvent::CreateToken)
-            .condition(ReplacementCondition::TokenSubtypeMatches {
-                subtypes: vec![canonical_subtype],
-            })
-            // CR 614.1a + CR 109.5: "If *you* would create..." scopes the
-            // replacement to the source's controller — it must not fire for
-            // tokens created by other players (issue #1967).
-            .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(spec)
-            .description(original_text.to_string()),
-    )
+    Some(def)
 }
 
 /// CR 614.1a + CR 111.1: Parse subtype-gated replacements that preserve the
@@ -14347,57 +14454,12 @@ fn parse_same_subtype_plus_additional_token_replacement(
             // CR 109.5 + CR 111.2: "you" is the source controller, and only
             // token batches that player creates are affected.
             .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(spec)
+            .additional_token_spec(
+                spec,
+                crate::types::ability::AdditionalTokenSpec::proportional_count(),
+            )
             .description(original_text.to_string()),
     )
-}
-
-/// CR 614.1a + CR 111.1: Tippy-Toe class — generic additional token without subtype gate.
-fn parse_generic_additional_token_replacement(
-    lower: &str,
-    original_text: &str,
-) -> Option<ReplacementDefinition> {
-    if !nom_primitives::scan_contains(lower, "would create one or more tokens") {
-        return None;
-    }
-    let spec = parse_instead_create_those_tokens_plus_spec(lower)?;
-
-    Some(
-        ReplacementDefinition::new(ReplacementEvent::CreateToken)
-            // CR 614.1a + CR 109.5: "If you would create..." scopes this
-            // replacement to the source's controller, without Xorn's subtype gate.
-            .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(spec)
-            .description(original_text.to_string()),
-    )
-}
-
-/// CR 614.1a + CR 111.1: Extract the appended token spec from the
-/// "instead create those tokens plus ..." wording shared by Xorn- and
-/// Tippy-Toe-class replacement effects.
-fn parse_instead_create_those_tokens_plus_spec(
-    lower: &str,
-) -> Option<crate::types::token_spec::TokenSpec> {
-    let total_len = lower.len();
-    let ((descriptor_start, descriptor_len), _) = nom_on_lower(lower, lower, |i| {
-        let (i, _) =
-            take_until::<_, _, OracleError<'_>>("instead create those tokens plus ").parse(i)?;
-        let (i, _) = tag("instead create those tokens plus ").parse(i)?;
-        let start_offset = total_len - i.len();
-        let (i, descriptor) = alt((
-            take_until::<_, _, OracleError<'_>>("."),
-            nom::combinator::rest,
-        ))
-        .parse(i)?;
-        Ok((i, (start_offset, descriptor.len())))
-    })?;
-
-    let descriptor = lower
-        .get(descriptor_start..descriptor_start + descriptor_len)?
-        .trim();
-    let descriptor = normalize_additional_token_descriptor(descriptor)?;
-    let token = super::oracle_effect::parse_token_description(&descriptor)?;
-    token_description_to_spec(&token)
 }
 
 /// Title-case a single-word subtype string for canonical TokenSpec storage.
@@ -14580,6 +14642,9 @@ fn token_description_to_spec(
         // Replacement-created tokens ("instead, create a token") are not the
         // "attached to" Aura/Role class; that path flows through `Effect::Token`.
         attach_to: crate::types::token_spec::TokenHostRequest::NotRequested,
+        // Replacement-created tokens carry no blocking rider either.
+        blocking_attacker: None,
+        blocking_attacker_incarnation: None,
     })
 }
 
@@ -15817,6 +15882,7 @@ fn stated_clause_expiry(clause_lower: &str, window_anchor: &str) -> StatedClause
         // silently shorten the card's stated duration.
         Some(Duration::UntilNextTurnOf { .. })
         | Some(Duration::UntilEndOfNextTurnOf { .. })
+        | Some(Duration::UntilEndOfGrantedTurn { .. })
         | Some(Duration::UntilNextStepOf { .. }) => StatedClauseExpiry::Unsupported,
         // Not turn windows: these end on an event or a condition, so `None` is the
         // CORRECT answer, not an unmapped one — the battlefield-exit prune in
@@ -17484,7 +17550,7 @@ fn parse_opponent_put_land_sacrifice_replacement(
             // of this class with a different permanent noun stays consistent. For
             // Land Equilibrium this is byte-identical to `TypedFilter::land()`.
             target: inject_controller(sacrifice_type_filter, ControllerRef::ScopedPlayer),
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -18243,6 +18309,39 @@ mod tests {
         ] {
             assert_eq!(parse_damage_source_scope_passive(text), None, "{text}");
         }
+    }
+
+    /// CR 614.1a: the chain-position damage-modification lift's fail-closed
+    /// gate. An anaphoric active-voice subject ("that creature" — Jeska,
+    /// Thrice Reborn's duration-stripped `[0]` clause) reads unrecognized so
+    /// the lift declines and records the honest gap, instead of emitting an
+    /// unscoped replacement that would triple every source's damage. The
+    /// positive legs pin the corpus subjects that must keep lifting.
+    #[test]
+    fn damage_source_subject_unrecognized_gate() {
+        // Positive reach-guards: genuinely unscoped "a source" (Rankle and
+        // Torbran, Approach My Molten Realm) and scoped "a source you
+        // control" (I Call for Slaughter) both lift.
+        for text in [
+            "if a source would deal damage, it deals double that damage instead",
+            "if a source you control would deal damage this turn, it deals that much damage plus 1 instead",
+        ] {
+            assert!(!damage_source_subject_unrecognized(text), "{text}");
+        }
+        // The anaphoric subject declines: no filter expresses "that creature".
+        assert!(damage_source_subject_unrecognized(
+            "if that creature would deal combat damage to one of your opponents, it deals triple that damage to that player instead"
+        ));
+        // No "would deal" anchor (passive-only shield): nothing to read, no veto.
+        assert!(!damage_source_subject_unrecognized(
+            "prevent all damage that would be dealt to you by sources you don't control"
+        ));
+        // Synthetic rescue: an unrecognized active subject with a parseable
+        // passive "by" subject does not veto (mirrors the `or_else` chain in
+        // `parse_damage_source_filter`).
+        assert!(!damage_source_subject_unrecognized(
+            "if that creature would deal damage. prevent all damage that would be dealt to you by red sources"
+        ));
     }
 
     /// Corpus regression, found via PR #7615's card-data.json parse-diff:
@@ -21957,7 +22056,10 @@ mod tests {
                 TypedFilter::new(TypeFilter::Artifact)
                     .with_type(TypeFilter::Creature)
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::Attacking { defender: None }])
+                    .properties(vec![FilterProp::Attacking {
+                        scope: Default::default(),
+                        defender: None
+                    }])
             ))
         );
         assert!(def.damage_target_filter.is_none());
@@ -24597,7 +24699,7 @@ mod tests {
         }
     }
 
-    /// CR 107.3 + CR 107.3i: a foreign possessive ("your Ring-bearer's
+    /// CR 107.3 + CR 107.3i: a foreign possessive ("your companion's
     /// power/toughness") is not the entering permanent's own stat. The shared
     /// where-X reader's printed-name possessive arm reads it as the source's
     /// stat (reach guard below), so a composite count around X must not bind it
@@ -24612,13 +24714,13 @@ mod tests {
         const READABLE: &str = "the number of creatures you control.";
         for (definition, source_stat) in [
             (
-                "your Ring-bearer's power.",
+                "your companion's power.",
                 QuantityRef::Power {
                     scope: ObjectScope::Source,
                 },
             ),
             (
-                "your Ring-bearer's toughness.",
+                "your companion's toughness.",
                 QuantityRef::Toughness {
                     scope: ObjectScope::Source,
                 },
@@ -26345,7 +26447,7 @@ mod tests {
             // Unreadable where-X property.
             "If this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is the discarded card's favorite color.",
             // A foreign possessive is not this object's cost-paid referent.
-            "If this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is your Ring-bearer's power.",
+            "If this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is your companion's power.",
             // A leading chain with no counter clause.
             "This creature enters with flying and with haste.",
             // Partner-family leads are never grantable entry riders.
@@ -26482,6 +26584,92 @@ mod tests {
     }
 
     // ── Escape-with-counters ──
+
+    #[test]
+    fn polukranos_replaces_its_normal_entry_counter_amount_when_it_escapes() {
+        let text = "Polukranos enters with six +1/+1 counters on it. It escapes with twelve +1/+1 counters on it instead.\n\
+If damage would be dealt to Polukranos while it has a +1/+1 counter on it, prevent that damage and remove that many +1/+1 counters from it.\n\
+{1}{B}{G}: Polukranos fights another target creature.\n\
+Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            "Polukranos, Unchained",
+            &["Escape".into()],
+            &["Creature".into()],
+            &["Zombie".into(), "Hydra".into()],
+        );
+        let [ordinary, escape, damage] = parsed.replacements.as_slice() else {
+            panic!(
+                "expected the ordinary, Escape, and damage slots, got {:?}",
+                parsed.replacements
+            );
+        };
+        for entry in [ordinary, escape] {
+            assert_eq!(entry.event, ReplacementEvent::Moved);
+            assert_eq!(entry.mode, ReplacementMode::Mandatory);
+            assert_eq!(entry.valid_card, Some(TargetFilter::SelfRef));
+            assert_eq!(entry.destination_zone, Some(Zone::Battlefield));
+        }
+        assert_eq!(
+            ordinary.condition,
+            Some(ReplacementCondition::Not {
+                condition: Box::new(ReplacementCondition::CastViaEscape),
+            })
+        );
+        assert_eq!(escape.condition, Some(ReplacementCondition::CastViaEscape));
+        assert_eq!(
+            ordinary.description.as_deref(),
+            Some("~ enters with six +1/+1 counters on it.")
+        );
+        assert_eq!(
+            escape.description.as_deref(),
+            Some("It escapes with twelve +1/+1 counters on it instead.")
+        );
+        let ordinary = ordinary.execute.as_deref().expect("ordinary entry amount");
+        let escape = escape.execute.as_deref().expect("Escape entry amount");
+        assert_eq!(ordinary.condition, None);
+        assert_eq!(escape.condition, None);
+        for (body, expected_count) in [(ordinary, 6), (escape, 12)] {
+            assert!(matches!(
+                body.effect.as_ref(),
+                Effect::PutCounter {
+                    target: TargetFilter::SelfRef,
+                    counter_type: CounterType::Plus1Plus1,
+                    count: QuantityExpr::Fixed { value },
+                } if *value == expected_count
+            ));
+        }
+        assert_eq!(damage.event, ReplacementEvent::DamageDone);
+        assert!(matches!(
+            parsed.abilities.as_slice(),
+            [fight] if matches!(fight.effect.as_ref(), Effect::Fight { .. })
+        ));
+        assert!(matches!(
+            parsed.extracted_keywords.as_slice(),
+            [crate::types::keywords::Keyword::Escape(_)]
+        ));
+    }
+
+    #[test]
+    fn escape_counter_override_without_compatible_base_fails_closed() {
+        // Synthetic mutations of Polukranos's first line exercise the missing
+        // and mismatched ordinary-counter clauses.
+        let name = "Polukranos, Unchained";
+        for text in [
+            "It escapes with twelve +1/+1 counters on it instead.",
+            "Polukranos enters with six charge counters on it. It escapes with twelve +1/+1 counters on it instead.",
+        ] {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                text, name, &[], &["Creature".into()], &[],
+            );
+            assert!(parsed.replacements.is_empty(), "{text}: {:?}", parsed.replacements);
+            assert!(matches!(
+                parsed.abilities.as_slice(),
+                [gap] if matches!(gap.effect.as_ref(), Effect::Unimplemented { name, .. }
+                    if name == EntersWithGap::Clause.gap_name())
+            ), "{text}: {:?}", parsed.abilities);
+        }
+    }
 
     #[test]
     fn escape_with_three_counters() {
@@ -32549,15 +32737,82 @@ mod tests {
             def.quantity_modification.is_none(),
             "Chatterfang adds tokens, not a count modifier"
         );
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("additional_token_spec set");
+            .as_deref()
+            .expect("additional_token_spec set")
+            .spec;
         assert_eq!(spec.characteristics.power, Some(1));
         assert_eq!(spec.characteristics.toughness, Some(1));
         assert_eq!(spec.characteristics.core_types, vec![CoreType::Creature]);
         assert_eq!(spec.characteristics.subtypes, vec!["Squirrel".to_string()]);
         assert_eq!(spec.characteristics.colors, vec![ManaColor::Green]);
+    }
+
+    #[test]
+    fn printed_additional_token_replacements_preserve_the_append_count() {
+        use crate::types::ability::AdditionalTokenSpec;
+        let single = QuantityExpr::Fixed { value: 1 };
+        let proportional = AdditionalTokenSpec::proportional_count();
+        // CR 614.5 + CR 616.1f: an article adds one token per event;
+        // "that many" reads the admitted count, as does Bilbo's singular antecedent.
+        let rows = [
+            ("Bilbo, Fellow Conspirator", "If you would create a Food token, instead create a Food token and a Treasure token.", &proportional),
+            ("Case of the Pilfered Proof", "Solved — If one or more tokens would be created under your control, those tokens plus a Clue token are created instead. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")", &single),
+            ("Chatterfang, Squirrel General", "If one or more tokens would be created under your control, those tokens plus that many 1/1 green Squirrel creature tokens are created instead.", &proportional),
+            ("Donatello, the Brains", "If one or more tokens would be created under your control, those tokens plus a Mutagen token are created instead.", &single),
+            ("Jolene, the Plunder Queen", "If you would create one or more Treasure tokens, instead create those tokens plus an additional Treasure token.", &single),
+            ("Peregrin Took", "If one or more tokens would be created under your control, those tokens plus an additional Food token are created instead. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")", &single),
+            ("Queen Allenal of Ruadach", "If one or more creature tokens would be created under your control, those tokens plus a 1/1 white Soldier creature token are created instead.", &single),
+            ("Quina, Qu Gourmet", "If one or more tokens would be created under your control, those tokens plus a 1/1 green Frog creature token are created instead.", &single),
+            ("Stridehangar Automaton", "If one or more artifact tokens would be created under your control, those tokens plus an additional 1/1 colorless Thopter artifact creature token with flying are created instead.", &single),
+            ("Tippy-Toe, Terrific Partner", "If you would create one or more tokens, instead create those tokens plus an additional Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")", &single),
+            ("Worldwalker Helm", "If you would create one or more artifact tokens, instead create those tokens plus an additional Map token. (It's an artifact with \"{1}, {T}, Sacrifice this token: Target creature you control explores. Activate only as a sorcery.\")", &single),
+            ("Xorn", "If you would create one or more Treasure tokens, instead create those tokens plus an additional Treasure token.", &single),
+        ];
+        for (name, text, expected) in rows {
+            let def = parse_replacement_line(text, name)
+                .unwrap_or_else(|| panic!("{name}: expected a replacement"));
+            let append = def
+                .additional_token_spec
+                .unwrap_or_else(|| panic!("{name}: expected an additional token payload"));
+            assert_eq!(&append.count, expected, "{name}");
+            if name == "Worldwalker Helm" {
+                assert_eq!(
+                    def.condition,
+                    Some(ReplacementCondition::TokenCoreTypeMatches {
+                        core_types: vec![CoreType::Artifact],
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn former_additional_token_payload_decodes_as_proportional() {
+        use crate::types::ability::AdditionalTokenSpec;
+        let def = parse_replacement_line(
+            "If one or more tokens would be created under your control, those tokens plus an additional Food token are created instead.",
+            "Peregrin Took",
+        ).expect("Peregrin replacement");
+        let mut json = serde_json::to_value(def).unwrap();
+        let former_payload = json["additional_token_spec"].as_object_mut().unwrap();
+        assert!(former_payload.remove("count").is_some());
+        assert!(former_payload.contains_key("characteristics"));
+        let decoded: ReplacementDefinition = serde_json::from_value(json).unwrap();
+        let append = decoded.additional_token_spec.unwrap();
+        assert_eq!(append.spec.characteristics.subtypes, ["Food"]);
+        assert_eq!(append.count, AdditionalTokenSpec::proportional_count());
+    }
+
+    #[test]
+    fn malformed_plus_clause_cannot_become_token_substitution() {
+        let passive = "If one or more tokens would be created under your control, those tokens plus that many 1/1 green Squirrel creature tokens with flying nonsense are created instead.";
+        let active = "If you would create one or more tokens, instead create those tokens plus an additional Food token and then draw a card.";
+        assert!(parse_token_replacement_shape(&passive.to_lowercase()).is_none());
+        assert!(
+            parse_active_additional_token_replacement(&active.to_lowercase(), active).is_none()
+        );
     }
 
     /// CR 614.1a + CR 111.1: Peregrin Took's "those tokens plus an additional
@@ -32568,10 +32823,11 @@ mod tests {
         let def = parse_replacement_line(text, "Peregrin Took").expect("should parse Peregrin");
         assert_eq!(def.event, ReplacementEvent::CreateToken);
         assert_eq!(def.token_owner_scope, Some(ControllerRef::You));
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("additional Food token spec");
+            .as_deref()
+            .expect("additional Food token spec")
+            .spec;
         assert_eq!(spec.characteristics.subtypes, vec!["Food".to_string()]);
     }
 
@@ -32592,10 +32848,11 @@ mod tests {
             "artifact tokens gate must be TokenCoreTypeMatches, got {:?}",
             def.condition
         );
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("additional Thopter token spec");
+            .as_deref()
+            .expect("additional Thopter token spec")
+            .spec;
         assert_eq!(spec.characteristics.power, Some(1));
         assert_eq!(spec.characteristics.toughness, Some(1));
         assert_eq!(spec.characteristics.subtypes, vec!["Thopter".to_string()]);
@@ -32619,10 +32876,11 @@ mod tests {
         let def =
             parse_replacement_line(text, "Eldrazi Spawn").expect("should parse multi-digit P/T");
         assert_eq!(def.event, ReplacementEvent::CreateToken);
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("additional Eldrazi token spec");
+            .as_deref()
+            .expect("additional Eldrazi token spec")
+            .spec;
         assert_eq!(spec.characteristics.power, Some(10));
         assert_eq!(spec.characteristics.toughness, Some(10));
         assert_eq!(spec.characteristics.subtypes, vec!["Eldrazi".to_string()]);
@@ -32673,10 +32931,11 @@ mod tests {
             Some(ControllerRef::You),
             "Xorn 'if you would create' must scope to the controller's tokens"
         );
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("Xorn must populate additional_token_spec");
+            .as_deref()
+            .expect("Xorn must populate additional_token_spec")
+            .spec;
         assert!(
             spec.characteristics
                 .subtypes
@@ -32705,7 +32964,8 @@ mod tests {
         ));
         let additional = def
             .additional_token_spec
-            .expect("Bilbo must append a token spec");
+            .expect("Bilbo must append a token spec")
+            .spec;
         assert_eq!(
             additional.characteristics.subtypes,
             vec!["Treasure".to_string()]
@@ -33592,10 +33852,11 @@ mod tests {
             def.condition.is_none(),
             "generic token wording must not inherit Xorn's subtype gate"
         );
-        let spec = def
+        let spec = &def
             .additional_token_spec
-            .as_ref()
-            .expect("additional Food token spec");
+            .as_deref()
+            .expect("additional Food token spec")
+            .spec;
         assert_eq!(spec.characteristics.display_name, "Food");
         assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
         assert_eq!(spec.characteristics.subtypes, vec!["Food".to_string()]);
